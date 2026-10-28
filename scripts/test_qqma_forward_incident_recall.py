@@ -30,47 +30,27 @@ def main() -> None:
                 'text': '[合并转发聊天记录] 证据', 'forward_ids': ['fwd-a'], 'observed_at': '2026-10-04T09:24:32+02:00',
             },
         })).to_legacy()
-        assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}
+        assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'wrote': True}
         assert captured_incident['forward_ids'] == ['fwd-a']
         invalid = MemoryPlugin().on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
             '_qqa_internal_payload': {'forward_ids': 'fwd-a'},
         })).to_legacy()
-        assert isinstance(invalid, dict) and invalid.get('decision') == {'outcome': 'success', 'recorded': False, 'event_id': ''}
+        assert isinstance(invalid, dict) and invalid.get('decision') == {'outcome': 'success', 'wrote': False}
     finally:
         memory_plugin_module.record_forward_incident = original_record
 
-    original_resolver = router.shared_resolve_configured_admitted_message_action_receipt
-    dispatched: dict = {}
-    try:
-        router.shared_resolve_configured_admitted_message_action_receipt = lambda action, payload: dispatched.update({
-            'action': action, 'payload': payload,
-        }) or {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}  # type: ignore[assignment]
-        assert router._record_forward_incident_via_memory(
-            user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
-            forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
-        ) == {'recorded': True, 'event_id': 'incident-1'}
-        assert dispatched['action'] == 'forward-incident-record'
-        router.shared_resolve_configured_admitted_message_action_receipt = lambda *_args, **_kwargs: None  # type: ignore[assignment]
-        try:
-            router._record_forward_incident_via_memory(
-                user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
-                forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
-            )
-            raise AssertionError('failed memory receipt must remain observable to Router fallback')
-        except RuntimeError as exc:
-            assert str(exc) == 'memory_forward_incident_record_failed'
-        router.shared_resolve_configured_admitted_message_action_receipt = lambda *_args, **_kwargs: {'outcome': 'success', 'recorded': 'false', 'event_id': {'bad': 'shape'}}  # type: ignore[assignment]
-        try:
-            router._record_forward_incident_via_memory(
-                user_id='1239258344', group_id='111840729', message_id='-1475842765', text='[合并转发聊天记录] 证据',
-                forward_ids=['fwd-a'], observed_at='2026-10-04T09:24:32+02:00',
-            )
-            raise AssertionError('malformed success receipt must remain observable to Router fallback')
-        except RuntimeError as exc:
-            assert str(exc) == 'memory_forward_incident_record_failed'
-    finally:
-        router.shared_resolve_configured_admitted_message_action_receipt = original_resolver
+    captured_incident.clear()
+    disabled = MemoryPlugin(config={'scope': {'default': 'enabled', 'disabled_groups': ['111840729']}})
+    disabled.record_forward_incident = lambda _payload: (_ for _ in ()).throw(AssertionError('disabled group must not be recorded'))
+    result = disabled.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
+        '_qqa_internal_payload': {'group_id': '111840729', 'forward_ids': ['fwd-a']},
+    })).to_legacy()
+    assert result['decision'] == {'outcome': 'success', 'wrote': False}
+    source = Path(router.__file__).read_text(encoding='utf-8')
+    assert "dispatch_configured_admitted_message_observers('expanded-forward-message'" in source
+    assert '_record_forward_incident_via_memory' not in source
 
     with tempfile.TemporaryDirectory() as td:
         db = Path(td) / 'forward.sqlite3'
@@ -189,6 +169,25 @@ def main() -> None:
         assembler.recall_forward_incidents = original_recall
 
     print('PASS')
+
+
+def test_router_emits_forward_observation_without_consuming_context(monkeypatch):
+    captured = []
+    monkeypatch.setattr(router, '_bot_self_id', lambda: 'bot')
+    monkeypatch.setattr(router, 'handle_qqma_session_control', lambda **_kwargs: None)
+    monkeypatch.setattr(router, '_dispatch_fail_closed_terminal_commands', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(router, 'load_config', lambda: {})
+    monkeypatch.setattr(router, 'is_leader_or_above', lambda _uid: False)
+    monkeypatch.setattr(router, '_append_forward_records_context', lambda *_args, **_kwargs: ('提问 展开的转发内容', '原文', '展开的转发内容', []))
+    monkeypatch.setattr(router, 'plugin_runtime', lambda: type('Runtime', (), {
+        'dispatch_configured_admitted_message_observers': lambda _self, event, payload: captured.append((event, payload)) or 1,
+    })())
+    monkeypatch.setattr(router, '_dispatch_admitted_message_terminal_handlers', lambda payload, **_kwargs: {'plugin': 'test', 'reply': payload['content']})
+    reply, _events = router.handle_message('group', 'user', 'group', '提问', message_id='123', reply_to_bot_mention=True)
+    assert reply == '提问 展开的转发内容'
+    assert captured[0][0] == 'expanded-forward-message'
+    assert captured[0][1]['text'] == '展开的转发内容'
+    assert captured[0][1]['group_id'] == 'group' and captured[0][1]['user_id'] == 'user'
 
 
 if __name__ == '__main__':

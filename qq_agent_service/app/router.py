@@ -37,7 +37,6 @@ from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_contributions,
     dispatch_named_plugin_legacy,
     dispatch_configured_admitted_message_action as shared_dispatch_configured_admitted_message_action,
-    resolve_configured_admitted_message_action_receipt as shared_resolve_configured_admitted_message_action_receipt,
     dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
     dispatch_configured_fail_closed_terminal_commands as shared_dispatch_configured_fail_closed_terminal_commands,
     emit_plugin_event as shared_emit_plugin_event,
@@ -314,38 +313,6 @@ def _current_inbound_qq_message_id(message_id: Any = '', raw_message_id: Any = '
         if msg_id:
             return msg_id
     return ''
-
-
-def _record_forward_incident_via_memory(
-    *,
-    user_id: str | None,
-    group_id: str | None,
-    message_id: str,
-    text: str,
-    forward_ids: list[str],
-    observed_at: str,
-) -> dict[str, Any]:
-    """Use the Memory plugin's sole forward-incident persistence operation."""
-    decision = shared_resolve_configured_admitted_message_action_receipt('forward-incident-record', {
-        'user_id': user_id,
-        'group_id': group_id,
-        'message_id': message_id,
-        'text': text,
-        'forward_ids': list(forward_ids),
-        'observed_at': observed_at,
-    })
-    if (
-        not isinstance(decision, dict)
-        or set(decision) != {'outcome', 'recorded', 'event_id'}
-        or decision.get('outcome') != 'success'
-        or type(decision.get('recorded')) is not bool
-        or not isinstance(decision.get('event_id'), str)
-    ):
-        raise RuntimeError('memory_forward_incident_record_failed')
-    return {
-        'recorded': decision['recorded'],
-        'event_id': decision['event_id'],
-    }
 
 
 def _group_session_refusal(
@@ -1584,21 +1551,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 *snowluma_forward_records.extract_forward_segment_ids(message_segments),
                 *snowluma_forward_records.extract_forward_ids_from_text(str(raw_text or content or '')),
             ]
-            incident = _record_forward_incident_via_memory(
-                user_id=user_id,
-                group_id=group_id,
-                message_id=_current_inbound_qq_message_id(message_id, raw_message_id),
-                text=_forward_records_text,
-                forward_ids=forward_ids,
-                observed_at=timestamp,
-            )
-            audit_events.append({'event_type': 'forward_incident_indexed', 'payload': {
-                'group_id': str(group_id or ''),
-                'user_id': str(user_id or ''),
+            plugin_runtime().dispatch_configured_admitted_message_observers('expanded-forward-message', {
+                'user_id': user_id, 'group_id': group_id,
                 'message_id': _current_inbound_qq_message_id(message_id, raw_message_id),
-                'recorded': bool(incident.get('recorded')),
-                'event_id': str(incident.get('event_id') or ''),
-            }})
+                'text': _forward_records_text, 'forward_ids': forward_ids, 'observed_at': timestamp,
+            })
     except Exception as exc:
         audit_events.append({'event_type': 'snowluma_forward_records_context_failed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}})
     pre_observation_terminal = _dispatch_admitted_message_terminal_handlers({

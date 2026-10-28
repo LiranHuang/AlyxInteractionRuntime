@@ -3545,9 +3545,9 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
     manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'memory'))
     forward_spec = {
-        'action': 'forward-incident-record',
+        'action': 'expanded-forward-message',
         'operation': 'memory.record_forward_incident.v1',
-        'receipt': {'outcome': 'success', 'fields': {'recorded': 'boolean', 'event_id': 'string'}},
+        'receipt': 'wrote_boolean',
     }
     assert forward_spec in manifest.config['admitted_message_actions']
     plugin = MemoryPlugin()
@@ -3556,11 +3556,11 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     host.plugins = [type('Loaded', (), {
         'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority,
     })()]
-    assert host.resolve_configured_admitted_message_action_receipt('forward-incident-record', {'message_id': 'm1'}) == {
-        'outcome': 'success', 'recorded': False, 'event_id': '',
-    }
+    assert host.dispatch_configured_admitted_message_observers('expanded-forward-message', {'message_id': 'm1'}) == 0
+    plugin.record_forward_incident = lambda _payload: {'recorded': True, 'event_id': 'test-id'}
+    assert host.dispatch_configured_admitted_message_observers('expanded-forward-message', {'message_id': 'm1'}) == 1
     assert 'memory.record_forward_incident.v1' not in source
-    assert "shared_resolve_configured_admitted_message_action_receipt('forward-incident-record'" in source
+    assert "dispatch_configured_admitted_message_observers('expanded-forward-message'" in source
     assert 'from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
     assert 'from plugins.memory.forward_incident_index import record_forward_incident' not in source
     assert 'FORWARD_INCIDENT_OPERATION' in memory_source

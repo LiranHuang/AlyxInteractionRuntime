@@ -72,6 +72,14 @@ class MemoryPlugin:
         """Use an explicit test/embed provider, otherwise this plugin's service."""
         return self.services.memory if self.services.memory is not None else self.service
 
+    def _scope_enabled(self, group_id: str) -> bool:
+        scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
+        group_id = str(group_id or '').strip()
+        enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
+        disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
+        default_enabled = str(scope.get('default') or 'enabled').strip().lower() == 'enabled'
+        return (group_id not in disabled and (group_id in enabled or default_enabled)) if group_id else bool(scope.get('private_enabled', default_enabled))
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
@@ -112,13 +120,7 @@ class MemoryPlugin:
                 context, events, version = legacy_build_knowledge_context(str(payload.get('content') or ''), config['knowledge_base'])
                 result = {'context': context, 'events': events, 'version': version}
             else:
-                scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
-                group_id = str(payload.get('group_id') or '').strip()
-                enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
-                disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
-                default_enabled = str(scope.get('default') or 'enabled').strip().lower() == 'enabled'
-                available = (group_id not in disabled and (group_id in enabled or default_enabled)) if group_id else bool(scope.get('private_enabled', default_enabled))
-                result = {'available': available}
+                result = {'available': self._scope_enabled(str(payload.get('group_id') or ''))}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})
         if operation == KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={
@@ -173,6 +175,8 @@ class MemoryPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='forward_incident_invalid')
+            if not self._scope_enabled(str(payload.get('group_id') or '')):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
             try:
                 incident = self.record_forward_incident(payload)
             except Exception as exc:
@@ -181,13 +185,10 @@ class MemoryPlugin:
                     'memory_operation': operation,
                     'decision': {'outcome': 'failed', 'error_type': exc.__class__.__name__},
                 })
+            self.services.audit('forward_incident_indexed', group_id=str(payload.get('group_id') or ''), message_id=str(payload.get('message_id') or ''), recorded=bool(incident.get('recorded')), event_id=str(incident.get('event_id') or ''))
             return PluginResult.reply_('', plugin=self.name, payload={
                 'memory_operation': operation,
-                'decision': {
-                    'outcome': 'success',
-                    'recorded': bool(incident.get('recorded')),
-                    'event_id': str(incident.get('event_id') or ''),
-                },
+                'decision': {'outcome': 'success', 'wrote': bool(incident.get('recorded'))},
             })
         if operation == GROUP_CAPTURE_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')

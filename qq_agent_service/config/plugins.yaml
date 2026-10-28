@@ -668,13 +668,9 @@ plugins:
     - action: router-instruction-interaction
       operation: memory.mark_router_instruction_interaction.v1
       receipt: wrote_boolean
-    - action: forward-incident-record
+    - action: expanded-forward-message
       operation: memory.record_forward_incident.v1
-      receipt:
-        outcome: success
-        fields:
-          recorded: boolean
-          event_id: string
+      receipt: wrote_boolean
     owner_user_ids:
     - '534612161'
     scope:
