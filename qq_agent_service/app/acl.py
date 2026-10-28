@@ -6,7 +6,6 @@ from typing import Any
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 ACL_PATH = SERVICE_ROOT / 'state/acl.json'
-DEFAULT_MASTER = '534612161'
 ROLE_SYSTEM_MASTER = 'system_master'
 ROLE_LEADER = 'leader'
 ROLE_DEPUTY = 'deputy'
@@ -27,10 +26,10 @@ def _unique_ids(values: list[Any] | None) -> list[str]:
 
 def normalize_acl(data: dict | None) -> dict:
     raw = data if isinstance(data, dict) else {}
-    master = str(raw.get('master', DEFAULT_MASTER) or DEFAULT_MASTER).strip() or DEFAULT_MASTER
     masters = _unique_ids(list(raw.get('masters', []) or []))
-    masters = [uid for uid in masters if uid != master]
-    masters.insert(0, master)
+    master = str(raw.get('master') or '').strip() or (masters[0] if masters else '')
+    if master:
+        masters = [master, *(uid for uid in masters if uid != master)]
     roles = raw.get('roles', {}) if isinstance(raw.get('roles'), dict) else {}
     leaders = _unique_ids(list(roles.get('leaders', []) or []))
     deputies = _unique_ids(list(roles.get('deputies', []) or []))

@@ -153,3 +153,19 @@ if __name__ == '__main__':
     test_acl_list_uses_optional_wotb_presentation_without_expanding_masters()
     test_acl_list_and_mutation_degrade_safely_when_wotb_is_unavailable_or_malformed()
     print('OK: ACL role commands are system-master only')
+
+
+def test_acl_uses_only_explicit_master_and_fails_closed(tmp_path, monkeypatch):
+    import json
+    from qq_agent_service.app import acl
+
+    acl_path = tmp_path / 'acl.json'
+    monkeypatch.setattr(acl, 'ACL_PATH', acl_path)
+    assert acl.normalize_acl(None)['masters'] == []
+    assert not acl.is_system_master('534612161')
+    acl_path.write_text('{invalid', encoding='utf-8')
+    assert not acl.is_system_master('534612161')
+    acl_path.write_text(json.dumps({'master': '10001', 'masters': ['10002']}), encoding='utf-8')
+    assert acl.is_system_master('10001') and acl.is_system_master('10002')
+    assert not acl.is_system_master('534612161')
+    assert acl.normalize_acl({'masters': ['10002']})['master'] == '10002'
