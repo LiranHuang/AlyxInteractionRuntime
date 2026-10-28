@@ -192,9 +192,6 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     plugin.name = 'wotb'
     configured_host = PluginHost([wotb_manifest])
     configured_host.plugins = [type('Loaded', (), {'manifest': wotb_manifest, 'instance': plugin, 'name': 'wotb', 'priority': 1})()]
-    assert configured_host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'configured'}) == {'binding': {'user_id': 'configured'}}
-    assert plugin.received == {'user_id': 'configured'}
-    assert plugin.received_operation == 'wotb.binding_lookup.v1'
     plugin.decision = {'outcome': 'pass'}
     assert configured_host.resolve_configured_router_capability('wotb-chat-gate-applicability', {'context': {'group_id': 'g1'}}) == {'outcome': 'pass'}
     assert plugin.received_operation == 'wotb.chat_gate_applicability.v1'
@@ -202,48 +199,10 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     assert configured_host.resolve_configured_router_capability('wotb-chat-gate-decision', {'context': {'group_id': 'g1'}, 'content': 'hi'}) == {'outcome': 'allow'}
     assert plugin.received_operation == 'wotb.chat_gate_decision.v1'
 
-    previous = {name: os.environ.get(name) for name in ('ALYX_RUNTIME_ROOT', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN')}
-    module_name = 'qq_agent_service.app.router'
-    prior_router = sys.modules.pop(module_name, None)
-    try:
-        with tempfile.TemporaryDirectory() as raw_root:
-            runtime_root = Path(raw_root)
-            (runtime_root / 'alyx-runtime.runtime-config.yaml').write_text(
-                'agent_runtime:\n  active_agent_id: qqmanageragent\n'
-                'external_dependencies:\n  qqmanageragent:\n    project_root: .\n    memory_root: .\n',
-                encoding='utf-8',
-            )
-            for name in ('alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
-                (runtime_root / name).write_text('{}\n', encoding='utf-8')
-            openclaw = runtime_root / 'openclaw.json'
-            openclaw.write_text('{}\n', encoding='utf-8')
-            os.environ.update({
-                'ALYX_RUNTIME_ROOT': str(runtime_root),
-                'OPENCLAW_CONFIG_PATH': str(openclaw),
-                'OPENCLAW_BIN': str(openclaw),
-            })
-            router = importlib.import_module(module_name)
-            original = router._resolve_router_capability
-            try:
-                router._resolve_router_capability = lambda name, payload: {'binding': {'user_id': payload['user_id']}} if name == 'speaker-binding-projection' else None
-                assert router._find_wotb_binding_for_user('u1') == {'user_id': 'u1'}
-                router._resolve_router_capability = lambda _name, _payload: None
-                assert router._find_wotb_binding_for_user('u1') is None
-            finally:
-                router._resolve_router_capability = original
-    finally:
-        sys.modules.pop(module_name, None)
-        if prior_router is not None:
-            sys.modules[module_name] = prior_router
-        for name, value in previous.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    projection = source[source.index('def _find_wotb_binding_for_user'):source.index('\n\ndef _wotb_chat_gate_decision')]
-    assert "_request_plugin_decision('wotb'" not in projection
-    assert 'wotb.binding_lookup.v1' not in projection
+    assert '_find_wotb_binding_for_user' not in source
+    assert 'speaker-binding-projection' not in source
+    assert "'wotb_binding'" not in source
     chat_gate = source[source.index('def _wotb_chat_gate_decision'):source.index('\n\ndef _read_group_member_identity_for_prompt')]
     assert "_request_plugin_decision('wotb'" not in chat_gate
     assert 'wotb.chat_gate_applicability.v1' not in chat_gate

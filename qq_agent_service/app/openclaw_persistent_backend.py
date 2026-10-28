@@ -1371,12 +1371,8 @@ def _message_text_for_payload(payload: dict) -> str:
         payload['_prompt_plan'] = plan.audit()
         base = plan.render()
     elif isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip():
-        bind = speaker.get('wotb_binding') if isinstance(speaker.get('wotb_binding'), dict) else {}
         roles = speaker.get('roles') if isinstance(speaker.get('roles'), list) else []
         role_text = '/'.join([str(x) for x in roles if str(x).strip()][:3]) or 'normal'
-        bind_text = '未绑定'
-        if bind and str(bind.get('nickname') or '').strip():
-            bind_text = f"{str(bind.get('nickname') or '')} / {str(bind.get('server') or '').upper()} / {str(bind.get('clan_tag') or '')}"
         group_id = _canonical_group_id(speaker.get('group_id') or '')
         is_group = bool(group_id)
         is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
@@ -1420,7 +1416,7 @@ def _message_text_for_payload(payload: dict) -> str:
                     speaker_fields.append(f'{label}={str(value).strip()}')
         if str(speaker.get('nickname') or '').strip():
             speaker_fields.append(f"qq={str(speaker.get('nickname') or '').strip()}")
-        speaker_fields.extend([f"wotb={bind_text}", f"role={role_text}"])
+        speaker_fields.append(f"role={role_text}")
         speaker_lines = ['【当前发言人】' + ';'.join(speaker_fields)]
         plan.add('speaker_identity', speaker_lines, source='payload.current_speaker', priority=60)
         plan.add('memory_build', _memory_build_evidence_contract_lines(payload), source='memory_build_evidence_contract', priority=75)

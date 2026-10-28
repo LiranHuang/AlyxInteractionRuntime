@@ -489,12 +489,6 @@ def _role_label(user_id: str | None) -> str:
     return '普通成员'
 
 
-def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
-    decision = _resolve_router_capability('speaker-binding-projection', {'user_id': user_id})
-    binding = decision.get('binding') if isinstance(decision, dict) else None
-    return dict(binding) if isinstance(binding, dict) else None
-
-
 def _wotb_chat_gate_decision(
     context: dict[str, Any],
     content: str,
@@ -616,7 +610,6 @@ def _build_current_speaker(
 ) -> dict[str, Any]:
     uid = str(user_id or '').strip()
     gid = str(group_id or '').strip() if scene == 'group' else 'private'
-    binding = _find_wotb_binding_for_user(uid) or {}
     member = group_member_identity if isinstance(group_member_identity, dict) else {}
     card = str(member.get('card') or sender_card or '')[:80]
     nick = str(member.get('nickname') or nickname or '')[:80]
@@ -632,11 +625,6 @@ def _build_current_speaker(
         'special_title': title,
         'group_role': role,
         'member_info_source': str(member.get('source') or ('inbound_event' if (sender_card or nickname or sender_title or sender_role) else ''))[:80],
-        'wotb_binding': {
-            'nickname': str(binding.get('nickname') or ''),
-            'server': str(binding.get('region') or ''),
-            'account_id': str(binding.get('account_id') or ''),
-        } if binding else {},
         'roles': [_role_label(uid)],
     }
 
@@ -868,7 +856,7 @@ def _audit_main_qqma_payload_context(
     audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
     audit_events.append({'event_type': 'identity_augmentation_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'available': bool(identity_augmentation), 'recent_user_memory_count': recent_user_memory_count}})
     audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
-    audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'has_wotb_binding': bool((current_speaker.get('wotb_binding') or {}).get('nickname'))}})
+    audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
     audit_events.append({'event_type': 'persistent_payload_identity_augmentation_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'available': bool(identity_augmentation)}})
     audit_events.append({'event_type': 'persistent_payload_quoted_context_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'present': bool(quoted_context_obj.get('present')), 'quoted_text_preview': str(quoted_context_obj.get('text') or '')[:120]}})
     audit_events.append({'event_type': 'current_text_used_for_query', 'payload': {'current_text': str(current_text or '')[:300], 'current_text_chars': len(str(current_text or ''))}})

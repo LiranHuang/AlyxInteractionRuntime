@@ -4,6 +4,8 @@ plugins:
   factory: create_plugin
   priority: 30
   enabled: true
+  qqma_prompt_injection:
+    operation: wotb.qqma_prompt_fragments.v1
   permissions:
   - wotb.query
   - wotb.binding

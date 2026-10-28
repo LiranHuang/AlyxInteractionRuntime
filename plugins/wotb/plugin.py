@@ -11,6 +11,7 @@ from plugins.wotb import runtime as wotb_runtime
 WOTB_HANDLER_KEY = 'plugins.wotb.runtime.try_handle'
 _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
 WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
+WOTB_QQMA_PROMPT_FRAGMENTS_OPERATION = 'wotb.qqma_prompt_fragments.v1'
 WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
 WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION = 'wotb.admitted_message_terminal.v1'
@@ -140,6 +141,29 @@ class WotbPlugin:
             ttl = _WOTB_CACHE_TTL_DEFAULT
         wotb_runtime.CACHE_TTL_SECONDS = max(60, ttl)
 
+    def _qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Render the optional WoTB identity block without extending AIR payloads."""
+        user_id = str(payload.get('user_id') or '').strip()
+        task_type = str(payload.get('task_type') or '').strip()
+        if not user_id or task_type in {'group_proactive_topic', 'observed_group_chat'}:
+            return {'outcome': 'available', 'fragments': []}
+        binding = self.service.binding_for_user(user_id)
+        if not isinstance(binding, dict) or not str(binding.get('nickname') or '').strip():
+            lines = ['【WoTB绑定】', '状态=未绑定']
+        else:
+            nickname = str(binding.get('nickname') or '').strip()[:80]
+            region = str(binding.get('region') or binding.get('server') or '').strip().upper()[:24]
+            clan_tag = str(binding.get('clan_tag') or '').strip()[:40]
+            parts = [f'昵称={nickname}']
+            if region:
+                parts.append(f'服务器={region}')
+            if clan_tag:
+                parts.append(f'军团={clan_tag}')
+            lines = ['【WoTB绑定】', '；'.join(parts)]
+        return {'outcome': 'available', 'fragments': [{
+            'slot': 'wotb_binding', 'priority': 58, 'lines': lines,
+        }]}
+
     @staticmethod
     def _binding_health() -> dict[str, int]:
         try:
@@ -170,6 +194,11 @@ class WotbPlugin:
         if operation == WOTB_BINDING_LOOKUP_OPERATION:
             decision = {'binding': self.service.binding_for_user(payload.get('user_id'))}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_QQMA_PROMPT_FRAGMENTS_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'wotb_operation': operation,
+                'decision': self._qqma_prompt_fragments(payload),
+            })
         if operation == WOTB_PRIORITY_HANDLE_OPERATION:
             decision = {'result': self.service.handle_priority(str(payload.get('content') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
