@@ -1257,51 +1257,6 @@ def _message_text_for_payload(payload: dict) -> str:
     return base
 
 
-def _memory_prompt_audit(message_text: str, payload: dict[str, Any]) -> dict[str, Any]:
-    text = str(message_text or '')
-    context_text = text.split('【当前用户消息】', 1)[0] if '【当前用户消息】' in text else text
-    retired_markers = (
-        '【记忆包】',
-        'short_term.user_recent_context:',
-        'short_term.group_recent_context:',
-        'short_term.group_topic_chain:',
-        'mid_term.topic_memory:',
-        'long_term.profile:',
-        'long_term.relevant_profile:',
-    )
-    marker_counts = {marker: context_text.count(marker) for marker in retired_markers}
-    front_markers = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
-    front_marker_counts = {marker: context_text.count(marker) for marker in front_markers}
-    query_plan = payload.get('_qqma_memory_v2_query_plan') if isinstance(payload.get('_qqma_memory_v2_query_plan'), dict) else {}
-    llm_rewrite = query_plan.get('llm_query_rewrite') if isinstance(query_plan.get('llm_query_rewrite'), dict) else {}
-    audit = {
-        'owner': 'retired_memory_prompt_contract',
-        'memory_prompt_retired': True,
-        'memory_prompt_v2_owner': 'MemoryService',
-        'memory_prompt_v2_active': all(count == 1 for count in front_marker_counts.values()),
-        'front_marker_counts': front_marker_counts,
-        'has_retired_memory_prompt_artifacts': any(count > 0 for count in marker_counts.values()),
-        'retired_memory_prompt_artifact_count': sum(marker_counts.values()),
-        'retired_marker_counts': marker_counts,
-    }
-    if query_plan:
-        audit['rewrite_backend'] = str(query_plan.get('rewrite_backend') or '')
-        audit['llm_query_rewrite'] = {
-            'enabled': bool(llm_rewrite.get('enabled', False)),
-            'ok': llm_rewrite.get('ok') if llm_rewrite.get('ok') is None else bool(llm_rewrite.get('ok')),
-            'model': str(llm_rewrite.get('model') or ''),
-            'error_type': str(llm_rewrite.get('error_type') or '')[:80],
-            'terms_added': int(llm_rewrite.get('terms_added') or 0),
-        }
-        audit['subject_identity_rewrite'] = bool(query_plan.get('subject_identity_rewrite'))
-        audit['addressed_agent_identity_rewrite'] = bool(query_plan.get('addressed_agent_identity_rewrite'))
-        audit['subject_user_ids'] = [str(item)[:32] for item in (query_plan.get('subject_user_ids') or [])[:6]]
-    sections = payload.get('_qqma_memory_v2_sections') if isinstance(payload.get('_qqma_memory_v2_sections'), dict) else {}
-    if sections:
-        audit['memory_sections'] = sections
-    return audit
-
-
 def _prompt_block_text(message_text: str, heading: str) -> str:
     marker = f'【{heading}】'
     text = str(message_text or '')
@@ -1408,7 +1363,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     source_facts = image_facts if execution_profile.get('source_facts_mode') == 'selected_image_facts' else (
         prompt_payload.get('source_facts') if isinstance(prompt_payload.get('source_facts'), list) else []
     )
-    memory_prompt_audit = _memory_prompt_audit(message_text, prompt_payload)
     req: dict[str, Any] = {
         'request_id': f"qqagent-{int(time.time() * 1000)}",
         'method': 'agent',
@@ -1423,7 +1377,6 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
         'system_presence_reason': system_presence_reason,
         'skip_session_precheck_if_recent': bool(cfg.get('skip_session_precheck_if_recent', True)),
         'session_precheck_ttl_seconds': int(cfg.get('session_precheck_ttl_seconds', 60) or 60),
-        'memory_prompt_audit': memory_prompt_audit,
         'prompt_plan_audit': prompt_payload.get('_prompt_plan') if isinstance(prompt_payload.get('_prompt_plan'), dict) else {},
         'trace_id': str(prompt_payload.get('_trace_id') or payload.get('_trace_id') or ''),
         'latency_category': _latency_category_for_payload(prompt_payload),

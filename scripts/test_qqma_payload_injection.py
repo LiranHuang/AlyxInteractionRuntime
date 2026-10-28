@@ -321,9 +321,8 @@ def main() -> None:
     assert 'extra_system_prompt' not in worker_req, 'normal worker request must not carry a tool trigger prompt'
     assert 'source_reply_delivery_mode' not in worker_req, 'normal worker request must not enable OpenClaw visible reply tool mode'
     assert traced_worker_req.get('trace_id') == 'qqa-test-trace-001', 'worker request must preserve the ingress trace id'
-    worker_audit = worker_req.get('memory_prompt_audit') or {}
-    assert 'rewrite_backend' not in worker_audit, 'a hand-built payload cannot impersonate a Memory plugin contribution'
-    assert 'subject_user_ids' not in worker_audit, 'Memory recall audit is plugin-owned, not a core payload field'
+    assert 'memory_prompt_audit' not in worker_req, 'AIR must not emit a Memory-specific Worker diagnostic field'
+    assert isinstance(worker_req.get('prompt_plan_audit'), dict), 'generic prompt-plan audit remains the sole core prompt diagnostic'
     assert tick_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'group_proactive_topic tick should not enable interim message tool mode'
     assert 'extra_system_prompt' not in tick_worker_req, 'group_proactive_topic tick should not carry the dual-output interim prompt'
     assert image_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'image+text bypass should not enable interim message tool mode'

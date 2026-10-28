@@ -371,7 +371,6 @@ const server = http.createServer(async (req, res) => {
           has_user_profile_context: !!(body.user_profile_context && body.user_profile_context.user_id),
           has_quoted_context: !!(body.quoted_context && (body.quoted_context.present || body.quoted_context.text)),
           current_user_message_chars: String(body.current_user_message || '').length,
-          memory_prompt_audit: body.memory_prompt_audit && typeof body.memory_prompt_audit === 'object' ? body.memory_prompt_audit : {},
         });
       } catch {}
       lastSessionKey = String(body.session_key || lastSessionKey || DEFAULT_SESSION_KEY);
