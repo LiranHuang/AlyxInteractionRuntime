@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
-from qq_agent_service.app.knowledge_base import CHUNK_INDEX_PATH, rebuild_kb_index
+from plugins.memory.knowledge_index import CHUNK_INDEX_PATH, rebuild_kb_index
 from qq_agent_service.app.document_storage import (
     UserProfileDocumentLock,
     atomic_write_json_object,

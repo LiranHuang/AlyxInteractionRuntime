@@ -55,6 +55,36 @@ def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
     assert "request_plugin_decision('memory', operation, payload)" in manager_source
 
 
+def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tmp_path) -> None:
+    from plugins.memory import knowledge_index
+    from qq_agent_service.app import manager_core
+
+    kb = tmp_path / 'knowledge'
+    index = tmp_path / 'index'
+    kb.mkdir()
+    (kb / 'rules.md').write_text('# 铁血规则\n铁血军团加入规则需要审核。', encoding='utf-8')
+    (kb / 'manifest.json').write_text(json.dumps({'documents': [{'path': 'rules.md', 'title': '铁血规则'}]}, ensure_ascii=False), encoding='utf-8')
+    for name, path in {
+        'KB_ROOT': kb, 'MANIFEST_PATH': kb / 'manifest.json', 'ALIASES_PATH': kb / 'aliases.json',
+        'INDEX_DIR': index, 'DOC_INDEX_PATH': index / 'documents.json', 'CHUNK_INDEX_PATH': index / 'chunks.json',
+        'VECTOR_INDEX_PATH': index / 'tfidf_index.json', 'INDEX_META_PATH': index / 'index.json',
+    }.items():
+        monkeypatch.setattr(knowledge_index, name, path)
+    plugin = MemoryPlugin()
+    def request(operation, payload):
+        return plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+        })).to_legacy()['decision']
+    rebuilt = request('memory.index_rebuild.v1', {})['result']
+    assert rebuilt['documents_indexed'] == 1 and rebuilt['chunks_indexed'] >= 1
+    found = request('memory.index_search.v1', {'query': '铁血规则'})['result']
+    assert found['ok'] and any(row['source'] == 'rules.md' for row in found['results'])
+    monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(manager_core, 'rebuild_knowledge_manifest', lambda: (_ for _ in ()).throw(AssertionError('disabled plugin must not rebuild')))
+    reply, _events = manager_core.generate_reply('重建知识库索引', [], manager_core.MASTER_USER_ID, '')
+    assert '不可用' in reply
+
+
 def test_generic_observation_survives_without_retired_tool_fields() -> None:
     observation = _sanitize_manager_tool_observation({
         'memory_search_called': True,

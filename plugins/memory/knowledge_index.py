@@ -9,7 +9,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 KB_ROOT = get_qqmanager_memory_knowledge_root().resolve()
 INDEX_DIR = (SERVICE_ROOT / 'state/kb_index').resolve()
 MANIFEST_PATH = KB_ROOT / 'manifest.json'

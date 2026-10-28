@@ -12,7 +12,6 @@ from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
 from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root, load_runtime_config
 from qq_agent_service.app.plugin_dispatch import request_plugin_decision
@@ -800,7 +799,10 @@ def build_knowledge_context(content: str) -> tuple[list[dict], list[dict], str]:
     kb_cfg = _knowledge_mode_cfg()
     if str(kb_cfg.get('mode', '')) == 'qqagent_vector_retrieval':
         audit_events.append({'event_type': 'kb_search_started', 'payload': {'query': text[:120]}})
-        result = search_knowledge_base(text, load_config())
+        result = _request_static_knowledge('memory.index_search.v1', {'query': text, 'config': kb_cfg})
+        if result.get('ok') is False:
+            audit_events.append({'event_type': 'kb_search_unavailable', 'payload': {'reason': 'plugin_unavailable'}})
+            return [], audit_events, 'qqagent-vector'
         audit_events.append({'event_type': 'kb_query_normalized', 'payload': {'normalized_query': str(result.get('normalized_query', ''))[:120]}})
         audit_events.append({'event_type': 'kb_embedding_backend', 'payload': {'embedding_backend': str(result.get('embedding_backend', 'lexical_only')), 'vector_available': bool(result.get('vector_available', False))}})
         rows = result.get('results', []) if isinstance(result, dict) else []
@@ -970,8 +972,13 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     if task_type == 'knowledge_rebuild_command':
         if str(user_id or '') != MASTER_USER_ID:
             return '这个指令暂时只给主人开放喵。', audit_events
+        availability = _request_static_knowledge('memory.index_available.v1', {})
+        if not availability.get('available'):
+            return '知识库插件当前不可用，请稍后重试喵。', audit_events
         manifest = rebuild_knowledge_manifest()
-        kb_stats = rebuild_kb_index(load_config())
+        kb_stats = _request_static_knowledge('memory.index_rebuild.v1', {'config': _knowledge_mode_cfg()})
+        if kb_stats.get('ok') is False:
+            return '知识库索引重建失败，请稍后重试喵。', audit_events
         count = len(manifest.get('documents', []) or [])
         return f"知识库索引已重建喵，共收录 {count} 个文档，{kb_stats.get('chunks_indexed', 0)} 个片段。", audit_events
 
@@ -1034,7 +1041,7 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
     effective_task_type = 'knowledge_native' if is_knowledge_query and knowledge_mode in {'qqmanager_only', 'native_tool'} else task_type
     source_facts: list[dict] = []
     if knowledge_context and knowledge_mode != 'native_tool':
-        audit_events.append({'event_type': 'kb_pipeline_marker', 'payload': {'kb_pipeline_version': KB_PIPELINE_VERSION, 'router_module': 'qq_agent_service.app.router', 'manager_core_module': 'qq_agent_service.app.manager_core', 'knowledge_base_module': 'qq_agent_service.app.knowledge_base', 'manager_core_file': Path(__file__).name, 'query': str(content or '')[:120]}})
+        audit_events.append({'event_type': 'kb_pipeline_marker', 'payload': {'kb_pipeline_version': KB_PIPELINE_VERSION, 'router_module': 'qq_agent_service.app.router', 'manager_core_module': 'qq_agent_service.app.manager_core', 'knowledge_base_module': 'plugins.memory.knowledge_index', 'manager_core_file': Path(__file__).name, 'query': str(content or '')[:120]}})
         if source_facts_enabled:
             source_facts = _extract_source_evidence(knowledge_context, content)
         answer_draft = build_answer_draft(content, knowledge_context) if answer_draft_enabled else ''
