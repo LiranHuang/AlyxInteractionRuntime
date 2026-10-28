@@ -99,6 +99,7 @@ class MemoryService(Protocol):
         user_profile_context: dict[str, Any] | None = None,
         recalled_l2: list[dict[str, Any]] | None = None,
         recalled_l3: list[dict[str, Any]] | None = None,
+        assistant_user_id: str = '',
     ) -> dict[str, Any]: ...
 
     def assemble_tick_prompt(

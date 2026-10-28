@@ -331,6 +331,12 @@ class MemoryPlugin:
         source_facts: list[dict[str, Any]] = []
         if user_id:
             try:
+                lookup = getattr(self.services.framework, 'self_user_ids', None)
+                try:
+                    self_ids = lookup() if callable(lookup) else set()
+                except Exception:
+                    self_ids = set()
+                assistant_user_id = next(iter(self_ids)) if isinstance(self_ids, set) and len(self_ids) == 1 else ''
                 packet = self._memory_service().assemble_front_prompt(
                     user_id=user_id,
                     group_id=group_id,
@@ -340,6 +346,7 @@ class MemoryPlugin:
                     user_profile_context=self._identity_profile_context(payload, speaker),
                     recalled_l2=payload.get('recalled_l2_memory') if isinstance(payload.get('recalled_l2_memory'), list) else None,
                     recalled_l3=payload.get('recalled_l3_user_profile') if isinstance(payload.get('recalled_l3_user_profile'), list) else None,
+                    assistant_user_id=assistant_user_id,
                 )
                 front_prompt = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
                 injected = front_prompt.get('l1_injected_message_refs') if isinstance(front_prompt.get('l1_injected_message_refs'), dict) else {}

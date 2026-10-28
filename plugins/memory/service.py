@@ -105,12 +105,13 @@ class MemoryPluginService:
         self, *, user_id: str, group_id: str = '', current_text: str = '', subject_context_text: str = '',
         current_speaker: dict[str, Any] | None = None, user_profile_context: dict[str, Any] | None = None,
         recalled_l2: list[dict[str, Any]] | None = None, recalled_l3: list[dict[str, Any]] | None = None,
+        assistant_user_id: str = '',
     ) -> dict[str, Any]:
         from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt
         return assemble_front_prompt(
             user_id=user_id, group_id=group_id, current_text=current_text, subject_context_text=subject_context_text,
             current_speaker=current_speaker or {}, user_profile_context=user_profile_context or {},
-            recalled_l2=recalled_l2, recalled_l3=recalled_l3,
+            recalled_l2=recalled_l2, recalled_l3=recalled_l3, assistant_user_id=assistant_user_id,
         )
 
     def assemble_tick_prompt(

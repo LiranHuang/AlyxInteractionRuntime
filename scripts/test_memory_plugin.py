@@ -146,6 +146,27 @@ def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
     assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}]
 
 
+def test_memory_query_addressee_tracks_active_adapter_without_local_fallback(tmp_path) -> None:
+    from types import SimpleNamespace
+    from plugins.memory.assemble_qqma_memory_prompt import build_memory_recall_query_plan
+    captured = []
+    class Memory:
+        def assemble_front_prompt(self, **kwargs):
+            captured.append(kwargs['assistant_user_id'])
+            return {'prompt_text': 'memory', 'front_prompt': {}}
+    active = {'ids': {'10001'}}
+    bridge = SimpleNamespace(self_user_ids=lambda: set(active['ids']))
+    plugin = MemoryPlugin(services=PluginServices(memory=Memory(), framework=bridge))
+    payload = {'task_type': 'chat', 'current_text': '你是谁', 'current_speaker': {'user_id': '10003', 'group_id': ''}}
+    for identities, expected in [({'10001'}, '10001'), ({'10002'}, '10002'), (set(), ''), ({'10001', '10002'}, '')]:
+        active['ids'] = identities
+        assert plugin.qqma_prompt_contributions(payload)['outcome'] == 'available'
+        assert captured[-1] == expected
+        plan = build_memory_recall_query_plan(user_id=None, group_id='', current_text='你是谁', l1_packet={},
+            profile_root=tmp_path, alias_index_path=tmp_path / 'absent.json', use_llm_query_rewrite=False, assistant_user_id=expected)
+        assert plan['addressed_agent_identity_packet']['agent_id'] == expected
+
+
 def test_memory_plugin_owns_required_tick_prompt_contribution() -> None:
     class TickMemoryService:
         def assemble_tick_prompt(self, **kwargs):

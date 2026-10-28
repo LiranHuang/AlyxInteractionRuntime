@@ -22,7 +22,6 @@ from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recal
 
 MAX_RECALL_QUERY_CHARS = 600
 SYSTEM_MASTER_USER_ID = '534612161'
-CURRENT_ASSISTANT_USER_ID = '2267236706'
 LLM_QUERY_REWRITE_MODEL = QQMA_MEMORY_MODEL_ID
 LLM_QUERY_REWRITE_MODEL_PROVIDER = 'openai'
 LLM_QUERY_REWRITE_SESSION_KEY = active_agent_session_key('qqma-memory-v2-l2-query-rewrite-gpt-5-4-mini')
@@ -105,6 +104,7 @@ def assemble_front_prompt(
     use_llm_query_rewrite: bool | None = None,
     current_speaker: dict[str, Any] | None = None,
     user_profile_context: dict[str, Any] | None = None,
+    assistant_user_id: str = '',
 ) -> dict[str, Any]:
     l1_packet = l1_packet if isinstance(l1_packet, dict) else build_l1_packet(user_id=user_id, group_id=group_id, current_text=current_text)
     recall_plan = build_memory_recall_query_plan(
@@ -116,6 +116,7 @@ def assemble_front_prompt(
         use_llm_query_rewrite=use_llm_query_rewrite,
         current_speaker=current_speaker,
         user_profile_context=user_profile_context,
+        assistant_user_id=assistant_user_id,
     )
     recall_query = str(recall_plan.get('query') or '')
     relevance_query = str(recall_plan.get('relevance_query') or recall_plan.get('raw_text') or recall_query)
@@ -628,6 +629,7 @@ def build_memory_recall_query_plan(
     llm_timeout_seconds: int = LLM_QUERY_REWRITE_TIMEOUT_SECONDS,
     current_speaker: dict[str, Any] | None = None,
     user_profile_context: dict[str, Any] | None = None,
+    assistant_user_id: str = '',
 ) -> dict[str, Any]:
     raw = ' '.join(str(current_text or '').split())
     parts = [raw] if raw else []
@@ -660,7 +662,7 @@ def build_memory_recall_query_plan(
         user_profile_context=user_profile_context,
         profile_root=profile_root,
     ) if include_user_profile_terms and subject_user_ids else []
-    addressed_agent_identity_packet = _addressed_agent_identity_packet(raw)
+    addressed_agent_identity_packet = _addressed_agent_identity_packet(raw, assistant_user_id=assistant_user_id)
     addressed_agent_identity_rewrite = bool(
         include_user_profile_terms
         and addressed_agent_identity_packet
@@ -905,13 +907,13 @@ def _mentions_addressed_agent(value: str, *, terms: set[str]) -> bool:
     return bool(terms & set(_ADDRESSED_AGENT_REFERENCE_TERMS))
 
 
-def _addressed_agent_identity_packet(raw: str) -> dict[str, Any]:
+def _addressed_agent_identity_packet(raw: str, *, assistant_user_id: str = '') -> dict[str, Any]:
     value = str(raw or '').lower()
     raw_terms = set(_query_terms(value))
     if not _mentions_addressed_agent(value, terms=raw_terms):
         return {}
     return {
-        'agent_id': CURRENT_ASSISTANT_USER_ID,
+        'agent_id': _safe_id(assistant_user_id),
         'names': ['Alyx', 'ClawedBot00', '当前bot', '当前助手'],
         'aliases': ['宝宝', '猫娘', 'assistant'],
         'phrases': [

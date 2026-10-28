@@ -174,15 +174,20 @@ def _assert_adapter_self_filter(name: str, self_id: str) -> None:
     code = (
         'import json; from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime; '
         'from qq_agent_service.app.framework_bridge import build_framework_bridge; '
-        'from plugins.interaction_trigger import runtime; '
+        'from plugins.interaction_trigger import runtime; from plugins.memory.plugin import MemoryPlugin; '
+        'from qqa_plugin_sdk import PluginServices; from types import SimpleNamespace; '
         'r=build_qq_adapter_runtime(public_asset_url_resolver=lambda *_: None); register_active_qq_adapter_runtime(r); '
         'b=build_framework_bridge(); runtime.configure({}, self_user_ids_provider=b.self_user_ids); '
         f'result=runtime.record_group_batch_message(group_id="987123", user_id="{self_id}", message_id="1", text="self"); '
-        'print(json.dumps({"ids": sorted(b.self_user_ids()), "result": result}))'
+        'seen=[]; service=SimpleNamespace(assemble_front_prompt=lambda **kw: seen.append(kw.get("assistant_user_id")) or {"prompt_text": "memory", "front_prompt": {}}); '
+        'plugin=MemoryPlugin(services=PluginServices(framework=b,memory=service)); '
+        'plugin.qqma_prompt_contributions({"task_type": "chat", "current_text": "hello", "current_speaker": {"user_id": "987654", "group_id": ""}}); '
+        'print(json.dumps({"ids": sorted(b.self_user_ids()), "result": result, "memory_ids": seen}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
     assert result['ids'] == [self_id]
     assert result['result']['reason'] == 'excluded_or_missing_id'
+    assert result['memory_ids'] == [self_id]
 
 
 def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
