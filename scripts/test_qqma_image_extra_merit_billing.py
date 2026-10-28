@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
+from qq_agent_service.app.async_reply import _append_delivery_effect
 from plugins.economy import plugin as economy_plugin
 from plugins.economy import qqma_quota_overage as quota_overage
 from qqa_plugin_sdk import PluginServices
@@ -94,7 +95,7 @@ def test_economy_master_bypass_never_calls_wallet():
             user_id='534612161', group_id='g1', message_id='m-master',
         )
 
-    assert decision['outcome'] == 'allowed' and decision['billing_note'] == ''
+    assert decision['outcome'] == 'allow' and decision['delivery_effect'] is None
     assert calls == []
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_master_bypassed'
 
@@ -110,8 +111,8 @@ def test_economy_non_master_extra_charge_produces_billing_note():
             user_id='10001', group_id='', message_id='m-gen',
         )
 
-    assert decision['outcome'] == 'allowed'
-    assert decision['billing_note'] == '图片生成额外扣除 1 功勋。当前可用功勋 8。'
+    assert decision['outcome'] == 'allow'
+    assert decision['delivery_effect'] == {'text': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'recipient_user_id': '10001', 'confirmed_primary_only': True}
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_generation_extra_charged'
 
 
@@ -123,7 +124,7 @@ def test_economy_zero_cost_recognition_never_calls_wallet():
             user_id='10001', group_id='', message_id='m-image-disabled',
         )
 
-    assert decision['outcome'] == 'allowed' and decision['billing_note'] == ''
+    assert decision['outcome'] == 'allow' and decision['delivery_effect'] is None
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_disabled'
 
 
@@ -138,33 +139,37 @@ def test_economy_insufficient_extra_usage_preserves_private_reply_contract():
             user_id='10001', group_id='', message_id='m-image',
         )
 
-    assert decision['outcome'] == 'denied'
+    assert decision['outcome'] == 'deny'
     assert '图片识别需要 1 功勋' in decision['reply']
     assert '解锁本轮 5 次对话' not in decision['reply']
     assert '回复#返回主菜单' in decision['reply']
     assert decision['audit_events'][0]['event_type'] == 'qqma_image_recognition_extra_charge_failed'
 
 
-def test_router_carries_economy_recognition_note_after_plugin_decision():
-    delivery_state = {'billing_note': '', 'billing_note_delivery_safe': False}
+def test_router_carries_plugin_delivery_effect_after_usage_decision():
+    delivery_state = {'prompt_context': {}, 'delivery_effect': None}
     audit_events: list[dict] = []
     decision = {
-        'outcome': 'allowed',
-        'access_context': {},
-        'billing_note': '图片识别额外扣除 1 功勋。当前可用功勋 8。',
-        'billing_note_delivery_safe': True,
+        'outcome': 'allow', 'reply': '', 'prompt_context': {},
+        'delivery_effect': {'text': '图片识别额外扣除 1 功勋。当前可用功勋 8。', 'recipient_user_id': '10001', 'confirmed_primary_only': True},
         'audit_events': [{'event_type': 'qqma_image_recognition_extra_charged', 'payload': {}}],
     }
-    with Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: decision):
-        allowed, reply = router._charge_qqma_extra_usage_for_turn(
-            charge_type='image_recognition', label='图片识别', scene='private',
-            user_id='10001', group_id='', message_id='m-image-ok', delivery_state=delivery_state, audit_events=audit_events,
+    with Patch(router, '_resolve_qqma_turn_entitlement', lambda *_args, **_kwargs: decision):
+        allowed, reply, delivery_state = router._apply_qqma_turn_entitlement(
+            phase='usage', usage_kind='image_input', scene='private',
+            user_id='10001', group_id='', content='image', message_id='m-image-ok', delivery_state=delivery_state, audit_events=audit_events,
         )
 
     assert (allowed, reply) == (True, None)
-    assert delivery_state['billing_note'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
-    assert delivery_state['billing_note_delivery_safe'] is True
+    assert delivery_state['delivery_effect']['text'] == '图片识别额外扣除 1 功勋。当前可用功勋 8。'
     assert audit_events[-1]['event_type'] == 'qqma_image_recognition_extra_charged'
+
+
+def test_async_delivery_effect_requires_confirmed_recipient_match():
+    effect = {'text': '图片生成额外扣除 1 功勋。', 'recipient_user_id': '10001', 'confirmed_primary_only': True}
+    assert _append_delivery_effect('完成喵', effect, '10001') == '完成喵\n（图片生成额外扣除 1 功勋。）'
+    assert _append_delivery_effect('完成喵', effect, 'other') == '完成喵'
+    assert _append_delivery_effect('完成喵', {**effect, 'confirmed_primary_only': False}, '10001') == '完成喵'
 
 
 def test_image_generation_detection_uses_manager_tool_names():
@@ -260,7 +265,8 @@ if __name__ == '__main__':
     test_economy_non_master_extra_charge_produces_billing_note()
     test_economy_zero_cost_recognition_never_calls_wallet()
     test_economy_insufficient_extra_usage_preserves_private_reply_contract()
-    test_router_carries_economy_recognition_note_after_plugin_decision()
+    test_router_carries_plugin_delivery_effect_after_usage_decision()
+    test_async_delivery_effect_requires_confirmed_recipient_match()
     test_image_generation_detection_uses_manager_tool_names()
     test_router_no_longer_owns_image_generation_keyword_gate()
     test_backend_no_longer_owns_image_generation_affinity_gate()

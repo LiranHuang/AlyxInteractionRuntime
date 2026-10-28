@@ -144,21 +144,18 @@ def _send_private_typing_status(user_id: str | None, *, route_key: str = '', ses
         return False
 
 
-def _append_billing_note(text: str, turn_context: dict[str, Any] | None, metadata: dict[str, Any] | None = None) -> str:
+def _append_turn_delivery_effect(text: str, turn_context: dict[str, Any] | None, metadata: dict[str, Any] | None = None) -> str:
     ctx = turn_context if isinstance(turn_context, dict) else {}
     meta = metadata if isinstance(metadata, dict) else {}
-    note = str(ctx.get('billing_note') or '').strip() if ctx.get('billing_note_delivery_safe') is True else ''
+    effect = ctx.get('delivery_effect') if isinstance(ctx.get('delivery_effect'), dict) else {}
+    note = str(effect.get('text') or '').strip() if effect.get('confirmed_primary_only') is True else ''
     clean = str(text or '').strip()
     if not note or not clean or clean in SILENCE_TOKENS or note in clean:
         return clean
-    billed_uid = str(ctx.get('speaker_user_id') or '').strip()
-    reply_uid = str(meta.get('user_id') or '').strip()
-    # Billing notes describe the actual user charged before QQMA ran. In shared
-    # group sessions, old/run-less outputs can carry a different QQMA JSON
-    # user_id than the turn whose quota note was found. Never display another
-    # user's balance under the current reply.
-    if billed_uid and reply_uid and billed_uid != reply_uid:
-        audit('qqma_billing_note_user_mismatch_suppressed', billed_user_id=safe_user_id(billed_uid), reply_user_id=safe_user_id(reply_uid), billing_note_preview=preview_text(note, 120))
+    target_uid = str(effect.get('recipient_user_id') or '').strip()
+    reply_uid = str(meta.get('user_id') or ctx.get('speaker_user_id') or '').strip()
+    if not target_uid or not reply_uid or target_uid != reply_uid:
+        audit('qqma_delivery_effect_user_mismatch_suppressed', target_user_id=safe_user_id(target_uid), reply_user_id=safe_user_id(reply_uid), effect_preview=preview_text(note, 120))
         return clean
     return f'{clean}\n（{note}）'
 
@@ -1143,7 +1140,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
                 )
                 continue
             if not output_is_interim:
-                text = _append_billing_note(text, turn_context, metadata)
+                text = _append_turn_delivery_effect(text, turn_context, metadata)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context)
             mention_ids = _mention_user_ids(output, route, metadata, turn_context)
             delivery_signature = _group_media_delivery_signature(group_id, output_id, text)
@@ -1249,7 +1246,7 @@ def _scan_route(route: dict[str, Any], *, worker_url: str, dry_run: bool = False
             user_id = str(route.get('user_id') or '').strip()
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             if not output_is_interim:
-                text = _append_billing_note(text, turn_context, metadata)
+                text = _append_turn_delivery_effect(text, turn_context, metadata)
             delivery_signature = _private_delivery_signature(user_id, text)
             if delivery_signature and not claim_route_delivery_signature(route_key, delivery_signature, ttl_ms=3_600_000):
                 _mark_terminal_output_seen(route_key, output_id, ts)

@@ -182,6 +182,13 @@ def resolve_configured_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, An
     return _PLUGIN_RUNTIME.resolve_configured_qqma_turn_policy(deepcopy(payload if isinstance(payload, dict) else {}))
 
 
+def resolve_configured_qqma_turn_entitlement(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve one manifest-declared, plugin-owned QQMA turn entitlement."""
+    return _PLUGIN_RUNTIME.resolve_configured_qqma_turn_entitlement(
+        deepcopy(payload if isinstance(payload, dict) else {})
+    )
+
+
 def resolve_configured_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
     """Resolve one manifest-declared terminal-command phase without translating it."""
     return _PLUGIN_RUNTIME.resolve_configured_pre_qqma_terminal_command(

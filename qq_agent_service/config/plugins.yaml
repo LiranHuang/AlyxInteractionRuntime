@@ -69,6 +69,8 @@ plugins:
   - economy.manage
   state_dir: qq_agent_service/state/plugins/economy
   config:
+    qqma_turn_entitlement:
+      operation: economy.qqma_turn_entitlement.v1
     non_at_handler: {handler_id: economy, order: 3, dispatch: message, source: economy_non_at, reason: economy, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: disabled

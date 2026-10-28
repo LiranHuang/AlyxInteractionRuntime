@@ -112,7 +112,7 @@ def build_payload(*, group_id: str) -> dict:
                 {'ts': '2026-05-29T08:02:00+00:00', 'role': 'assistant', 'user_id': user_id, 'group_id': group_id, 'message_id': 'group-msg-003', 'text': 'Alyx 也回复了一句'},
             ] if is_group else [],
         },
-        'qqma_access_context': {
+        'turn_prompt_context': {
             'type': 'qqma_daily_access_context',
             'date': '2026-05-18',
             'required_merit': 1,
@@ -721,7 +721,7 @@ def main(*_mocks: object) -> None:
     assert '今日是否已鹿管签到' not in group_message, 'QQMA access check-in status should stay internal'
     assert '最近一次 Alyx 对话扣费日期' not in group_message, 'QQMA prior charge date should stay internal'
     assert '不要猜成未 @ 或系统故障' not in group_message, 'removed QQMA access reminder guard should not remain in prompt'
-    assert worker_req.get('qqma_access_context', {}).get('wallet_available') == 0, 'QQMA access context missing from worker request metadata'
+    assert worker_req.get('turn_prompt_context', {}).get('wallet_available') == 0, 'QQMA turn prompt context missing from worker request metadata'
 
     group_memory_text = str(group_memory_path('987654321'))
     assert group_memory_text not in group_message, 'group memory address should not be injected through standalone group context'

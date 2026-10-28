@@ -1371,6 +1371,43 @@ def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     }]
 
 
+def test_configured_qqma_turn_entitlement_is_single_provider_and_fail_closed():
+    class EntitlementPlugin:
+        name = 'economy'
+        priority = 1
+
+        def __init__(self, decision):
+            self.decision = decision
+            self.payloads = []
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    receipt = {
+        'outcome': 'allow', 'reply': '', 'prompt_context': {'wallet_available': 9},
+        'delivery_effect': {'text': '图片生成额外扣除 1 功勋。', 'recipient_user_id': 'u1', 'confirmed_primary_only': True},
+        'audit_events': [{'event_type': 'charged', 'payload': {}}],
+    }
+    spec = {'operation': 'economy.qqma_turn_entitlement.v1'}
+    manifest = PluginManifest(name='economy', module='plugins.economy', config={'qqma_turn_entitlement': spec})
+    plugin = EntitlementPlugin(receipt)
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'economy', 'priority': 1})()]
+    payload = {'phase': 'admission', 'scene': 'group', 'user_id': 'u1'}
+    assert host.resolve_configured_qqma_turn_entitlement(payload) == receipt
+    assert plugin.payloads == [{'_qqa_internal_operation': 'economy.qqma_turn_entitlement.v1', '_qqa_internal_payload': payload}]
+    receipt['prompt_context']['wallet_available'] = 0
+    assert host.resolve_configured_qqma_turn_entitlement(payload)['prompt_context']['wallet_available'] == 0
+    for invalid in ({}, {'outcome': 'allow', 'reply': '', 'prompt_context': {}, 'delivery_effect': None, 'audit_events': [], 'extra': True}, {'outcome': 'deny', 'reply': '', 'prompt_context': {}, 'delivery_effect': None, 'audit_events': []}):
+        plugin.decision = invalid
+        assert host.resolve_configured_qqma_turn_entitlement(payload) is None
+    disabled = PluginHost([PluginManifest(name='economy', module='plugins.economy', enabled=False, config={'qqma_turn_entitlement': spec})])
+    assert disabled.resolve_configured_qqma_turn_entitlement(payload) is None
+    duplicate = PluginManifest(name='other', module='plugins.other', config={'qqma_turn_entitlement': {'operation': 'other.qqma_turn_entitlement.v1'}})
+    assert PluginHost([manifest, duplicate]).resolve_configured_qqma_turn_entitlement(payload) is None
+
+
 def test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_failure():
     class TerminalPlugin:
         name = 'help'
@@ -1512,6 +1549,7 @@ if __name__ == '__main__':
     test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_and_neutral_on_failure()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
     test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
+    test_configured_qqma_turn_entitlement_is_single_provider_and_fail_closed()
     test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_failure()
     test_runtime_health_projection_facade_delegates_without_translation()
     test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive()

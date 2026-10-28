@@ -43,6 +43,7 @@ from qq_agent_service.app.plugin_dispatch import (
     plugin_runtime,
     resolve_configured_pre_qqma_terminal_command as shared_resolve_configured_pre_qqma_terminal_command,
     resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
+    resolve_configured_qqma_turn_entitlement as shared_resolve_configured_qqma_turn_entitlement,
     request_plugin_decision as shared_request_plugin_decision,
     run_qqma_output_postprocessors,
     resolve_qqma_output_delivery_effects,
@@ -68,6 +69,10 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
 def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     """Compatibility seam for the closed manifest-declared QQMA policy projection."""
     return shared_resolve_configured_qqma_turn_policy(payload)
+
+
+def _resolve_qqma_turn_entitlement(payload: dict[str, Any]) -> dict[str, Any] | None:
+    return shared_resolve_configured_qqma_turn_entitlement(payload)
 
 
 def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, phase: str) -> dict[str, Any] | None:
@@ -781,9 +786,8 @@ def _build_qqma_prompt_payload(
         'plugin_contexts': plugin_contexts,
         'plugin_worker_context': plugin_worker_context,
         'plugin_prompt_fragments': plugin_prompt_fragments,
-        'qqma_access_context': payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
-        'billing_note': str(payload.get('billing_note') or ''),
-        'billing_note_delivery_safe': payload.get('billing_note_delivery_safe') is True,
+        'turn_prompt_context': payload.get('turn_prompt_context') if isinstance(payload.get('turn_prompt_context'), dict) else {},
+        'delivery_effect': payload.get('delivery_effect') if isinstance(payload.get('delivery_effect'), dict) else None,
         'knowledge_context': payload.get('knowledge_context') if isinstance(payload.get('knowledge_context'), list) else [],
         'answer_draft': str(payload.get('answer_draft') or ''),
         'knowledge_memory_miss': bool(payload.get('knowledge_memory_miss', False)),
@@ -964,59 +968,69 @@ def _mark_payload_as_newcomer_direct_chat(payload: dict[str, Any], *, group_id: 
     ).hexdigest()[:8]
 
 
-def _append_delivery_suffix(reply: str, suffix: str | None) -> str:
+def _turn_entitlement_receipt_or_none(decision: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(decision, dict) or set(decision) != {'outcome', 'reply', 'prompt_context', 'delivery_effect', 'audit_events'}:
+        return None
+    outcome, reply = decision.get('outcome'), decision.get('reply')
+    context, effect, events = decision.get('prompt_context'), decision.get('delivery_effect'), decision.get('audit_events')
+    if outcome not in {'allow', 'deny'} or not isinstance(reply, str) or not isinstance(context, dict) or not isinstance(events, list):
+        return None
+    if (outcome == 'allow') != (not reply.strip()) or not all(isinstance(item, dict) for item in events):
+        return None
+    if effect is not None and (
+        not isinstance(effect, dict) or set(effect) != {'text', 'recipient_user_id', 'confirmed_primary_only'}
+        or not isinstance(effect.get('text'), str) or not effect['text'].strip()
+        or not isinstance(effect.get('recipient_user_id'), str) or not effect['recipient_user_id'].strip()
+        or effect.get('confirmed_primary_only') is not True
+    ):
+        return None
+    return {'allowed': outcome == 'allow', 'reply': reply.strip() or None, 'prompt_context': dict(context), 'delivery_effect': dict(effect) if isinstance(effect, dict) else None, 'audit_events': list(events)}
+
+
+def _append_delivery_effect(reply: str, effect: Any, user_id: str | None) -> str:
     text = str(reply or '')
-    note = str(suffix or '').strip()
-    if not note or text in {'NO_REPLY', '__NO_REPLY__'}:
+    if text in {'NO_REPLY', '__NO_REPLY__'} or not isinstance(effect, dict):
         return text
-    return f'{text}\n（{note}）'
+    if effect.get('confirmed_primary_only') is not True or str(effect.get('recipient_user_id') or '') != str(user_id or ''):
+        return text
+    suffix = str(effect.get('text') or '').strip()
+    return text if not suffix or suffix in text else f'{text}\n（{suffix}）'
 
 
-def _economy_receipt_or_none(decision: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(decision, dict):
-        return None
-    outcome = str(decision.get('outcome') or '').strip()
-    access_context = decision.get('access_context')
-    billing_note = decision.get('billing_note')
-    billing_note_delivery_safe = decision.get('billing_note_delivery_safe')
-    audit_events = decision.get('audit_events')
-    if not isinstance(access_context, dict) or not isinstance(billing_note, str) or type(billing_note_delivery_safe) is not bool or not isinstance(audit_events, list):
-        return None
-    if outcome == 'allowed' and not str(decision.get('reply') or '').strip():
-        return {'allowed': True, 'reply': None, 'access_context': dict(access_context), 'billing_note': billing_note, 'billing_note_delivery_safe': billing_note_delivery_safe, 'audit_events': list(audit_events)}
-    if outcome == 'denied' and not billing_note and str(decision.get('reply') or '').strip():
-        return {'allowed': False, 'reply': str(decision.get('reply')).strip(), 'access_context': dict(access_context), 'billing_note': '', 'billing_note_delivery_safe': False, 'audit_events': list(audit_events)}
-    return None
-
-
-def _charge_qqma_extra_usage_for_turn(
-    *,
-    charge_type: str,
-    label: str,
-    amount: int | None = None,
-    scene: str | None,
-    user_id: str | None,
-    group_id: str | None,
-    message_id: str | None,
-    delivery_state: dict[str, Any] | None,
-    audit_events: list[dict],
-    meta: dict[str, Any] | None = None,
-) -> tuple[bool, str | None]:
-    decision = _request_plugin_decision('economy', 'economy.qqma_extra_usage.v1', {
-        'charge_type': charge_type, 'label': label, 'scene': scene, 'user_id': user_id,
-        'group_id': group_id, 'message_id': message_id, 'meta': meta or {},
-    })
-    receipt = _economy_receipt_or_none(decision)
+def _apply_qqma_turn_entitlement(
+    *, phase: str, scene: str | None, user_id: str | None, group_id: str | None,
+    content: str, message_id: str | None, task_type: str = '', quota_exempt: bool = False,
+    quota_exempt_reason: str = '', private_access_requested: bool = False,
+    usage_kind: str = '', usage_facts: dict[str, Any] | None = None,
+    delivery_state: dict[str, Any] | None, audit_events: list[dict],
+) -> tuple[bool, str | None, dict[str, Any]]:
+    state = delivery_state if isinstance(delivery_state, dict) else {'prompt_context': {}, 'delivery_effect': None}
+    try:
+        decision = _resolve_qqma_turn_entitlement({
+            'phase': str(phase or ''), 'scene': str(scene or ''), 'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''), 'content': str(content or ''), 'message_id': str(message_id or ''),
+            'task_type': str(task_type or ''), 'quota_exempt': quota_exempt is True,
+            'quota_exempt_reason': str(quota_exempt_reason or ''),
+            'private_access_requested': private_access_requested is True,
+            'usage_kind': str(usage_kind or ''), 'usage_facts': dict(usage_facts or {}),
+        })
+    except Exception as exc:
+        audit_events.append({'event_type': 'qqma_turn_entitlement_unavailable_bypassed', 'payload': {'phase': phase, 'scene': str(scene or ''), 'error_type': exc.__class__.__name__}})
+        return True, None, state
+    receipt = _turn_entitlement_receipt_or_none(decision)
     if receipt is None:
-        audit_events.append({'event_type': 'economy_qqma_extra_service_unavailable_bypassed', 'payload': {'charge_type': charge_type, 'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
-        return True, None
+        audit_events.append({'event_type': 'qqma_turn_entitlement_unavailable_bypassed', 'payload': {'phase': phase, 'scene': str(scene or '')}})
+        return True, None, state
     audit_events.extend(receipt['audit_events'])
-    if isinstance(delivery_state, dict) and receipt['billing_note']:
-        current = str(delivery_state.get('billing_note') or '').strip()
-        note = receipt['billing_note']
-        delivery_state['billing_note'] = f'{current}；{note}' if current else note
-        delivery_state['billing_note_delivery_safe'] = receipt['billing_note_delivery_safe'] is True
-    return receipt['allowed'], receipt['reply']
+    if receipt['prompt_context']:
+        state['prompt_context'] = dict(receipt['prompt_context'])
+    effect = receipt['delivery_effect']
+    if effect is not None:
+        if str(effect['recipient_user_id']) == str(user_id or ''):
+            state['delivery_effect'] = effect
+        else:
+            audit_events.append({'event_type': 'qqma_delivery_effect_user_mismatch_suppressed', 'payload': {'phase': phase}})
+    return receipt['allowed'], receipt['reply'], state
 
 
 def _reply_has_generated_image_media(reply: str) -> bool:
@@ -1036,7 +1050,7 @@ def _qqma_result_used_image_generation(result: dict[str, Any], reply: str) -> bo
     return _reply_has_generated_image_media(reply)
 
 
-def _handle_group_quota_for_qqma(
+def _handle_group_turn_entitlement(
     group_id: str | None,
     user_id: str | None,
     content: str,
@@ -1046,32 +1060,12 @@ def _handle_group_quota_for_qqma(
     task_type: str,
     quota_exempt: bool,
     quota_exempt_reason: str,
-) -> tuple[bool, str | None, dict[str, Any] | None]:
-    decision = _request_plugin_decision('economy', 'economy.qqma_group_access.v1', {
-        'group_id': group_id, 'user_id': user_id, 'content': content, 'message_id': message_id,
-        'task_type': str(task_type or ''), 'quota_exempt': quota_exempt is True,
-        'quota_exempt_reason': str(quota_exempt_reason or ''),
-    })
-    receipt = _economy_receipt_or_none(decision)
-    if receipt is None:
-        delivery_state = {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False}
-        audit_events.append({'event_type': 'economy_qqma_group_service_unavailable_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
-        return True, None, delivery_state
-    audit_events.extend(receipt['audit_events'])
-    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note'], 'billing_note_delivery_safe': receipt['billing_note_delivery_safe']}
+) -> tuple[bool, str | None, dict[str, Any]]:
+    return _apply_qqma_turn_entitlement(phase='admission', scene='group', user_id=user_id, group_id=group_id, content=content, message_id=message_id, task_type=task_type, quota_exempt=quota_exempt, quota_exempt_reason=quota_exempt_reason, delivery_state=None, audit_events=audit_events)
 
 
-def _handle_private_qqma_access(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any] | None]:
-    decision = _request_plugin_decision('economy', 'economy.qqma_private_access.v1', {
-        'user_id': user_id, 'content': content, 'message_id': message_id,
-    })
-    receipt = _economy_receipt_or_none(decision)
-    if receipt is None:
-        delivery_state = {'access_context': {}, 'billing_note': '', 'billing_note_delivery_safe': False}
-        audit_events.append({'event_type': 'economy_qqma_private_service_unavailable_bypassed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or '')}})
-        return True, None, delivery_state
-    audit_events.extend(receipt['audit_events'])
-    return receipt['allowed'], receipt['reply'], {'access_context': receipt['access_context'], 'billing_note': receipt['billing_note'], 'billing_note_delivery_safe': receipt['billing_note_delivery_safe']}
+def _handle_private_turn_entitlement(user_id: str | None, content: str, message_id: str | None, audit_events: list[dict]) -> tuple[bool, str | None, dict[str, Any]]:
+    return _apply_qqma_turn_entitlement(phase='admission', scene='private', user_id=user_id, group_id='', content=content, message_id=message_id, private_access_requested=True, delivery_state=None, audit_events=audit_events)
 
 
 def _append_ingress_perf(
@@ -1144,9 +1138,12 @@ def _submit_private_main_menu_proactive_qqma(
         'menu_already_sent': True,
         'digits_are_qqa_owned': True,
     }
-    payload['qqma_access_context'] = _request_plugin_decision('economy', 'economy.qqma_private_access_context.v1', {'user_id': uid}) or {}
-    payload['billing_note'] = ''
-    payload['billing_note_delivery_safe'] = False
+    _allowed, _reply, context_state = _apply_qqma_turn_entitlement(
+        phase='context', scene='private', user_id=uid, group_id='', content=content,
+        message_id=message_id, delivery_state=None, audit_events=audit_events,
+    )
+    payload['turn_prompt_context'] = context_state['prompt_context']
+    payload['delivery_effect'] = None
     payload, _payload_context = _build_qqma_prompt_payload(
         base_payload=payload,
         task_type=str(payload.get('task_type') or 'chat'),
@@ -2173,7 +2170,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         async_enabled = False
         audit_events.append({'event_type': 'async_bypassed_for_media_context', 'payload': {'message_id': str(message_id or ''), 'has_current_image': bool(inbound_image_sources.iter_image_candidates(media, message_segments)), 'has_current_file': bool(_iter_file_candidates(media, message_segments)), 'has_quoted_message': bool(_extract_quoted_message_id(message_segments))}})
     quota_checked = False
-    qqma_delivery_state: dict[str, Any] | None = None
+    qqma_delivery_state: dict[str, Any] = {'prompt_context': {}, 'delivery_effect': None}
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
     payload_preview['_openclaw_ingress'] = {
@@ -2197,11 +2194,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return group_refusal['reply'], audit_events
     private_arsenal_passthrough = _arsenal_private_passthrough(user_id) if scene == 'private' else None
     if scene == 'private' and private_arsenal_passthrough is True and not dry_run:
-        private_allowed, private_reply, private_delivery_state = _handle_private_qqma_access(user_id, content, message_id, audit_events)
+        private_allowed, private_reply, private_delivery_state = _handle_private_turn_entitlement(user_id, content, message_id, audit_events)
         qqma_delivery_state = private_delivery_state
-        payload_preview['qqma_access_context'] = (private_delivery_state or {}).get('access_context') if isinstance(private_delivery_state, dict) else {}
-        payload_preview['billing_note'] = str((private_delivery_state or {}).get('billing_note') or '') if isinstance(private_delivery_state, dict) else ''
-        payload_preview['billing_note_delivery_safe'] = (private_delivery_state or {}).get('billing_note_delivery_safe') is True if isinstance(private_delivery_state, dict) else False
+        payload_preview['turn_prompt_context'] = private_delivery_state.get('prompt_context', {})
+        payload_preview['delivery_effect'] = private_delivery_state.get('delivery_effect')
         if not private_allowed:
             return str(private_reply or ''), audit_events
         quota_checked = True
@@ -2221,16 +2217,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'async_reply_busy', 'payload': {'message_id': message_id, 'conversation_id': conversation_id}})
             return str(async_cfg.get('busy_reply', '上一条还在想喵，等我一下。')), audit_events
         if scene == 'group' and not newcomer_direct_qqma_chat:
-            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
+            quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
                 group_id, user_id, content, message_id, audit_events,
                 task_type=quota_task_type,
                 quota_exempt=qqma_turn_policy['quota_exempt'],
                 quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
             )
             qqma_delivery_state = _quota_info
-            payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
-            payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
-            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
+            payload_preview['turn_prompt_context'] = _quota_info.get('prompt_context', {})
+            payload_preview['delivery_effect'] = _quota_info.get('delivery_effect')
             if not quota_allowed:
                 release(conversation_id)
                 return str(quota_reply or ''), audit_events
@@ -2239,10 +2234,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         completed_in_time, result = wait_briefly_or_defer(scene, str(user_id or ''), str(group_id or ''), content, str(message_id or ''), conversation_id, task_type)
         if completed_in_time and isinstance(result, dict):
             audit_events.append({'event_type': 'defer_return_direct_final', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
-            return _append_delivery_suffix(str(result.get('reply', '这个我现在不太确定喵。')), str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else ''), audit_events
-        send_deferred_result(scene, str(user_id or ''), str(group_id or ''), str(message_id or ''), conversation_id, task_type, str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else '')
+            return _append_delivery_effect(str(result.get('reply', '这个我现在不太确定喵。')), qqma_delivery_state.get('delivery_effect'), user_id), audit_events
+        send_deferred_result(scene, str(user_id or ''), str(group_id or ''), str(message_id or ''), conversation_id, task_type, qqma_delivery_state.get('delivery_effect'))
         audit_events.append({'event_type': 'defer_return_placeholder', 'payload': {'message_id': message_id, 'conversation_id': conversation_id, 'defer_task_type': task_type}})
-        return _append_delivery_suffix(str(async_cfg.get('immediate_reply', '我想一下喵。')), str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else ''), audit_events
+        # This is only a placeholder. A plugin-owned delivery effect may appear
+        # only on the eventual confirmed primary reply.
+        return str(async_cfg.get('immediate_reply', '我想一下喵。')), audit_events
 
     acquired_sync_lock = False
     qqma_reply_user_id = ''
@@ -2257,16 +2254,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_direct_reply = False
     try:
         if scene == 'group' and not newcomer_direct_qqma_chat:
-            quota_allowed, quota_reply, _quota_info = _handle_group_quota_for_qqma(
+            quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
                 group_id, user_id, content, message_id, audit_events,
                 task_type=quota_task_type,
                 quota_exempt=qqma_turn_policy['quota_exempt'],
                 quota_exempt_reason=qqma_turn_policy['quota_exempt_reason'],
             )
             qqma_delivery_state = _quota_info
-            payload_preview['qqma_access_context'] = (_quota_info or {}).get('access_context') if isinstance(_quota_info, dict) else {}
-            payload_preview['billing_note'] = str((_quota_info or {}).get('billing_note') or '') if isinstance(_quota_info, dict) else ''
-            payload_preview['billing_note_delivery_safe'] = (_quota_info or {}).get('billing_note_delivery_safe') is True if isinstance(_quota_info, dict) else False
+            payload_preview['turn_prompt_context'] = _quota_info.get('prompt_context', {})
+            payload_preview['delivery_effect'] = _quota_info.get('delivery_effect')
             if not quota_allowed:
                 return str(quota_reply or ''), audit_events
             quota_checked = True
@@ -2345,21 +2341,20 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         image_tool_sources = (inbound_attachments + quoted_attachments + forward_attachments)[:QQMA_IMAGE_TOOL_SOURCE_LIMIT]
         payload = _attach_image_tool_sources_to_payload(payload, current_text=current_text, image_tool_sources=image_tool_sources)
         if bool(payload.get('image_tool_required')):
-            extra_allowed, extra_reply = _charge_qqma_extra_usage_for_turn(
-                charge_type='image_recognition',
-                label='图片识别',
-                scene=scene,
+            extra_allowed, extra_reply, qqma_delivery_state = _apply_qqma_turn_entitlement(
+                phase='usage', usage_kind='image_input', scene=scene,
                 user_id=user_id,
                 group_id=group_id,
+                content=content,
                 message_id=message_id,
                 delivery_state=qqma_delivery_state,
                 audit_events=audit_events,
-                meta={'image_source_count': len(image_tool_sources), 'task_type': str(payload.get('task_type') or '')},
+                usage_facts={'image_source_count': len(image_tool_sources), 'task_type': str(payload.get('task_type') or '')},
             )
             if not extra_allowed:
                 return str(extra_reply or ''), audit_events
-            payload['billing_note'] = str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else ''
-            payload['billing_note_delivery_safe'] = (qqma_delivery_state or {}).get('billing_note_delivery_safe') is True if isinstance(qqma_delivery_state, dict) else False
+            payload['turn_prompt_context'] = qqma_delivery_state.get('prompt_context', {})
+            payload['delivery_effect'] = qqma_delivery_state.get('delivery_effect')
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
@@ -2386,16 +2381,15 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
         if _qqma_result_used_image_generation(result, reply):
-            extra_allowed, extra_reply = _charge_qqma_extra_usage_for_turn(
-                charge_type='image_generation',
-                label='图片生成',
-                scene=scene,
+            extra_allowed, extra_reply, qqma_delivery_state = _apply_qqma_turn_entitlement(
+                phase='usage', usage_kind='image_output', scene=scene,
                 user_id=user_id,
                 group_id=group_id,
+                content=content,
                 message_id=message_id,
                 delivery_state=qqma_delivery_state,
                 audit_events=audit_events,
-                meta={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or '')},
+                usage_facts={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or '')},
             )
             if not extra_allowed:
                 return str(extra_reply or ''), audit_events
@@ -2438,10 +2432,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if acquired_sync_lock:
             release(conversation_id)
 
-    reply = _append_delivery_suffix(
-        final_outbound_text_guard(reply),
-        str((qqma_delivery_state or {}).get('billing_note') or '') if isinstance(qqma_delivery_state, dict) else '',
-    )
+    reply = _append_delivery_effect(final_outbound_text_guard(reply), qqma_delivery_state.get('delivery_effect'), user_id)
     if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
         audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'reply_user_id': qqma_reply_user_id, 'message_id': str(message_id or '')}})
     _append_conversation_turn(user_id, group_id, 'assistant', reply)

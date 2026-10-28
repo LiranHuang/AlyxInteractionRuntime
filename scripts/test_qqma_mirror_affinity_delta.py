@@ -165,7 +165,7 @@ def test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery():
     assert calls['cursor'] == [('group:123', 'out1', 100)]
 
 
-def test_mirror_hides_daily_access_billing_note_from_turn_context_before_delivery():
+def test_mirror_ignores_legacy_turn_delivery_fields_before_delivery():
     calls = {'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
     output = {
@@ -183,7 +183,7 @@ def test_mirror_hides_daily_access_billing_note_from_turn_context_before_deliver
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': '已自动扣除 1 功勋与Alyx对话。当前可用对话次数5，可用功勋 9。'}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '10001', 'billing_note': 'legacy field must be ignored'}
         _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -199,7 +199,7 @@ def test_mirror_hides_daily_access_billing_note_from_turn_context_before_deliver
     assert calls['send'][0][1] == '可以下载 Epic 启动器喵'
 
 
-def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
+def test_mirror_appends_confirmed_turn_delivery_effect_once():
     calls = {'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
     output = {
@@ -220,8 +220,7 @@ def test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note():
         mirror.turn_for_run = lambda run_id: {
             'task_type': 'chat',
             'speaker_user_id': '10001',
-            'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。',
-            'billing_note_delivery_safe': True,
+            'delivery_effect': {'text': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'recipient_user_id': '10001', 'confirmed_primary_only': True},
         }
         _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
@@ -492,7 +491,7 @@ def test_mirror_keeps_interim_when_same_batch_terminal_is_silent():
     assert calls['complete'] == [('private:10001', ('run-stream',))]
 
 
-def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_user():
+def test_mirror_suppresses_delivery_effect_when_reply_user_differs_from_recipient():
     calls = {'send': []}
     route = {'route_key': 'group:123', 'session_id': 'sess1', 'scene': 'group', 'group_id': '123'}
     output = {
@@ -510,7 +509,7 @@ def test_mirror_suppresses_billing_note_when_reply_user_differs_from_charged_use
     try:
         mirror.active_routes = lambda: [route]
         mirror._post_json = lambda *a, **k: {'outputs': [output]}
-        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'billing_note': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'billing_note_delivery_safe': True}
+        mirror.turn_for_run = lambda run_id: {'task_type': 'chat', 'speaker_user_id': '1975618493', 'delivery_effect': {'text': '图片生成额外扣除 1 功勋。当前可用功勋 8。', 'recipient_user_id': '1975618493', 'confirmed_primary_only': True}}
         _profile_service_set(lambda **kwargs: {'updated': False})
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {'success': True}
         mirror.update_route_cursor = lambda *a, **k: None
@@ -1660,8 +1659,8 @@ if __name__ == '__main__':
     test_mirror_moderation_event_keeps_dry_run_and_rejects_malformed_results()
     test_mirror_uses_generic_output_postprocessor_chain()
     test_mirror_applies_affinity_and_mentions_json_user_id_before_delivery()
-    test_mirror_hides_daily_access_billing_note_from_turn_context_before_delivery()
-    test_mirror_keeps_extra_usage_billing_note_after_hiding_daily_access_note()
+    test_mirror_ignores_legacy_turn_delivery_fields_before_delivery()
+    test_mirror_appends_confirmed_turn_delivery_effect_once()
     test_mirror_delivers_assistant_interim_without_completing_run_or_billing_note()
     test_mirror_suppresses_stale_interims_when_final_arrives_in_same_poll()
     test_mirror_keeps_interim_when_same_batch_terminal_is_silent()

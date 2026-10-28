@@ -970,7 +970,7 @@ def release_route_delivery_signature(route_key: str, signature: str) -> None:
         data[key] = route
         _write_json(ROUTES_PATH, data)
 
-def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', trace_id: str = '', ingress_started_at: float = 0.0, task_type: str = '', lane: str = '', billing_note: str = '', billing_note_delivery_safe: bool = False, access_context: dict[str, Any] | None = None, reply_delivery: dict[str, Any] | None = None) -> None:
+def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | None, user_id: str | None, inbound_message_id: str | None = '', trace_id: str = '', ingress_started_at: float = 0.0, task_type: str = '', lane: str = '', delivery_effect: dict[str, Any] | None = None, prompt_context: dict[str, Any] | None = None, reply_delivery: dict[str, Any] | None = None) -> None:
     rid = str(run_id or '').strip()
     if not rid:
         return
@@ -988,9 +988,8 @@ def record_turn(*, run_id: str, session_id: str, scene: str, group_id: str | Non
             'ingress_started_at': float(ingress_started_at or 0.0),
             'task_type': str(task_type or '').strip(),
             'lane': str(lane or '').strip().replace(':', '_'),
-            'billing_note': str(billing_note or '').strip(),
-            'billing_note_delivery_safe': billing_note_delivery_safe is True,
-            'access_context': access_context if isinstance(access_context, dict) else {},
+            'delivery_effect': delivery_effect if isinstance(delivery_effect, dict) else None,
+            'prompt_context': prompt_context if isinstance(prompt_context, dict) else {},
             'reply_delivery': reply_delivery if isinstance(reply_delivery, dict) else {},
             'submitted_at': now_iso(),
             'submitted_at_ms': now_ms,

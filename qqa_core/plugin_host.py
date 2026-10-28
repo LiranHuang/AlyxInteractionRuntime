@@ -42,7 +42,7 @@ _QQMA_WORKER_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
     'agent_id', 'attachments', 'content', 'current_speaker', 'current_user_message',
     'extra_system_prompt', 'idempotency_key', 'image_input_mode', 'image_tool_sources',
-    'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'qqma_access_context',
+    'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'turn_prompt_context',
     'quoted_context', 'session_key', 'task_type', 'user_profile_context',
 })
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
@@ -103,6 +103,10 @@ class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
 
 class ConfiguredPluginQQMATurnPolicyError(ValueError):
     """A manifest-declared QQMA turn policy is malformed or ambiguous."""
+
+
+class ConfiguredPluginQQMATurnEntitlementError(ValueError):
+    """A manifest-declared QQMA turn-entitlement provider is invalid."""
 
 
 class ConfiguredPluginPreQQMATerminalCommandError(ValueError):
@@ -1730,6 +1734,81 @@ class PluginHost:
         return dict(_NEUTRAL_QQMA_TURN_POLICY)
 
     @classmethod
+    def _validate_qqma_turn_entitlement_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
+        raw = manifest.config.get('qqma_turn_entitlement') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'operation'}:
+            raise ConfiguredPluginQQMATurnEntitlementError(f'qqma_turn_entitlement_spec_invalid:{manifest.name}')
+        operation = raw.get('operation')
+        if not isinstance(operation, str) or not _VERSIONED_OPERATION.fullmatch(operation) or not operation.startswith(f'{manifest.name}.'):
+            raise ConfiguredPluginQQMATurnEntitlementError(f'qqma_turn_entitlement_operation_invalid:{manifest.name}')
+        return {'operation': operation}
+
+    @staticmethod
+    def _valid_qqma_turn_entitlement_receipt(value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, dict) or set(value) != {'outcome', 'reply', 'prompt_context', 'delivery_effect', 'audit_events'}:
+            return None
+        outcome, reply = value.get('outcome'), value.get('reply')
+        prompt_context, effect, audit_events = value.get('prompt_context'), value.get('delivery_effect'), value.get('audit_events')
+        if outcome not in {'allow', 'deny'} or not isinstance(reply, str) or not isinstance(prompt_context, dict) or not isinstance(audit_events, list):
+            return None
+        if (outcome == 'allow') != (not reply.strip()):
+            return None
+        if len(audit_events) > 32 or not all(isinstance(item, dict) for item in audit_events):
+            return None
+        if effect is not None:
+            if not isinstance(effect, dict) or set(effect) != {'text', 'recipient_user_id', 'confirmed_primary_only'}:
+                return None
+            if not isinstance(effect['text'], str) or not effect['text'].strip() or not isinstance(effect['recipient_user_id'], str) or not effect['recipient_user_id'].strip() or effect['confirmed_primary_only'] is not True:
+                return None
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        except (TypeError, ValueError):
+            return None
+        if len(encoded.encode('utf-8')) > 24_000:
+            return None
+        return copy.deepcopy(value)
+
+    def resolve_configured_qqma_turn_entitlement(self, payload: Any) -> dict[str, Any] | None:
+        """Resolve one manifest-declared, domain-owned turn entitlement receipt.
+
+        Missing, duplicate, disabled, malformed, and failing providers deliberately
+        stay neutral: AIR does not invent admission, charging, or delivery policy.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, str]]] = []
+        try:
+            for manifest in self.manifests:
+                spec = self._validate_qqma_turn_entitlement_spec(manifest)
+                if spec is not None and manifest.enabled:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginQQMATurnEntitlementError as exc:
+            self.services.audit('configured_qqma_turn_entitlement_neutral', classification='invalid', error=str(exc))
+            return None
+        if len(declarations) != 1:
+            self.services.audit('configured_qqma_turn_entitlement_neutral', classification='missing' if not declarations else 'ambiguous')
+            return None
+        manifest, spec = declarations[0]
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': copy.deepcopy(payload if isinstance(payload, dict) else {}),
+            }))
+        except Exception as exc:
+            self.services.audit('configured_qqma_turn_entitlement_neutral', plugin=manifest.name, classification='dispatch_error', error_type=exc.__class__.__name__)
+            return None
+        if result.type == PluginResultType.PASS:
+            self.services.audit('configured_qqma_turn_entitlement_neutral', plugin=manifest.name, classification='pass')
+            return None
+        routed = result.to_legacy()
+        receipt = routed.get('decision') if isinstance(routed, dict) else None
+        valid = self._valid_qqma_turn_entitlement_receipt(receipt)
+        if valid is None:
+            self.services.audit('configured_qqma_turn_entitlement_neutral', plugin=manifest.name, classification='invalid_receipt')
+            return None
+        return valid
+
+    @classmethod
     def _validate_pre_qqma_terminal_command_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
         raw = manifest.pre_qqma_terminal_command
         if raw is None:
@@ -2054,6 +2133,9 @@ class PluginRuntime:
 
     def resolve_configured_qqma_turn_policy(self, payload: Any) -> dict[str, Any]:
         return self.host().resolve_configured_qqma_turn_policy(payload)
+
+    def resolve_configured_qqma_turn_entitlement(self, payload: Any) -> dict[str, Any] | None:
+        return self.host().resolve_configured_qqma_turn_entitlement(payload)
 
     def resolve_configured_pre_qqma_terminal_command(self, payload: Any, *, phase: str) -> str | None:
         return self.host().resolve_configured_pre_qqma_terminal_command(payload, phase=phase)

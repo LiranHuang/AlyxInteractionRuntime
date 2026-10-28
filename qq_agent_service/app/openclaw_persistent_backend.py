@@ -432,7 +432,7 @@ def _plugin_worker_context(payload: dict[str, Any]) -> dict[str, Any]:
     reserved = {
         'agent_id', 'attachments', 'content', 'current_speaker', 'current_user_message',
         'extra_system_prompt', 'idempotency_key', 'image_input_mode', 'image_tool_sources',
-        'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'qqma_access_context',
+        'openclaw_identity', 'plugin_contexts', 'plugin_prompt_fragments', 'turn_prompt_context',
         'quoted_context', 'session_key', 'task_type', 'user_profile_context',
     }
     accepted: dict[str, Any] = {}
@@ -1644,7 +1644,7 @@ def _build_worker_request(payload: dict, timeout_seconds: int, session_key: str,
     req['current_speaker'] = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
     req['user_profile_context'] = _identity_augmentation_profile_context(payload)
     req.update(_plugin_worker_context(payload))
-    req['qqma_access_context'] = payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {}
+    req['turn_prompt_context'] = payload.get('turn_prompt_context') if isinstance(payload.get('turn_prompt_context'), dict) else {}
     quoted_context = payload.get('quoted_context')
     if isinstance(quoted_context, dict) and quoted_context.get('present'):
         req['quoted_context'] = quoted_context
@@ -2050,9 +2050,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 ingress_started_at=float(payload.get('_ingress_started_at') or 0.0),
                 task_type=str(payload.get('task_type') or ''),
                 lane=lane,
-                billing_note=str(payload.get('billing_note') or ''),
-                billing_note_delivery_safe=payload.get('billing_note_delivery_safe') is True,
-                access_context=payload.get('qqma_access_context') if isinstance(payload.get('qqma_access_context'), dict) else {},
+                delivery_effect=payload.get('delivery_effect') if isinstance(payload.get('delivery_effect'), dict) else None,
+                prompt_context=payload.get('turn_prompt_context') if isinstance(payload.get('turn_prompt_context'), dict) else {},
                 reply_delivery=reply_delivery,
             )
             _perf('record_turn_end', record_turn_started, run_id=run_id_for_turn)
