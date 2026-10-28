@@ -495,9 +495,7 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
             'batch_id': f'b-{size}', 'group_id': 'g1', 'message_ids': ids, 'messages': messages,
             'seal_reason': reason, 'window_started_at': 100, 'window_deadline_at': 1900, 'sealed_at': 1900,
         }
-        with patch.object(scheduler, 'get_group_recent_context', return_value={
-            'entries': [{'message_id': mid, 'user_id': '1001', 'text': f'changed-live-{mid}'} for mid in ids],
-        }):
+        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', side_effect=AssertionError('batch context must not read live memory')):
             context = scheduler._batch_recent_context(batch)
         payload = scheduler._topic_payload('g1', context)
         assert payload['batch_message_ids'] == ids
@@ -508,7 +506,8 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
         captured = {}
         def fake_build_l2(**kwargs):
             captured.update(kwargs); return {'ok': True}
-        with patch('qq_agent_service.app.qqma_memory_v2.build_l2_memory.build_l2_memory', fake_build_l2):
+        from plugins.memory.service import MemoryPluginService
+        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService), patch('qq_agent_service.app.qqma_memory_v2.build_l2_memory.build_l2_memory', fake_build_l2):
             scheduler._run_group_batch_l2(batch)
         assert captured['source_message_ids'] == ids
         assert [row['message_id'] for row in captured['source_records']] == ids

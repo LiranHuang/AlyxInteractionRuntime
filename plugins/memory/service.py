@@ -14,6 +14,39 @@ class MemoryPluginService:
         from plugins.memory.user_recent_context import get_user_recent_context
         return get_user_recent_context(user_id, limit=limit)
 
+    def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
+        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+        return build_l2_memory(
+            group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5,
+            replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5,
+            max_llm_calls=4, summarizer_timeout_seconds=120,
+            source_message_ids=list(batch.get('message_ids') or []),
+            source_records=list(batch.get('messages') or []),
+        )
+
+    def build_triggered_l2(self, *, item: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+        from qq_agent_service.app.message_ids import prompt_message_id
+        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
+
+        uid = str(item.get('subject_user_id') or '').strip()
+        gid = str(item.get('group_id') or '').strip()
+        build_gid = 'private' if bool(policy.get('private_group_fallback')) and not gid else gid
+        build_uid = None if str(policy.get('build_user_scope') or '') == 'group' else uid
+        source_message_ids = [prompt_message_id(mid) for mid in (item.get('evidence_message_ids') or []) if prompt_message_id(mid)]
+        result = build_l2_memory(
+            user_id=build_uid, group_id=build_gid, max_source_files=80, max_items=5,
+            replace_scope=False, extraction_mode='summarizer', staging=False, max_llm_calls=1,
+            summarizer_timeout_seconds=120,
+            include_group_recent=bool(policy.get('include_group_recent')) and bool(build_gid and build_gid != 'private'),
+            include_user_recent=bool(policy.get('include_user_recent')) and bool(build_uid),
+            source_message_ids=source_message_ids,
+        )
+        return {
+            'ok': bool(result.get('ok')), 'reason': str(result.get('reason') or ''), 'l2': result,
+            'l3': {'skipped': True, 'reason': 'phase13_l3_pending_async'},
+            'l2_inserted': int(result.get('items_written') or 0),
+        }
+
     def status(self) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.build_l2_memory import memory_v2_status
         return memory_v2_status()

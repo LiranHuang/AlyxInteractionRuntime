@@ -941,8 +941,9 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
     }
 
 def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
-    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
-    return build_l2_memory(group_id=str(batch.get('group_id') or ''), max_source_files=120, max_items=5, replace_scope=False, extraction_mode='summarizer', staging=False, llm_chunk_size=5, max_llm_calls=4, summarizer_timeout_seconds=120, source_message_ids=list(batch.get('message_ids') or []), source_records=list(batch.get('messages') or []))
+    if _MEMORY_SERVICE_PROVIDER is None:
+        raise RuntimeError('memory_plugin_service_unavailable')
+    return _MEMORY_SERVICE_PROVIDER().build_group_batch_l2(batch=batch)
 
 def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
     batch_id = str(batch.get('batch_id') or '')
@@ -1478,38 +1479,11 @@ def _process_farm_crop_reminders(data: dict[str, Any], now: float | None = None)
 
 
 def _run_triggered_memory_build(item: dict[str, Any]) -> dict[str, Any]:
-    from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
-
-    uid = str(item.get('subject_user_id') or '').strip()
-    gid = str(item.get('group_id') or '').strip()
     subtype = str(item.get('subtype') or item.get('source') or '').strip()
     policy = MEMORY_BUILD_SOURCE_POLICIES.get(subtype, MEMORY_BUILD_SOURCE_POLICIES['active_mention_reply'])
-    build_gid = 'private' if bool(policy.get('private_group_fallback')) and not gid else gid
-    build_uid = None if str(policy.get('build_user_scope') or '') == 'group' else uid
-    source_message_ids = [prompt_message_id(mid) for mid in (item.get('evidence_message_ids') or []) if prompt_message_id(mid)]
-    l2_result = build_l2_memory(
-        user_id=build_uid,
-        group_id=build_gid,
-        max_source_files=80,
-        max_items=5,
-        replace_scope=False,
-        extraction_mode='summarizer',
-        staging=False,
-        max_llm_calls=1,
-        summarizer_timeout_seconds=120,
-        include_group_recent=bool(policy.get('include_group_recent')) and bool(build_gid and build_gid != 'private'),
-        include_user_recent=bool(policy.get('include_user_recent')) and bool(build_uid),
-        source_message_ids=source_message_ids,
-    )
-    l2_inserted = int(l2_result.get('items_written') or 0)
-    l3_result: dict[str, Any] = {'skipped': True, 'reason': 'phase13_l3_pending_async'}
-    return {
-        'ok': bool(l2_result.get('ok')),
-        'reason': str(l2_result.get('reason') or ''),
-        'l2': l2_result,
-        'l3': l3_result,
-        'l2_inserted': l2_inserted,
-    }
+    if _MEMORY_SERVICE_PROVIDER is None:
+        raise RuntimeError('memory_plugin_service_unavailable')
+    return _MEMORY_SERVICE_PROVIDER().build_triggered_l2(item=item, policy=policy)
 
 
 def _string_ids(values: Any) -> list[str]:

@@ -957,6 +957,26 @@ def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
         ) == []
 
 
+def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
+    from qqa_plugin_sdk import PluginServices
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+
+    services = PluginServices(service_lookup=lambda _name: None)
+    calls = []
+    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), Patch(l2_builder, 'build_l2_memory', lambda **kwargs: calls.append(kwargs)):
+        for build in (
+            lambda: scheduler._run_group_batch_l2({'group_id': 'g1', 'message_ids': ['1'], 'messages': []}),
+            lambda: scheduler._run_triggered_memory_build({'subject_user_id': '1001', 'group_id': 'g1'}),
+        ):
+            try:
+                build()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('disabled memory must make the build unavailable')
+    assert calls == []
+
+
 def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
     from plugins.memory import group_recent_context
     from plugins.memory.service import MemoryPluginService
@@ -1161,6 +1181,7 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
 def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
     from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+    from plugins.memory.service import MemoryPluginService
 
     l2_calls: list[dict] = []
     l3_calls: list[dict] = []
@@ -1174,6 +1195,7 @@ def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
         return {'ok': True, 'users_built': 1, 'profile_items_accepted': 3}
 
     with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
         stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', fake_l3))
         result = scheduler._run_triggered_memory_build({
@@ -1405,6 +1427,7 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
 def test_l1_recent_triggered_build_uses_group_memory_scope() -> None:
     from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+    from plugins.memory.service import MemoryPluginService
 
     l2_calls: list[dict] = []
 
@@ -1413,6 +1436,7 @@ def test_l1_recent_triggered_build_uses_group_memory_scope() -> None:
         return {'ok': True, 'items_written': 1}
 
     with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
         stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', lambda **kwargs: {'ok': True, 'users_built': 1}))
         result = scheduler._run_triggered_memory_build({
@@ -1445,6 +1469,7 @@ def test_recent_observation_has_no_hard_coded_active_topic_policy() -> None:
 def test_private_triggered_memory_build_uses_private_source_scope() -> None:
     from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
     from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+    from plugins.memory.service import MemoryPluginService
 
     l2_calls: list[dict] = []
 
@@ -1453,6 +1478,7 @@ def test_private_triggered_memory_build_uses_private_source_scope() -> None:
         return {'ok': True, 'items_written': 0}
 
     with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
         stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', lambda **kwargs: {'ok': True}))
         result = scheduler._run_triggered_memory_build({
