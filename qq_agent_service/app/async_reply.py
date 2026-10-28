@@ -4,7 +4,7 @@ import threading
 from collections import defaultdict
 
 from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.manager_core import classify_task_type
+from qq_agent_service.app.manager_client import classify_task_type
 from qq_agent_service.app.state import conversation_key
 
 _LOCK = threading.Lock()

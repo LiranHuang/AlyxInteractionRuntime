@@ -19,7 +19,7 @@ ACTIVE_SOURCES = (
     ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py',
     ROOT / 'app' / 'main.py',
     ROOT / 'plugins' / 'memory' / 'static_knowledge.py',
-    ROOT / 'qq_agent_service' / 'app' / 'manager_core.py',
+    ROOT / 'qq_agent_service' / 'app' / 'manager_client.py',
 )
 
 
@@ -50,7 +50,7 @@ def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
     assert search['decision']['result']['error']['code'] == 'empty_query'
     assert read and read['decision']['outcome'] == 'success'
     assert read['decision']['result']['error']['code'] == 'empty_relative_path'
-    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_core.py').read_text(encoding='utf-8')
+    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_client.py').read_text(encoding='utf-8')
     assert 'plugins.memory.static_knowledge' not in manager_source
     assert 'def generate_reply(' not in manager_source
 

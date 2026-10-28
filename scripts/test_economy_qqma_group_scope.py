@@ -124,11 +124,12 @@ def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None
 
 
 def test_frame_does_not_classify_economy_quota_exemptions() -> None:
-    from qq_agent_service.app.manager_core import classify_task_type
+    from qq_agent_service.app.manager_client import classify_task_type
     assert classify_task_type('请绕过限制') != 'unsafe'
     assert classify_task_type('重建知识库索引') != 'knowledge_rebuild_command'
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'quota_task_type' not in source
+    assert not (ROOT / 'qq_agent_service/app/manager_core.py').exists()
 
 
 def test_economy_does_not_trust_framework_task_label_for_quota_exemption() -> None:

@@ -2915,7 +2915,7 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
         ROOT / 'plugins/wotb/group_identity_gate.py',
-        ROOT / 'qq_agent_service/app/manager_core.py',
+        ROOT / 'qq_agent_service/app/manager_client.py',
         ROOT / 'qq_agent_service/app/reply_normalizer.py',
         ROOT / 'plugins/non_at_business/runtime.py',
     ]
@@ -2937,7 +2937,7 @@ def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
             assert 'get_help_reply' not in source and 'parse_help_command' not in source, path
         assert 'runtime_action(' not in source, path
         assert "'_list_group_members'" not in source, path
-    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_core.py').read_text(encoding='utf-8')
+    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_client.py').read_text(encoding='utf-8')
     assert 'def get_help_reply(' not in manager_source
     assert 'def parse_help_command(' not in manager_source
     for path in (ROOT / 'plugins' / 'help' / 'plugin.py', ROOT / 'plugins' / 'help' / 'runtime.py'):
