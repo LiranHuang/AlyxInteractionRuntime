@@ -170,8 +170,8 @@ def test_guarded_send_failure_records_error_and_releases() -> None:
 
 def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
     effects = _delivery_events(
-        {'text': 'first follow-up', 'suppress_affinity_display': True, 'delivery_key': DELIVERY_KEY_A},
-        {'text': 'second follow-up', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_B},
+        {'text': 'first follow-up', 'delivery_key': DELIVERY_KEY_A},
+        {'text': 'second follow-up', 'delivery_key': DELIVERY_KEY_B},
     )
     runtime, calls = _runtime(events=effects)
     runtime.execute(_request())
@@ -191,7 +191,7 @@ def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
 
 
 def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_run() -> None:
-    effects = _delivery_events({'text': 'follow-up', 'suppress_affinity_display': True, 'delivery_key': DELIVERY_KEY_A})
+    effects = _delivery_events({'text': 'follow-up', 'delivery_key': DELIVERY_KEY_A})
     runtime, calls = _runtime(events=effects, primary_delivered=False)
     runtime.execute(_request())
     assert len(calls['group_sends']) == 1
@@ -204,7 +204,7 @@ def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_ru
 
 
 def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:
-    effects = _delivery_events({'text': 'follow-up', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A})
+    effects = _delivery_events({'text': 'follow-up', 'delivery_key': DELIVERY_KEY_A})
     runtime, calls = _runtime(events=effects, effect_send_error=True)
     runtime.execute(_request())
     assert len(calls['group_sends']) == 2
@@ -213,13 +213,13 @@ def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:
 
 
 def test_delivery_projection_rejects_malformed_or_duplicate_events() -> None:
-    valid = _delivery_events({'text': 'valid', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A})
+    valid = _delivery_events({'text': 'valid', 'delivery_key': DELIVERY_KEY_A})
     assert qqma_output_delivery_effects(valid) == [
-        {'text': 'valid', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A},
+        {'text': 'valid', 'delivery_key': DELIVERY_KEY_A},
     ]
     assert qqma_output_delivery_effects(valid + valid) == []
     assert qqma_output_delivery_effects(_delivery_events({
-        'text': '', 'suppress_affinity_display': False, 'delivery_key': DELIVERY_KEY_A,
+        'text': '', 'delivery_key': DELIVERY_KEY_A,
     })) == []
 
 

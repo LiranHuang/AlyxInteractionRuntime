@@ -31,9 +31,6 @@ FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
 WINDOWS_DRIVE_PATH_RE = re.compile(r'^(?P<drive>[A-Za-z]):[\\/](?P<rest>.*)$')
-AFFINITY_DISPLAY_RE = re.compile(
-    r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
-)
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
 
 
@@ -578,58 +575,6 @@ def _prepare_text(text: str, source: str) -> str:
     return guarded
 
 
-def _strip_affinity_display(text: str) -> str:
-    return AFFINITY_DISPLAY_RE.sub('', str(text or '').strip()).rstrip()
-
-
-def _affinity_display_for_reply(*, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
-    ctx = context or {}
-    if not bool(ctx.get('qqma_reply')) or bool(ctx.get('suppress_affinity_display')):
-        return ''
-    change = ctx.get('affinity_change') if isinstance(ctx.get('affinity_change'), dict) else {}
-    if not bool(change.get('updated')):
-        return ''
-    try:
-        affinity_delta = int(change.get('delta', 0) or 0)
-        trust_delta = int(change.get('trust_delta', 0) or 0)
-        progress_delta = int(change.get('chapter_progress_delta', 0) or 0)
-    except (TypeError, ValueError):
-        return ''
-    if not any((affinity_delta, trust_delta, progress_delta)):
-        return ''
-    uid = _reply_user_id(target_id, is_group, ctx)
-    if not uid:
-        return ''
-    try:
-        profile = load_user_profile(uid)
-        aff = get_affinity_context(profile if isinstance(profile, dict) else {'user_id': uid})
-        status = aff.get('status') if isinstance(aff.get('status'), dict) else {}
-        lines: list[str] = []
-        if affinity_delta:
-            score = str(status.get('score_display') or status.get('score') or '').strip()
-            stage = str(status.get('stage') or '').strip()
-            if score and stage:
-                lines.append(f'(好感度: {score} {affinity_delta:+d} | {stage})')
-        if trust_delta:
-            lines.append(f"(信任度: {int(status.get('trust_score', 0) or 0)} {trust_delta:+d})")
-        if progress_delta:
-            lines.append(f"(剧情进度: {int(status.get('chapter_progress', 0) or 0)}% {progress_delta:+d}%)")
-        return '\n'.join(lines)
-    except Exception as exc:
-        audit('outbound_affinity_display_load_failed', source=str(ctx.get('source') or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
-        return ''
-
-
-def _append_affinity_display(text: str, *, target_id: str = '', is_group: bool = False, context: dict[str, Any] | None = None) -> str:
-    body = _strip_affinity_display(text)
-    if not body.strip():
-        return body
-    display = _affinity_display_for_reply(target_id=target_id, is_group=is_group, context=context)
-    if not display:
-        return body
-    return f"{body.rstrip()}\n{display}"
-
-
 def _reply_user_id(target_id: str, is_group: bool, context: dict[str, Any] | None) -> str:
     ctx = context or {}
     if not is_group:
@@ -964,8 +909,6 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
-    if not audio_paths:
-        text_body = _append_affinity_display(text_body, target_id=str(group_id or ''), is_group=True, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
         ctx = context or {}
@@ -1053,7 +996,7 @@ def send_group_reply(group_id: str, text: str, *, source: str = '', context: dic
             result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
         return result
     if not reply_has_sticker_tokens(text_body):
-        return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender, strip_affinity_display=False)
+        return send_group_text(group_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds)
@@ -1218,8 +1161,6 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
-    if not audio_paths:
-        text_body = _append_affinity_display(text_body, target_id=str(user_id or ''), is_group=False, context=context)
     dedupe_text_body = _dedupe_text_for_context(text_body, source, context)
     if media_paths or audio_paths:
         dedupe_value = _dedupe_text_for_context(_text_with_media_dedupe_value(text_body, media_paths, audio_paths), source, context)
@@ -1230,7 +1171,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
         media_paths = _filter_deliverable_media_paths(media_paths, source=source, target_id=str(user_id or ''), is_group=False)
         audio_paths = _filter_deliverable_media_paths(audio_paths, source=source, target_id=str(user_id or ''), is_group=False)
         if not media_paths and not audio_paths and text_body:
-            result = send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
+            result = send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
             if bool(result.get('success')):
                 _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
             else:
@@ -1279,7 +1220,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
             result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
         return result
     if not reply_has_sticker_tokens(text_body):
-        return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds, strip_affinity_display=False)
+        return send_private_text(user_id, text_body, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
     if not str(text_body or '').strip():
         return {'success': False, 'skipped': True, 'reason': 'empty'}
     claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_text_body, ttl_seconds=dedupe_ttl_seconds)
@@ -1299,7 +1240,7 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     return result
 
 
-def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False, strip_affinity_display: bool = True) -> dict[str, Any]:
+def send_group_text(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     allowed, deny_reason = group_message_access_decision(group_id)
     if not allowed:
         audit('outbound_group_message_access_denied', source=str(source or ''), group_id=safe_group_id(group_id), reason=deny_reason)
@@ -1311,8 +1252,6 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     prepared = _prepare_text(text, source)
-    if strip_affinity_display:
-        prepared = _strip_affinity_display(prepared)
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
@@ -1380,7 +1319,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     return payload
 
 
-def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, strip_affinity_display: bool = True) -> dict[str, Any]:
+def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), user_id=safe_user_id(user_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
@@ -1388,8 +1327,6 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     prepared = _prepare_text(text, source)
-    if strip_affinity_display:
-        prepared = _strip_affinity_display(prepared)
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}

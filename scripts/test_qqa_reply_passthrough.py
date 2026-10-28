@@ -59,7 +59,6 @@ def test_all_text_outbound_entrypoints_suppress_silence_tokens():
                 context={
                     'qqma_reply': True,
                     'speaker_user_id': '534612161',
-                    'affinity_change': {'updated': True, 'delta': 1, 'trust_delta': 0, 'chapter_progress_delta': 0},
                 },
             ),
             outbound.send_group_text('111840729', '__NO_REPLY__', source='test_silence_boundary'),
@@ -69,7 +68,6 @@ def test_all_text_outbound_entrypoints_suppress_silence_tokens():
                 source='test_silence_boundary',
                 context={
                     'qqma_reply': True,
-                    'affinity_change': {'updated': True, 'delta': 1, 'trust_delta': 0, 'chapter_progress_delta': 0},
                 },
             ),
             outbound.send_private_text('534612161', 'NO_REPLY', source='test_silence_boundary'),
@@ -86,6 +84,6 @@ def test_all_text_outbound_entrypoints_suppress_silence_tokens():
 if __name__ == '__main__':
     test_runtime_reply_passthrough_keeps_qqma_output_intact()
     test_runtime_reply_passthrough_only_unwraps_shell_and_silence()
-    test_audio_reply_keeps_only_audio_directives_and_preserves_metadata()
+    test_audio_reply_keeps_ordered_media_directives_and_preserves_metadata()
     test_all_text_outbound_entrypoints_suppress_silence_tokens()
     print('OK: QQA reply passthrough verified')

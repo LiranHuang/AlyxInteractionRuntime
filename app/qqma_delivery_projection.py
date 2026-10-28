@@ -145,10 +145,9 @@ def validate_qqma_output_delivery_effects(raw_effects: Any) -> list[dict[str, An
     seen_keys: set[str] = set()
     for effect in raw_effects:
         if (
-            not isinstance(effect, dict) or set(effect) != {'text', 'suppress_affinity_display', 'delivery_key'}
+            not isinstance(effect, dict) or set(effect) != {'text', 'delivery_key'}
             or not isinstance(effect.get('text'), str) or not effect['text'].strip()
             or len(effect['text']) > _QQMA_OUTPUT_DELIVERY_MAX_CHARS
-            or type(effect.get('suppress_affinity_display')) is not bool
             or not isinstance(effect.get('delivery_key'), str)
             or not _QQMA_OUTPUT_DELIVERY_KEY.fullmatch(effect['delivery_key'])
             or effect['delivery_key'] in seen_keys
@@ -157,7 +156,6 @@ def validate_qqma_output_delivery_effects(raw_effects: Any) -> list[dict[str, An
         seen_keys.add(effect['delivery_key'])
         effects.append({
             'text': effect['text'].strip(),
-            'suppress_affinity_display': effect['suppress_affinity_display'],
             'delivery_key': effect['delivery_key'],
         })
     return effects

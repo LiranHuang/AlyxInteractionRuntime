@@ -274,7 +274,6 @@ def _deliver_postprocessor_effects(
             'session_id': session_id,
             'output_id': output_id,
             'qqma_reply': False,
-            'suppress_affinity_display': bool(delivery.get('suppress_affinity_display')),
             'qqma_output_delivery_effect_key': delivery_key,
         }
         if dry_run:
@@ -1170,7 +1169,6 @@ def _scan_route(
                     'trace_id': trace_id,
                     'quote_message_id': quote_message_id,
                     'suppress_quote': bool(output_is_interim),
-                    'suppress_affinity_display': bool(output_is_interim),
                     'observed_reply_delivery': 'snowluma_quote_no_at' if quote_no_at else ('snowluma_quote_with_at' if quote_with_at else ''),
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                 },
@@ -1225,7 +1223,6 @@ def _scan_route(
                     'inbound_message_id': str((turn_context or {}).get('inbound_message_id') or ''),
                     'current_turn': turn_context if isinstance(turn_context, dict) else {},
                     'qqma_reply': True,
-                    'suppress_affinity_display': bool(output_is_interim),
                 },
                 dedupe_ttl_seconds=3600,
             )

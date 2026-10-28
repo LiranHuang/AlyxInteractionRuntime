@@ -549,9 +549,8 @@ def resolve_qqma_output_delivery_effects(
         delivery = decision.get('delivery') if isinstance(decision, dict) else None
         if (
             not isinstance(decision, dict) or set(decision) != {'outcome', 'delivery'} or decision.get('outcome') != 'available'
-            or not isinstance(delivery, dict) or set(delivery) != {'text', 'suppress_affinity_display'}
+            or not isinstance(delivery, dict) or set(delivery) != {'text'}
             or not isinstance(delivery.get('text'), str) or not delivery['text'].strip() or len(delivery['text']) > _QQMA_OUTPUT_REPLY_MAX_CHARS
-            or type(delivery.get('suppress_affinity_display')) is not bool
         ):
             plugin_audit('qqma_output_delivery_effect_receipt_invalid', plugin=effect['plugin'])
             continue
@@ -563,7 +562,6 @@ def resolve_qqma_output_delivery_effects(
         }, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         deliveries.append({
             'text': delivery['text'].strip(),
-            'suppress_affinity_display': delivery['suppress_affinity_display'],
             'delivery_key': hashlib.sha256(fingerprint.encode('utf-8')).hexdigest(),
         })
     return deliveries

@@ -180,7 +180,6 @@ class AirTurnRuntime:
                 effect_context = dict(reply_context)
                 effect_context.update({
                     'qqma_reply': False,
-                    'suppress_affinity_display': effect['suppress_affinity_display'],
                     'qqma_output_delivery_effect_key': effect['delivery_key'],
                 })
                 try:

@@ -63,8 +63,8 @@ def test_mirror_uses_generic_output_postprocessor_chain() -> None:
             }
         mirror.run_qqma_output_postprocessors = fake_postprocess
         mirror.resolve_qqma_output_delivery_effects = lambda *_args, **_kwargs: [
-            {'text': 'duplicate', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
-            {'text': 'duplicate', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
+            {'text': 'duplicate', 'delivery_key': 'a' * 64},
+            {'text': 'duplicate', 'delivery_key': 'a' * 64},
         ]
         text, metadata, events, deliveries = mirror._postprocess_final_output(
             {'id': 'out-1', 'text': '{"user_id":"534612161","reply":"raw"}'},
@@ -103,7 +103,7 @@ def test_mirror_does_not_deliver_effects_after_skipped_primary() -> None:
         mirror._post_json = lambda *_args, **_kwargs: {'outputs': [output]}
         mirror._postprocess_final_output = lambda *_args, **_kwargs: (
             'primary', {'user_id': 'u1'}, [],
-            [{'text': 'follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64}],
+            [{'text': 'follow-up', 'delivery_key': 'a' * 64}],
         )
         mirror.turn_for_run = lambda _run_id: {'task_type': 'chat', 'speaker_user_id': 'u1'}
         mirror.send_group_reply = lambda group_id, text, **kwargs: calls['send'].append((group_id, text, kwargs)) or {
@@ -319,10 +319,8 @@ def test_mirror_delivers_assistant_interim_without_completing_run_or_billing_not
     assert calls['send'][0][2]['mention_user_ids'] == []
     assert calls['send'][0][2]['mention_user_ids'] == []
     assert calls['send'][0][2]['context']['suppress_quote'] is True
-    assert calls['send'][0][2]['context']['suppress_affinity_display'] is True
     assert calls['send'][0][2]['context']['quote_message_id'] == ''
     assert calls['send'][1][2]['context'].get('suppress_quote') is not True
-    assert calls['send'][1][2]['context'].get('suppress_affinity_display') is not True
     assert calls['send'][1][2]['context']['quote_message_id'] == '987654'
     assert calls['cursor'] == [('group:123', 'out-interim', 100), ('group:123', 'out-final', 200)]
     assert calls['complete'] == [('group:123', ('run-stream',))]

@@ -392,7 +392,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                     'media': ['/tmp/cutscene.png'], 'delivery_effects': [],
                 }
                 router_module.resolve_qqma_output_delivery_effects = lambda _state, context: [
-                    {'text': 'generic follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64},
+                    {'text': 'generic follow-up', 'delivery_key': 'a' * 64},
                 ] if context['source_kind'] == 'direct_reply' and context['delivery_anchor'] == 'm1' else []
                 router_events: list[dict] = []
                 processed_reply, processed_metadata, delivery_plan = router_module._postprocess_qqma_output(
@@ -404,7 +404,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 router_module.resolve_qqma_output_delivery_effects = original_resolver
             assert processed_reply == 'processed\nMEDIA:/tmp/cutscene.png'
             assert processed_metadata == {'user_id': 'u1'}
-            assert delivery_plan == [{'text': 'generic follow-up', 'suppress_affinity_display': True, 'delivery_key': 'a' * 64}]
+            assert delivery_plan == [{'text': 'generic follow-up', 'delivery_key': 'a' * 64}]
             assert router_events == [
                 {'event_type': 'plugin_stage', 'payload': {}},
                 {'event_type': 'qqma_output_delivery_effects_ready', 'payload': {'effects': delivery_plan}},
@@ -537,7 +537,7 @@ def test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed():
                 return {'decision': {'outcome': 'available', 'state': state}}
             assert extras['_qqa_internal_operation'] == 'persona.notice.v1'
             return {'decision': {'outcome': 'available', 'delivery': {
-                'text': '章节已解锁', 'suppress_affinity_display': True,
+                'text': '章节已解锁',
             }}}
 
     state = dispatch_module.run_qqma_output_postprocessors(
@@ -553,7 +553,6 @@ def test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed():
     )
     assert len(resolved) == 1
     assert resolved[0]['text'] == '章节已解锁'
-    assert resolved[0]['suppress_affinity_display'] is True
     assert len(resolved[0]['delivery_key']) == 64
 
 

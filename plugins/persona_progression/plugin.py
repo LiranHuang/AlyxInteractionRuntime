@@ -15,6 +15,7 @@ from plugins.economy import cat_feeding
 from plugins.persona_progression.profile_state import (
     CHAPTER_STORYLINE,
     MAX_CHAPTER_PROGRESS_DELTA,
+    get_affinity_context,
     load_user_profile,
 )
 
@@ -41,6 +42,9 @@ _WARDROBE_DETAIL_MARKERS = (
 _AFFINITY_DETAIL_MARKERS = (
     '剧情', '章节', '解锁', '印象画', '图片', '照片', '画', '投喂', '喂', '礼物',
     '好感', '信任', '关系', '亲密', '成人', '色图', '涩图',
+)
+_AFFINITY_VISIBLE_DISPLAY_RE = re.compile(
+    r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
 )
 
 
@@ -257,7 +261,7 @@ class PersonaProgressionPlugin:
             if effect is not None:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                     'outcome': 'available', 'delivery': {
-                        'text': str(notice or ''), 'suppress_affinity_display': True,
+                        'text': str(notice or ''),
                     },
                 }})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
@@ -836,6 +840,52 @@ class PersonaProgressionPlugin:
         }})
 
     @staticmethod
+    def _strip_visible_affinity_display(text: str) -> str:
+        return _AFFINITY_VISIBLE_DISPLAY_RE.sub('', str(text or '').strip()).rstrip()
+
+    def _append_visible_affinity_display(
+        self,
+        state: dict[str, Any],
+        *,
+        user_id: str,
+        affinity_result: dict[str, Any],
+        audit_payload: dict[str, str],
+    ) -> None:
+        """Render the persona-owned relationship delta after a successful projection."""
+        state['reply'] = self._strip_visible_affinity_display(state.get('reply', ''))
+        if not state['reply'] or not bool(affinity_result.get('updated')) or not user_id:
+            return
+        try:
+            affinity_delta = int(affinity_result.get('delta', 0) or 0)
+            trust_delta = int(affinity_result.get('trust_delta', 0) or 0)
+            progress_delta = int(affinity_result.get('chapter_progress_delta', 0) or 0)
+        except (TypeError, ValueError):
+            state['audit_events'].append({'event_type': 'persona_affinity_display_invalid_delta', 'payload': audit_payload})
+            return
+        if not any((affinity_delta, trust_delta, progress_delta)):
+            return
+        try:
+            status = get_affinity_context(load_user_profile(user_id)).get('status') or {}
+            lines: list[str] = []
+            if affinity_delta:
+                score = str(status.get('score_display') or status.get('score') or '').strip()
+                stage = str(status.get('stage') or '').strip()
+                if score and stage:
+                    lines.append(f'(好感度: {score} {affinity_delta:+d} | {stage})')
+            if trust_delta:
+                lines.append(f"(信任度: {int(status.get('trust_score', 0) or 0)} {trust_delta:+d})")
+            if progress_delta:
+                lines.append(f"(剧情进度: {int(status.get('chapter_progress', 0) or 0)}% {progress_delta:+d}%)")
+            if lines:
+                display = '\n'.join(lines)
+                state['reply'] = f"{state['reply'].rstrip()}\n{display}"
+                state['audit_events'].append({'event_type': 'persona_affinity_display_applied', 'payload': audit_payload})
+        except Exception as exc:
+            state['audit_events'].append({'event_type': 'persona_affinity_display_unavailable', 'payload': {
+                **audit_payload, 'error_type': exc.__class__.__name__,
+            }})
+
+    @staticmethod
     def _operation_decision(result: PluginResult) -> dict[str, Any]:
         decision = result.payload.get('decision') if isinstance(result.payload, dict) else None
         return dict(decision) if isinstance(decision, dict) else {}
@@ -954,6 +1004,9 @@ class PersonaProgressionPlugin:
                 'operation': CHAPTER_UNLOCK_NOTICE_OPERATION,
                 'payload': {'user_id': user_id, 'affinity_ret': result},
             })
+        self._append_visible_affinity_display(
+            state, user_id=user_id, affinity_result=result, audit_payload=audit_payload,
+        )
         return self._qqma_output_reply(state)
 
     def _apply_affinity_metadata(self, payload: dict[str, Any]) -> PluginResult:
