@@ -20,7 +20,7 @@ def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(['docker', *args], cwd=ROOT, text=True, capture_output=True, check=check)
 
 
-def _write_instance(root: Path, *, self_id: str) -> tuple[Path, Path, Path, Path]:
+def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, Path, Path, Path]:
     runtime = root / 'runtime'
     openclaw = root / 'openclaw'
     state = root / 'state'
@@ -29,7 +29,7 @@ def _write_instance(root: Path, *, self_id: str) -> tuple[Path, Path, Path, Path
         directory.mkdir(parents=True)
     (runtime / 'alyx-runtime.runtime-config.yaml').write_text(
         'safe_root: /opt/alyx/qq_agent_service\n'
-        'acl: {allowed_groups: []}\n'
+        'acl: {allowed_groups: ["987123"]}\n'
         'groups: {}\nroles: {}\nsecurity: {}\n'
         'manager: {enabled: false}\n'
         'agent_runtime: {active_agent_id: qqmanageragent}\n'
@@ -45,7 +45,7 @@ def _write_instance(root: Path, *, self_id: str) -> tuple[Path, Path, Path, Path
         'snowluma:\n'
         '  auth: {enabled: false, header_name: Authorization, token: ""}\n'
         '  accounts:\n'
-        f'    default: {{self_id: "{self_id}", api_base: "http://127.0.0.1:3001"}}\n',
+        f'    default: {{self_id: "{self_id}", api_base: "http://{mock_host}:3001"}}\n',
         encoding='utf-8',
     )
     (runtime / 'plugins.yaml').write_text(
@@ -66,10 +66,11 @@ def _mount(source: Path, target: str, *, readonly: bool = False) -> str:
     return f'type=bind,source={source.resolve()},target={target}{suffix}'
 
 
-def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path) -> None:
+def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *, network: str) -> None:
     result = _docker(
         'run', '-d', '--name', name,
         '--label', 'alyx.container_smoke=true',
+        '--network', network,
         '--mount', _mount(runtime, '/run/alyx/runtime', readonly=True),
         '--mount', _mount(openclaw, '/run/alyx/openclaw', readonly=True),
         '--mount', f'type=volume,source={name}-state,target=/opt/alyx/qq_agent_service/state',
@@ -132,12 +133,15 @@ def _set_account_state(name: str, self_id: str) -> None:
     _docker('exec', name, 'python3', '-c', code)
 
 
-def _post_group_message(port: int, self_id: str, message_id: int) -> dict:
+def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False) -> dict:
+    segments = ([{'type': 'at', 'data': {'qq': self_id}}] if mention else []) + [
+        {'type': 'text', 'data': {'text': 'ping' if mention else 'container admission probe'}},
+    ]
     event = {
-        'post_type': 'message', 'message_type': 'group', 'group_id': 987123,
+        'post_type': 'message', 'message_type': 'group', 'group_id': group_id,
         'self_id': int(self_id), 'user_id': 987654, 'message_id': message_id,
-        'time': int(time.time()), 'raw_message': 'container admission probe',
-        'message': [{'type': 'text', 'data': {'text': 'container admission probe'}}],
+        'time': int(time.time()), 'raw_message': 'ping' if mention else 'container admission probe',
+        'message': segments,
     }
     request = urllib.request.Request(
         f'http://127.0.0.1:{port}/api/v1/webhooks/snowluma',
@@ -147,18 +151,51 @@ def _post_group_message(port: int, self_id: str, message_id: int) -> dict:
         return json.loads(response.read().decode('utf-8'))
 
 
+_MOCK_ONEBOT = '''import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Handler(BaseHTTPRequestHandler):
+ def do_POST(self):
+  body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
+  if self.path == '/send_group_msg': print(json.dumps({'path': self.path, 'body': body}), flush=True)
+  data = {'message_id': 12345} if self.path == '/send_group_msg' else {}
+  raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': data}).encode()
+  self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+ def log_message(self, *args): pass
+HTTPServer(('0.0.0.0', 3001), Handler).serve_forever()
+'''
+
+
+def _wait_mock_delivery(name: str) -> dict:
+    for _ in range(30):
+        result = _docker('logs', name, check=False)
+        for line in result.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get('path') == '/send_group_msg':
+                return event['body']
+        time.sleep(1)
+    raise AssertionError(f'mock_delivery_missing:{name}')
+
+
 def main() -> None:
     if _docker('image', 'inspect', IMAGE, check=False).returncode != 0:
         raise AssertionError(f'container_image_missing:{IMAGE}')
     suffix = uuid.uuid4().hex[:10]
     names = [f'alyx-container-smoke-{suffix}-alpha', f'alyx-container-smoke-{suffix}-beta']
+    mocks = [f'alyx-container-smoke-{suffix}-mock-alpha', f'alyx-container-smoke-{suffix}-mock-beta']
+    network = f'alyx-container-smoke-{suffix}-network'
     try:
+        _docker('network', 'create', '--internal', network)
+        for mock in mocks:
+            _docker('run', '-d', '--name', mock, '--network', network, '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_ONEBOT)
         with tempfile.TemporaryDirectory(prefix='alyx-container-smoke-') as raw_root:
             root = Path(raw_root)
-            alpha = _write_instance(root / 'alpha', self_id='10001')
-            beta = _write_instance(root / 'beta', self_id='10002')
-            _launch(names[0], *alpha)
-            _launch(names[1], *beta)
+            alpha = _write_instance(root / 'alpha', self_id='10001', mock_host=mocks[0])
+            beta = _write_instance(root / 'beta', self_id='10002', mock_host=mocks[1])
+            _launch(names[0], *alpha, network=network)
+            _launch(names[1], *beta, network=network)
             alpha_health = _health(_published_port(names[0]))
             beta_health = _health(_published_port(names[1]))
             assert alpha_health['service'] == beta_health['service'] == 'qqagent-unified'
@@ -168,10 +205,14 @@ def main() -> None:
             assert _post_group_message(ports[0], '10001', 1)['reason'] == 'snowluma_account_not_ready'
             _set_account_state(names[0], '10001')
             _set_account_state(names[1], '10002')
-            assert _post_group_message(ports[0], '10001', 2)['reason'] == 'group_not_allowed'
-            assert _post_group_message(ports[1], '10002', 3)['reason'] == 'group_not_allowed'
+            assert _post_group_message(ports[0], '10001', 2, group_id=987124)['reason'] == 'group_not_allowed'
+            assert _post_group_message(ports[1], '10002', 3, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'
             assert _post_group_message(ports[1], '10001', 5)['reason'] == 'snowluma_account_generation_mismatch'
+            for idx, self_id in enumerate(('10001', '10002')):
+                assert _post_group_message(ports[idx], self_id, 10 + idx, mention=True)['accepted'] is True
+                delivery = _wait_mock_delivery(mocks[idx])
+                assert str(delivery.get('group_id')) == '987123' and 'pong' in json.dumps(delivery, ensure_ascii=False)
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
@@ -188,7 +229,10 @@ def main() -> None:
         for name in names:
             _docker('rm', '-f', name, check=False)
             _docker('volume', 'rm', f'{name}-state', f'{name}-logs', check=False)
-    print('OK: two AIR containers isolate account admission, runtime, state, and log mounts')
+        for mock in mocks:
+            _docker('rm', '-f', mock, check=False)
+        _docker('network', 'rm', network, check=False)
+    print('OK: two AIR containers isolate account admission and plugin replies through mock OneBot transports')
 
 
 if __name__ == '__main__':
