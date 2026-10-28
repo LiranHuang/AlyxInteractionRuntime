@@ -7,10 +7,7 @@ from unittest.mock import patch
 from qqa_plugin_sdk import PluginContext, PluginServices
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-from qq_agent_service.app.openclaw_persistent_backend import (
-    _memory_build_evidence_contract_lines,
-    _message_text_for_payload,
-)
+from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
 
@@ -180,8 +177,11 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
         'plugins.memory.service.MemoryPluginService.get_possible_scenes', return_value=scenes,
     ), patch(
-        'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
-        return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
+        'plugins.memory.service.MemoryPluginService.assemble_front_prompt',
+        return_value={
+            'prompt_text': '【临时记忆】\n- 无\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
+            'front_prompt': {},
+        },
     ):
         group = payload('g1')
         private = payload('')
@@ -209,7 +209,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     assert group_blocks['plugin:group_moderation'] <= 130
     assert group_blocks['reply_strategy'] <= 75
     assert group_blocks['speaker_identity'] <= 110
-    assert private_blocks['memory_build'] <= 210
+    assert private_blocks['plugin:memory_build'] <= 210
     assert '【记忆构建】' in private_message
     assert 'reason:"长期价值"}`' in private_message and 'reason:"长期价值"}}`' not in private_message
 
