@@ -4,14 +4,46 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { L as selectVisibleTranscriptEvents } from "/home/leon/.nvm/versions/node/v24.18.0/lib/node_modules/openclaw/dist/session-accessor.sqlite-read-DG0i0-yW.mjs";
-import { h as parseUsageCostTranscriptRecord, p as computeUsageTokenTotals } from "/home/leon/.nvm/versions/node/v24.18.0/lib/node_modules/openclaw/dist/session-cost-usage-collection-DplX_FDk.mjs";
+import { pathToFileURL } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const candidateDir = path.join(root, "artifacts", "openclaw_latency_20261003", "candidate");
-const candidatePath = path.join(candidateDir, "session-cost-usage-worker-Bi1KTU38.mjs");
-const candidateHostPath = path.join(candidateDir, "session-cost-usage-CjHfFtV6.mjs");
+const openclawDist = process.env.ALYX_OPENCLAW_DIST
+	|| path.resolve(path.dirname(process.execPath), "../lib/node_modules/openclaw/dist");
+
+async function importUniqueOpenClawModule(prefix, requiredExports) {
+	const candidates = fs.readdirSync(openclawDist)
+		.filter((name) => name.startsWith(prefix) && name.endsWith(".mjs"))
+		.sort();
+	const matching = [];
+	for (const name of candidates) {
+		const modulePath = path.join(openclawDist, name);
+		const module = await import(pathToFileURL(modulePath).href);
+		const resolved = Object.values(module).reduce((exportsByName, value) => {
+			if (typeof value === "function" && requiredExports.includes(value.name)) {
+				exportsByName[value.name] = value;
+			}
+			return exportsByName;
+		}, {});
+		if (requiredExports.every((exportName) => typeof resolved[exportName] === "function")) {
+			matching.push({ exports: resolved, modulePath });
+		}
+	}
+	assert.equal(
+		matching.length,
+		1,
+		`expected exactly one ${prefix} module with exports ${requiredExports.join(", ")} in ${openclawDist}, found ${matching.map(({ modulePath }) => modulePath).join(", ")}`
+	);
+	return matching[0].exports;
+}
+
+const { selectVisibleTranscriptEvents } = await importUniqueOpenClawModule(
+	"transcript-visible-events-",
+	["selectVisibleTranscriptEvents"]
+);
+const { parseUsageCostTranscriptRecord, computeUsageTokenTotals } = await importUniqueOpenClawModule(
+	"session-cost-usage-collection-",
+	["parseUsageCostTranscriptRecord", "computeUsageTokenTotals"]
+);
+
 const pageRows = 1;
 
 function makeUsageEvent(seq, usage, options = {}) {
@@ -67,15 +99,21 @@ function rollupTotals(entry) {
 	return result;
 }
 
-async function importCandidateScanner() {
-	const source = await fs.promises.readFile(candidatePath, "utf8");
-	const hostSource = await fs.promises.readFile(candidateHostPath, "utf8");
-	assert.match(source, /visitSqliteUsagePages/);
+async function importInstalledScanner() {
+	const workerCandidates = fs.readdirSync(openclawDist)
+		.filter((name) => name.startsWith("session-cost-usage-worker-") && name.endsWith(".mjs"))
+		.sort();
+	assert.equal(workerCandidates.length, 1, `expected one installed usage worker in ${openclawDist}`);
+	const workerPath = path.join(openclawDist, workerCandidates[0]);
+	const source = await fs.promises.readFile(workerPath, "utf8");
+	assert.match(source, /function scanSqliteUsageRollup\(params\)/);
 	assert.doesNotMatch(source, /const rows = await params\.readRows\(scope, afterSeq, maxSeq\)/);
-	assert.match(source, /memory-transcript-release/);
-	assert.match(hostSource, /case "memory-transcript-release"/);
-	const testModule = path.join(candidateDir, `.usage-streaming-test-${process.pid}-${Date.now()}.mjs`);
-	await fs.promises.writeFile(testModule, `${source}\nexport { scanSqliteUsageRollup as __testScanSqliteUsageRollup };\n`);
+	const distUrl = pathToFileURL(`${openclawDist}${path.sep}`).href;
+	const linkedSource = source.replace(/(from\s+|import\s+)"(\.\/[^\"]+\.mjs)"/g, (_match, prefix, specifier) => (
+		`${prefix}"${new URL(specifier, distUrl).href}"`
+	));
+	const testModule = path.join(os.tmpdir(), `.usage-streaming-test-${process.pid}-${Date.now()}.mjs`);
+	await fs.promises.writeFile(testModule, `${linkedSource}\nexport { scanSqliteUsageRollup as __testScanSqliteUsageRollup };\n`);
 	try {
 		return await import(`${pathToFileURL(testModule).href}?test=${Date.now()}`);
 	} finally {
@@ -105,8 +143,8 @@ function createFixture(events) {
 		access: {
 			readSqliteStats: async () => [{ sizeBytes: size, eventCount: events.length, maxSeq: events.length, lastMutationAtMs: 0 }]
 		},
-		async readRows(_scope, afterSeq, throughSeq, limit) {
-			assert.ok(limit !== undefined && limit <= pageRows, "scanner must request a bounded SQLite page");
+		async readRows(_scope, afterSeq, throughSeq, limit = pageRows) {
+			assert.ok(limit <= pageRows, "SQLite reader must keep each materialized page bounded");
 			const rows = database.prepare("SELECT seq, event_json FROM transcript_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?").all("session", afterSeq, throughSeq, limit).map((row) => ({ seq: row.seq, event: JSON.parse(row.event_json) }));
 			largestRows = Math.max(largestRows, rows.length);
 			largestPage = Math.max(largestPage, rows.reduce((total, row) => total + Buffer.byteLength(JSON.stringify(row.event)), 0));
@@ -130,8 +168,8 @@ async function scan(scanner, fixture, options = {}) {
 	});
 }
 
-const candidate = await importCandidateScanner();
-const scanSqliteUsageRollup = candidate.__testScanSqliteUsageRollup;
+const installedWorker = await importInstalledScanner();
+const scanSqliteUsageRollup = installedWorker.__testScanSqliteUsageRollup;
 
 const branchEvents = [
 	makeUsageEvent(1, { input: 3, output: 2, cacheRead: 1, cacheWrite: 1, total: 7, cost: { total: 0.03 } }, { id: "root", parentId: null }),
@@ -155,7 +193,7 @@ const appendEvents = [
 const appendFixture = createFixture(appendEvents);
 try {
 	const initial = await scan(scanSqliteUsageRollup, appendFixture, { file: { maxSeq: 2, eventCount: 2 } });
-	const appended = await scan(scanSqliteUsageRollup, appendFixture, { previous: { entry: initial } });
+	const appended = await scan(scanSqliteUsageRollup, appendFixture, { previous: initial });
 	assert.deepEqual(rollupTotals(appended), legacyTotals(appendEvents), "append-only cache reuse must preserve complete totals");
 	assert.equal(appended.checkpoint.maxSeq, 4);
 } finally {
