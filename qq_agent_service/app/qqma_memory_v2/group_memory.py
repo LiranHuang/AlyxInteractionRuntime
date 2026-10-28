@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_group_memory_root
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 from qq_agent_service.app.time_service import BEIJING_TZ
 
 GROUP_MEMORY_ROOT = get_qqmanager_group_memory_root()

@@ -6,7 +6,7 @@ from typing import Any
 
 
 def prompt_message_id(value: Any) -> str:
-    """Return the QQ/Snowluma message id that is safe to show in QQMA prompts."""
+    """Return a stable transport message ID suitable for AIR context payloads."""
     raw = str(value or '').strip()
     if not raw:
         return ''

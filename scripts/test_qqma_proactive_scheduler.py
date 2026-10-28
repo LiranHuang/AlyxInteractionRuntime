@@ -19,7 +19,7 @@ from qqa_core import build_default_plugin_host
 from plugins.proactive import runtime as scheduler
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 
 
 class Patch:

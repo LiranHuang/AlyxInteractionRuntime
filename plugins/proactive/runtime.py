@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS

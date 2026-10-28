@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 from qq_agent_service.app.qqma_memory_v2.user_memory import UserMemoryEntry
 import qq_agent_service.app.qqma_memory_v2.forward_incident_index as incidents
 import qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt as assembler

@@ -29,7 +29,7 @@ from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOU
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
-from qq_agent_service.app.qqma_memory_v2.message_ids import prompt_message_id
+from qq_agent_service.app.message_ids import prompt_message_id
 from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_identity_augmentation,
     collect_qqma_execution_profile,
