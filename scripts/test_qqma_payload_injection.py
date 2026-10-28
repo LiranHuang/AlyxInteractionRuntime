@@ -816,90 +816,58 @@ def main() -> None:
 
 
 def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_independent_from_topic_roll() -> None:
-    def render(payload: dict) -> str:
-        with patch('qq_agent_service.app.openclaw_persistent_backend._plugin_prompt_fragments', return_value=[]):
-            return _message_text_for_payload(payload)
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _reply_strategy_prompt_lines
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 
-    ordinary_group = {
-        'task_type': 'chat',
-        'current_user_message': '普通群观察',
-        'message_id': 'ordinary-0',
-        'group': {'group_id': '987654321'},
-        'current_speaker': {'user_id': '1001', 'group_id': '987654321'},
-    }
-    assert '【本轮回复策略】' not in render(ordinary_group)
+    instance = InteractionTriggerPlugin()
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [{'plugin': 'interaction_trigger', 'operation': 'interaction_trigger.qqma_prompt_fragments.v1', 'enabled': True, 'manifest_position': 0}]
+        def dispatch_named_legacy(self, name, content, context):
+            assert name == 'interaction_trigger'
+            return instance.on_message(PluginContext(content=content, extras=context)).to_legacy()
 
-    private_direct = {
-        'task_type': 'chat',
-        'current_user_message': '私聊直接回复分支',
-        'message_id': 'private-direct-0',
-        'current_speaker': {'user_id': '1001', 'group_id': ''},
-    }
-    private_direct_message = render(private_direct)
-    private_direct_strategy = dict(private_direct['_reply_strategy'])
-    assert private_direct_message.count('【本轮回复策略】') == 1
-    assert private_direct_strategy['roll_key_source'] == 'message_id'
-    assert private_direct_strategy['reply_mode'] in {'text', 'voice'}
-    render(private_direct)
-    assert private_direct['_reply_strategy'] == private_direct_strategy, 'the same private message must not redraw on retry'
+    def render(payload):
+        payload['plugin_prompt_fragments'] = collect_qqma_prompt_fragments(payload, runtime=Runtime())
+        return _message_text_for_payload(payload)
 
-    private_menu = {
-        **private_direct,
-        'current_user_message': '私聊主菜单自动问候',
-        'message_id': 'private-menu-0',
-        'private_main_menu_auto_greeting': {'enabled': True},
-    }
-    private_menu_message = render(private_menu)
-    assert private_menu_message.count('【本轮回复策略】') == 1
-    assert private_menu['_reply_strategy']['roll_key_source'] == 'message_id'
+    ordinary = {'task_type': 'chat', 'current_user_message': '普通群观察', 'message_id': 'ordinary-0', 'group': {'group_id': '987654321'}, 'current_speaker': {'user_id': '1001', 'group_id': '987654321'}}
+    assert '【本轮回复策略】' not in render(ordinary)
+    cases = [
+        ({'task_type': 'chat', 'current_user_message': '私聊', 'message_id': 'private-direct-0', 'current_speaker': {'user_id': '1001', 'group_id': ''}}, 'message_id', None),
+        ({**ordinary, 'current_user_message': '@Alyx 文本分支', 'message_id': 'mention-0', 'reply_delivery': {'direct_bot_mention': True}}, 'message_id', 'text'),
+        ({**ordinary, 'current_user_message': '@Alyx 语音分支', 'message_id': 'mention-6', 'reply_delivery': {'direct_bot_mention': True}}, 'message_id', 'voice'),
+        ({'task_type': 'group_proactive_topic', 'current_user_message': '唯一Tick任务-5129 topic_reply_roll=0.822194', 'message_id': 'proactive-topic-batch-5', 'batch_id': 'batch-5', 'batch_message_ids': ['9001', '9002'], 'group': {'group_id': '987654321'}, 'group_recent_context': {'group_id': '987654321', 'entries': []}, 'group_proactive_topic': {'topic_reply_roll': 0.822194}}, 'batch_id', 'voice'),
+    ]
+    for payload, expected_key, expected_mode in cases:
+        result = render(payload)
+        assert result.count('【本轮回复策略】') == 1
+        fragment = next(f for f in payload['plugin_prompt_fragments'] if f['slot'] == 'reply_strategy')
+        assert fragment['owner'] == 'interaction_trigger' and fragment['priority'] == 15
+        facts = dict(payload); _reply_strategy_prompt_lines(facts); strategy = facts['_reply_strategy']
+        assert strategy['roll_key_source'] == expected_key
+        if expected_mode: assert strategy['reply_mode'] == expected_mode
+        if expected_key == 'batch_id': assert strategy['general_reply_mode_roll'] != 0.822194
+        assert render(payload) == result, 'retry must retain the same deterministic roll'
 
-    mentioned_text = {
-        **ordinary_group,
-        'current_user_message': '@Alyx 文本分支',
-        'message_id': 'mention-0',
-        'reply_delivery': {'direct_bot_mention': True},
-    }
-    mentioned_text_message = render(mentioned_text)
-    mentioned_text_strategy = dict(mentioned_text['_reply_strategy'])
-    assert mentioned_text_message.count('【本轮回复策略】') == 1
-    assert mentioned_text_strategy['general_reply_mode_roll'] > 0.2
-    assert mentioned_text_strategy['reply_mode'] == 'text'
-    assert mentioned_text_strategy['roll_key_source'] == 'message_id'
-    assert '>0.2文本，≤0.2用Alyx语音技能' in mentioned_text_message
-    strategy_block = next(row for row in mentioned_text['_prompt_plan']['blocks'] if row['block_id'] == 'reply_strategy')
-    assert strategy_block['chars'] <= 75, 'reply strategy exceeded its compact fixed-block budget'
-    render(mentioned_text)
-    assert mentioned_text['_reply_strategy'] == mentioned_text_strategy, 'the same direct mention must not redraw on retry'
+    from qq_agent_service.app import router
+    def collect_context(payload):
+        return {'fragments': collect_qqma_prompt_fragments(payload, runtime=Runtime()), 'source_facts': []}
+    with patch.object(router, 'collect_qqma_prompt_contributions', side_effect=collect_context), \
+         patch.object(router, 'collect_qqma_prompt_context', return_value=({}, {})), \
+         patch.object(router, 'collect_qqma_execution_profile', return_value={}), \
+         patch.object(router, 'collect_qqma_identity_augmentation', return_value={}):
+        private, _ = router._build_qqma_prompt_payload(
+            base_payload={'task_type': 'chat', 'message_id': 'private-direct-0'}, task_type='chat',
+            current_text='私聊', raw_content='私聊', user_id='1001', group_id='', display_name='',
+            sender_card='', nickname='', current_speaker={'user_id': '1001', 'group_id': ''}, recent=[],
+        )
+    assert any(f['owner'] == 'interaction_trigger' and f['slot'] == 'reply_strategy' for f in private['plugin_prompt_fragments'])
+    assert '【本轮回复策略】' in _message_text_for_payload(private)
 
-    mentioned_voice = {
-        **ordinary_group,
-        'current_user_message': '@Alyx 语音分支',
-        'message_id': 'mention-6',
-        'reply_delivery': {'direct_bot_mention': True},
-    }
-    mentioned_voice_message = render(mentioned_voice)
-    assert mentioned_voice_message.count('【本轮回复策略】') == 1
-    assert mentioned_voice['_reply_strategy']['general_reply_mode_roll'] <= 0.2
-    assert mentioned_voice['_reply_strategy']['reply_mode'] == 'voice'
-
-    tick = {
-        'task_type': 'group_proactive_topic',
-        'current_user_message': '唯一Tick任务-5129 topic_reply_roll=0.822194',
-        'message_id': 'proactive-topic-batch-5',
-        'batch_id': 'batch-5',
-        'batch_message_ids': ['9001', '9002'],
-        'group': {'group_id': '987654321'},
-        'group_recent_context': {'group_id': '987654321', 'entries': []},
-        'group_proactive_topic': {'topic_reply_roll': 0.822194, 'topic_reply_mode': 'active_topic_reply'},
-    }
-    tick_message = render(tick)
-    assert tick_message.count('【本轮回复策略】') == 1
-    assert tick['_reply_strategy']['general_reply_mode_roll'] <= 0.2
-    assert tick['_reply_strategy']['reply_mode'] == 'voice'
-    assert tick['_reply_strategy']['roll_key_source'] == 'batch_id'
-    assert tick['_reply_strategy']['general_reply_mode_roll'] != tick['group_proactive_topic']['topic_reply_roll']
-    assert tick['_reply_strategy']['independent_from_topic_reply_roll'] is True
-    assert tick_message.count('topic_reply_roll=0.822194') == 1
+    disabled = dict(cases[0][0]); disabled['plugin_prompt_fragments'] = []
+    assert '【本轮回复策略】' not in _message_text_for_payload(disabled)
 
 
 def test_image_tool_input_dedupes_plugin_and_ingress_source_facts() -> None:

@@ -61,6 +61,8 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         '    factory: create_plugin\n'
         '    priority: 59\n'
         '    enabled: true\n'
+        '    qqma_prompt_injection:\n'
+        '      operation: interaction_trigger.qqma_prompt_fragments.v1\n'
         '    config:\n'
         '      router_capabilities:\n'
         '      - name: conversation-trigger\n'
@@ -163,11 +165,11 @@ def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: i
         return json.loads(response.read().decode('utf-8'))
 
 
-def _post_private_ping(port: int, self_id: str, message_id: int) -> dict:
+def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
     event = {
         'post_type': 'message', 'message_type': 'private', 'self_id': int(self_id),
         'user_id': 987654, 'message_id': message_id, 'time': int(time.time()),
-        'raw_message': 'ping', 'message': [{'type': 'text', 'data': {'text': 'ping'}}],
+        'raw_message': text, 'message': [{'type': 'text', 'data': {'text': text}}],
     }
     request = urllib.request.Request(
         f'http://127.0.0.1:{port}/api/v1/webhooks/snowluma',
@@ -186,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
   body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
   if self.path == '/generate':
    session = body['session_key']; run = 'mock-run-' + account
-   print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only')}), flush=True)
+   print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only'), 'strategy_present': '【本轮回复策略】' in str(body.get('message') or '')}), flush=True)
    output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': json.dumps({'reply': 'MOCK_MODEL_' + account})}
    events.append({'kind': 'output', 'session_key': session, 'run_id': run, 'cursor': 1, 'event_id': 'mock-event-' + account, 'output': output})
    data = {'ok': True, 'reply_suppressed': True, 'run_id': run, 'event_stream_id': 'mock-stream-' + account, 'event_connection_generation': 1}
@@ -269,8 +271,12 @@ def main() -> None:
                 delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg', contains=f'MOCK_MODEL_{self_id}')
                 assert str(delivery.get('group_id')) == '987123'
                 assert f'MOCK_MODEL_{self_id}' in json.dumps(delivery, ensure_ascii=False)
+                assert _post_private_ping(ports[idx], self_id, 40 + idx, text='private model boundary probe')['accepted'] is True
+                private_delivery = _wait_mock_delivery(mocks[idx], '/send_private_msg', contains=f'MOCK_MODEL_{self_id}')
+                assert str(private_delivery.get('user_id')) == '987654'
                 worker_log = _docker('logs', mocks[idx]).stdout
-                assert '"path": "/generate"' in worker_log and '"submit_only": true' in worker_log
+                generated = [json.loads(line) for line in worker_log.splitlines() if '"path": "/generate"' in line]
+                assert len(generated) >= 2 and all(row.get('submit_only') and row.get('strategy_present') for row in generated)
                 assert f'MOCK_MODEL_{("10002" if self_id == "10001" else "10001")}' not in worker_log
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (

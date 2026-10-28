@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.interaction_trigger import runtime as proactive_runtime
+
+QQMA_REPLY_MODE_THRESHOLD = 0.2
+QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
+QQMA_PROMPT_FRAGMENTS_OPERATION = 'interaction_trigger.qqma_prompt_fragments.v1'
 
 MEMORY_BUILD_TRIGGER_OPERATION = 'interaction_trigger.memory_build_trigger.v1'
 GROUP_BATCH_RECORD_OPERATION = 'interaction_trigger.group_batch_record.v1'
@@ -88,6 +93,51 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
+    task_type = str(payload.get('task_type') or '').strip()
+    reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
+    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    group_id = str(group_obj.get('group_id') or speaker.get('group_id') or payload.get('group_id') or '').strip()
+    if group_id.lower() == 'private':
+        group_id = ''
+    is_topic_tick = task_type == 'group_proactive_topic'
+    is_direct_group_mention = bool(group_id and reply_delivery.get('direct_bot_mention'))
+    is_private_direct = bool(str(speaker.get('user_id') or '').strip() and not group_id)
+    if not (is_topic_tick or is_direct_group_mention or is_private_direct):
+        return []
+
+    batch_id = str(payload.get('batch_id') or '').strip()
+    message_id = str(payload.get('message_id') or '').strip()
+    batch_message_ids = [str(value).strip() for value in (payload.get('batch_message_ids') or []) if str(value).strip()]
+    current = str(payload.get('current_user_message') or payload.get('current_text') or payload.get('content') or '').strip()
+    if is_topic_tick and batch_id:
+        roll_key_source, roll_key = 'batch_id', batch_id
+    elif message_id:
+        roll_key_source, roll_key = 'message_id', message_id
+    elif batch_message_ids:
+        roll_key_source, roll_key = 'batch_message_ids', '|'.join(batch_message_ids)
+    else:
+        roll_key_source = 'content_fallback'
+        roll_key = hashlib.sha256(current.encode()).hexdigest()
+    roll_hex = hashlib.sha256(
+        f'{QQMA_REPLY_MODE_ROLL_SALT}|{task_type}|{group_id}|{roll_key}'.encode()
+    ).hexdigest()[:13]
+    reply_mode_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
+    reply_mode = 'text' if reply_mode_roll > QQMA_REPLY_MODE_THRESHOLD else 'voice'
+    payload['_reply_strategy'] = {
+        'general_reply_mode_roll': round(reply_mode_roll, 6),
+        'threshold': QQMA_REPLY_MODE_THRESHOLD,
+        'reply_mode': reply_mode,
+        'roll_key_source': roll_key_source,
+        'independent_from_topic_reply_roll': True,
+    }
+    return [
+        '【本轮回复策略】',
+        f'roll={reply_mode_roll:.6f}；>0.2文本，≤0.2用Alyx语音技能；仅实际回复，NO_REPLY/POKE不变。',
+    ]
+
+
 class InteractionTriggerPlugin:
     """Canonical owner for proactive scheduling and maintenance lifecycle."""
 
@@ -122,6 +172,12 @@ class InteractionTriggerPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            lines = _reply_strategy_prompt_lines(payload)
+            fragments = [{'slot': 'reply_strategy', 'priority': 15, 'lines': lines}] if lines else []
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': fragments}})
         if operation == CONVERSATION_TRIGGER_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):

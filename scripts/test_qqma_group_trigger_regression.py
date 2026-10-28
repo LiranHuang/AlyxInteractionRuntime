@@ -249,7 +249,17 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
     from qq_agent_service.app import router
 
     submitted: list[dict] = []
+    prompt_contexts: list[dict] = []
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    def collect_prompt(payload):
+        prompt_contexts.append(payload)
+        result = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1', '_qqa_internal_payload': payload,
+        })).to_legacy()['decision']
+        return {'fragments': [{**item, 'owner': 'interaction_trigger', 'manifest_position': 0} for item in result['fragments']], 'source_facts': []}
     patches = [
+        patch.object(router, 'collect_qqma_prompt_contributions', collect_prompt),
         patch.object(router, 'has_access', lambda _user_id: False, create=True),
         patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False, create=True),
         patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True, create=True),
@@ -280,6 +290,8 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         assert reply == 'QQMA回答'
         assert submitted[-1]['payload']['content'] == f'{label} 铁血 hello'
         assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
+        assert prompt_contexts[-1]['reply_delivery']['direct_bot_mention'] is True
+        assert any(f['slot'] == 'reply_strategy' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
 
 
 if __name__ == '__main__':

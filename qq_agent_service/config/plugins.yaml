@@ -890,6 +890,8 @@ plugins:
   factory: create_plugin
   priority: 59
   enabled: true
+  qqma_prompt_injection:
+    operation: interaction_trigger.qqma_prompt_fragments.v1
   permissions:
   - interaction_trigger.schedule
   - interaction_trigger.memory_maintenance

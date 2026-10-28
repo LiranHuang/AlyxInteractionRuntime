@@ -38,8 +38,6 @@ _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
 QQMA_PLUGIN_PROMPT_CONTRACT_VERSION = 'plugin-prompt-contributions-v1'
 QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION = 'openclaw-native-identity-v1'
-QQMA_REPLY_MODE_THRESHOLD = 0.2
-QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
     f'{QQMA_PLUGIN_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
@@ -1111,49 +1109,6 @@ def _extra_system_prompt_for_payload(payload: dict) -> str:
     return str(_execution_profile_for_payload(payload).get('extra_system_prompt') or '')
 
 
-def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
-    task_type = str(payload.get('task_type') or '').strip()
-    reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_id = _canonical_group_id(group_obj.get('group_id') or speaker.get('group_id') or '')
-    is_topic_tick = task_type == 'group_proactive_topic'
-    is_direct_group_mention = bool(group_id and reply_delivery.get('direct_bot_mention'))
-    is_private_direct = bool(str(speaker.get('user_id') or '').strip() and not group_id)
-    if not (is_topic_tick or is_direct_group_mention or is_private_direct):
-        return []
-
-    batch_id = str(payload.get('batch_id') or '').strip()
-    message_id = str(payload.get('message_id') or '').strip()
-    batch_message_ids = [str(value).strip() for value in (payload.get('batch_message_ids') or []) if str(value).strip()]
-    current = str(payload.get('current_user_message') or payload.get('content') or '').strip()
-    if is_topic_tick and batch_id:
-        roll_key_source, roll_key = 'batch_id', batch_id
-    elif message_id:
-        roll_key_source, roll_key = 'message_id', message_id
-    elif batch_message_ids:
-        roll_key_source, roll_key = 'batch_message_ids', '|'.join(batch_message_ids)
-    else:
-        roll_key_source = 'content_fallback'
-        roll_key = hashlib.sha256(current.encode()).hexdigest()
-    roll_hex = hashlib.sha256(
-        f'{QQMA_REPLY_MODE_ROLL_SALT}|{task_type}|{group_id}|{roll_key}'.encode()
-    ).hexdigest()[:13]
-    reply_mode_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
-    reply_mode = 'text' if reply_mode_roll > QQMA_REPLY_MODE_THRESHOLD else 'voice'
-    payload['_reply_strategy'] = {
-        'general_reply_mode_roll': round(reply_mode_roll, 6),
-        'threshold': QQMA_REPLY_MODE_THRESHOLD,
-        'reply_mode': reply_mode,
-        'roll_key_source': roll_key_source,
-        'independent_from_topic_reply_roll': True,
-    }
-    return [
-        '【本轮回复策略】',
-        f'roll={reply_mode_roll:.6f}；>0.2文本，≤0.2用Alyx语音技能；仅实际回复，NO_REPLY/POKE不变。',
-    ]
-
-
 def _message_text_for_payload(payload: dict) -> str:
     current = str(payload.get('current_user_message', '') or '').strip()
     if current:
@@ -1174,7 +1129,6 @@ def _message_text_for_payload(payload: dict) -> str:
             '【QQA主动协作任务】',
             f"task_type: {str(payload.get('task_type') or '')}",
         ], source='proactive_payload', priority=10)
-        plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='proactive_topic_tick_reply_mode')
         for fragment in _prompt_fragments_for_payload(payload):
             plan.add(
                 f"plugin:{str(fragment['slot'])}", list(fragment['lines']),
@@ -1191,7 +1145,6 @@ def _message_text_for_payload(payload: dict) -> str:
         is_group = bool(group_id)
         is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
-        plan.add('reply_strategy', _reply_strategy_prompt_lines(payload), source='stable_turn_reply_modality_roll', priority=15, selected_reason='direct_bot_mention_reply_mode')
         for fragment in _prompt_fragments_for_payload(payload):
             plan.add(
                 f"plugin:{str(fragment['slot'])}",

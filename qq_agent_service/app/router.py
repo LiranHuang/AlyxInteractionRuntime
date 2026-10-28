@@ -1825,6 +1825,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         segment_current_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id)
         if segment_current_text and current_text and qq_at_segment_hit:
             current_text = segment_current_text
+        if scene == 'group' and has_bot_mention and str(user_id or '').strip():
+            inbound_qq_message_id = _current_inbound_qq_message_id(message_id, raw_message_id)
+            payload['message_id'] = inbound_qq_message_id or str(message_id or raw_message_id or '').strip()
+            payload['reply_delivery'] = {
+                'direct_bot_mention': True,
+                'mention_source': mention_source,
+                'quote_message_id': inbound_qq_message_id,
+            }
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
             task_type=task_type,
@@ -1894,14 +1902,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             payload['delivery_effect'] = qqma_delivery_state.get('delivery_effect')
         payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
-        if scene == 'group' and has_bot_mention and str(user_id or '').strip():
-            inbound_qq_message_id = _current_inbound_qq_message_id(message_id, raw_message_id)
-            payload['message_id'] = inbound_qq_message_id or str(message_id or raw_message_id or '').strip()
-            payload['reply_delivery'] = {
-                'direct_bot_mention': True,
-                'mention_source': mention_source,
-                'quote_message_id': inbound_qq_message_id,
-            }
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
