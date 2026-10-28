@@ -1151,6 +1151,80 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         raise AssertionError('duplicate admitted-message action must fail closed')
 
 
+def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_and_neutral_on_failure():
+    class TerminalPlugin:
+        def __init__(self, name, decision, *, raises=False):
+            self.name = name
+            self.priority = 1
+            self.decision = decision
+            self.raises = raises
+            self.payloads = []
+            self.contexts = []
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            self.contexts.append(context)
+            if self.raises:
+                raise RuntimeError('terminal_handler_failed')
+            context.extras['_qqa_internal_payload']['identity']['mutated'] = self.name
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    payload = {
+        'content': '@all', 'identity': {'user_id': 'u1'}, 'scene': 'group',
+        'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1',
+    }
+    first_spec = {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 10}
+    second_spec = {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20}
+    first_manifest = PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': first_spec})
+    second_manifest = PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': second_spec})
+    first = TerminalPlugin('first', {'outcome': 'pass'})
+    second = TerminalPlugin('second', {'outcome': 'handled', 'reply': ''})
+    host = PluginHost([first_manifest, second_manifest])
+    host.plugins = [
+        type('Loaded', (), {'manifest': first_manifest, 'instance': first, 'name': 'first', 'priority': 1})(),
+        type('Loaded', (), {'manifest': second_manifest, 'instance': second, 'name': 'second', 'priority': 1})(),
+    ]
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'second', 'reply': ''}
+    assert payload == {
+        'content': '@all', 'identity': {'user_id': 'u1'}, 'scene': 'group',
+        'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1',
+    }
+    assert len(first.payloads) == 1 and len(second.payloads) == 1
+    assert (first.contexts[0].scene, first.contexts[0].group_id, first.contexts[0].user_id, first.contexts[0].message_id) == ('group', 'g1', 'u1', 'm1')
+    assert (second.contexts[0].scene, second.contexts[0].group_id, second.contexts[0].user_id, second.contexts[0].message_id) == ('group', 'g1', 'u1', 'm1')
+    first.decision = {'outcome': 'handled', 'reply': 'first terminal'}
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'first', 'reply': 'first terminal'}
+    assert len(second.payloads) == 1
+    for decision in (
+        {}, {'outcome': 'handled'}, {'outcome': 'handled', 'reply': 1},
+        {'outcome': 'handled', 'reply': 'x' * 12_001}, {'outcome': 'pass', 'extra': True},
+    ):
+        first.decision = decision
+        second.decision = {'outcome': 'pass'}
+        assert host.dispatch_configured_admitted_message_terminal_handlers(payload) is None
+    assert PluginHost([PluginManifest(name='first', module='plugins.first', enabled=False, config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+    assert PluginHost([PluginManifest(name='first', module='plugins.missing', config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+    first = TerminalPlugin('first', {'outcome': 'pass'}, raises=True)
+    second = TerminalPlugin('second', {'outcome': 'handled', 'reply': 'failure isolated'})
+    host.plugins = [
+        type('Loaded', (), {'manifest': first_manifest, 'instance': first, 'name': 'first', 'priority': 1})(),
+        type('Loaded', (), {'manifest': second_manifest, 'instance': second, 'name': 'second', 'priority': 1})(),
+    ]
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'second', 'reply': 'failure isolated'}
+    for duplicate in (
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'first-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20}}),
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 20}}),
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 10}}),
+    ):
+        assert PluginHost([first_manifest, duplicate]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+    for invalid in (
+        {}, {'name': 'bad name', 'operation': 'first.admitted_message_terminal.v1', 'order': 10},
+        {'name': 'first-terminal', 'operation': 'other.admitted_message_terminal.v1', 'order': 10},
+        {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': True},
+    ):
+        assert PluginHost([PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': invalid})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+
+
 def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     class GatePlugin:
         name = 'moderation'
@@ -1421,6 +1495,7 @@ if __name__ == '__main__':
     test_configured_health_projections_are_target_only_and_preserve_failure_contracts()
     test_configured_admitted_message_ingress_gates_are_closed_targeted_and_ordered()
     test_configured_admitted_message_actions_are_closed_and_targeted()
+    test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_and_neutral_on_failure()
     test_configured_post_normalization_message_gates_are_closed_and_targeted()
     test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_failure()

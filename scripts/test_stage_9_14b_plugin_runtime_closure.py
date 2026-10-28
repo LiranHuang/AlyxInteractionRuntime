@@ -3574,6 +3574,18 @@ def test_retired_direct_memory_fact_capability_is_absent() -> None:
             assert retired_symbol not in source, (relative_path, retired_symbol)
 
 
+def test_admitted_message_terminal_handler_is_generic_and_pre_observation() -> None:
+    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/all_members_counter/plugin.py').read_text(encoding='utf-8')
+    config_source = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'all_members_counter' not in router_source
+    terminal_index = router_source.index('pre_observation_terminal = _dispatch_admitted_message_terminal_handlers(')
+    observation_index = router_source.index("_emit_plugin_event('qqa.inbound_activity.v1'", terminal_index)
+    assert terminal_index < observation_index
+    assert "ADMITTED_MESSAGE_TERMINAL_OPERATION = 'all_members_counter.admitted_message_terminal.v1'" in plugin_source
+    assert 'admitted_message_terminal_handler:' in config_source
+
+
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     for symbol in (
@@ -3738,6 +3750,7 @@ if __name__ == '__main__':
     test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
     test_router_delegates_forward_incident_persistence_to_memory_plugin()
     test_retired_direct_memory_fact_capability_is_absent()
+    test_admitted_message_terminal_handler_is_generic_and_pre_observation()
     test_router_has_no_retired_observed_frequency_or_group_memory_seams()
     test_qqma_session_control_is_framework_native_and_single_owned()
     test_router_uses_generic_plugin_prompt_context_enrichment()

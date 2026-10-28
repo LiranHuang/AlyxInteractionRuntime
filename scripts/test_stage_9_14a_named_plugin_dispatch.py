@@ -94,7 +94,8 @@ def test_router_has_no_direct_all_members_counter_runtime_dependency() -> None:
     assert not any(name == 'plugins.all_members_counter' or name.startswith('plugins.all_members_counter.') for name in imports)
     source = router.read_text(encoding='utf-8')
     assert 'all_members_counter.try_handle' not in source
-    assert "dispatch_named_legacy('all_members_counter'" in source
+    assert 'all_members_counter' not in source
+    assert 'dispatch_configured_admitted_message_terminal_handlers' in source
 
 
 if __name__ == '__main__':

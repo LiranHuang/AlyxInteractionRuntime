@@ -123,6 +123,34 @@ def test_missing_framework_bridge_is_isolated_by_plugin_host_without_state_write
         assert not counter.ARCHIVE_PATH.exists()
 
 
+def test_manifest_terminal_handler_preserves_empty_terminal_reply_and_normal_pass_through() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        bridge = _bridge()
+        _reset_state(Path(d), bridge=bridge)
+        audits = []
+        services = PluginServices(framework=bridge, logger=lambda event_type, audit_payload: audits.append((event_type, audit_payload)))
+        manifest = PluginManifest(name='all_members_counter', module='plugins.all_members_counter.plugin', config={
+            'admitted_message_terminal_handler': {
+                'name': 'all-members-counter',
+                'operation': 'all_members_counter.admitted_message_terminal.v1',
+                'order': 49,
+            },
+        })
+        plugin = AllMembersCounterPlugin(services=services)
+        host = PluginHost([manifest], services=services)
+        host.plugins = [LoadedPlugin(manifest, plugin)]
+        payload = {**_ctx(role='admin', message_id='terminal-first'), 'content': '@全体成员 开会'}
+        first = host.dispatch_configured_admitted_message_terminal_handlers(payload)
+        assert first and first['plugin'] == 'all_members_counter'
+        assert '本周你已使用 @全体 1 次。' in first['reply']
+        for event_type in ('all_members_counter_plugin_claimed', 'plugin_dispatch_handled'):
+            event_payload = next(payload for observed_type, payload in audits if observed_type == event_type)
+            assert (event_payload['message_id'], event_payload['group_id'], event_payload['user_id']) == ('terminal-first', '10001', '20001')
+        duplicate = host.dispatch_configured_admitted_message_terminal_handlers(payload)
+        assert duplicate == {'plugin': 'all_members_counter', 'reply': ''}
+        assert host.dispatch_configured_admitted_message_terminal_handlers({**_ctx(segments=[], message_id='terminal-pass'), 'content': '普通消息'}) is None
+
+
 def test_snowluma_envelope_preserves_sender_role() -> None:
     envelope = normalize_snowluma_event({
         'post_type': 'message',
@@ -142,5 +170,6 @@ if __name__ == '__main__':
     test_admin_real_all_members_counts()
     test_duplicate_message_stats_and_reset_preserve_acl_rules()
     test_missing_framework_bridge_is_isolated_by_plugin_host_without_state_write()
+    test_manifest_terminal_handler_preserves_empty_terminal_reply_and_normal_pass_through()
     test_snowluma_envelope_preserves_sender_role()
     print('OK')

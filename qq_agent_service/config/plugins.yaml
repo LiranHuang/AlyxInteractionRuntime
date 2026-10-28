@@ -673,6 +673,10 @@ plugins:
   - group.all_members_counter
   state_dir: qq_agent_service/state/all_members_counter
   config:
+    admitted_message_terminal_handler:
+      name: all-members-counter
+      operation: all_members_counter.admitted_message_terminal.v1
+      order: 49
     non_at_handler: {handler_id: all_members_counter, order: 21, dispatch: message, source: all_members_counter, reason: all_members_counter, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled

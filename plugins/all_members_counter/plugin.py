@@ -1,6 +1,10 @@
 from plugins._runtime_handler_plugin import RuntimeHandlerPlugin
 from plugins.all_members_counter import runtime
 from qqa_plugin_sdk import PluginServices
+from qqa_plugin_sdk import PluginContext, PluginResult
+
+
+ADMITTED_MESSAGE_TERMINAL_OPERATION = 'all_members_counter.admitted_message_terminal.v1'
 
 
 class AllMembersCounterPlugin(RuntimeHandlerPlugin):
@@ -17,6 +21,22 @@ class AllMembersCounterPlugin(RuntimeHandlerPlugin):
     def setup(self, services: PluginServices) -> None:
         super().setup(services)
         runtime.configure(framework=services.framework)
+
+    def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation != ADMITTED_MESSAGE_TERMINAL_OPERATION:
+            return super().on_message(context)
+        payload = context.extras.get('_qqa_internal_payload')
+        if not isinstance(payload, dict):
+            return PluginResult.pass_(plugin=self.name, reason='admitted_message_terminal_invalid')
+        content = str(payload.get('content') or '')
+        result = runtime.try_handle(content, payload)
+        if isinstance(result, dict) and result.get('handled') is True and isinstance(result.get('reply'), str):
+            self._audit_claim(context, content)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'handled', 'reply': result['reply'],
+            }})
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
 
 
 def create_plugin(config=None, services=None):

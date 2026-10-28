@@ -38,6 +38,7 @@ from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_context,
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
+    dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
     resolve_configured_pre_qqma_terminal_command as shared_resolve_configured_pre_qqma_terminal_command,
@@ -67,6 +68,24 @@ def _request_plugin_decision(plugin: str, operation: str, payload: dict[str, Any
 def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     """Compatibility seam for the closed manifest-declared QQMA policy projection."""
     return shared_resolve_configured_qqma_turn_policy(payload)
+
+
+def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any]) -> dict[str, str] | None:
+    """Run generic, plugin-owned terminal handling before inbound observation."""
+    try:
+        decision = shared_dispatch_configured_admitted_message_terminal_handlers(payload)
+    except Exception as exc:
+        plugin_audit('admitted_message_terminal_handler_unavailable', error_type=exc.__class__.__name__)
+        return None
+    if (
+        isinstance(decision, dict)
+        and set(decision) == {'plugin', 'reply'}
+        and isinstance(decision.get('plugin'), str)
+        and decision['plugin'].strip()
+        and isinstance(decision.get('reply'), str)
+    ):
+        return {'plugin': decision['plugin'].strip(), 'reply': decision['reply']}
+    return None
 
 
 def _resolve_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
@@ -1902,7 +1921,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
                 return reply_text, audit_events
 
-    pre_all_members = _route_named_plugin('all_members_counter', content, {
+    pre_observation_terminal = _dispatch_admitted_message_terminal_handlers({
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
@@ -1919,10 +1938,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'content': content,
         'dry_run': dry_run,
     })
-    if isinstance(pre_all_members, dict) and pre_all_members.get('handled'):
-        return str(pre_all_members.get('reply') or ''), audit_events
-    if isinstance(pre_all_members, str) and pre_all_members:
-        return pre_all_members, audit_events
+    if pre_observation_terminal is not None:
+        audit_events.append({'event_type': 'admitted_message_terminal_handler_handled', 'payload': {
+            'plugin': pre_observation_terminal['plugin'],
+        }})
+        return pre_observation_terminal['reply'], audit_events
 
     if scene in {'group', 'private'} and str(user_id or '').strip():
         _emit_plugin_event('qqa.inbound_activity.v1', {

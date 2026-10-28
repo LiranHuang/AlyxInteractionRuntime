@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import inspect
 import json
@@ -46,6 +47,7 @@ _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
 })
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
+_ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
@@ -86,6 +88,10 @@ class ConfiguredPluginAdmittedMessageIngressGateError(ValueError):
 
 class ConfiguredPluginAdmittedMessageActionError(ValueError):
     """A manifest-declared post-normalization message action is malformed or ambiguous."""
+
+
+class ConfiguredPluginAdmittedMessageTerminalHandlerError(ValueError):
+    """A manifest-declared post-admission terminal handler is malformed or ambiguous."""
 
 
 class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
@@ -1451,6 +1457,88 @@ class PluginHost:
         )
 
     @classmethod
+    def _validate_admitted_message_terminal_handler_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
+        raw = manifest.config.get('admitted_message_terminal_handler') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'name', 'operation', 'order'}:
+            raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
+                f'admitted_message_terminal_handler_spec_invalid:{manifest.name}'
+            )
+        name = raw.get('name')
+        operation = raw.get('operation')
+        order = raw.get('order')
+        if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
+            raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
+                f'admitted_message_terminal_handler_name_invalid:{manifest.name}'
+            )
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
+                f'admitted_message_terminal_handler_operation_invalid:{manifest.name}'
+            )
+        if isinstance(order, bool) or not isinstance(order, int) or not 0 <= order <= 9999:
+            raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
+                f'admitted_message_terminal_handler_order_invalid:{manifest.name}'
+            )
+        return {'name': name, 'operation': operation, 'order': order}
+
+    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any) -> dict[str, str] | None:
+        """Run ordered plugin-owned terminal handlers before inbound observation.
+
+        A handler's explicit ``handled`` outcome is terminal even for an empty
+        reply. Missing, disabled, malformed, or failing declarations remain
+        neutral so they cannot suppress an otherwise normal AIR turn.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
+        try:
+            for manifest in self.manifests:
+                if not manifest.enabled:
+                    continue
+                spec = self._validate_admitted_message_terminal_handler_spec(manifest)
+                if spec is not None:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginAdmittedMessageTerminalHandlerError as exc:
+            self.services.audit('configured_admitted_message_terminal_handler_invalid', error=str(exc))
+            return None
+        if not declarations:
+            return None
+        names = [item[1]['name'] for item in declarations]
+        operations = [item[1]['operation'] for item in declarations]
+        orders = [item[1]['order'] for item in declarations]
+        if len(set(names)) != len(names) or len(set(operations)) != len(operations) or len(set(orders)) != len(orders):
+            self.services.audit('configured_admitted_message_terminal_handler_ambiguous', plugins=[item[0].name for item in declarations])
+            return None
+        for manifest, spec in sorted(declarations, key=lambda item: item[1]['order']):
+            legacy_context = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+            legacy_context['_qqa_internal_operation'] = spec['operation']
+            legacy_context['_qqa_internal_payload'] = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+            try:
+                result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', legacy_context))
+            except Exception as exc:
+                self.services.audit('configured_admitted_message_terminal_handler_dispatch_error', plugin=manifest.name, error_type=exc.__class__.__name__)
+                continue
+            if result.type == PluginResultType.PASS:
+                continue
+            routed = result.to_legacy()
+            decision = routed.get('decision') if isinstance(routed, dict) else None
+            if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+                continue
+            if (
+                isinstance(decision, dict)
+                and set(decision) == {'outcome', 'reply'}
+                and decision.get('outcome') == 'handled'
+                and isinstance(decision.get('reply'), str)
+                and len(decision['reply']) <= _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS
+            ):
+                return {'plugin': manifest.name, 'reply': decision['reply']}
+            self.services.audit('configured_admitted_message_terminal_handler_invalid_receipt', plugin=manifest.name)
+        return None
+
+    @classmethod
     def _validate_post_normalization_message_gate_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
         raw = manifest.config.get('post_normalization_message_gate') if isinstance(manifest.config, dict) else None
         if raw is None:
@@ -1894,6 +1982,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_ingress_gates(event)
+
+    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any) -> dict[str, str] | None:
+        return self.host().dispatch_configured_admitted_message_terminal_handlers(payload)
 
     def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
         return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)

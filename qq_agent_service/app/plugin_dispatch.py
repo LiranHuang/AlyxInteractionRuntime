@@ -189,6 +189,13 @@ def resolve_configured_pre_qqma_terminal_command(payload: dict[str, Any], *, pha
     )
 
 
+def dispatch_configured_admitted_message_terminal_handlers(payload: dict[str, Any]) -> dict[str, str] | None:
+    """Dispatch the reply-only terminal phase before inbound observation."""
+    return _PLUGIN_RUNTIME.dispatch_configured_admitted_message_terminal_handlers(
+        deepcopy(payload if isinstance(payload, dict) else {}),
+    )
+
+
 def collect_qqma_prompt_context(
     payload: dict[str, Any],
     *,
