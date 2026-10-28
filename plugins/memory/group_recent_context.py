@@ -1,3 +1,4 @@
+"""Memory plugin storage for recent group context."""
 from __future__ import annotations
 
 import json

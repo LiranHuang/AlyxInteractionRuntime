@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from qq_agent_service.app.qqma_memory_v2 import group_memory
-from qq_agent_service.app.qqma_memory_v2 import group_recent_context
+from plugins.memory import group_recent_context
 
 
 def test_group_memory_skips_messages_over_300_chars() -> None:

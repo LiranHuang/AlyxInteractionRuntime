@@ -1,3 +1,4 @@
+"""Memory plugin storage for recent user context."""
 from __future__ import annotations
 
 import json

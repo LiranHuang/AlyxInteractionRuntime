@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.qqma_memory_v2 import user_recent_context as recent_context
-from qq_agent_service.app.qqma_memory_v2 import group_recent_context
+from plugins.memory import user_recent_context as recent_context
+from plugins.memory import group_recent_context
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, render_l1_packet
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query
 from qq_agent_service.app import router

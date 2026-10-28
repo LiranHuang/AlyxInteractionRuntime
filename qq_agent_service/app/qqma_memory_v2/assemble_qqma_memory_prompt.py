@@ -204,7 +204,7 @@ def assemble_unread_instruction_temporary_memory_prompt(*, user_id: str | None) 
     if not uid:
         return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
     from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts
-    from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
+    from plugins.memory.user_recent_context import get_user_recent_context
 
     user_context = get_user_recent_context(uid, limit=80)
     instruction_entries = [

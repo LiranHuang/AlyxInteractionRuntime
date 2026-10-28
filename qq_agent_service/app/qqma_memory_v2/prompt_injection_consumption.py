@@ -4,11 +4,11 @@ from collections import defaultdict
 from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import (
+from plugins.memory.group_recent_context import (
     get_group_recent_context,
     mark_group_recent_context_prompt_injected,
 )
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import (
+from plugins.memory.user_recent_context import (
     get_user_recent_context,
     mark_user_recent_context_prompt_injected,
 )

@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 from plugins.arsenal.plugin import _qqma_unread_instruction_interaction
 from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_tool_runtime
-from qq_agent_service.app.qqma_memory_v2 import user_recent_context
+from plugins.memory import user_recent_context
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import (
     assemble_unread_instruction_temporary_memory_prompt,
 )

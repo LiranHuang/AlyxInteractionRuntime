@@ -16,7 +16,7 @@ from qqa_plugin_sdk import FrameworkBridge
 from qq_agent_service.app.audit_logger import audit, safe_group_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_persistent_backend_config
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
+from plugins.memory.group_recent_context import get_group_recent_context
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 
 

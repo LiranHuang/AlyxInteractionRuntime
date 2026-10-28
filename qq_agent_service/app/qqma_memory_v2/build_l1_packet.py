@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.config_service import get_qqmanager_memory_root
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import get_group_recent_context
+from plugins.memory.group_recent_context import get_group_recent_context
 from qq_agent_service.app.qqma_memory_v2.group_today_nomic import recall_today_group_memory
 from qq_agent_service.app.message_ids import prompt_message_id
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
+from plugins.memory.user_recent_context import get_user_recent_context
 
 DEFAULT_USER_RECENT_LIMIT = 8
 DEFAULT_GROUP_RECENT_LIMIT = 16

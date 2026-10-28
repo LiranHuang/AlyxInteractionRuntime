@@ -100,9 +100,7 @@ def _load_outbound_module(splitter, captured_contexts: list[dict]):
         'qq_agent_service.app.qqbot_transport',
         'qq_agent_service.app.qq_at_mentions',
         'qq_agent_service.app.reply_normalizer',
-        'qq_agent_service.app.qqma_memory_v2.group_recent_context',
         'qq_agent_service.app.state',
-        'qq_agent_service.app.qqma_memory_v2.user_recent_context',
         'qq_agent_service.app.plugin_dispatch',
         'qq_agent_service.app.outbound_service',
     )
@@ -136,9 +134,7 @@ def _load_outbound_module(splitter, captured_contexts: list[dict]):
         normalizer.final_outbound_text_guard = lambda value, **_kwargs: str(value or '')
         sys.modules[normalizer.__name__] = normalizer
         for name, attr in (
-            ('qq_agent_service.app.qqma_memory_v2.group_recent_context', 'record_group_recent_context'),
             ('qq_agent_service.app.state', 'append_turn'),
-            ('qq_agent_service.app.qqma_memory_v2.user_recent_context', 'record_user_recent_context'),
         ):
             module = types.ModuleType(name)
             setattr(module, attr, lambda *_args, **_kwargs: None)

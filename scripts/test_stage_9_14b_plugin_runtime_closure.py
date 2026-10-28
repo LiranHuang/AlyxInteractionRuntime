@@ -3518,6 +3518,7 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
     assert 'action: router-instruction-interaction' in config
     assert 'operation: memory.mark_router_instruction_interaction.v1' in config
     assert 'from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context' not in source
+    assert 'from plugins.memory.user_recent_context import record_user_recent_context' not in source
     assert 'ROUTER_INSTRUCTION_INTERACTION_OPERATION' in memory_source
     assert 'def mark_router_instruction_interaction(' in memory_source
     operation_body = memory_source.split('def mark_router_instruction_interaction(', 1)[1].split('    @staticmethod', 1)[0]

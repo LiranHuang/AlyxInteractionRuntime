@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet_from_contexts, get_possible_scenes, select_l1_prompt_messages, update_possible_scene
-from qq_agent_service.app.qqma_memory_v2 import group_recent_context, user_recent_context
+from plugins.memory import group_recent_context, user_recent_context
 
 
 def _ts(seconds_ago: int) -> str:
