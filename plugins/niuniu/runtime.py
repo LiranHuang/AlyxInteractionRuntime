@@ -17,7 +17,7 @@ from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.economy.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
-from qq_agent_service.app.merit_messages import append_merit_balance_hint
+from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client

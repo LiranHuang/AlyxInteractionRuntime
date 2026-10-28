@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# Economy presentation policy; owned by the economy plugin.
+
 MERIT_BALANCE_HINT = '发送[我的资产]查看余额'
 
 

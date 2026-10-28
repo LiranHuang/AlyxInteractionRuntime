@@ -21,7 +21,7 @@ from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.economy.state import asset_service
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
-from qq_agent_service.app.merit_messages import append_merit_balance_hint
+from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.state.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_now
 
