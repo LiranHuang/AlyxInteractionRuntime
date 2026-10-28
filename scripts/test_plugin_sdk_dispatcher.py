@@ -1767,6 +1767,13 @@ def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
     from plugins.proactive.plugin import ProactivePlugin
 
     collector = lambda _payload: []
+    dependency_services = {
+        name: object()
+        for name in (
+            'arsenal', 'economy', 'farm', 'pocket_palou',
+            'alyx_daily_welfare', 'moderation',
+        )
+    }
     manifest = PluginManifest(
         name='proactive',
         module='plugins.proactive.plugin',
@@ -1776,6 +1783,10 @@ def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
         manifests=[manifest],
         services=PluginServices(qqma_prompt_fragment_collector=collector),
     )
+    # Proactive's declared services are plugin-owned dependencies.  Supply
+    # inert target services here so this boundary test can load the real
+    # plugin without reverting to an undeclared framework fallback.
+    host.get_service = dependency_services.__getitem__
     plugin = host.get_plugin('proactive')
     assert isinstance(plugin, ProactivePlugin)
     assert plugin.services.qqma_prompt_fragment_collector is collector
