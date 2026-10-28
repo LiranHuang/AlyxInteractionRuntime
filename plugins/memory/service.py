@@ -6,6 +6,14 @@ from typing import Any
 class MemoryPluginService:
     """Memory plugin's implementation of the public memory-service contract."""
 
+    def get_group_recent_context(self, *, group_id: str, limit: int) -> dict[str, Any]:
+        from plugins.memory.group_recent_context import get_group_recent_context
+        return get_group_recent_context(group_id, limit=limit)
+
+    def get_user_recent_context(self, *, user_id: str, limit: int) -> dict[str, Any]:
+        from plugins.memory.user_recent_context import get_user_recent_context
+        return get_user_recent_context(user_id, limit=limit)
+
     def status(self) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.build_l2_memory import memory_v2_status
         return memory_v2_status()

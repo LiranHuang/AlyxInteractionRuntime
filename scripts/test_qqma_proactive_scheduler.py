@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
@@ -445,7 +446,6 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=16: _recent(gid, now=now['value'])))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
         stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         _patch_noop_non_topic_ticks(stack)
@@ -799,7 +799,7 @@ def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
         ret = scheduler.evaluate_memory_build_trigger(
             {
                 'source_kind': 'recent_observation',
@@ -835,7 +835,7 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
         for offset in range(4):
             scheduler.record_inbound_activity(
                 route_scene='group',
@@ -878,7 +878,7 @@ def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
         for native_id in native_ids:
             scheduler.record_inbound_activity(
                 route_scene='group',
@@ -933,7 +933,7 @@ def test_l1_recent_candidate_keeps_latest_five_evidence_messages() -> None:
         ],
     }
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, 'get_group_recent_context', lambda gid, limit=24: ctx))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
         items = scheduler._l1_recent_memory_build_candidate(
             group_id='1138387946',
             user_id='1001',
@@ -944,6 +944,44 @@ def test_l1_recent_candidate_keeps_latest_five_evidence_messages() -> None:
     assert items[0]['evidence_message_ids'] == ['7001', '7002', '7003', '7004', '7005']
 
 
+def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
+    from qqa_plugin_sdk import PluginServices
+
+    services = PluginServices(service_lookup=lambda _name: None)
+    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), Patch(scheduler, 'audit', lambda *_args, **_kwargs: None):
+        assert scheduler._l1_recent_memory_build_candidate(
+            group_id='1138387946', user_id='1001', message_id='7005', text='需要记住的内容',
+        ) == []
+        assert scheduler._l1_private_recent_memory_build_candidate(
+            user_id='1001', message_id='7005', text='需要记住的内容',
+        ) == []
+
+
+def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
+    from plugins.memory import group_recent_context
+    from plugins.memory.service import MemoryPluginService
+    from plugins.proactive.plugin import ProactivePlugin
+    from qqa_plugin_sdk import PluginServices
+
+    service = MemoryPluginService()
+    monkeypatch.setattr(group_recent_context, 'get_group_recent_context', lambda group_id, *, limit: {
+        'entries': [{'role': 'user', 'user_id': '1001', 'message_id': '7005', 'text': '要保留的内容'}],
+    })
+    for name in (
+        '_MEMORY_SERVICE_PROVIDER', '_PROMPT_FRAGMENT_COLLECTOR', '_ARSENAL_CATALOG_SERVICE',
+        '_ARSENAL_RECHARGE_SERVICE', '_ECONOMY_SERVICE', '_FARM_SERVICE', '_POCKET_PALOU_SERVICE',
+        '_DAILY_WELFARE_SERVICE', '_MODERATION_SERVICE', '_POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED',
+    ):
+        monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
+    dependencies = object()
+    services = PluginServices(service_lookup=lambda name: service if name == 'memory' else dependencies)
+    ProactivePlugin(services=services).setup(services)
+    candidate = scheduler._l1_recent_memory_build_candidate(
+        group_id='1138387946', user_id='1001', message_id='7005', text='要保留的内容',
+    )
+    assert candidate and candidate[0]['evidence_message_ids'] == ['7005']
+
+
 def test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messages() -> None:
     now = {'value': 1000.0}
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
@@ -951,7 +989,7 @@ def test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messa
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, 'get_user_recent_context', lambda uid, limit=24: _user_recent(uid, now=now['value'])))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_user_recent_context=lambda *, user_id, limit: _user_recent(user_id, now=now['value']))))
         for offset in range(5):
             scheduler.record_inbound_activity(
                 route_scene='private',

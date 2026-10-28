@@ -16,7 +16,6 @@ from qqa_plugin_sdk import FrameworkBridge
 from qq_agent_service.app.audit_logger import audit, safe_group_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_persistent_backend_config
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from plugins.memory.group_recent_context import get_group_recent_context
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 
 
@@ -33,6 +32,7 @@ _MEDIA_LINE = re.compile(r'^MEDIA:(.+)$', re.MULTILINE)
 _WAI_PROMPT_LINE = re.compile(r'^WAI_PROMPT:(.+)$', re.MULTILINE)
 _WAI_SERVICE: Any | None = None
 _WAI_SERVICE_PROVIDER: Callable[[], Any] | None = None
+_MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 _ENCOURAGEMENT_RE = re.compile(r'加油|稳稳(?:拿下|向前|推进)|继续努力|坚持住|冲(?:呀|鸭|一把|起来)|祝(?:愿)?|别忘|记得')
 _AUDIENCE_RE = re.compile(r'团友|大家|各位|你们?|我们|小伙伴|车长|正在[^，。！？]{0,12}的(?:人|朋友|团友|大家)')
@@ -64,10 +64,12 @@ def configure(
     state_dir: str | Path | None = None,
     wai_service: Any | None = None,
     wai_service_provider: Callable[[], Any] | None = None,
+    memory_service_provider: Callable[[], Any] | None = None,
 ) -> None:
-    global _CONFIG, _STATE_DIR, _WAI_SERVICE, _WAI_SERVICE_PROVIDER
+    global _CONFIG, _STATE_DIR, _WAI_SERVICE, _WAI_SERVICE_PROVIDER, _MEMORY_SERVICE_PROVIDER
     with _LOCK:
         _CONFIG = dict(config or {})
+        _MEMORY_SERVICE_PROVIDER = memory_service_provider
         candidate = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
         _STATE_DIR = candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
         if wai_service_provider is not None:
@@ -206,7 +208,9 @@ def _due_claims(cfg: dict[str, Any], now: float, state: dict[str, Any], *, limit
 
 def _recent_context(group_id: str) -> dict[str, Any]:
     try:
-        context = get_group_recent_context(group_id, limit=40)
+        if _MEMORY_SERVICE_PROVIDER is None:
+            return {'entries': []}
+        context = _MEMORY_SERVICE_PROVIDER().get_group_recent_context(group_id=group_id, limit=40)
         return context if isinstance(context, dict) else {'entries': []}
     except Exception:
         return {'entries': []}

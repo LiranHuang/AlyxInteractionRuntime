@@ -27,6 +27,7 @@ class AlyxDailyWelfarePlugin:
             self.config,
             state_dir=services.state_dir,
             wai_service_provider=lambda: services.plugin_service('comfyui_wai'),
+            memory_service_provider=services.memory_service,
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:

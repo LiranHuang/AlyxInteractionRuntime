@@ -25,6 +25,7 @@ class ProactivePlugin:
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
+            memory_service_provider=services.memory_service,
             arsenal_catalog_service=services.plugin_service('arsenal'),
             arsenal_recharge_service=services.plugin_service('arsenal'),
             economy_service=services.plugin_service('economy'),

@@ -12,9 +12,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from plugins.memory.group_recent_context import get_group_recent_context
 from qq_agent_service.app.message_ids import prompt_message_id
-from plugins.memory.user_recent_context import get_user_recent_context
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
 
@@ -26,6 +24,7 @@ _STOP = threading.Event()
 _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+_MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _ARSENAL_CATALOG_SERVICE: Any | None = None
 _ARSENAL_RECHARGE_SERVICE: Any | None = None
 _ECONOMY_SERVICE: Any | None = None
@@ -1164,7 +1163,13 @@ def _l1_recent_memory_build_candidate(*, group_id: str, user_id: str, message_id
     current_mid = prompt_message_id(message_id)
     if not gid or not current_text or not uid or uid in BOT_USER_IDS:
         return []
-    ctx = get_group_recent_context(gid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    try:
+        if _MEMORY_SERVICE_PROVIDER is None:
+            return []
+        ctx = _MEMORY_SERVICE_PROVIDER().get_group_recent_context(group_id=gid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    except Exception as exc:
+        audit('proactive_memory_context_unavailable', scope='group', error_type=exc.__class__.__name__)
+        return []
     entries = ctx.get('entries') if isinstance(ctx, dict) else []
     rows = [item for item in entries if isinstance(item, dict)]
     if current_mid and not any(str(item.get('message_id') or '') == current_mid for item in rows):
@@ -1202,7 +1207,13 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
     current_mid = prompt_message_id(message_id)
     if not current_text or not uid or uid in BOT_USER_IDS:
         return []
-    ctx = get_user_recent_context(uid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    try:
+        if _MEMORY_SERVICE_PROVIDER is None:
+            return []
+        ctx = _MEMORY_SERVICE_PROVIDER().get_user_recent_context(user_id=uid, limit=L1_RECENT_CANDIDATE_LIMIT)
+    except Exception as exc:
+        audit('proactive_memory_context_unavailable', scope='private', error_type=exc.__class__.__name__)
+        return []
     entries = ctx.get('entries') if isinstance(ctx, dict) else []
     rows = [item for item in entries if isinstance(item, dict)]
     if current_mid and not any(str(item.get('message_id') or '') == current_mid for item in rows):
@@ -1308,6 +1319,7 @@ def configure(
     config: dict[str, Any] | None = None,
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    memory_service_provider: Callable[[], Any] | None = None,
     arsenal_catalog_service: Any | None = None,
     arsenal_recharge_service: Any | None = None,
     economy_service: Any | None = None,
@@ -1317,7 +1329,7 @@ def configure(
     moderation_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
-    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR
+    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
     global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
     global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE, _MODERATION_SERVICE
     values = config if isinstance(config, dict) else {}
@@ -1325,6 +1337,7 @@ def configure(
         values.get('pocket_palou_legendary_announcements_enabled', True)
     )
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
+    _MEMORY_SERVICE_PROVIDER = memory_service_provider
     _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
     _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
     _ECONOMY_SERVICE = economy_service

@@ -22,6 +22,10 @@ def resolve_l2_access_scope(*, current_user_id: str, resolved_subject_user_ids: 
 class MemoryService(Protocol):
     """Transport-neutral memory contract exposed to plugins."""
 
+    def get_group_recent_context(self, *, group_id: str, limit: int) -> dict[str, Any]: ...
+
+    def get_user_recent_context(self, *, user_id: str, limit: int) -> dict[str, Any]: ...
+
     def status(self) -> dict[str, Any]: ...
 
     def inspect_l2(

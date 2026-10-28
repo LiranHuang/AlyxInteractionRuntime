@@ -104,6 +104,28 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     assert payload['group_recent_context']['entries'][0]['text'] == '今天继续加油'
 
 
+def test_recent_context_resolves_enabled_memory_or_empty_when_disabled(monkeypatch) -> None:
+    from plugins.memory import group_recent_context
+    from qqa_core.plugin_host import PluginHost
+    from qqa_plugin_sdk.manifest import PluginManifest
+
+    expected = {'entries': [{'text': '群聊上下文'}]}
+    monkeypatch.setattr(group_recent_context, 'get_group_recent_context', lambda group_id, *, limit: expected)
+    monkeypatch.setattr(runtime, '_MEMORY_SERVICE_PROVIDER', None)
+    for enabled in (True, False):
+        host = PluginHost(manifests=[
+            PluginManifest(name='memory', module='plugins.memory.plugin', enabled=enabled),
+            PluginManifest(name='alyx_daily_welfare', module='plugins.alyx_daily_welfare.plugin'),
+        ], services=_services())
+        host.get_plugin('alyx_daily_welfare')
+        if enabled:
+            assert runtime._recent_context('123') == expected
+            assert host.get_plugin('memory') is not None
+        else:
+            assert runtime._recent_context('123') == {'entries': []}
+            assert host.get_plugin('memory') is None
+
+
 def test_execute_submits_validated_media_and_group_caption() -> None:
     sent: list[tuple[str, str, dict]] = []
     requests: list[dict] = []

@@ -164,6 +164,17 @@ def test_memory_plugin_exposes_typed_provider_without_core_adapter() -> None:
     assert resolved is plugin.service
 
 
+def test_memory_provider_forwards_recent_context_to_its_owner(monkeypatch) -> None:
+    from plugins.memory import group_recent_context, user_recent_context
+    from plugins.memory.service import MemoryPluginService
+
+    monkeypatch.setattr(group_recent_context, 'get_group_recent_context', lambda group_id, *, limit: {'id': group_id, 'limit': limit})
+    monkeypatch.setattr(user_recent_context, 'get_user_recent_context', lambda user_id, *, limit: {'id': user_id, 'limit': limit})
+    service = MemoryPluginService()
+    assert service.get_group_recent_context(group_id='g1', limit=4) == {'id': 'g1', 'limit': 4}
+    assert service.get_user_recent_context(user_id='u1', limit=3) == {'id': 'u1', 'limit': 3}
+
+
 def test_core_dispatch_no_longer_owns_domain_adapters() -> None:
     root = Path(__file__).resolve().parents[1]
     dispatch = (root / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
