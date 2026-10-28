@@ -39,7 +39,7 @@ EXPECTED_ORDER = [
     'help',
     'join_workflows',
     'non_at_business',
-    'proactive',
+    'interaction_trigger',
     'alyx_daily_welfare',
     'persona_progression',
     'moderation',

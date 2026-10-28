@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
 from qqa_core import build_default_plugin_host
-from plugins.proactive import runtime as scheduler
+from plugins.interaction_trigger import runtime as scheduler
 from plugins.memory.l3_maintenance import L3Maintenance, L3_BUILD_PENDING_MIN_L2_ITEMS, L3_BUILD_PENDING_MAX_DELAY_SECONDS, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
@@ -172,7 +172,7 @@ def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None
     try:
         _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
         host = build_default_plugin_host()
-        assert host.get_service('proactive') is not None
+        assert host.get_service('interaction_trigger') is not None
         data: dict = {}
         assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
         assert calls == []
@@ -1003,10 +1003,10 @@ def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
 
 
 def test_proactive_plugin_does_not_enqueue_when_memory_disabled() -> None:
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     from qqa_plugin_sdk import PluginServices
 
-    plugin = ProactivePlugin(services=PluginServices(service_lookup=lambda _name: None))
+    plugin = InteractionTriggerPlugin(services=PluginServices(service_lookup=lambda _name: None))
     with Patch(scheduler, 'evaluate_memory_build_trigger', lambda _payload: (_ for _ in ()).throw(AssertionError('must not enqueue'))):
         result = plugin.evaluate_memory_build_trigger({'source_kind': 'model_final'})
     assert result == {'enqueued': 0, 'skipped': True, 'reason': 'memory_plugin_disabled'}
@@ -1035,7 +1035,7 @@ def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
 def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
     from plugins.memory import group_recent_context
     from plugins.memory.service import MemoryPluginService
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     from qqa_plugin_sdk import PluginServices
 
     service = MemoryPluginService()
@@ -1050,7 +1050,7 @@ def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
         monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
     dependencies = object()
     services = PluginServices(service_lookup=lambda name: service if name == 'memory' else dependencies)
-    ProactivePlugin(services=services).setup(services)
+    InteractionTriggerPlugin(services=services).setup(services)
     candidate = scheduler._l1_recent_memory_build_candidate(
         group_id='1138387946', user_id='1001', message_id='7005', text='要保留的内容',
     )

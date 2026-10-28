@@ -174,7 +174,7 @@ def test_real_manifest_and_main_lifecycle_boundary() -> None:
         'on_failed': 'raise',
     }
     assert manifests['weekly_legion_report'].config['lifecycle']['startup']['success']['value_types']['result'] == 'mapping'
-    assert manifests['proactive'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.post_mirror_stop'
+    assert manifests['interaction_trigger'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.post_mirror_stop'
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     lifecycle = source[source.index("async def _startup_plugin_lifecycle_coordinator()"):source.index('AUDIT_PATH =')]
     assert lifecycle.index("'startup.pre_mirror'") < lifecycle.index('start_qqma_mirror_listener(') < lifecycle.index("'startup.post_mirror'")

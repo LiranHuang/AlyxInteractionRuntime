@@ -132,8 +132,8 @@ def test_mirror_uses_only_generic_output_stages_for_arsenal_machine_output() -> 
 
 
 def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -> None:
-    proactive_plugin = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
-    proactive_runtime = (ROOT / 'plugins/proactive/runtime.py').read_text(encoding='utf-8')
+    proactive_plugin = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
+    proactive_runtime = (ROOT / 'plugins/interaction_trigger/runtime.py').read_text(encoding='utf-8')
     arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
     manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
     for forbidden in (
@@ -141,12 +141,12 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
         'plugins.pocket_palou', 'plugins.farm', 'plugins.alyx_daily_welfare', 'plugins.moderation.actions',
     ):
         assert forbidden not in proactive_runtime
-    assert "services.plugin_service('arsenal')" in proactive_plugin
-    assert "services.plugin_service('economy')" in proactive_plugin
-    assert "services.plugin_service('farm')" in proactive_plugin
-    assert "services.plugin_service('pocket_palou')" in proactive_plugin
-    assert "services.plugin_service('alyx_daily_welfare')" in proactive_plugin
-    assert "services.plugin_service('moderation')" in proactive_plugin
+    assert "optional_service('arsenal')" in proactive_plugin
+    assert "optional_service('economy')" in proactive_plugin
+    assert "optional_service('farm')" in proactive_plugin
+    assert "optional_service('pocket_palou')" in proactive_plugin
+    assert "optional_service('alyx_daily_welfare')" in proactive_plugin
+    assert "optional_service('moderation')" in proactive_plugin
     assert 'def _arsenal_catalog_service(' in proactive_runtime
     assert 'def _arsenal_recharge_service(' in proactive_runtime
     assert 'def _economy_service(' in proactive_runtime
@@ -156,7 +156,7 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     assert 'def _moderation_service(' in proactive_runtime
     assert 'def start_scheduled_catalog_update(' in arsenal
     assert 'def run_recharge_watchdog(' in arsenal
-    assert '- name: proactive\n  module: plugins.proactive.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  depends_on:\n  - arsenal\n  - economy\n  - farm\n  - pocket_palou\n  - alyx_daily_welfare\n  - moderation' in manifest
+    assert '- name: interaction_trigger\n  module: plugins.interaction_trigger.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  permissions:' in manifest
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:
@@ -467,12 +467,12 @@ def test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load() ->
 def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     from plugins.meme_learning.plugin import MemeLearningPlugin
     from plugins.moderation.plugin import ModerationPlugin
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     audits: list[tuple[str, dict]] = []
     services = PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload)))
 
-    proactive = ProactivePlugin(services=services)
+    proactive = InteractionTriggerPlugin(services=services)
     inbound: dict = {}
     proactive.record_inbound_activity = lambda **kwargs: inbound.update(kwargs)
     assert proactive.on_event({'event_type': 'qqa.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
@@ -505,7 +505,7 @@ def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
 
 def test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources() -> None:
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    plugin_source = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
     assert '_proactive_inbound_activity_record' not in main_source
     assert 'def _message_has_bot_mention(' not in main_source
     assert 'proactive.inbound_activity_record.v1' not in main_source
@@ -541,14 +541,14 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
         'wotb', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts',
         'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
         'ping', 'summarize', 'help', 'join_workflows',
-        'non_at_business', 'proactive', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
+        'non_at_business', 'interaction_trigger', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
     }
     assert {name for name, entry in by_name.items() if entry.get('enabled') and entry.get('config', {}).get('scope') == expected_scope} >= expected_names
     for priority, expected_names in {
         44: ('title', 'comfyui_wai'),
         45: ('soulx_singing', 'cosyvoice_tts', 'weekly_legion_report'),
         46: ('multimodal_companion', 'meme_learning'),
-        59: ('proactive', 'alyx_daily_welfare'),
+        59: ('interaction_trigger', 'alyx_daily_welfare'),
         60: ('persona_progression', 'moderation'),
     }.items():
         assert tuple(entry['name'] for entry in plugins if entry['priority'] == priority) == expected_names
@@ -575,7 +575,7 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': []}
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    proactive_source = (ROOT / 'plugins/proactive/plugin.py').read_text(encoding='utf-8')
+    proactive_source = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
     assert 'def _prompt_plugin_fragments' not in source
     assert 'moderation.qqma_prompt_capability.v1' not in source
     assert 'meme_learning.qqma_prompt_context.v1' not in source
@@ -3104,9 +3104,9 @@ def test_model_final_event_preserves_correlated_ingress_provenance(monkeypatch) 
 
 
 def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
-    plugin = ProactivePlugin()
+    plugin = InteractionTriggerPlugin()
     captured: dict = {}
     plugin.evaluate_memory_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
     result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
@@ -3128,17 +3128,17 @@ def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
     ):
         source = path.read_text(encoding='utf-8')
-        assert "_plugin_service('proactive')" not in source
+        assert "_plugin_service('interaction_trigger')" not in source
         assert '.evaluate_memory_build_trigger(' not in source
-        assert "'proactive.memory_build_trigger.v1'" not in source
+        assert "'interaction_trigger.memory_build_trigger.v1'" not in source
         assert "emit_plugin_event('air.model_final.v1'" in source
 
 
 def test_private_model_evidence_requires_exact_turn_provenance() -> None:
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 
-    plugin = ProactivePlugin()
+    plugin = InteractionTriggerPlugin()
     calls = []
     plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
     evidence = {'subject_user_id': '10001', 'group_id': '', 'evidence_message_ids': ['123456'], 'confidence': 0.9}
@@ -3160,9 +3160,9 @@ def test_private_model_evidence_requires_exact_turn_provenance() -> None:
 
 
 def test_group_model_evidence_retains_numeric_identifier_boundary() -> None:
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
-    plugin = ProactivePlugin()
+    plugin = InteractionTriggerPlugin()
     calls = []
     plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
     turn = {'reply_delivery': {'direct_bot_mention': True}, 'route': {'scene': 'group', 'group_id': '10002'}}
@@ -3179,12 +3179,12 @@ def test_group_model_evidence_retains_numeric_identifier_boundary() -> None:
 
 def test_model_memory_build_respects_memory_plugin_scope(monkeypatch) -> None:
     from plugins.memory.plugin import MemoryPlugin
-    from plugins.proactive import runtime
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger import runtime
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     from qqa_plugin_sdk import PluginServices
 
     memory = MemoryPlugin(config={'scope': {'default': 'enabled', 'private_enabled': False, 'disabled_groups': ['10002']}})
-    proactive = ProactivePlugin(services=PluginServices(memory=memory.service))
+    proactive = InteractionTriggerPlugin(services=PluginServices(memory=memory.service))
     calls = []
     monkeypatch.setattr(runtime, 'evaluate_memory_build_trigger', lambda payload: calls.append(payload) or {'enqueued': 1})
     assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': ''})['reason'] == 'memory_scope_disabled'
@@ -3205,9 +3205,9 @@ def test_model_memory_build_respects_memory_plugin_scope(monkeypatch) -> None:
 
 def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
     from app import main
-    from plugins.proactive.plugin import GROUP_BATCH_RECORD_OPERATION, ProactivePlugin
+    from plugins.interaction_trigger.plugin import GROUP_BATCH_RECORD_OPERATION, InteractionTriggerPlugin
 
-    plugin = ProactivePlugin()
+    plugin = InteractionTriggerPlugin()
     record = {
         'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'recent text',
         'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/image.png'}],

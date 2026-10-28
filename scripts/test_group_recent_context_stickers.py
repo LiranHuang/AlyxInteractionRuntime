@@ -126,7 +126,7 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
     class Proactive:
         def record_group_batch_message(self, **kwargs):
             calls.append(('batch', kwargs)); return {'recorded': True}
-    services = PluginServices(framework=SimpleNamespace(prepare_inbound_image_sources=lambda *args, **kwargs: ([], [])), service_lookup=lambda name: Proactive() if name == 'proactive' else None)
+    services = PluginServices(framework=SimpleNamespace(prepare_inbound_image_sources=lambda *args, **kwargs: ([], [])), service_lookup=lambda name: Proactive() if name == 'interaction_trigger' else None)
     plugin = memory_plugin.MemoryPlugin(services=services)
     def recent(*args, **kwargs): calls.append(('recent', kwargs))
     def forward(**kwargs): calls.append(('forward', kwargs))

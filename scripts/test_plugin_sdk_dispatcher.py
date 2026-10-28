@@ -1834,7 +1834,7 @@ def test_runtime_health_projection_facade_delegates_without_translation():
 
 
 def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
-    from plugins.proactive.plugin import ProactivePlugin
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     collector = lambda _payload: []
     dependency_services = {
@@ -1845,8 +1845,8 @@ def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
         )
     }
     manifest = PluginManifest(
-        name='proactive',
-        module='plugins.proactive.plugin',
+        name='interaction_trigger',
+        module='plugins.interaction_trigger.plugin',
         factory='create_plugin',
     )
     host = PluginHost(
@@ -1857,8 +1857,8 @@ def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
     # inert target services here so this boundary test can load the real
     # plugin without reverting to an undeclared framework fallback.
     host.get_service = dependency_services.__getitem__
-    plugin = host.get_plugin('proactive')
-    assert isinstance(plugin, ProactivePlugin)
+    plugin = host.get_plugin('interaction_trigger')
+    assert isinstance(plugin, InteractionTriggerPlugin)
     assert plugin.services.qqma_prompt_fragment_collector is collector
 
 

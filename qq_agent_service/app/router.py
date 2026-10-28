@@ -23,7 +23,7 @@ from qq_agent_service.app.async_reply import release, should_async, try_acquire
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.manager_core import classify_task_type
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from qq_agent_service.app.audit_logger import audit as plugin_audit
@@ -1426,17 +1426,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         inbound_transport = 'snowluma'
     trace_id = _trace_id_for_message(message_id, ingress_started_at)
     bot_self_id = _bot_self_id()
-    qq_at_segment_hit = bool(scene == 'private' or (bot_self_id and any(seg.get('type') == 'at' and isinstance(seg.get('data'), dict) and str(seg['data'].get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict))))
-    textual_hit, textual_source, matched_prefix, clean_content = _extract_textual_bot_mention(content)
-    if not textual_hit:
-        raw_hit, raw_source, raw_prefix, raw_clean = _extract_textual_bot_mention(raw_text)
-        if raw_hit:
-            textual_hit, textual_source, matched_prefix = raw_hit, raw_source, raw_prefix
-            clean_content = raw_clean
-            if not str(content or '').strip() and str(raw_clean or '').strip():
-                content = str(raw_clean or '').strip()
-    has_bot_mention = bool(qq_at_segment_hit or textual_hit or (scene == 'group' and reply_to_bot_mention))
-    mention_source = 'qq_at_segment' if qq_at_segment_hit else (textual_source if textual_hit else ('reply_to_bot' if scene == 'group' and reply_to_bot_mention else 'none'))
+    trigger = _resolve_router_capability('conversation-trigger', {
+        'scene': str(scene or ''), 'content': trigger_text_sample(content), 'raw_text': trigger_text_sample(raw_text),
+        'message_segments': trigger_message_segments(message_segments), 'bot_self_id': bot_self_id,
+        'reply_to_bot': bool(reply_to_bot_mention),
+    })
+    if not isinstance(trigger, dict) or type(trigger.get('triggered')) is not bool:
+        audit_events.append({'event_type': 'conversation_trigger_unavailable', 'payload': {'scene': str(scene or ''), 'message_id': str(message_id or '')}})
+        return '__NO_REPLY__', audit_events
+    has_bot_mention = trigger['triggered']
+    qq_at_segment_hit = trigger.get('at_segment') is True
+    textual_hit = trigger.get('textual') is True
+    mention_source = str(trigger.get('source') or 'none')
+    matched_prefix = str(trigger.get('matched_prefix') or '')
+    clean_content = str((raw_text if trigger.get('text_origin') == 'raw_text' else content) or '')
+    if not str(content or '').strip() and clean_content.strip():
+        content = clean_content.strip()
     # Ordinary group traffic is captured by the inbound memory/proactive path
     # and may reach QQMA only from a later sealed proactive tick.  Do not let
     # direct callers recreate the retired observed-message model lane.

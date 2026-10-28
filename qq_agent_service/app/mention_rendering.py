@@ -4,6 +4,27 @@ import re
 from typing import Any
 
 
+def trigger_message_segments(message_segments: list[dict] | None) -> list[dict[str, Any]]:
+    """Project address facts without copying media or unrelated payloads."""
+    result: list[dict[str, Any]] = []
+    for segment in message_segments or []:
+        if not isinstance(segment, dict):
+            continue
+        kind = str(segment.get('type') or '')
+        if kind not in {'at', 'reply'}:
+            continue
+        data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
+        keys = {'qq'} if kind == 'at' else {'id'}
+        result.append({'type': kind, 'data': {key: str(data[key]) for key in keys if key in data and data[key] is not None}})
+    return result
+
+
+def trigger_text_sample(value: str) -> str:
+    """Bound classifier input while retaining its prefix and suffix."""
+    text = str(value or '')
+    return text if len(text) <= 4096 else f'{text[:3072]}\n{text[-1024:]}'
+
+
 def _segment_at_label(seg: dict[str, Any], *, user_id_labels: dict[str, str] | None = None) -> tuple[str, str]:
     data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
     qq = str(data.get('qq') or '').strip()

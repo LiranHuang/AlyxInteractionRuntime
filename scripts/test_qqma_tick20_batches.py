@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
-from plugins.proactive import runtime as scheduler
+from plugins.interaction_trigger import runtime as scheduler
 from plugins.memory import assemble_qqma_tick_memory_prompt as assembler
 from plugins.memory import build_l2_memory as l2
 

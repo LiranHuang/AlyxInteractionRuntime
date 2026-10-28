@@ -18,7 +18,7 @@ SPECS = [
     ('ping', 'PingPlugin'),
     ('summarize', 'SummarizePlugin'),
 ]
-EXPECTED_TAIL = [name for name, _ in SPECS] + ['help', 'join_workflows', 'non_at_business', 'proactive', 'moderation']
+EXPECTED_TAIL = [name for name, _ in SPECS] + ['help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'moderation']
 
 
 def test_configured_plugins_replace_legacy_handlers() -> None:

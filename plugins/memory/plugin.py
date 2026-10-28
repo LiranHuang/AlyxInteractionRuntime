@@ -513,7 +513,7 @@ class MemoryPlugin:
             forward_ids = [*snowluma_forward_records.extract_forward_segment_ids(segments), *snowluma_forward_records.extract_forward_ids_from_text(raw_text)]
             if forward_ids:
                 record_forward_incident(user_id=user_id, group_id=group_id, message_id=message_id, text=recent, forward_ids=forward_ids)
-            result = self.services.plugin_service('proactive').record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=recent, source_facts=image_sources)
+            result = self.services.plugin_service('interaction_trigger').record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=recent, source_facts=image_sources)
             if not isinstance(result, dict):
                 raise RuntimeError('invalid_group_batch_record_result')
             self.services.audit('group_recent_context_capture_written', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat')

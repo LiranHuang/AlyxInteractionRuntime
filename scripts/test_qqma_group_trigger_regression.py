@@ -12,6 +12,44 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE_ROOT = ROOT / 'qq_agent_service'
 sys.path[:0] = [str(ROOT), str(SERVICE_ROOT)]
 from fastapi.testclient import TestClient
+from plugins.interaction_trigger.plugin import classify_conversation_trigger
+
+
+def test_plugin_owns_private_mentions_and_replies() -> None:
+    private = classify_conversation_trigger({'scene': 'private', 'content': 'hi'})
+    at = classify_conversation_trigger({'scene': 'group', 'bot_self_id': '10001', 'content': 'hi', 'message_segments': [{'type': 'at', 'data': {'qq': '10001'}}]})
+    reply = classify_conversation_trigger({'scene': 'group', 'content': 'hi', 'reply_to_bot': True})
+    other = classify_conversation_trigger({'scene': 'group', 'bot_self_id': '10001', 'content': 'hi', 'message_segments': [{'type': 'at', 'data': {'qq': '10002'}}]})
+    assert private['triggered'] and at['triggered'] and reply['triggered']
+    assert reply['source'] == 'reply_to_bot' and not other['triggered']
+
+
+def test_trigger_plugin_loads_without_business_plugins(monkeypatch) -> None:
+    from plugins.interaction_trigger import plugin as trigger_plugin
+    from qqa_plugin_sdk import PluginServices
+
+    configured = []
+    monkeypatch.setattr(trigger_plugin.proactive_runtime, 'configure', lambda *args, **kwargs: configured.append(kwargs))
+    instance = trigger_plugin.InteractionTriggerPlugin()
+    instance.setup(PluginServices(service_lookup=lambda _name: None))
+    assert configured and all(configured[0][key] is None for key in (
+        'economy_service', 'farm_service', 'pocket_palou_service', 'arsenal_catalog_service',
+    ))
+    assert trigger_plugin.classify_conversation_trigger({'scene': 'private', 'content': 'hi'})['triggered']
+
+
+def test_trigger_projection_excludes_image_data_without_losing_mentions() -> None:
+    from qq_agent_service.app.mention_rendering import trigger_message_segments, trigger_text_sample
+
+    segments = [{'type': 'at', 'data': {'qq': '10001'}}, {'type': 'text', 'data': {'text': '看图'}}]
+    segments += [{'type': 'image', 'data': {'file': 'x' * 100000}} for _ in range(10)]
+    projected = trigger_message_segments(segments)
+    assert len(projected) == 1
+    assert classify_conversation_trigger({'scene': 'group', 'content': '看图', 'message_segments': projected, 'bot_self_id': '10001'})['triggered']
+    assert len(segments) == 12
+    text = '长' * 100000 + ' @Alyx'
+    sample = trigger_text_sample(text)
+    assert len(sample) <= 4097 and classify_conversation_trigger({'scene': 'group', 'content': sample})['triggered']
 
 
 def load_main():
@@ -110,6 +148,7 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         })())
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
+            'resolve_configured_router_capability': lambda self, _name, payload: classify_conversation_trigger(payload),
             'dispatch_configured_admitted_message_action': lambda self, _action, _payload: True,
             'dispatch_configured_admitted_message_ingress_gates': lambda self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda self, _gate, _payload: None,
@@ -154,6 +193,7 @@ def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
+            'resolve_configured_router_capability': lambda _self, _name, payload: classify_conversation_trigger(payload),
             'dispatch_configured_admitted_message_action': lambda _self, _action, payload: captured.append(payload) or True,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
@@ -217,7 +257,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, '_record_user_seen', lambda *args, **kwargs: None, create=True),
         patch.object(router, '_route_plugins', lambda *args, **kwargs: None, create=False),
         patch.object(router, '_request_plugin_decision', lambda *args, **kwargs: None, create=False),
-        patch.object(router, '_resolve_router_capability', lambda name, payload: {'task_type': 'knowledge_native'} if name == 'message-task-classification' and '铁血' in payload.get('content', '') else None),
+        patch.object(router, '_resolve_router_capability', lambda name, payload: classify_conversation_trigger(payload) if name == 'conversation-trigger' else ({'task_type': 'knowledge_native'} if name == 'message-task-classification' and '铁血' in payload.get('content', '') else None)),
         patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),
         patch.object(router, 'try_acquire', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),

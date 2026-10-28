@@ -885,23 +885,19 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
-- name: proactive
-  module: plugins.proactive.plugin
+- name: interaction_trigger
+  module: plugins.interaction_trigger.plugin
   factory: create_plugin
   priority: 59
   enabled: true
-  depends_on:
-  - arsenal
-  - economy
-  - farm
-  - pocket_palou
-  - alyx_daily_welfare
-  - moderation
   permissions:
-  - proactive.schedule
-  - proactive.memory_maintenance
+  - interaction_trigger.schedule
+  - interaction_trigger.memory_maintenance
   state_dir: qq_agent_service/state
   config:
+    router_capabilities:
+    - name: conversation-trigger
+      operation: interaction_trigger.conversation_trigger.v1
     scope:
       default: enabled
       enabled_groups: []
@@ -911,7 +907,7 @@ plugins:
       startup:
         checkpoint: startup.post_mirror
         order: 20
-        operation: proactive.lifecycle_start.v1
+        operation: interaction_trigger.lifecycle_start.v1
         dispatch: sync
         success: {keys: [outcome], outcomes: [started], value_types: {}}
         failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
@@ -922,7 +918,7 @@ plugins:
       shutdown:
         checkpoint: shutdown.post_mirror_stop
         order: 10
-        operation: proactive.lifecycle_stop.v1
+        operation: interaction_trigger.lifecycle_stop.v1
         dispatch: sync
         success: {keys: [outcome], outcomes: [stopped], value_types: {}}
         failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}

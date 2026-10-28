@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from plugins.moderation import actions
-from plugins.proactive.plugin import ProactivePlugin
-from plugins.proactive import runtime
+from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+from plugins.interaction_trigger import runtime
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
@@ -12,7 +12,7 @@ from qqa_plugin_sdk import PluginServices
 
 
 def _topic_payload() -> dict:
-    ProactivePlugin().setup(PluginServices(
+    InteractionTriggerPlugin().setup(PluginServices(
         qqma_prompt_fragment_collector=collect_qqma_prompt_fragments,
     ))
     return runtime._topic_payload("123456789", {"entries": []})
@@ -103,7 +103,7 @@ def test_tick_isolates_prompt_fragment_collection_failure() -> None:
     try:
         payload = runtime._topic_payload("123456789", {"entries": []})
     finally:
-        ProactivePlugin().setup(PluginServices())
+        InteractionTriggerPlugin().setup(PluginServices())
 
     assert len(captured) == 1
     assert captured[0]["task_type"] == "group_proactive_topic"
