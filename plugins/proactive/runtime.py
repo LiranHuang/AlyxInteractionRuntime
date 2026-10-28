@@ -832,7 +832,7 @@ def _trim_group_batch_history(state: dict[str, Any]) -> None:
     completed_indices = [
         index
         for index, item in enumerate(history)
-        if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') == 'succeeded'
+        if isinstance(item, dict) and item.get('tick_status') == 'succeeded' and item.get('l2_status') in {'succeeded', 'skipped'}
     ]
     kept_completed = set(completed_indices[-GROUP_TICK_BATCH_HISTORY_LIMIT:])
     state['history'] = [
@@ -843,7 +843,7 @@ def _trim_group_batch_history(state: dict[str, Any]) -> None:
             index in kept_completed
             or not (
                 item.get('tick_status') == 'succeeded'
-                and item.get('l2_status') == 'succeeded'
+                and item.get('l2_status') in {'succeeded', 'skipped'}
             )
         )
     ]
@@ -941,9 +941,10 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
     }
 
 def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
-    if _MEMORY_SERVICE_PROVIDER is None:
+    service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
+    if service is None:
         raise RuntimeError('memory_plugin_service_unavailable')
-    return _MEMORY_SERVICE_PROVIDER().build_group_batch_l2(batch=batch)
+    return service.build_group_batch_l2(batch=batch)
 
 def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
     batch_id = str(batch.get('batch_id') or '')
@@ -1016,16 +1017,30 @@ def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str,
     current['group_tick_batches'] = current_state
     return current
 
-def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False) -> dict[str, Any]:
+def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False, memory_state: str = 'available') -> dict[str, Any]:
     state = _group_batch_state(data); processed = 0
     drained = 0
     for batch in state.get('history', []):
         if drained >= GROUP_TICK_MAX_BATCHES_PER_DRAIN:
             break
-        if not isinstance(batch, dict) or (batch.get('tick_status') == 'succeeded' and batch.get('l2_status') == 'succeeded'):
+        if not isinstance(batch, dict):
+            continue
+        l2_claim_active = batch.get('l2_status') == 'running' and float(batch.get('l2_claim_expires_at') or 0) > now
+        if memory_state == 'disabled' and batch.get('l2_status') not in {'succeeded', 'skipped'} and not l2_claim_active:
+            batch['l2_status'] = 'skipped'
+            batch['l2_result'] = {'skipped': True, 'reason': 'memory_plugin_disabled'}
+            batch.pop('l2_claim_expires_at', None)
+            batch.pop('next_l2_attempt_at', None)
+            if claim_sides:
+                _persist_batch_side(batch, 'l2')
+        if batch.get('tick_status') == 'succeeded' and batch.get('l2_status') in {'succeeded', 'skipped'}:
+            continue
+        tick_due = batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now)
+        l2_due = memory_state == 'available' and batch.get('l2_status') not in {'succeeded', 'skipped'} and _retry_due(batch, 'l2', now)
+        if not tick_due and not l2_due:
             continue
         gid = str(batch.get('group_id') or '')
-        if batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now) and (not claim_sides or _claim_batch_side(batch, 'tick', now)):
+        if tick_due and (not claim_sides or _claim_batch_side(batch, 'tick', now)):
             if not claim_sides:
                 batch['tick_attempts'] = int(batch.get('tick_attempts') or 0) + 1
             try:
@@ -1041,7 +1056,7 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                 audit('qqma_group_tick10_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
             if claim_sides:
                 _persist_batch_side(batch, 'tick')
-        if batch.get('l2_status') != 'succeeded' and _retry_due(batch, 'l2', now) and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
+        if l2_due and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
             if not claim_sides:
                 batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
             try:
@@ -1167,7 +1182,10 @@ def _l1_recent_memory_build_candidate(*, group_id: str, user_id: str, message_id
     try:
         if _MEMORY_SERVICE_PROVIDER is None:
             return []
-        ctx = _MEMORY_SERVICE_PROVIDER().get_group_recent_context(group_id=gid, limit=L1_RECENT_CANDIDATE_LIMIT)
+        service = _MEMORY_SERVICE_PROVIDER()
+        if service is None:
+            return []
+        ctx = service.get_group_recent_context(group_id=gid, limit=L1_RECENT_CANDIDATE_LIMIT)
     except Exception as exc:
         audit('proactive_memory_context_unavailable', scope='group', error_type=exc.__class__.__name__)
         return []
@@ -1211,7 +1229,10 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
     try:
         if _MEMORY_SERVICE_PROVIDER is None:
             return []
-        ctx = _MEMORY_SERVICE_PROVIDER().get_user_recent_context(user_id=uid, limit=L1_RECENT_CANDIDATE_LIMIT)
+        service = _MEMORY_SERVICE_PROVIDER()
+        if service is None:
+            return []
+        ctx = service.get_user_recent_context(user_id=uid, limit=L1_RECENT_CANDIDATE_LIMIT)
     except Exception as exc:
         audit('proactive_memory_context_unavailable', scope='private', error_type=exc.__class__.__name__)
         return []
@@ -1481,9 +1502,10 @@ def _process_farm_crop_reminders(data: dict[str, Any], now: float | None = None)
 def _run_triggered_memory_build(item: dict[str, Any]) -> dict[str, Any]:
     subtype = str(item.get('subtype') or item.get('source') or '').strip()
     policy = MEMORY_BUILD_SOURCE_POLICIES.get(subtype, MEMORY_BUILD_SOURCE_POLICIES['active_mention_reply'])
-    if _MEMORY_SERVICE_PROVIDER is None:
+    service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
+    if service is None:
         raise RuntimeError('memory_plugin_service_unavailable')
-    return _MEMORY_SERVICE_PROVIDER().build_triggered_l2(item=item, policy=policy)
+    return service.build_triggered_l2(item=item, policy=policy)
 
 
 def _string_ids(values: Any) -> list[str]:
@@ -1929,6 +1951,12 @@ def _process_l2_shadow_recall_drain() -> dict[str, Any]:
 
 def run_once() -> dict[str, Any]:
     now = _now()
+    try:
+        memory_service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
+        memory_state = 'available' if memory_service is not None else 'disabled'
+    except Exception as exc:
+        memory_state = 'unavailable'
+        audit('proactive_memory_service_unavailable', error_type=exc.__class__.__name__)
     # Batch submission/summarization can take minutes; do not hold the ingress
     # state lock while either external route is running. Merge status updates
     # back by batch_id after reacquiring the lock so new ingress is preserved.
@@ -1938,7 +1966,7 @@ def run_once() -> dict[str, Any]:
         newly_sealed = _seal_due_partial_batches(batch_work, now)
         if newly_sealed or migrated_pending_deadlines:
             _write_state(batch_work)
-    group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True)
+    group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True, memory_state=memory_state)
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines
     alyx_welfare_result = _run_plugin_maintenance(
@@ -1951,13 +1979,18 @@ def run_once() -> dict[str, Any]:
         with _LOCK:
             maintenance_base = _merge_processed_group_batches(_read_state(), batch_work)
         maintenance_work = copy.deepcopy(maintenance_base)
-        maintenance_work, memory_build_result = _process_memory_build_drain(maintenance_work, now)
-        if bool(memory_build_result.get('processed')):
-            l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
+        if memory_state != 'available':
+            memory_build_result = l3_build_result = lifecycle_result = reliability_result = {
+                'skipped': True, 'reason': f'memory_service_{memory_state}',
+            }
         else:
-            maintenance_work, l3_build_result = _process_l3_build_drain(maintenance_work, now)
-        maintenance_work, lifecycle_result = _process_l2_lifecycle_maintenance(maintenance_work, now)
-        maintenance_work, reliability_result = _process_memory_reliability_controls(maintenance_work, now)
+            maintenance_work, memory_build_result = _process_memory_build_drain(maintenance_work, now)
+            if bool(memory_build_result.get('processed')):
+                l3_build_result = {'skipped': True, 'reason': 'memory_build_processed_this_tick'}
+            else:
+                maintenance_work, l3_build_result = _process_l3_build_drain(maintenance_work, now)
+            maintenance_work, lifecycle_result = _process_l2_lifecycle_maintenance(maintenance_work, now)
+            maintenance_work, reliability_result = _process_memory_reliability_controls(maintenance_work, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()
         recharge_watchdog = _run_plugin_maintenance(
             'arsenal.recharge_watchdog.v1',

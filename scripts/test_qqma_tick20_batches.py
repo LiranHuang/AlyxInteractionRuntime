@@ -41,6 +41,103 @@ def _seal_due(path: Path, now: float) -> list[dict]:
         return sealed
 
 
+def test_disabled_memory_does_not_starve_tick_or_build_l2() -> None:
+    old = [
+        {'batch_id': f'old-{i}', 'group_id': 'g1', 'tick_status': 'succeeded',
+         'l2_status': 'pending', 'message_ids': [str(i)], 'messages': []}
+        for i in range(6)
+    ]
+    new = {'batch_id': 'new', 'group_id': 'g1', 'tick_status': 'pending',
+           'l2_status': 'pending', 'message_ids': ['9'], 'messages': []}
+    data = {'group_tick_batches': {'history': [*old, new], 'groups': {}}}
+    with patch.object(scheduler, '_topic_payload', return_value={}), \
+         patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit, \
+         patch.object(scheduler, '_run_group_batch_l2') as l2, \
+         patch.object(scheduler, 'audit'):
+        scheduler._process_group_tick_batches(data, 100, memory_state='disabled')
+    assert submit.call_count == 1
+    l2.assert_not_called()
+    assert new['tick_status'] == 'succeeded'
+    assert all(row['l2_status'] == 'skipped' for row in [*old, new])
+    assert all(row['l2_result']['reason'] == 'memory_plugin_disabled' for row in [*old, new])
+
+
+def test_unavailable_memory_preserves_l2_retry_and_does_not_starve_tick() -> None:
+    old = [
+        {'batch_id': f'old-{i}', 'group_id': 'g1', 'tick_status': 'succeeded',
+         'l2_status': 'pending', 'message_ids': [str(i)], 'messages': []}
+        for i in range(6)
+    ]
+    new = {'batch_id': 'new', 'group_id': 'g1', 'tick_status': 'pending',
+           'l2_status': 'pending', 'message_ids': ['9'], 'messages': []}
+    data = {'group_tick_batches': {'history': [*old, new], 'groups': {}}}
+    with patch.object(scheduler, '_topic_payload', return_value={}), \
+         patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit, \
+         patch.object(scheduler, '_run_group_batch_l2', return_value={'ok': True}) as l2, \
+         patch.object(scheduler, 'audit'):
+        scheduler._process_group_tick_batches(data, 100, memory_state='unavailable')
+        assert submit.call_count == 1
+        l2.assert_not_called()
+        assert all(row['l2_status'] == 'pending' for row in [*old, new])
+        scheduler._process_group_tick_batches(data, 101, memory_state='available')
+        assert l2.call_count == scheduler.GROUP_TICK_MAX_BATCHES_PER_DRAIN
+
+
+def test_disabled_memory_leaves_active_l2_claim_untouched() -> None:
+    batch = {'batch_id': 'active', 'group_id': 'g1', 'tick_status': 'succeeded',
+             'l2_status': 'running', 'l2_claim_expires_at': 200, 'message_ids': ['1'], 'messages': []}
+    data = {'group_tick_batches': {'history': [batch], 'groups': {}}}
+    scheduler._process_group_tick_batches(data, 100, memory_state='disabled')
+    assert batch['l2_status'] == 'running'
+    scheduler._process_group_tick_batches(data, 201, memory_state='disabled')
+    assert batch['l2_status'] == 'skipped'
+
+
+def test_disabled_memory_skip_is_durable_and_not_replayed(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    batch = {'batch_id': 'b1', 'group_id': 'g1', 'tick_status': 'succeeded',
+             'l2_status': 'pending', 'message_ids': ['1'], 'messages': []}
+    state_path.write_text(json.dumps({'group_tick_batches': {'history': [batch], 'groups': {}}}), encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_run_group_batch_l2') as l2:
+        scheduler._process_group_tick_batches(scheduler._read_state(), 100, claim_sides=True, memory_state='disabled')
+        saved = scheduler._read_state()
+        assert saved['group_tick_batches']['history'][0]['l2_status'] == 'skipped'
+        scheduler._process_group_tick_batches(saved, 101, claim_sides=True, memory_state='available')
+        l2.assert_not_called()
+
+
+def test_skipped_memory_batches_follow_completed_history_retention() -> None:
+    history = [
+        {'batch_id': str(i), 'tick_status': 'succeeded', 'l2_status': 'skipped'}
+        for i in range(scheduler.GROUP_TICK_BATCH_HISTORY_LIMIT + 2)
+    ]
+    state = {'history': history}
+    scheduler._trim_group_batch_history(state)
+    assert len(state['history']) == scheduler.GROUP_TICK_BATCH_HISTORY_LIMIT
+    assert state['history'][0]['batch_id'] == '2'
+
+
+def test_disabled_memory_skips_all_memory_maintenance(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    original = {'memory_build': {'queue': {'held': {'subject_user_id': '1001'}}}}
+    state_path.write_text(json.dumps(original), encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path), \
+         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
+         patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')), \
+         patch.object(scheduler, '_process_l3_build_drain', side_effect=AssertionError('disabled l3')), \
+         patch.object(scheduler, '_process_l2_lifecycle_maintenance', side_effect=AssertionError('disabled lifecycle')), \
+         patch.object(scheduler, '_process_memory_reliability_controls', side_effect=AssertionError('disabled reliability')), \
+         patch.object(scheduler, '_run_plugin_maintenance', return_value={}), \
+         patch.object(scheduler, '_process_arsenal_catalog_update', side_effect=lambda data, _now: data), \
+         patch.object(scheduler, '_process_farm_crop_reminders', side_effect=lambda data: data), \
+         patch.object(scheduler, '_process_pocket_palou_work', side_effect=lambda data: data), \
+         patch.object(scheduler, '_process_pocket_palou_legendary', side_effect=lambda data: data):
+        result = scheduler.run_once()
+    assert result['memory_build']['reason'] == 'memory_service_disabled'
+    assert result['l3_build']['reason'] == 'memory_service_disabled'
+    assert _state(state_path)['memory_build'] == original['memory_build']
+
+
 def test_zero_one_nine_and_timeout_boundary(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     assert _seal_due(state_path, 10_000) == []
@@ -356,7 +453,8 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
         return data, {'processed': True}
 
     with patch.object(scheduler, 'STATE_PATH', state_path), \
-         patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, claim_sides=True: {'processed': 0}), \
+         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: object()), \
+         patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, **_kwargs: {'processed': 0}), \
          patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l3_build_drain', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l2_lifecycle_maintenance', slow_lifecycle), \

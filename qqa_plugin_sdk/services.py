@@ -60,9 +60,20 @@ class PluginServices:
 
     def memory_service(self) -> MemoryService:
         """Resolve the memory plugin's typed service without importing its implementation."""
+        service = self.optional_memory_service()
+        if service is None:
+            raise RuntimeError('plugin service is not configured: memory')
+        return service
+
+    def optional_memory_service(self) -> MemoryService | None:
+        """Return None only when no Memory provider is configured or enabled."""
         if self.memory is not None:
             return self.memory
-        service = self.plugin_service('memory')
+        if self.service_lookup is None:
+            return None
+        service = self.service_lookup('memory')
+        if service is None:
+            return None
         if not isinstance(service, MemoryService):
             raise RuntimeError('memory_plugin_service_invalid')
         return service

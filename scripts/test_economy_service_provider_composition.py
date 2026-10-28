@@ -162,6 +162,19 @@ def test_memory_plugin_exposes_typed_provider_without_core_adapter() -> None:
     assert isinstance(plugin.service, MemoryService)
     resolved = PluginServices(service_lookup=lambda name: plugin.service if name == 'memory' else None).memory_service()
     assert resolved is plugin.service
+    assert PluginServices(service_lookup=lambda _name: None).optional_memory_service() is None
+
+
+def test_optional_memory_service_does_not_hide_provider_failure() -> None:
+    def broken(_name):
+        raise ValueError('provider failed')
+
+    try:
+        PluginServices(service_lookup=broken).optional_memory_service()
+    except ValueError as exc:
+        assert str(exc) == 'provider failed'
+    else:
+        raise AssertionError('provider failure must not be treated as disabled')
 
 
 def test_memory_provider_forwards_recent_context_to_its_owner(monkeypatch) -> None:

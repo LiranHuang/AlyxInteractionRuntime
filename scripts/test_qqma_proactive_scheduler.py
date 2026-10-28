@@ -957,6 +957,16 @@ def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
         ) == []
 
 
+def test_proactive_plugin_does_not_enqueue_when_memory_disabled() -> None:
+    from plugins.proactive.plugin import ProactivePlugin
+    from qqa_plugin_sdk import PluginServices
+
+    plugin = ProactivePlugin(services=PluginServices(service_lookup=lambda _name: None))
+    with Patch(scheduler, 'evaluate_memory_build_trigger', lambda _payload: (_ for _ in ()).throw(AssertionError('must not enqueue'))):
+        result = plugin.evaluate_memory_build_trigger({'source_kind': 'model_final'})
+    assert result == {'enqueued': 0, 'skipped': True, 'reason': 'memory_plugin_disabled'}
+
+
 def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
     from qqa_plugin_sdk import PluginServices
     from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder

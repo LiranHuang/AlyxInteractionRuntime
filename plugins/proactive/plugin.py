@@ -25,7 +25,7 @@ class ProactivePlugin:
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
-            memory_service_provider=services.memory_service,
+            memory_service_provider=services.optional_memory_service,
             arsenal_catalog_service=services.plugin_service('arsenal'),
             arsenal_recharge_service=services.plugin_service('arsenal'),
             economy_service=services.plugin_service('economy'),
@@ -193,6 +193,12 @@ class ProactivePlugin:
         proactive_runtime.record_inbound_activity(**kwargs)
 
     def evaluate_memory_build_trigger(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            service = self.services.optional_memory_service()
+        except Exception:
+            return {'enqueued': 0, 'skipped': True, 'reason': 'memory_service_unavailable'}
+        if service is None:
+            return {'enqueued': 0, 'skipped': True, 'reason': 'memory_plugin_disabled'}
         return proactive_runtime.evaluate_memory_build_trigger(payload)
 
 
