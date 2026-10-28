@@ -21,10 +21,10 @@ class Patch:
 
 
 def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_result: dict | None = None, gate_applicability: dict | None = None):
-    def plugin_decision(plugin, operation, _payload):
-        if plugin == 'wotb' and operation == 'wotb.chat_gate_applicability.v1':
+    def capability(capability_name, _payload):
+        if capability_name == 'wotb-chat-gate-applicability':
             return gate_applicability if gate_applicability is not None else {'outcome': 'apply' if chat_gate_enabled else 'pass'}
-        if plugin == 'wotb' and operation == 'wotb.chat_gate_decision.v1':
+        if capability_name == 'wotb-chat-gate-decision':
             if isinstance(chat_gate_result, dict) and chat_gate_result.get('allowed') is False:
                 return {'outcome': 'handled', 'reply': str(chat_gate_result.get('reply') or '身份验证失败。')}
             return {'outcome': 'allow'}
@@ -37,7 +37,8 @@ def _base_patches(calls: list[dict], *, chat_gate_enabled: bool, chat_gate_resul
         Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, '_route_plugins', lambda *a, **k: None),
         Patch(router, '_route_named_plugin', lambda *a, **k: None),
-        Patch(router, '_request_plugin_decision', plugin_decision),
+        Patch(router, '_request_plugin_decision', lambda *_args, **_kwargs: None),
+        Patch(router, '_resolve_router_capability', capability),
         Patch(router, '_emit_plugin_event', lambda *a, **k: None),
         Patch(router, '_build_qqma_prompt_payload', lambda **kwargs: (kwargs['base_payload'], {})),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),

@@ -135,9 +135,11 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
         def __init__(self, decision):
             self.decision = decision
             self.received = None
+            self.received_operation = None
 
         def on_message(self, context):
             self.received = context.extras['_qqa_internal_payload']
+            self.received_operation = context.extras['_qqa_internal_operation']
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
 
     manifest = PluginManifest(name='profile_projection', module='plugins.profile_projection', config={
@@ -192,6 +194,13 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     configured_host.plugins = [type('Loaded', (), {'manifest': wotb_manifest, 'instance': plugin, 'name': 'wotb', 'priority': 1})()]
     assert configured_host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'configured'}) == {'binding': {'user_id': 'configured'}}
     assert plugin.received == {'user_id': 'configured'}
+    assert plugin.received_operation == 'wotb.binding_lookup.v1'
+    plugin.decision = {'outcome': 'pass'}
+    assert configured_host.resolve_configured_router_capability('wotb-chat-gate-applicability', {'context': {'group_id': 'g1'}}) == {'outcome': 'pass'}
+    assert plugin.received_operation == 'wotb.chat_gate_applicability.v1'
+    plugin.decision = {'outcome': 'allow'}
+    assert configured_host.resolve_configured_router_capability('wotb-chat-gate-decision', {'context': {'group_id': 'g1'}, 'content': 'hi'}) == {'outcome': 'allow'}
+    assert plugin.received_operation == 'wotb.chat_gate_decision.v1'
 
     previous = {name: os.environ.get(name) for name in ('ALYX_RUNTIME_ROOT', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN')}
     module_name = 'qq_agent_service.app.router'
@@ -235,6 +244,10 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     projection = source[source.index('def _find_wotb_binding_for_user'):source.index('\n\ndef _wotb_chat_gate_decision')]
     assert "_request_plugin_decision('wotb'" not in projection
     assert 'wotb.binding_lookup.v1' not in projection
+    chat_gate = source[source.index('def _wotb_chat_gate_decision'):source.index('\n\ndef _read_group_member_identity_for_prompt')]
+    assert "_request_plugin_decision('wotb'" not in chat_gate
+    assert 'wotb.chat_gate_applicability.v1' not in chat_gate
+    assert 'wotb.chat_gate_decision.v1' not in chat_gate
 
 
 def test_non_at_registry_excludes_invalid_and_ambiguous_declarations():

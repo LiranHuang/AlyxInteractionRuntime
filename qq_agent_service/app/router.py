@@ -546,7 +546,7 @@ def _wotb_chat_gate_decision(
 ) -> dict[str, Any] | None:
     """Decode the closed, plugin-owned WoTB chat-gate receipt."""
     try:
-        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_decision.v1', {
+        decision = _resolve_router_capability('wotb-chat-gate-decision', {
             'context': dict(context),
             'content': str(content or ''),
             'bypass_text': str(bypass_text or ''),
@@ -577,7 +577,7 @@ def _wotb_chat_gate_applicability(context: dict[str, Any]) -> str | None:
     identity gate never becomes an implicit allow.
     """
     try:
-        decision = _request_plugin_decision('wotb', 'wotb.chat_gate_applicability.v1', {'context': dict(context)})
+        decision = _resolve_router_capability('wotb-chat-gate-applicability', {'context': dict(context)})
     except Exception:
         return None
     if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') in {'pass', 'apply'}:

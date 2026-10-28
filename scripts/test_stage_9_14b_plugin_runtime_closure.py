@@ -733,32 +733,32 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     assert isinstance(trusted, dict) and trusted['decision'] == {'outcome': 'allow'}
     assert plugin_audits[-1] == ('chat_gate_identity_trusted_adapter_bypass', {'group_id': 'g1', 'user_id': 'u1', 'identity_source': 'qqbot_explicit_mapping'})
 
-    original = router._request_plugin_decision
+    original = router._resolve_router_capability
     try:
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'pass'}
         assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'pass'
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'apply'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'apply'}
         assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) == 'apply'
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'unavailable'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'unavailable'}
         assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'unexpected'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'unexpected'}
         assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
         def raise_applicability(*_args, **_kwargs):
             raise RuntimeError('plugin unavailable')
-        router._request_plugin_decision = raise_applicability
+        router._resolve_router_capability = raise_applicability
         assert router._wotb_chat_gate_applicability({'group_id': 'g1'}) is None
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': 'careful'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': 'careful'}
         assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'allow', 'warn': 'careful'}
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': 'denied'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'handled', 'reply': 'denied'}
         assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) == {'outcome': 'handled', 'reply': 'denied'}
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': True}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'allow', 'warn': True}
         assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
-        router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'pass'}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'outcome': 'pass'}
         assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
-        router._request_plugin_decision = lambda *_args, **_kwargs: None
+        router._resolve_router_capability = lambda *_args, **_kwargs: None
         assert router._wotb_chat_gate_decision({'user_id': 'u1'}, 'x', bypass_text='x', help_command=False, acl_command=False, trusted_identity=False) is None
     finally:
-        router._request_plugin_decision = original
+        router._resolve_router_capability = original
 
     def invoke_gate(gate_result: dict | None, *, applicability: str | None = 'apply') -> tuple[str, list[dict], list[bool]]:
         original_gate = router._wotb_chat_gate_decision
