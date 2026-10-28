@@ -3176,23 +3176,26 @@ def test_injection_gate_service_exception_stays_closed_before_local_route() -> N
     assert contradictory and contradictory['handled'] is True and contradictory['reason'] == 'wotb_service_error_gate_closed'
 
 
-def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
-    from plugins.proactive.plugin import MEMORY_BUILD_TRIGGER_OPERATION, ProactivePlugin
+def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
+    from plugins.proactive.plugin import ProactivePlugin
 
     plugin = ProactivePlugin()
     captured: dict = {}
     plugin.evaluate_memory_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
-    result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': MEMORY_BUILD_TRIGGER_OPERATION,
-        '_qqa_internal_payload': {'signal': {'source_kind': 'model_final', 'subtype': 'private_direct_reply'}},
-    })).to_legacy()
-    assert isinstance(result, dict)
-    assert result['decision'] == {'result': {'enqueued': 1, 'reason': 'queued'}}
-    assert captured == {'signal': {'source_kind': 'model_final', 'subtype': 'private_direct_reply'}}
-    assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': MEMORY_BUILD_TRIGGER_OPERATION,
-        '_qqa_internal_payload': {'signal': 'bad'},
-    })).to_legacy() is None
+    result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
+        'origin': 'persistent_backend',
+        'metadata': {'memory_build_evidence': {'subject_user_id': 'u1'}},
+        'reply_text': '收到',
+        'output_is_interim': False,
+        'turn': {'reply_delivery': {}, 'task_type': '', 'current_speaker': {'user_id': 'u1'}, 'group': {}},
+    }})
+    assert result.reason == 'model_final_memory_build_checked'
+    assert captured == {'signal': {
+        'source_kind': 'model_final', 'subtype': 'private_direct_reply',
+        'evidence': {'subject_user_id': 'u1'}, 'reply_text': '收到',
+        'task_type': '', 'route_scene': 'private', 'group_id': '',
+    }}
+    assert plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {'origin': 'persistent_backend'}}).type == PluginResultType.PASS
     for path in (
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
@@ -3200,7 +3203,8 @@ def test_proactive_memory_build_trigger_is_plugin_owned() -> None:
         source = path.read_text(encoding='utf-8')
         assert "_plugin_service('proactive')" not in source
         assert '.evaluate_memory_build_trigger(' not in source
-        assert "'proactive.memory_build_trigger.v1'" in source
+        assert "'proactive.memory_build_trigger.v1'" not in source
+        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
 def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
@@ -3892,7 +3896,7 @@ if __name__ == '__main__':
     test_arsenal_domain_operations_are_plugin_owned()
     test_arsenal_giftcard_market_leaf_is_plugin_owned()
     test_arsenal_catalog_service_preserves_runner_result_contracts()
-    test_proactive_memory_build_trigger_is_plugin_owned()
+    test_proactive_model_final_memory_build_is_plugin_owned()
     test_main_has_no_retired_newcomer_followup_wrapper()
     test_join_workflows_friend_approval_is_strictly_plugin_owned()
     test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources()

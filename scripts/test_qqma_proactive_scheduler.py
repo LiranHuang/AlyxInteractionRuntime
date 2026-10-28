@@ -736,17 +736,16 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
     assert calls == []
 
 
-def test_memory_build_framework_uses_named_proactive_operation() -> None:
+def test_memory_build_framework_publishes_model_final_event() -> None:
     from qq_agent_service.app import plugin_dispatch
 
-    calls: list[tuple[str, str, dict]] = []
-    audits: list[tuple[str, dict]] = []
-    original_dispatch = plugin_dispatch.request_plugin_decision
-    original_mirror_dispatch = qqma_session_mirror.request_plugin_decision
+    calls: list[tuple[str, dict]] = []
+    original_backend_emit = plugin_dispatch.emit_plugin_event
+    original_mirror_emit = qqma_session_mirror.emit_plugin_event
 
-    def dispatch(plugin: str, operation: str, payload: dict) -> dict:
-        calls.append((plugin, operation, payload))
-        return {'result': {'enqueued': 1, 'reason': 'queued'}}
+    def emit(event_type: str, payload: dict) -> list:
+        calls.append((event_type, payload))
+        return []
 
     evidence = {
         'subject_user_id': '534612161',
@@ -754,41 +753,38 @@ def test_memory_build_framework_uses_named_proactive_operation() -> None:
         'evidence_message_ids': ['1825072663'],
         'confidence': 0.9,
     }
-    plugin_dispatch.request_plugin_decision = dispatch
-    qqma_session_mirror.request_plugin_decision = dispatch
+    plugin_dispatch.emit_plugin_event = emit
+    qqma_session_mirror.emit_plugin_event = emit
     try:
         openclaw_persistent_backend._enqueue_memory_build_from_metadata(
             {'memory_build_evidence': evidence},
             {'current_speaker': {'user_id': '534612161', 'group_id': ''}, 'group': {'group_id': ''}},
             reply_text='收到',
         )
-        with Patch(qqma_session_mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
-            qqma_session_mirror._enqueue_memory_build_from_output(
-                {'memory_build_evidence': evidence},
-                {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
-                {}, reply_text='收到', output_is_interim=False,
-            )
-        assert [item[:2] for item in calls] == [
-            ('proactive', 'proactive.memory_build_trigger.v1'),
-            ('proactive', 'proactive.memory_build_trigger.v1'),
+        qqma_session_mirror._enqueue_memory_build_from_output(
+            {'memory_build_evidence': evidence},
+            {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
+            {}, reply_text='收到', output_is_interim=False,
+        )
+        assert [item[0] for item in calls] == [
+            'air.model_final.v1',
+            'air.model_final.v1',
         ]
-        assert all(item[2]['signal']['evidence'] == evidence for item in calls)
-        assert any(event == 'qqma_mirror_memory_build_enqueue_checked' and payload['enqueued'] == 1 and payload['reason'] == 'queued' for event, payload in audits)
+        assert all(item[1]['metadata']['memory_build_evidence'] == evidence for item in calls)
+        assert calls[0][1]['origin'] == 'persistent_backend'
+        assert calls[1][1]['origin'] == 'session_mirror'
 
         calls.clear()
-        audits.clear()
-        plugin_dispatch.request_plugin_decision = lambda *_args, **_kwargs: None
-        qqma_session_mirror.request_plugin_decision = lambda *_args, **_kwargs: None
-        with Patch(qqma_session_mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
-            qqma_session_mirror._enqueue_memory_build_from_output(
-                {'memory_build_evidence': evidence},
-                {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
-                {}, reply_text='收到', output_is_interim=False,
-            )
-        assert not audits
+        qqma_session_mirror.emit_plugin_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('event unavailable'))
+        qqma_session_mirror._enqueue_memory_build_from_output(
+            {'memory_build_evidence': evidence},
+            {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
+            {}, reply_text='收到', output_is_interim=False,
+        )
+        assert calls == []
     finally:
-        plugin_dispatch.request_plugin_decision = original_dispatch
-        qqma_session_mirror.request_plugin_decision = original_mirror_dispatch
+        plugin_dispatch.emit_plugin_event = original_backend_emit
+        qqma_session_mirror.emit_plugin_event = original_mirror_emit
 
 
 def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:

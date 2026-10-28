@@ -259,6 +259,17 @@ class JoinWorkflowsPlugin:
             return self._onebot_inbound_response(200, body)
         return PluginResult.pass_(plugin=self.name, reason='event_workflow_only')
 
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        """Consume delivered AIR output through the existing notice operation."""
+        if str(event.get('event_type') or '') != 'air.qqma_output_delivered.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        self.on_message(PluginContext.from_legacy('', {
+            '_qqa_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION,
+            '_qqa_internal_payload': dict(payload),
+        }))
+        return PluginResult.handoff(plugin=self.name, reason='division_join_notice_checked')
+
     def handle_group_add_request(self, event: dict[str, Any], *, audit) -> dict[str, Any]:
         from plugins.join_workflows import review
         try:

@@ -103,21 +103,81 @@ class ProactivePlugin:
         return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        if str(event.get('event_type') or '') != 'qqa.inbound_activity.v1':
-            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        event_type = str(event.get('event_type') or '')
+        if event_type == 'qqa.inbound_activity.v1':
+            try:
+                self.record_inbound_activity(
+                    route_scene=str(payload.get('scene') or ''),
+                    group_id=payload.get('group_id'),
+                    user_id=payload.get('user_id'),
+                    message_id=str(payload.get('message_id') or ''),
+                    text=str(payload.get('text') or ''),
+                )
+            except Exception as exc:
+                self.services.audit('qqma_proactive_activity_record_failed', scene=str(payload.get('scene') or ''), group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), error_type=exc.__class__.__name__)
+                raise
+            return PluginResult.handoff(plugin=self.name, reason='inbound_activity_recorded')
+        if event_type != 'air.model_final.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        metadata = payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {}
+        evidence = metadata.get('memory_build_evidence')
+        if not isinstance(evidence, dict) or payload.get('output_is_interim') is True:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_absent')
+        turn = payload.get('turn') if isinstance(payload.get('turn'), dict) else {}
+        origin = str(payload.get('origin') or '')
+        task_type = str(turn.get('task_type') or '').strip()
+        if task_type == 'group_proactive_topic':
+            return PluginResult.pass_(plugin=self.name, reason='model_final_proactive_topic_excluded')
+        delivery = turn.get('reply_delivery') if isinstance(turn.get('reply_delivery'), dict) else {}
+        source = ''
+        route_scene = ''
+        group_id = ''
+        user_id = ''
+        route_key = ''
+        if origin == 'persistent_backend':
+            speaker = turn.get('current_speaker') if isinstance(turn.get('current_speaker'), dict) else {}
+            group = turn.get('group') if isinstance(turn.get('group'), dict) else {}
+            group_id = str(speaker.get('group_id') or group.get('group_id') or '').strip()
+            if not group_id:
+                source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else 'private_direct_reply'
+                route_scene = 'private'
+        elif origin == 'session_mirror':
+            route = turn.get('route') if isinstance(turn.get('route'), dict) else {}
+            route_scene = str(route.get('scene') or '').strip()
+            group_id = str(route.get('group_id') or '').strip()
+            user_id = str(route.get('user_id') or '').strip()
+            route_key = str(route.get('route_key') or '').strip()
+            source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if route_scene == 'private' and not group_id else '')
+        if not source:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_not_eligible')
         try:
-            self.record_inbound_activity(
-                route_scene=str(payload.get('scene') or ''),
-                group_id=payload.get('group_id'),
-                user_id=payload.get('user_id'),
-                message_id=str(payload.get('message_id') or ''),
-                text=str(payload.get('text') or ''),
-            )
+            result = self.evaluate_memory_build_trigger({
+                'source_kind': 'model_final',
+                'subtype': source,
+                'evidence': dict(evidence),
+                'reply_text': str(payload.get('reply_text') or ''),
+                'task_type': task_type,
+                'route_scene': route_scene,
+                'group_id': group_id,
+            })
+            if not isinstance(result, dict):
+                raise TypeError('model_final_memory_build_result_invalid')
         except Exception as exc:
-            self.services.audit('qqma_proactive_activity_record_failed', scene=str(payload.get('scene') or ''), group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), error_type=exc.__class__.__name__)
+            self.services.audit('model_final_memory_build_failed', origin=origin, route_key=route_key, source=source, error_type=exc.__class__.__name__)
             raise
-        return PluginResult.handoff(plugin=self.name, reason='inbound_activity_recorded')
+        self.services.audit(
+            'model_final_memory_build_checked',
+            origin=origin,
+            route_key=route_key,
+            scene=route_scene,
+            group_id=group_id,
+            user_id=user_id,
+            source=source,
+            enqueued=int(result.get('enqueued') or 0),
+            reason=str(result.get('reason') or ''),
+        )
+        return PluginResult.handoff(plugin=self.name, reason='model_final_memory_build_checked')
 
     def start(self) -> None:
         proactive_runtime.start()

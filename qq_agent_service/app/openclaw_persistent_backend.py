@@ -459,44 +459,22 @@ def _plugin_worker_context(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
-    evidence = metadata.get('memory_build_evidence') if isinstance(metadata, dict) else None
-    if not evidence:
-        return
-    delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
-    task_type = str(payload.get('task_type') or '').strip()
-    if task_type == 'group_proactive_topic':
-        return
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    gid = _canonical_group_id(speaker.get('group_id') or group_obj.get('group_id') or '').strip()
-    source = ''
-    if not gid:
-        source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else 'private_direct_reply'
-    if not source:
-        return
     try:
-        from qq_agent_service.app.plugin_dispatch import request_plugin_decision
-        signal = {
-            'source_kind': 'model_final',
-            'subtype': source,
-            'evidence': evidence,
-            'reply_text': reply_text,
-            'task_type': task_type,
-            'route_scene': 'private' if not gid else 'group',
-            'group_id': gid,
-        }
-        decision = request_plugin_decision(
-            'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
-        )
-        if not isinstance(decision, dict):
-            return
-        error = decision.get('error')
-        if isinstance(error, str) and error:
-            raise RuntimeError(error)
+        from qq_agent_service.app.plugin_dispatch import emit_plugin_event
+        emit_plugin_event('air.model_final.v1', {
+            'origin': 'persistent_backend',
+            'metadata': dict(metadata) if isinstance(metadata, dict) else {},
+            'reply_text': str(reply_text or ''),
+            'output_is_interim': False,
+            'turn': {
+                'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
+                'task_type': str(payload.get('task_type') or ''),
+                'current_speaker': dict(payload.get('current_speaker') or {}) if isinstance(payload.get('current_speaker'), dict) else {},
+                'group': dict(payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {},
+            },
+        })
     except Exception as exc:
-        _log('qqma_memory_build_enqueue_failed', {
-            'task_type': task_type,
-            'source': source,
+        _log('air_model_final_event_emit_failed', {
             'error_type': exc.__class__.__name__,
             'error': str(exc)[:200],
         })

@@ -15,7 +15,7 @@ from app.adapter_runtime import active_qq_adapter_runtime
 from qqa_plugin_sdk import PluginResultType
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.plugin_dispatch import emit_plugin_event, request_plugin_decision, run_qqma_output_postprocessors, resolve_qqma_output_delivery_effects
+from qq_agent_service.app.plugin_dispatch import emit_plugin_event, run_qqma_output_postprocessors, resolve_qqma_output_delivery_effects
 from qq_agent_service.app.outbound_service import send_group_reply, send_private_reply
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from app.qqma_delivery_projection import outbound_result_confirms_delivery, validate_qqma_output_delivery_effects
@@ -295,53 +295,27 @@ def _enqueue_memory_build_from_output(
     reply_text: str,
     output_is_interim: bool,
 ) -> None:
-    if output_is_interim or not isinstance(metadata, dict) or not metadata.get('memory_build_evidence'):
-        return
-    delivery = turn_context.get('reply_delivery') if isinstance(turn_context.get('reply_delivery'), dict) else {}
-    task_type = str(turn_context.get('task_type') or '').strip()
-    if task_type == 'group_proactive_topic':
-        return
-    route_scene = str(route.get('scene') or '').strip()
-    group_id = str(route.get('group_id') or turn_context.get('group_id') or '').strip()
-    source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if route_scene == 'private' and not group_id else '')
-    if not source:
-        return
     try:
-        signal = {
-            'source_kind': 'model_final',
-            'subtype': source,
-            'evidence': metadata.get('memory_build_evidence'),
-            'reply_text': reply_text,
-            'task_type': task_type,
-            'route_scene': route_scene,
-            'group_id': group_id,
-        }
-        decision = request_plugin_decision(
-            'proactive', 'proactive.memory_build_trigger.v1', {'signal': signal},
-        )
-        if not isinstance(decision, dict):
-            return
-        error = decision.get('error')
-        if isinstance(error, str) and error:
-            raise RuntimeError(error)
-        ret = decision.get('result')
-        if not isinstance(ret, dict):
-            return
-        audit(
-            'qqma_mirror_memory_build_enqueue_checked',
-            route_key=str(route.get('route_key') or ''),
-            scene=str(route.get('scene') or ''),
-            group_id=safe_group_id(route.get('group_id', '')),
-            user_id=safe_user_id(route.get('user_id', '')),
-            source=source,
-            enqueued=int(ret.get('enqueued') or 0),
-            reason=str(ret.get('reason') or ''),
-        )
+        emit_plugin_event('air.model_final.v1', {
+            'origin': 'session_mirror',
+            'metadata': dict(metadata) if isinstance(metadata, dict) else {},
+            'reply_text': str(reply_text or ''),
+            'output_is_interim': bool(output_is_interim),
+            'turn': {
+                'reply_delivery': dict(turn_context.get('reply_delivery') or {}) if isinstance(turn_context.get('reply_delivery'), dict) else {},
+                'task_type': str(turn_context.get('task_type') or ''),
+                'route': {
+                    'route_key': str(route.get('route_key') or ''),
+                    'scene': str(route.get('scene') or ''),
+                    'group_id': str(route.get('group_id') or turn_context.get('group_id') or ''),
+                    'user_id': str(route.get('user_id') or ''),
+                },
+            },
+        })
     except Exception as exc:
         audit(
-            'qqma_mirror_memory_build_enqueue_failed',
+            'air_model_final_event_emit_failed',
             route_key=str(route.get('route_key') or ''),
-            source=source,
             error_type=exc.__class__.__name__,
             error_message=str(exc)[:240],
         )
@@ -1216,15 +1190,13 @@ def _scan_route(
                     dry_run=dry_run,
                 )
                 try:
-                    notice_ret = request_plugin_decision('join_workflows', 'join_workflows.division_join_notice.v1', {
+                    emit_plugin_event('air.qqma_output_delivered.v1', {
                         'group_id': group_id, 'user_id': speaker_user_id, 'text': text,
                         'task_type': task_type, 'source': 'qqma_session_mirror',
                         'correlation': {'route_key': route_key[:160], 'session_id': session_id[:160], 'output_id': output_id[:160], 'group_id': safe_group_id(group_id), 'speaker_user_id': safe_user_id(speaker_user_id)},
                     })
-                    if not (isinstance(notice_ret, dict) and set(notice_ret) == {'outcome', 'result'} and notice_ret.get('outcome') == 'processed' and isinstance(notice_ret.get('result'), dict)):
-                        audit('plugin_operation_dispatch_failed', plugin='join_workflows', operation='join_workflows.division_join_notice.v1')
                 except Exception as exc:
-                    audit('plugin_operation_dispatch_failed', plugin='join_workflows', operation='join_workflows.division_join_notice.v1', error_type=exc.__class__.__name__)
+                    audit('air_output_delivered_event_emit_failed', error_type=exc.__class__.__name__)
             elif not _delivery_status_unknown(sent) and delivery_signature:
                 release_route_delivery_signature(route_key, delivery_signature)
         else:
