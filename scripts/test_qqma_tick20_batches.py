@@ -339,7 +339,7 @@ def test_tick_adapter_contract_accepts_batch_ids() -> None:
 def test_main_capture_hook_runs_only_after_non_at_local_dispatch() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert source.index('session_control = handle_qqma_session_control(') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
-    assert source.index('_non_at_business_ingress_decision(') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
+    assert source.index('resolve_configured_admitted_message_ingress_router(tm_ctx)') < source.index("dispatch_configured_admitted_message_action('group-memory-capture'")
     assert "if scene == 'group':\n        tm_ctx = {" in source
 
 

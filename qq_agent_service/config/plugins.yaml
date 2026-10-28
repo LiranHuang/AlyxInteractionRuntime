@@ -868,6 +868,9 @@ plugins:
   - group.non_at_business
   state_dir: qq_agent_service/state/plugins/non_at_business
   config:
+    admitted_message_ingress_router:
+      name: non-at-business
+      operation: non_at_business.admitted_ingress.v1
     scope:
       default: enabled
       enabled_groups: []

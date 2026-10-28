@@ -31,7 +31,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'guarded': main._run_adapter_turn_guarded,
-        'non_at_ingress': main._non_at_business_ingress_decision,
         'audit': main.audit,
     }
     try:
@@ -42,9 +41,9 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
             'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
+            'resolve_configured_admitted_message_ingress_router': lambda _self, _payload: None,
         })()
         main._run_adapter_turn_guarded = lambda *args, **kwargs: dispatched.append((args, kwargs))
-        main._non_at_business_ingress_decision = lambda *_args, **_kwargs: None
         main.audit = lambda *_args, **_kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
@@ -64,7 +63,6 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
         main._run_adapter_turn_guarded = originals['guarded']
-        main._non_at_business_ingress_decision = originals['non_at_ingress']
         main.audit = originals['audit']
 
 
@@ -78,7 +76,6 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         'group_gate': main.group_message_access_decision,
         'runtime': main.plugin_runtime,
         'session': main.handle_qqma_session_control,
-        'non_at_ingress': main._non_at_business_ingress_decision,
         'send_group_text': main.send_group_text,
         'send_group_reply': main.send_group_reply,
         'audit': main.audit,
@@ -91,6 +88,11 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
             'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
+            'resolve_configured_admitted_message_ingress_router': lambda _self, _payload: {
+                'plugin': 'non_at_business',
+                'reply': '农场已打开',
+                'delivery': {'mode': 'group_reply', 'source': 'farm'},
+            },
         })()
         main.send_group_text = lambda _group_id, text, **_kwargs: sent.append(text)
         main.send_group_reply = lambda _group_id, text, **_kwargs: sent.append(text)
@@ -108,9 +110,6 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         assert captured == []
 
         main.handle_qqma_session_control = lambda **_kwargs: None
-        main._non_at_business_ingress_decision = lambda *_args, **_kwargs: {
-            'kind': 'local', 'result': {'handled': True, 'reply': '农场已打开', 'non_at_handler': 'farm'},
-        }
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
             'post_type': 'message', 'message_type': 'group', 'group_id': 111840729,
             'user_id': 534612161, 'self_id': 2267236706, 'message_id': f'farm-{time.time_ns()}',
@@ -127,7 +126,6 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         main.group_message_access_decision = originals['group_gate']
         main.plugin_runtime = originals['runtime']
         main.handle_qqma_session_control = originals['session']
-        main._non_at_business_ingress_decision = originals['non_at_ingress']
         main.send_group_text = originals['send_group_text']
         main.send_group_reply = originals['send_group_reply']
         main.audit = originals['audit']

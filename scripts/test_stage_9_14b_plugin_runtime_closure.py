@@ -58,47 +58,14 @@ def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
         host_module.importlib.import_module = original
 
 
-def test_named_plugin_mapping_decision_is_thin_and_preserves_context() -> None:
-    from app import main
-
+def test_main_uses_only_manifest_declared_admitted_ingress_routing() -> None:
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert 'def _plugin_route_service(' not in source
     assert '.get_service(' not in source
     assert 'def _dispatch_named_plugin(' in source
-    original = main._dispatch_named_plugin
-    calls: list[tuple[str, str, dict]] = []
-    decision = {'result': {'handled': True}}
-    try:
-        main._dispatch_named_plugin = lambda plugin, content, extras: calls.append((plugin, content, extras)) or {'decision': decision}
-        result = main._named_plugin_mapping_decision(
-            'non_at_business',
-            'non_at_business.handle_non_at.v1',
-            {'content': 'hello'},
-            content='hello',
-            context={'scene': 'group', 'group_id': 'g1'},
-        )
-        assert result == decision and result is not decision
-        assert calls == [(
-            'non_at_business',
-            'hello',
-            {
-                'scene': 'group',
-                'group_id': 'g1',
-                '_qqa_internal_operation': 'non_at_business.handle_non_at.v1',
-                '_qqa_internal_payload': {'content': 'hello'},
-            },
-        )]
-        for routed in (None, {}, {'decision': None}, {'decision': []}):
-            main._dispatch_named_plugin = lambda *_args, routed=routed: routed
-            assert main._named_plugin_mapping_decision('test', 'test.operation.v1', {}) is None
-        main._dispatch_named_plugin = lambda *_args: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
-        try:
-            main._named_plugin_mapping_decision('test', 'test.operation.v1', {})
-            raise AssertionError('named plugin helper must preserve caller exception handling')
-        except RuntimeError as exc:
-            assert str(exc) == 'dispatch unavailable'
-    finally:
-        main._dispatch_named_plugin = original
+    assert 'def _named_plugin_mapping_decision(' not in source
+    assert 'non_at_business' not in source
+    assert 'resolve_configured_admitted_message_ingress_router(tm_ctx)' in source
 
 
 def test_main_has_no_retired_unowned_helpers() -> None:
@@ -2575,13 +2542,11 @@ def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_ope
 
 
 def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
-    from app import main
     from plugins.non_at_business import runtime
-    from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
+    from plugins.non_at_business.plugin import NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION, NonAtBusinessPlugin
 
     context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
     original_orchestrate = runtime.orchestrate_ingress
-    original_dispatch = main._dispatch_named_plugin
     bridge_calls: list[tuple[str, str]] = []
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
@@ -2598,41 +2563,31 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
         )
         plugin = NonAtBusinessPlugin(services=PluginServices(framework=bridge))
         result = plugin.on_message(PluginContext.from_legacy('注入', {
-            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_qqa_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
             '_qqa_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy()
-        assert isinstance(result, dict) and result['decision'] == {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
+        assert isinstance(result, dict) and result['decision'] == {
+            'outcome': 'handled', 'reply': 'denied',
+            'delivery': {'mode': 'group_text', 'source': 'non_at_gate'},
+        }
         assert bridge_calls == [('g1', 'chat_gate')]
         orchestration_calls: list[str] = []
         runtime.orchestrate_ingress = lambda *_args, **_kwargs: orchestration_calls.append('called') or None
         unavailable = NonAtBusinessPlugin()
         assert unavailable.on_message(PluginContext.from_legacy('注入', {
-            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_qqa_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
             '_qqa_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy() is None
         assert orchestration_calls == []
-        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled, selector=None: (
-            {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
-            if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
-        )
-        forwarded_payloads: list[dict] = []
-        main._dispatch_named_plugin = lambda name, content, extras: (
-            forwarded_payloads.append(dict(extras)) or plugin.on_message(PluginContext.from_legacy(content, extras)).to_legacy() if name == 'non_at_business' else None
-        )
-        assert main._non_at_business_ingress_decision('注入', context) == {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
-        assert forwarded_payloads[-1]['_qqa_internal_payload'] == {'content': '注入'}
-        main._dispatch_named_plugin = lambda *_args, **_kwargs: {'decision': {'outcome': 'handled', 'kind': 'gate', 'result': {'handled': 'true'}}}
-        assert main._non_at_business_ingress_decision('注入', context) is None
     finally:
         runtime.orchestrate_ingress = original_orchestrate
-        main._dispatch_named_plugin = original_dispatch
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     for retired in ('def _wotb_priority_handle', 'def _process_team_match_due_tasks', 'def _wotb_gate_for_non_at_injection_command', 'def _non_at_business_handle_decision'):
         assert retired not in source
-    assert 'non_at_business.orchestrate_ingress.v1' in source
+    assert 'non_at_business' not in source
     assert 'team_match.due_task_processing.v1' not in source
     assert 'wotb.priority_handle.v1' not in source
     assert 'niuniu.injection_command_classification.v1' not in source
@@ -3875,7 +3830,7 @@ def test_persona_wardrobe_state_is_plugin_owned() -> None:
 
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
-    test_named_plugin_mapping_decision_is_thin_and_preserves_context()
+    test_main_uses_only_manifest_declared_admitted_ingress_routing()
     test_main_has_no_retired_unowned_helpers()
     test_air_turn_runtime_is_the_only_router_to_delivery_orchestrator()
     test_weekly_public_asset_delivery_has_no_legacy_authorization_path()

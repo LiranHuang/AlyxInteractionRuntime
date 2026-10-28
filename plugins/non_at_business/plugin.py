@@ -5,7 +5,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 NON_AT_BUSINESS_HANDLE_OPERATION = 'non_at_business.handle_non_at.v1'
-NON_AT_BUSINESS_INGRESS_OPERATION = 'non_at_business.orchestrate_ingress.v1'
+NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION = 'non_at_business.admitted_ingress.v1'
 
 
 class NonAtBusinessPlugin:
@@ -35,7 +35,7 @@ class NonAtBusinessPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
-        if operation == NON_AT_BUSINESS_INGRESS_OPERATION:
+        if operation == NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION:
             try:
                 from plugins.non_at_business.runtime import orchestrate_ingress
                 legacy_context = self._legacy_context(context)
@@ -50,9 +50,26 @@ class NonAtBusinessPlugin:
                 return PluginResult.pass_(plugin=self.name, reason='non_at_business_ingress_orchestration_failed')
             if not (isinstance(result, dict) and result.get('kind') in {'priority', 'gate', 'local'} and isinstance(result.get('result'), dict) and result['result'].get('handled') is True):
                 return PluginResult.pass_(plugin=self.name, reason='non_at_business_ingress_unhandled')
+            kind = str(result['kind'])
+            local = dict(result['result'])
+            reply = local.get('reply')
+            if not isinstance(reply, str):
+                return PluginResult.pass_(plugin=self.name, reason='non_at_business_ingress_reply_invalid')
+            source = str(local.get('source') or (f'non_at_{kind}' if kind in {'priority', 'gate'} else 'non_at_group_command')).strip()
+            if kind in {'priority', 'gate'}:
+                delivery = {'mode': 'group_text', 'source': source}
+            else:
+                delivery = {
+                    'mode': 'group_reply',
+                    'source': source,
+                    'media_first': local.get('media_first') is True,
+                }
             return PluginResult.reply_('', plugin=self.name, payload={
-                'non_at_business_operation': operation,
-                'decision': {'outcome': 'handled', 'kind': str(result['kind']), 'result': dict(result['result'])},
+                'decision': {
+                    'outcome': 'handled',
+                    'reply': reply,
+                    'delivery': delivery,
+                },
             })
         if operation == NON_AT_BUSINESS_HANDLE_OPERATION:
             try:

@@ -99,7 +99,6 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         'gate': main.group_message_access_decision,
         'client': main.QQ_ADAPTER_RUNTIME.client,
         'runtime': main.plugin_runtime,
-        'non_at': main._non_at_business_ingress_decision,
         'handle': main.handle_message,
         'audit': main.audit,
     }
@@ -114,8 +113,8 @@ def test_non_bot_reply_stays_tick_owned() -> None:
             'dispatch_configured_admitted_message_action': lambda self, _action, _payload: True,
             'dispatch_configured_admitted_message_ingress_gates': lambda self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda self, _gate, _payload: None,
+            'resolve_configured_admitted_message_ingress_router': lambda self, _payload: None,
         })()
-        main._non_at_business_ingress_decision = lambda *args, **kwargs: None
         main.handle_message = lambda *args, **kwargs: dispatched.append((args, kwargs)) or ('__NO_REPLY__', [])
         main.audit = lambda *args, **kwargs: None
         response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
@@ -134,7 +133,6 @@ def test_non_bot_reply_stays_tick_owned() -> None:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(original['client'])
         main.group_message_access_decision = original['gate']
         main.plugin_runtime = original['runtime']
-        main._non_at_business_ingress_decision = original['non_at']
         main.handle_message = original['handle']
         main.audit = original['audit']
 

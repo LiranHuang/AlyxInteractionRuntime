@@ -75,51 +75,8 @@ app = FastAPI(title='Alyx Unified Runtime')
 
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
+    """Framework-owned named dispatch bridge supplied to plugin operations."""
     return plugin_runtime().dispatch_named_legacy(name, content, context)
-
-
-def _named_plugin_mapping_decision(
-    plugin: str,
-    operation: str,
-    payload: dict[str, Any],
-    *,
-    content: str = '',
-    context: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Dispatch one named plugin operation and return only its mapping decision.
-
-    This is deliberately a thin framework adapter.  Callers retain their own
-    receipt validation, audits, exception handling, and HTTP semantics.
-    """
-    extras = dict(context or {})
-    extras.update({
-        '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': dict(payload),
-    })
-    routed = _dispatch_named_plugin(plugin, content, extras)
-    decision = routed.get('decision') if isinstance(routed, dict) else None
-    return dict(decision) if isinstance(decision, dict) else None
-
-
-def _non_at_business_ingress_decision(content: str, context: dict[str, Any]) -> dict[str, Any] | None:
-    decision = _named_plugin_mapping_decision(
-        'non_at_business',
-        'non_at_business.orchestrate_ingress.v1',
-        {'content': str(content or '')},
-        content=str(content or ''),
-        context=context,
-    )
-    if not (
-        isinstance(decision, dict)
-        and set(decision) == {'outcome', 'kind', 'result'}
-        and decision.get('outcome') == 'handled'
-        and decision.get('kind') in {'priority', 'gate', 'local'}
-        and isinstance(decision.get('result'), dict)
-        and decision['result'].get('handled') is True
-    ):
-        return None
-    return {'kind': str(decision['kind']), 'result': dict(decision['result'])}
-
 
 
 QQ_ADAPTER_RUNTIME = register_active_qq_adapter_runtime(build_qq_adapter_runtime(
@@ -1036,37 +993,44 @@ async def _adapter_webhook(request: Request):
             image_tick_owned = str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only)
             if not image_tick_owned:
                 try:
-                    ingress_decision = _non_at_business_ingress_decision(clean_content, tm_ctx)
+                    ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
                     if isinstance(ingress_decision, dict):
-                        kind = str(ingress_decision['kind'])
-                        local = ingress_decision['result']
-                        reply_text = str(local.get('reply') or '').strip()
-                        source = str(local.get('source') or (f'non_at_{kind}' if kind in {'priority', 'gate'} else 'non_at_group_command'))
-                        reason = str(local.get('reason') or local.get('action') or local.get('non_at_handler') or source)
+                        plugin_name = str(ingress_decision.get('plugin') or '').strip()
+                        reply_text = str(ingress_decision.get('reply') or '').strip()
+                        delivery = ingress_decision.get('delivery') if isinstance(ingress_decision.get('delivery'), dict) else {}
+                        mode = str(delivery.get('mode') or '')
+                        source = str(delivery.get('source') or '')
                         if reply_text:
-                            audit('non_at_business_delivery_prepared', {
-                                'kind': kind,
+                            audit('admitted_message_ingress_router_delivery_prepared', {
+                                'plugin': plugin_name,
+                                'mode': mode,
                                 'group_id': tm_ctx['group_id'],
                                 'user_id': tm_ctx['user_id'],
                                 'message_id': tm_ctx['message_id'],
-                                'handler': str(local.get('non_at_handler') or ''),
                                 'source': source,
-                                'handler_elapsed_ms': int(local.get('_handler_elapsed_ms') or 0),
                                 'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None,
                             })
-                            if kind in {'priority', 'gate'}:
+                            if mode == 'group_text':
                                 reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
                                 send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
                             else:
-                                handler_name = str(local.get('non_at_handler') or '')
-                                reply_context = _local_group_reply_context(local, envelope=envelope, user_id=str(user_id or ''), handler_name=handler_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
+                                reply_context = _local_group_reply_context({'media_first': delivery.get('media_first') is True}, envelope=envelope, user_id=str(user_id or ''), handler_name=plugin_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
                                 reply_context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
                                 send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
-                        if kind == 'local':
-                            audit('non_at_group_command_handled', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'handler': str(local.get('non_at_handler') or ''), 'source': source, 'has_reply': bool(reply_text)})
-                        return JSONResponse({'accepted': True, 'handled': True, 'reason': reason})
+                        for event in ingress_decision.get('audit_events') or []:
+                            if isinstance(event, dict) and isinstance(event.get('event_type'), str) and isinstance(event.get('payload'), dict):
+                                audit(event['event_type'], event['payload'])
+                        audit('admitted_message_ingress_router_handled', {
+                            'plugin': plugin_name,
+                            'group_id': tm_ctx['group_id'],
+                            'user_id': tm_ctx['user_id'],
+                            'message_id': tm_ctx['message_id'],
+                            'source': source,
+                            'has_reply': bool(reply_text),
+                        })
+                        return JSONResponse({'accepted': True, 'handled': True, 'reason': 'admitted_message_ingress_router'})
                 except Exception as exc:
-                    audit('non_at_business_ingress_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
+                    audit('admitted_message_ingress_router_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             group_memory_recorded = False
             if str(user_id or '') != str(self_id or ''):
                 try:

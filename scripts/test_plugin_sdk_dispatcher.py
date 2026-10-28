@@ -1349,6 +1349,63 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in router_source
 
 
+def test_configured_admitted_message_ingress_router_is_singleton_and_validates_delivery_receipts():
+    class IngressPlugin:
+        name = 'commands'
+        priority = 1
+
+        def __init__(self, decision, *, raises=False):
+            self.decision = decision
+            self.raises = raises
+            self.payloads = []
+
+        def on_message(self, context):
+            self.payloads.append(context.extras)
+            if self.raises:
+                raise RuntimeError('ingress_router_failed')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    spec = {'name': 'group-business', 'operation': 'commands.admitted_ingress.v1'}
+    manifest = PluginManifest(name='commands', module='plugins.commands', config={'admitted_message_ingress_router': spec})
+    plugin = IngressPlugin({
+        'outcome': 'handled', 'reply': 'done',
+        'delivery': {'mode': 'group_reply', 'source': 'commands', 'media_first': True},
+    })
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'commands', 'priority': 1})()]
+    payload = {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}
+    assert host.resolve_configured_admitted_message_ingress_router(payload) == {
+        'plugin': 'commands', 'reply': 'done',
+        'delivery': {'mode': 'group_reply', 'source': 'commands', 'media_first': True},
+    }
+    assert plugin.payloads == [{
+        'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1',
+        '_qqa_internal_operation': 'commands.admitted_ingress.v1',
+        '_qqa_internal_payload': {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'},
+    }]
+    assert payload == {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}
+    plugin.decision = {'outcome': 'pass'}
+    assert host.resolve_configured_admitted_message_ingress_router(payload) is None
+    for invalid in (
+        {'outcome': 'handled', 'reply': 'done'},
+        {'outcome': 'handled', 'reply': 'done', 'delivery': {'mode': 'unknown', 'source': 'commands'}},
+        {'outcome': 'handled', 'reply': 'done', 'delivery': {'mode': 'group_text', 'source': 'commands', 'media_first': False}},
+        {'outcome': 'handled', 'reply': 1, 'delivery': {'mode': 'group_text', 'source': 'commands'}},
+    ):
+        plugin.decision = invalid
+        assert host.resolve_configured_admitted_message_ingress_router(payload) is None
+    plugin.raises = True
+    assert host.resolve_configured_admitted_message_ingress_router(payload) is None
+    duplicate = PluginManifest(name='second', module='plugins.second', config={
+        'admitted_message_ingress_router': {'name': 'second-business', 'operation': 'second.admitted_ingress.v1'},
+    })
+    assert PluginHost([manifest, duplicate]).resolve_configured_admitted_message_ingress_router(payload) is None
+    malformed = PluginManifest(name='commands', module='plugins.commands', config={
+        'admitted_message_ingress_router': {'name': 'bad name', 'operation': 'commands.admitted_ingress.v1'},
+    })
+    assert PluginHost([malformed]).resolve_configured_admitted_message_ingress_router(payload) is None
+
+
 def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_and_neutral_on_failure():
     class TerminalPlugin:
         def __init__(self, name, decision, *, raises=False):

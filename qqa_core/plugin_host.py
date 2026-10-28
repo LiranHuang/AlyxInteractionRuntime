@@ -48,6 +48,8 @@ _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _ADMITTED_MESSAGE_ACTION_RECEIPT_FIELD_TYPES = frozenset({'boolean', 'string'})
+_ADMITTED_MESSAGE_INGRESS_ROUTER_DELIVERY_MODES = frozenset({'group_reply', 'group_text'})
+_ADMITTED_MESSAGE_INGRESS_ROUTER_SOURCE = re.compile(r'^[a-z][a-z0-9_:-]{0,95}$')
 _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
 _ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context', 'post_plugin'})
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
@@ -100,6 +102,10 @@ class ConfiguredPluginAdmittedMessageIngressGateError(ValueError):
 
 class ConfiguredPluginAdmittedMessageActionError(ValueError):
     """A manifest-declared post-normalization message action is malformed or ambiguous."""
+
+
+class ConfiguredPluginAdmittedMessageIngressRouterError(ValueError):
+    """A manifest-declared admitted group-message router is malformed or ambiguous."""
 
 
 class ConfiguredPluginAdmittedMessageTerminalHandlerError(ValueError):
@@ -1693,6 +1699,122 @@ class PluginHost:
         return valid
 
     @classmethod
+    def _validate_admitted_message_ingress_router_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
+        raw = manifest.config.get('admitted_message_ingress_router') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return None
+        if not isinstance(raw, dict) or set(raw) != {'name', 'operation'}:
+            raise ConfiguredPluginAdmittedMessageIngressRouterError(
+                f'admitted_message_ingress_router_spec_invalid:{manifest.name}'
+            )
+        name = raw.get('name')
+        operation = raw.get('operation')
+        if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
+            raise ConfiguredPluginAdmittedMessageIngressRouterError(
+                f'admitted_message_ingress_router_name_invalid:{manifest.name}'
+            )
+        if (
+            not isinstance(operation, str)
+            or not _VERSIONED_OPERATION.fullmatch(operation)
+            or not operation.startswith(f'{manifest.name}.')
+        ):
+            raise ConfiguredPluginAdmittedMessageIngressRouterError(
+                f'admitted_message_ingress_router_operation_invalid:{manifest.name}'
+            )
+        return {'name': name, 'operation': operation}
+
+    @classmethod
+    def _normalize_admitted_message_ingress_delivery(cls, value: Any) -> dict[str, Any] | None:
+        if not isinstance(value, dict) or set(value) not in ({'mode', 'source'}, {'mode', 'source', 'media_first'}):
+            return None
+        mode = value.get('mode')
+        source = value.get('source')
+        if not isinstance(mode, str) or mode not in _ADMITTED_MESSAGE_INGRESS_ROUTER_DELIVERY_MODES:
+            return None
+        if not isinstance(source, str) or _ADMITTED_MESSAGE_INGRESS_ROUTER_SOURCE.fullmatch(source) is None:
+            return None
+        media_first = value.get('media_first', False)
+        if not isinstance(media_first, bool):
+            return None
+        if mode == 'group_text' and 'media_first' in value:
+            return None
+        result = {'mode': mode, 'source': source}
+        if mode == 'group_reply':
+            result['media_first'] = media_first
+        return result
+
+    def resolve_configured_admitted_message_ingress_router(self, payload: Any) -> dict[str, Any] | None:
+        """Run the one manifest-declared plugin owner for an observed group message.
+
+        The framework owns only the lifecycle point and standard delivery
+        receipt.  Command priority, identity gates, local matching, business
+        state, and all unhandled decisions remain in the selected plugin.
+        """
+        declarations: list[tuple[PluginManifest, dict[str, str]]] = []
+        try:
+            for manifest in self.manifests:
+                if not manifest.enabled:
+                    continue
+                spec = self._validate_admitted_message_ingress_router_spec(manifest)
+                if spec is not None:
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginAdmittedMessageIngressRouterError as exc:
+            self.services.audit('configured_admitted_message_ingress_router_invalid', error=str(exc))
+            return None
+        if not declarations:
+            return None
+        if len(declarations) != 1:
+            self.services.audit(
+                'configured_admitted_message_ingress_router_ambiguous',
+                plugins=[manifest.name for manifest, _spec in declarations],
+            )
+            return None
+        manifest, spec = declarations[0]
+        legacy_context = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+        legacy_context['_qqa_internal_operation'] = spec['operation']
+        legacy_context['_qqa_internal_payload'] = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', legacy_context))
+        except Exception as exc:
+            self.services.audit(
+                'configured_admitted_message_ingress_router_dispatch_error',
+                plugin=manifest.name,
+                error_type=exc.__class__.__name__,
+            )
+            return None
+        if result.type == PluginResultType.PASS:
+            return None
+        routed = result.to_legacy()
+        decision = routed.get('decision') if isinstance(routed, dict) else None
+        if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
+            return None
+        if not isinstance(decision, dict) or decision.get('outcome') != 'handled' or not isinstance(decision.get('reply'), str):
+            self.services.audit('configured_admitted_message_ingress_router_invalid_receipt', plugin=manifest.name)
+            return None
+        if len(decision['reply']) > _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS:
+            self.services.audit('configured_admitted_message_ingress_router_invalid_receipt', plugin=manifest.name)
+            return None
+        delivery = self._normalize_admitted_message_ingress_delivery(decision.get('delivery'))
+        audit_events = self._normalize_admitted_message_terminal_audit_events(decision.get('audit_events', []))
+        expected_keys = {'outcome', 'reply', 'delivery'}
+        if 'audit_events' in decision:
+            expected_keys.add('audit_events')
+        if set(decision) != expected_keys or delivery is None or audit_events is None:
+            self.services.audit('configured_admitted_message_ingress_router_invalid_receipt', plugin=manifest.name)
+            return None
+        response: dict[str, Any] = {
+            'plugin': manifest.name,
+            'reply': decision['reply'],
+            'delivery': delivery,
+        }
+        if audit_events:
+            response['audit_events'] = [
+                {'event_type': event['event_type'], 'payload': dict(event['payload'])}
+                for event in audit_events
+            ]
+        return response
+
+    @classmethod
     def _validate_admitted_message_terminal_handler_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
         raw = manifest.config.get('admitted_message_terminal_handler') if isinstance(manifest.config, dict) else None
         if raw is None:
@@ -2499,6 +2621,9 @@ class PluginRuntime:
 
     def resolve_configured_router_capability(self, capability: str, payload: Any) -> dict[str, Any] | None:
         return self.host().resolve_configured_router_capability(capability, payload)
+
+    def resolve_configured_admitted_message_ingress_router(self, payload: Any) -> dict[str, Any] | None:
+        return self.host().resolve_configured_admitted_message_ingress_router(payload)
 
     def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_ingress_gates(event)
