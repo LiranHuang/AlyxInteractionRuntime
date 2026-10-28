@@ -1429,7 +1429,7 @@ def _merge_reference_user_context(
 
 
 def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
-    decision = _request_plugin_decision('help', 'help.command_classification.v1', {
+    decision = _resolve_router_capability('help-command-classification', {
         'text': _strip_mentions(content, message_segments).strip(),
     })
     return bool(isinstance(decision, dict) and decision.get('is_help') is True)

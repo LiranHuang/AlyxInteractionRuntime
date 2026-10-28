@@ -816,21 +816,38 @@ def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
     assert isinstance(result, dict) and result['decision'] == {'is_help': True}
     assert seen_text == ['help']
 
-    original = router._route_named_plugin
+    original = router._resolve_router_capability
     try:
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': 'true'}}
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'is_help': 'true'}
         assert router._is_help_command('help', []) is False
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': True}}
+        captured: list[tuple[str, dict]] = []
+        router._resolve_router_capability = lambda capability, payload: captured.append((capability, dict(payload))) or {'is_help': True}
         assert router._is_help_command('help', []) is True
-        router._route_named_plugin = lambda *_args, **_kwargs: {'decision': {'is_help': 1}}
+        assert captured == [('help-command-classification', {'text': 'help'})]
+        router._resolve_router_capability = lambda *_args, **_kwargs: {'is_help': 1}
         assert router._is_help_command('help', []) is False
-        router._route_named_plugin = lambda *_args, **_kwargs: None
+        router._resolve_router_capability = lambda *_args, **_kwargs: None
         assert router._is_help_command('help', []) is False
     finally:
-        router._route_named_plugin = original
+        router._resolve_router_capability = original
+    original_shared = router.shared_resolve_configured_router_capability
+    try:
+        router.shared_resolve_configured_router_capability = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('unavailable'))
+        assert router._resolve_router_capability('help-command-classification', {'text': 'help'}) is None
+        assert router._is_help_command('help', []) is False
+    finally:
+        router.shared_resolve_configured_router_capability = original_shared
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('help')" not in source
     assert '.is_help_command(' not in source
+    projection = source[source.index('def _is_help_command'):source.index('\n\ndef _iter_file_candidates')]
+    assert 'help.command_classification.v1' not in projection
+    assert "_request_plugin_decision('help'" not in projection
+    import yaml
+    configured_help = next(item for item in yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins'] if item['name'] == 'help')
+    assert configured_help['config']['router_capabilities'] == [
+        {'name': 'help-command-classification', 'operation': 'help.command_classification.v1'},
+    ]
 
 
 def test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook() -> None:

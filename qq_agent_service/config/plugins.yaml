@@ -766,6 +766,9 @@ plugins:
   - help.read
   state_dir: qq_agent_service/state/plugins/help
   config:
+    router_capabilities:
+    - name: help-command-classification
+      operation: help.command_classification.v1
     non_at_handler: {handler_id: help, order: 1, dispatch: message, source: help_non_at, reason: help_non_at, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled
