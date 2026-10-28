@@ -63,8 +63,22 @@ def test_prompt_renders_mentioned_user_profile_op_target_instruction_once() -> N
     assert '【可引用用户】' in prompt
     assert 'user_id=20002; display=B' in prompt
     assert prompt.count('【可引用用户】') == 1
-    assert '不得据此直接写画像或 L3' in prompt
-    assert 'memory_build_evidence' in prompt
+    assert '不得据此直接修改用户数据' in prompt
+    assert 'memory_build_evidence' not in prompt
+
+
+def test_memory_build_contract_is_injected_only_by_memory_plugin() -> None:
+    from plugins.memory.plugin import MemoryPlugin
+
+    speaker = {'user_id': '10001', 'group_id': ''}
+    payload = {'current_user_message': '记住我的偏好', 'current_speaker': speaker, 'message_id': '123456'}
+    assert 'memory_build_evidence' not in _message_text_for_payload(dict(payload))
+    lines = MemoryPlugin._memory_build_lines(payload, speaker)
+    payload['plugin_prompt_fragments'] = [{
+        'slot': 'memory_build', 'priority': 75, 'lines': lines,
+        'owner': 'memory', 'manifest_position': 0,
+    }]
+    assert _message_text_for_payload(payload).count('memory_build_evidence') == 1
 
 
 def test_profile_history_alias_becomes_reference_user_without_daily_group_memory() -> None:

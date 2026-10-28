@@ -183,26 +183,9 @@ def _mentioned_user_context_lines(payload: dict[str, Any]) -> list[str]:
         return []
     return [
         '【可引用用户】',
-        '用途: 仅用于识别当前消息明确指向的用户及生成准确回复/@；不得据此直接写画像或 L3。稳定事实只能通过当前回合提供的 memory_build_evidence 合同提交 L2 候选证据。',
+        '用途: 仅用于识别当前消息明确指向的用户及生成准确回复/@；不得据此直接修改用户数据。',
         *rows,
     ]
-
-
-_MEMORY_BUILD_ONLY_MARKERS = (
-    '记住', '记一下', '帮我记', '加入记忆', '写入记忆', '保存记忆', '保存为记忆',
-    '抽取记忆', '提炼记忆', '提炼成记忆', '提炼成长期记忆', '抽象成记忆', '整理成记忆',
-    '形成长期记忆', '更新记忆', '删除记忆', '忘记这条', '忘掉这条',
-)
-_MEMORY_RECALL_QUERY_MARKERS = ('还记得', '记得我', '你记得', '记忆召回', '查看记忆')
-
-
-def _is_memory_build_only_request(text: str) -> bool:
-    value = str(text or '').strip().lower()
-    if not value:
-        return False
-    if any(marker in value for marker in _MEMORY_RECALL_QUERY_MARKERS):
-        return False
-    return any(marker in value for marker in _MEMORY_BUILD_ONLY_MARKERS)
 
 
 def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
