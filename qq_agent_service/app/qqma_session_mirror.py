@@ -302,6 +302,8 @@ def _enqueue_memory_build_from_output(
             'turn': {
                 'reply_delivery': dict(turn_context.get('reply_delivery') or {}) if isinstance(turn_context.get('reply_delivery'), dict) else {},
                 'task_type': str(turn_context.get('task_type') or ''),
+                'inbound_message_id': str(turn_context.get('inbound_message_id') or ''),
+                'speaker_user_id': str(turn_context.get('speaker_user_id') or ''),
                 'route': {
                     'route_key': str(route.get('route_key') or ''),
                     'scene': str(route.get('scene') or ''),

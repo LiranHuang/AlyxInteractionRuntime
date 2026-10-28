@@ -280,6 +280,8 @@ def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[
             'turn': {
                 'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
                 'task_type': str(payload.get('task_type') or ''),
+                'inbound_message_id': str(payload.get('message_id') or payload.get('inbound_message_id') or ''),
+                'speaker_user_id': str((payload.get('current_speaker') or {}).get('user_id') or '') if isinstance(payload.get('current_speaker'), dict) else '',
                 'current_speaker': dict(payload.get('current_speaker') or {}) if isinstance(payload.get('current_speaker'), dict) else {},
                 'group': dict(payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {},
             },

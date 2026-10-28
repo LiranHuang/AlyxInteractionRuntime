@@ -3086,6 +3086,23 @@ def test_niuniu_injection_command_classification_is_plugin_owned() -> None:
     finally:
         plugin.is_injection_command_text = original_classifier
 
+def test_model_final_event_preserves_correlated_ingress_provenance(monkeypatch) -> None:
+    from qq_agent_service.app import openclaw_persistent_backend as backend, plugin_dispatch, qqma_session_mirror as mirror
+
+    events = []
+    monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
+    monkeypatch.setattr(mirror, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
+    backend._enqueue_memory_build_from_metadata({}, {
+        'message_id': '123456', 'current_speaker': {'user_id': '10001'},
+    }, reply_text='direct')
+    mirror._enqueue_memory_build_from_output({}, {'user_id': '20002', 'scene': 'private'}, {
+        'inbound_message_id': '654321', 'speaker_user_id': '10001',
+    }, reply_text='mirror', output_is_interim=False)
+    assert [event[1]['turn']['inbound_message_id'] for event in events] == ['123456', '654321']
+    assert [event[1]['turn']['speaker_user_id'] for event in events] == ['10001', '10001']
+    assert events[1][1]['turn']['route']['user_id'] == '20002'
+
+
 def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
     from plugins.proactive.plugin import ProactivePlugin
 
