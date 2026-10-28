@@ -18,7 +18,7 @@ from typing import Any
 
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
+from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
 from qq_agent_service.app.alyx_session_cli import reset_session
 
 BASE = Path(__file__).resolve().parents[1]
@@ -1860,7 +1860,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         else:
             reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
             freshness_ttl_seconds = int(reply_delivery.get('freshness_ttl_seconds') or 0) if isinstance(reply_delivery, dict) else 0
-            freshness_timeout_ms = freshness_ttl_seconds * 1000 if freshness_ttl_seconds > 0 else (PROACTIVE_TOPIC_REPLY_TTL_MS if str(payload.get('task_type') or '').strip() == 'group_proactive_topic' else 0)
+            freshness_timeout_ms = freshness_ttl_seconds * 1000 if freshness_ttl_seconds > 0 else 0
             route_timeout_ms = freshness_timeout_ms if freshness_timeout_ms > 0 else DEFAULT_PENDING_TIMEOUT_MS
             activate_route_started = time.perf_counter()
             activate_route_polling(

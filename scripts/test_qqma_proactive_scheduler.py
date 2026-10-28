@@ -536,18 +536,25 @@ def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
 
     monkeypatch.setattr(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', None)
     payload = scheduler._topic_payload('10002', {'batch_id': 'batch1', 'batch_message_ids': ['123456']})
-    payload['disable_route_polling'] = True
     recorded = []
+    activations = []
     monkeypatch.setattr(openclaw_persistent_backend, '_cfg', lambda: {'worker_mode': 'server', 'worker_url': 'http://worker'})
     monkeypatch.setattr(openclaw_persistent_backend, '_run_server_worker', lambda *_args: {'ok': True, 'reply_suppressed': True, 'run_id': 'run1'})
     monkeypatch.setattr(openclaw_persistent_backend, '_pin_configured_group_session_model', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(openclaw_persistent_backend, 'record_turn', lambda **kwargs: recorded.append(kwargs))
+    monkeypatch.setattr(openclaw_persistent_backend, 'ensure_bound_group_session_observed', lambda **_kwargs: None)
+    monkeypatch.setattr(openclaw_persistent_backend, 'activate_route_polling', lambda **kwargs: activations.append(kwargs))
+    monkeypatch.setattr(qqma_session_mirror, 'notify_route_polling_activated', lambda: None)
     monkeypatch.setattr(openclaw_persistent_backend, '_log', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda *_args, **_kwargs: [])
     result = openclaw_persistent_backend.generate_reply_via_persistent_session(payload, 1)
     assert result['reply_suppressed'] is True
     assert len(recorded) == 1 and recorded[0]['reply_delivery']['final_reply_only'] is True
     assert qqma_session_mirror._turn_requires_final_reply_only(recorded[0])
+    assert recorded[0]['reply_delivery']['freshness_ttl_seconds'] == 75
+    assert activations[0]['timeout_ms'] == 75_000
+    assert qqma_session_mirror._reply_freshness_ttl_ms(recorded[0]) == 75_000
+    assert qqma_session_mirror._reply_freshness_ttl_ms({'task_type': 'group_proactive_topic'}) == 0
 
 
 def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:

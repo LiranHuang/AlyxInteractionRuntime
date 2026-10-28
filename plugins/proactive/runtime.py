@@ -14,7 +14,6 @@ from zoneinfo import ZoneInfo
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.qqma_session_routes import PROACTIVE_TOPIC_REPLY_TTL_MS
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -34,6 +33,7 @@ _DAILY_WELFARE_SERVICE: Any | None = None
 _MODERATION_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
+PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
 TICK_SECONDS = 15
 POCKET_PALOU_WORK_TICK_SECONDS = 60
 FARM_CROP_REMINDER_TICK_SECONDS = 60
@@ -693,7 +693,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'reply_delivery': {
             'proactive_group_topic': True,
             'final_reply_only': True,
-            'freshness_ttl_seconds': max(1, int(PROACTIVE_TOPIC_REPLY_TTL_MS / 1000)),
+            'freshness_ttl_seconds': PROACTIVE_TOPIC_REPLY_TTL_SECONDS,
             'allow_poke': True,
             'poke_user_ids': poke_candidates,
             'mention_sender': False,

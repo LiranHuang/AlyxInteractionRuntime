@@ -20,7 +20,7 @@ from qq_agent_service.app.outbound_service import send_group_reply, send_private
 from qq_agent_service.app.qq_at_mentions import has_qq_at
 from app.qqma_delivery_projection import outbound_result_confirms_delivery, validate_qqma_output_delivery_effects
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
+from qq_agent_service.app.qqma_session_routes import DEFAULT_OBSERVE_WINDOW_MS, active_routes, expire_pending_routes_without_final, latest_turn_for_session_before, turn_for_run, update_route_cursor, extend_route_observe_window, complete_route_runs, mark_route_run_terminal, mark_route_typing_activity, claim_route_delivery_signature, claim_route_interim_delivery, release_route_delivery_signature, route_session_binding_matches
 
 STOP = threading.Event()
 POLL_WAKE = threading.Event()
@@ -560,8 +560,6 @@ def _reply_freshness_ttl_ms(turn_context: dict[str, Any] | None) -> int:
     explicit_seconds = int(delivery.get('freshness_ttl_seconds') or 0)
     if explicit_seconds > 0:
         return explicit_seconds * 1000
-    if str(data.get('task_type') or '').strip() == 'group_proactive_topic':
-        return PROACTIVE_TOPIC_REPLY_TTL_MS
     return 0
 
 
@@ -916,6 +914,28 @@ def _scan_route(
                 reply_preview=preview_text(raw_text, 120),
             )
             continue
+        freshness = _reply_freshness_expired(turn_context, now_ms=now_ms)
+        if bool(freshness.get('expired')):
+            _mark_terminal_output_seen(route_key, output_id, ts)
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                _complete_terminal_route_runs(route_key, [terminal_run_id], status='stale_suppressed', output_id=output_id)
+            audit(
+                'qqma_mirror_stale_reply_suppressed',
+                route_key=route_key,
+                scene=scene,
+                group_id=safe_group_id(route.get('group_id', '')),
+                user_id=safe_user_id(route.get('user_id', '')),
+                session_id=session_id,
+                output_id=output_id,
+                timestamp_ms=ts,
+                run_id=terminal_run_id or interim_run_id,
+                task_type=task_type,
+                age_ms=int(freshness.get('age_ms') or 0),
+                ttl_ms=int(freshness.get('ttl_ms') or 0),
+                reply_preview=preview_text(raw_text, 160),
+            )
+            continue
         if output_is_interim:
             text, metadata = _plain_interim_output(output)
             postprocess_events: list[dict[str, Any]] = []
@@ -996,28 +1016,6 @@ def _scan_route(
                 timestamp_ms=ts,
                 run_id=terminal_run_id,
                 metadata_applied=bool(postprocess_events or moderation_results),
-            )
-            continue
-        freshness = _reply_freshness_expired(turn_context, now_ms=now_ms)
-        if bool(freshness.get('expired')):
-            _mark_terminal_output_seen(route_key, output_id, ts)
-            if terminal_run_id:
-                terminal_run_ids.add(terminal_run_id)
-                _complete_terminal_route_runs(route_key, [terminal_run_id], status='stale_suppressed', output_id=output_id)
-            audit(
-                'qqma_mirror_stale_reply_suppressed',
-                route_key=route_key,
-                scene=scene,
-                group_id=safe_group_id(route.get('group_id', '')),
-                user_id=safe_user_id(route.get('user_id', '')),
-                session_id=session_id,
-                output_id=output_id,
-                timestamp_ms=ts,
-                run_id=terminal_run_id or interim_run_id,
-                task_type=task_type,
-                age_ms=int(freshness.get('age_ms') or 0),
-                ttl_ms=int(freshness.get('ttl_ms') or 0),
-                reply_preview=preview_text(text, 160),
             )
             continue
         if output_is_interim and not claim_route_interim_delivery(route_key, interim_run_id, output_id, max_count=2):
