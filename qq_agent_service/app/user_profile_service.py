@@ -4277,6 +4277,34 @@ def unlink_user_external_identity(
     return profile
 
 
+def get_user_external_identity(
+    user_id: str,
+    *,
+    provider: str,
+    external_id: str = '',
+) -> dict[str, Any] | None:
+    """Read one plugin-owned identity without exposing transport display fields."""
+    uid = str(user_id or '').strip()
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    if not uid or not provider_key:
+        return None
+    profile = load_user_profile(uid)
+    external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+    rows = external_ids.get(provider_key) if isinstance(external_ids.get(provider_key), list) else []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if native_id and str(row.get('id') or '') != native_id:
+            continue
+        return {
+            'id': str(row.get('id') or ''),
+            'aliases': [str(value) for value in row.get('aliases', []) if isinstance(value, str)],
+            'groups': [str(value) for value in row.get('groups', []) if isinstance(value, str)],
+        }
+    return None
+
+
 def update_user_role(user_id: str, role: str, group_id: str | None = None) -> dict[str, Any]:
     profile = load_user_profile(user_id)
     if group_id:

@@ -90,6 +90,14 @@ class ProfileService(Protocol):
         external_id: str = '',
     ) -> dict[str, Any]: ...
 
+    def get_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str = '',
+    ) -> dict[str, Any] | None: ...
+
     def build_qqma_identity_augmentation(
         self,
         *,

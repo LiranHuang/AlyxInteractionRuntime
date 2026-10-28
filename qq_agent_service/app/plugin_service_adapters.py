@@ -268,6 +268,20 @@ class ProfileServiceAdapter:
             external_id=external_id,
         )
 
+    def get_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str = '',
+    ) -> dict[str, Any] | None:
+        from qq_agent_service.app.user_profile_service import get_user_external_identity
+        return get_user_external_identity(
+            user_id,
+            provider=provider,
+            external_id=external_id,
+        )
+
     def build_qqma_identity_augmentation(
         self,
         *,
