@@ -393,6 +393,40 @@ class MemoryPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
+        if str(event.get('event_type') or '') != 'air.outbound_delivered.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        try:
+            wrote = self.record_outbound_context(payload)
+        except Exception as exc:
+            self.services.audit('memory_outbound_context_record_failed', error_type=exc.__class__.__name__)
+            return PluginResult.reply_('', plugin=self.name, payload={'outbound_context': {'outcome': 'failed', 'error_type': exc.__class__.__name__}})
+        return PluginResult.reply_('', plugin=self.name, payload={'outbound_context': {'outcome': 'success', 'wrote': bool(wrote)}})
+
+    @staticmethod
+    def record_outbound_context(payload: dict[str, Any]) -> bool:
+        """Persist an already-delivered framework output without re-sending it."""
+        scene = str(payload.get('scene') or '').strip()
+        user_id = str(payload.get('user_id') or '').strip()
+        group_id = str(payload.get('group_id') or '').strip()
+        text = str(payload.get('text') or '').strip()
+        message_id = str(payload.get('message_id') or '').strip()
+        if not user_id or not text or scene not in {'group', 'private'}:
+            return False
+        if scene == 'group':
+            append_group_memory(
+                group_id, user_id, text,
+                sender_card=str(payload.get('sender_card') or ''),
+                display_name=str(payload.get('display_name') or ''),
+                nickname=str(payload.get('nickname') or ''),
+                source='group_bot_reply', confidence=1.0, message_id=message_id,
+            )
+            record_group_recent_context(group_id, user_id, role='assistant', text=text, message_id=message_id)
+            return True
+        return bool(record_user_recent_context(
+            user_id, group_id='', scene='private', role='assistant', text=text, message_id=message_id,
+            instruction_interaction=bool(payload.get('instruction_interaction')),
+        ))
         return PluginResult.pass_(plugin=self.name)
 
     def on_tick(self) -> None:

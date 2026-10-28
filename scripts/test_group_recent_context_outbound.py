@@ -41,9 +41,14 @@ def test_group_outbound_reply_is_written_to_recent_context() -> None:
     def fake_recent(group_id, user_id, *, role, text, message_id='', **_kwargs):
         recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id})
 
+    memory = memory_plugin.MemoryPlugin(services=PluginServices())
+    def emit(event_type, payload):
+        return [memory.on_event({'event_type': event_type, 'payload': payload})]
+
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(outbound_service.group_memory, 'append_group_memory', fake_group_memory))
-        stack.enter_context(Patch(outbound_service, 'record_group_recent_context', fake_recent))
+        stack.enter_context(Patch(memory_plugin, 'append_group_memory', fake_group_memory))
+        stack.enter_context(Patch(memory_plugin, 'record_group_recent_context', fake_recent))
+        stack.enter_context(Patch(outbound_service, 'emit_plugin_event', emit))
         stack.enter_context(Patch(outbound_service, 'get_bot_identity', lambda: {'self_id': '2267236706', 'name': 'Alyx'}))
         outbound_service._write_group_outbound_memory(
             '111840729',

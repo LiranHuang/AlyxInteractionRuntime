@@ -11,15 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from app.adapter_runtime import active_qq_adapter_runtime
-from qq_agent_service.app.qqma_memory_v2 import group_memory
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
-from qq_agent_service.app.qqma_memory_v2.group_recent_context import record_group_recent_context
 from qq_agent_service.app.state import append_turn
-from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = SERVICE_ROOT.parent
@@ -38,6 +35,12 @@ AFFINITY_DISPLAY_RE = re.compile(
     r'\s*[（(]\s*(?:好感度\s*[:：]\s*(?:\d+|不可见)\s*(?:[,，|｜]\s*[^）)]{1,20})?|关系\s*[:：]\s*[^｜|）)]{1,20}\s*[｜|]\s*好感度\s*(?:\d+|不可见))\s*[）)](?:\s*今日\s*[+-]?\d+)?\s*$'
 )
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
+
+
+def emit_plugin_event(event_type: str, payload: dict[str, Any]):
+    """Late-bind the generic plugin event bus to avoid the bridge/outbound import cycle."""
+    from qq_agent_service.app.plugin_dispatch import emit_plugin_event as dispatch
+    return dispatch(event_type, payload)
 
 
 def _context_transport(context: dict[str, Any] | None) -> str:
@@ -834,24 +837,14 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
         audit('group_memory_outbound_write_skipped_no_bot_id', source=str(source or ''), group_id=safe_group_id(gid), message_preview=preview_text(clean, 120))
         return
     try:
-        group_memory.append_group_memory(
-            gid,
-            bot_user_id,
-            clean,
-            sender_card=bot_name,
-            display_name=bot_name,
-            nickname=bot_name,
-            source='group_bot_reply',
-            confidence=1.0,
-            message_id=_outbound_message_id(body),
-        )
+        emit_plugin_event('air.outbound_delivered.v1', {
+            'scene': 'group', 'group_id': gid, 'user_id': bot_user_id, 'text': clean,
+            'message_id': _outbound_message_id(body), 'display_name': bot_name,
+            'sender_card': bot_name, 'nickname': bot_name, 'source': str(source or ''),
+        })
+        audit('outbound_context_event_emitted', source=str(source or ''), scene='group', group_id=safe_group_id(gid), user_id=safe_user_id(bot_user_id), message_preview=preview_text(clean, 120))
     except Exception as exc:
-        audit('group_memory_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
-    try:
-        record_group_recent_context(gid, bot_user_id, role='assistant', text=clean, message_id=str(body.get('message_id') or ''))
-        audit('group_recent_context_outbound_written', source=str(source or ''), group_id=safe_group_id(gid), bot_user_id=safe_user_id(bot_user_id), message_preview=preview_text(clean, 120))
-    except Exception as exc:
-        audit('group_recent_context_outbound_write_failed', source=str(source or ''), group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
+        audit('outbound_context_event_failed', source=str(source or ''), scene='group', group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
 def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
@@ -869,18 +862,14 @@ def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, 
     except Exception as exc:
         audit('private_conversation_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
     try:
-        record_user_recent_context(
-            uid,
-            group_id='',
-            scene='private',
-            role='assistant',
-            text=clean,
-            message_id=message_id,
-            instruction_interaction=str(source or '').strip().startswith('ironblood_arsenal'),
-        )
-        audit('private_recent_context_outbound_written', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120), message_id=message_id)
+        emit_plugin_event('air.outbound_delivered.v1', {
+            'scene': 'private', 'group_id': '', 'user_id': uid, 'text': clean,
+            'message_id': message_id, 'source': str(source or ''),
+            'instruction_interaction': str(source or '').strip().startswith('ironblood_arsenal'),
+        })
+        audit('outbound_context_event_emitted', source=str(source or ''), scene='private', user_id=safe_user_id(uid), message_preview=preview_text(clean, 120), message_id=message_id)
     except Exception as exc:
-        audit('private_recent_context_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
+        audit('outbound_context_event_failed', source=str(source or ''), scene='private', user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
 def build_image_segment(

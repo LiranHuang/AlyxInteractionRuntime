@@ -97,10 +97,31 @@ def test_memory_admin_schema() -> None:
     assert schema['status']['service'] == 'qqa_plugin_sdk.MemoryService'
 
 
+def test_memory_plugin_owns_delivered_output_context() -> None:
+    calls: list[tuple] = []
+    original_group_memory = __import__('plugins.memory.plugin', fromlist=['append_group_memory']).append_group_memory
+    original_group_recent = __import__('plugins.memory.plugin', fromlist=['record_group_recent_context']).record_group_recent_context
+    try:
+        import plugins.memory.plugin as module
+        module.append_group_memory = lambda *args, **kwargs: calls.append(('memory', args, kwargs)) or True
+        module.record_group_recent_context = lambda *args, **kwargs: calls.append(('recent', args, kwargs)) or True
+        result = MemoryPlugin(services=PluginServices()).on_event({'event_type': 'air.outbound_delivered.v1', 'payload': {
+            'scene': 'group', 'group_id': 'g1', 'user_id': 'bot', 'text': 'delivered', 'message_id': 'm1',
+            'display_name': 'Alyx', 'sender_card': 'Alyx', 'nickname': 'Alyx',
+        }})
+    finally:
+        import plugins.memory.plugin as module
+        module.append_group_memory = original_group_memory
+        module.record_group_recent_context = original_group_recent
+    assert result.payload['outbound_context'] == {'outcome': 'success', 'wrote': True}
+    assert calls[0][0] == 'memory' and calls[1][0] == 'recent'
+
+
 if __name__ == '__main__':
     test_configured_plugin_order()
     test_memory_plugin_status_and_pass_behavior()
     test_memory_plugin_recall_inspect_and_audit()
     test_plugin_host_routes_memory_through_canonical_chain()
     test_memory_admin_schema()
+    test_memory_plugin_owns_delivered_output_context()
     print('OK: memory plugin verified')
