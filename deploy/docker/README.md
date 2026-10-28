@@ -84,6 +84,30 @@ different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
 `ALYX_OPENCLAW_CONFIG_HOST`, `ALYX_GATEWAY_URL`, gateway token, and Gateway
 state domain. Start it with the same commands and its own environment file.
 
+### SnowLuma file attachments
+
+When SnowLuma returns a local file path, share the corresponding directory with
+only the matching AIR instance. Mount the same host directory in SnowLuma and
+set `ALYX_SNOWLUMA_FILES_HOST` in that AIR instance's environment file. In its
+external `snowluma.yaml`, configure `snowluma.file_mount.source_root` as the
+absolute path of that directory inside SnowLuma and `local_root` as
+`/run/alyx/snowluma-files`. The source root must match the paths returned by
+SnowLuma; do not assume the example in the template is the actual download
+directory. AIR rejects files outside that root, missing files, and symlinks
+escaping the mounted directory.
+
+For this instance, include the optional overlay in every Compose command:
+
+```bash
+docker compose --env-file .env.air-alpha -f compose.yaml -f compose.snowluma-files.yaml config
+docker compose --env-file .env.air-alpha -f compose.yaml -f compose.snowluma-files.yaml up -d
+```
+
+The overlay mounts that host directory read-only into AIR. Use a separate host
+directory and configuration for each SnowLuma account. This overlay is not
+automatically selected by the release wrapper; use these Compose commands when
+the shared file mount is needed. URL-based attachments do not need the mount.
+
 For an instance created through `release/alyx-runtime`, the release wrapper can
 run this same validated Compose sequence after operator configuration is
 complete: `--inbound <snowluma|napcat> --llm openclaw --apply-instance-root <root>`.

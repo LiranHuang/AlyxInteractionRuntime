@@ -1,0 +1,9 @@
+services:
+  air:
+    volumes:
+      - type: bind
+        source: ${ALYX_SNOWLUMA_FILES_HOST:?set ALYX_SNOWLUMA_FILES_HOST}
+        target: /run/alyx/snowluma-files
+        read_only: true
+        bind:
+          create_host_path: false
