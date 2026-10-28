@@ -654,14 +654,15 @@ def test_mirror_ignores_reply_delivery_mentions_without_json_user() -> None:
 
 def test_mirror_accepts_only_allowed_proactive_poke_candidate() -> None:
     turn = {'task_type': 'group_proactive_topic', 'reply_delivery': {'allow_poke': True, 'poke_user_ids': ['1001', '1002']}}
-    ok = qqma_session_mirror._proactive_poke_decision('POKE', {'user_id': '1002'}, turn)
+    from plugins.interaction_trigger.plugin import _proactive_poke_decision
+    ok = _proactive_poke_decision('POKE', {'user_id': '1002'}, turn)
     assert ok['requested'] is True
     assert ok['user_id'] == '1002'
-    invalid = qqma_session_mirror._proactive_poke_decision('POKE', {'user_id': '9999'}, turn)
+    invalid = _proactive_poke_decision('POKE', {'user_id': '9999'}, turn)
     assert invalid['requested'] is True
     assert invalid['user_id'] == ''
     assert invalid['reason'] == 'user_id_not_in_poke_candidates'
-    text_reply = qqma_session_mirror._proactive_poke_decision('接一下刚才的话题', {'user_id': '1002'}, turn)
+    text_reply = _proactive_poke_decision('接一下刚才的话题', {'user_id': '1002'}, turn)
     assert text_reply['requested'] is False
 
 

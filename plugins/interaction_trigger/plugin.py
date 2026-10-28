@@ -9,6 +9,7 @@ from plugins.interaction_trigger import runtime as proactive_runtime
 QQMA_REPLY_MODE_THRESHOLD = 0.2
 QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'interaction_trigger.qqma_prompt_fragments.v1'
+QQMA_OUTPUT_ACTION_OPERATION = 'interaction_trigger.qqma_output_action.v1'
 
 MEMORY_BUILD_TRIGGER_OPERATION = 'interaction_trigger.memory_build_trigger.v1'
 GROUP_BATCH_RECORD_OPERATION = 'interaction_trigger.group_batch_record.v1'
@@ -138,6 +139,27 @@ def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
     ]
 
 
+def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
+    if str((turn or {}).get('task_type') or '').strip() != 'group_proactive_topic':
+        return {'requested': False, 'user_id': '', 'reason': 'not_proactive_topic'}
+    if str(text or '').strip().upper() != 'POKE':
+        return {'requested': False, 'user_id': '', 'reason': 'reply_not_poke'}
+    delivery = (turn or {}).get('reply_delivery') if isinstance((turn or {}).get('reply_delivery'), dict) else {}
+    if not bool(delivery.get('allow_poke')):
+        return {'requested': True, 'user_id': '', 'reason': 'poke_not_allowed'}
+    uid = str((metadata or {}).get('user_id') or '').strip()
+    allowed = {
+        str(item or '').strip()
+        for item in (delivery.get('poke_user_ids') if isinstance(delivery.get('poke_user_ids'), list) else [])
+        if str(item or '').strip()
+    }
+    if not uid:
+        return {'requested': True, 'user_id': '', 'reason': 'missing_user_id'}
+    if allowed and uid not in allowed:
+        return {'requested': True, 'user_id': '', 'reason': 'user_id_not_in_poke_candidates', 'requested_user_id': uid}
+    return {'requested': True, 'user_id': uid, 'reason': 'ok'}
+
+
 class InteractionTriggerPlugin:
     """Canonical owner for proactive scheduling and maintenance lifecycle."""
 
@@ -172,6 +194,28 @@ class InteractionTriggerPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == QQMA_OUTPUT_ACTION_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            state = payload.get('state')
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if not isinstance(state, dict) or not isinstance(state.get('metadata'), dict):
+                return PluginResult.pass_(plugin=self.name, reason='output_action_state_invalid')
+            scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
+            group_id = str(output_context.get('group_id') or '').strip()
+            disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
+            enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
+            scope_enabled = bool(group_id and group_id not in disabled and (group_id in enabled or scope.get('default', 'enabled') != 'disabled'))
+            if scope_enabled and output_context.get('source_kind') == 'mirror_reply' and output_context.get('scene') == 'group':
+                turn = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+                decision = _proactive_poke_decision(str(state.get('reply') or ''), state['metadata'], turn)
+                if decision.get('requested') is True:
+                    state['metadata']['air_output_action'] = {
+                        'type': 'poke', 'target_id': str(decision.get('user_id') or ''),
+                        'reason': str(decision.get('reason') or ''),
+                        'requested_target_id': str(decision.get('requested_user_id') or ''),
+                    }
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}

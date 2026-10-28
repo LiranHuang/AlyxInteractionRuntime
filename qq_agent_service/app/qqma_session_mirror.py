@@ -194,6 +194,8 @@ def _postprocess_final_output(
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Use the same generic postprocessor chain as the direct Router path."""
     text, metadata = _normalized_output(output)
+    # Transport actions are reserved for declared plugin stages, never model metadata.
+    metadata.pop('air_output_action', None)
     try:
         state = run_qqma_output_postprocessors(
             {'reply': text, 'metadata': metadata, 'audit_events': [], 'media': [], 'delivery_effects': []},
@@ -596,27 +598,6 @@ def _mention_user_ids(output: dict[str, Any], route: dict[str, Any], metadata: d
     return [uid]
 
 
-def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
-    if str((turn or {}).get('task_type') or '').strip() != 'group_proactive_topic':
-        return {'requested': False, 'user_id': '', 'reason': 'not_proactive_topic'}
-    if str(text or '').strip().upper() != 'POKE':
-        return {'requested': False, 'user_id': '', 'reason': 'reply_not_poke'}
-    delivery = (turn or {}).get('reply_delivery') if isinstance((turn or {}).get('reply_delivery'), dict) else {}
-    if not bool(delivery.get('allow_poke')):
-        return {'requested': True, 'user_id': '', 'reason': 'poke_not_allowed'}
-    uid = str((metadata or {}).get('user_id') or '').strip()
-    allowed = {
-        str(item or '').strip()
-        for item in (delivery.get('poke_user_ids') if isinstance(delivery.get('poke_user_ids'), list) else [])
-        if str(item or '').strip()
-    }
-    if not uid:
-        return {'requested': True, 'user_id': '', 'reason': 'missing_user_id'}
-    if allowed and uid not in allowed:
-        return {'requested': True, 'user_id': '', 'reason': 'user_id_not_in_poke_candidates', 'requested_user_id': uid}
-    return {'requested': True, 'user_id': uid, 'reason': 'ok'}
-
-
 def _send_group_poke(group_id: str, user_id: str, *, route_key: str = '', session_id: str = '', output_id: str = '', dry_run: bool = False) -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
@@ -1009,16 +990,21 @@ def _scan_route(
             group_id = str(route.get('group_id') or '').strip()
             metadata_message_id = str(metadata.get('message_id') or '').strip()
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
-            poke_decision = _proactive_poke_decision(text, metadata, turn_context)
-            if not output_is_interim and bool(poke_decision.get('requested')):
-                poke_user_id = str(poke_decision.get('user_id') or '').strip()
+            action = metadata.get('air_output_action') if not output_is_interim else None
+            if action is not None:
+                valid_action = (isinstance(action, dict) and set(action) == {'type', 'target_id', 'reason', 'requested_target_id'}
+                                and action.get('type') == 'poke'
+                                and all(isinstance(action.get(key), str) for key in ('target_id', 'reason', 'requested_target_id')))
+                poke_user_id = action['target_id'].strip() if valid_action else ''
+                action_reason = action['reason'] if valid_action else 'invalid_output_action'
+                requested_target_id = action['requested_target_id'] if valid_action else ''
                 if poke_user_id:
                     sent = _send_group_poke(group_id, poke_user_id, route_key=route_key, session_id=session_id, output_id=output_id, dry_run=dry_run)
                 else:
-                    sent = {'success': True, 'skipped': True, 'reason': str(poke_decision.get('reason') or 'invalid_poke')}
+                    sent = {'success': True, 'skipped': True, 'reason': action_reason or 'invalid_target'}
                 success = bool(sent.get('success', False))
                 delivery_unknown = _delivery_status_unknown(sent)
-                audit('qqma_group_proactive_poke_resolved', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), user_id=safe_user_id(poke_user_id or poke_decision.get('requested_user_id', '')), reason=str(poke_decision.get('reason') or ''), send_success=success, skipped=bool(sent.get('skipped', False)))
+                audit('qqma_group_proactive_poke_resolved', route_key=route_key, session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), user_id=safe_user_id(poke_user_id or requested_target_id), reason=action_reason, send_success=success, skipped=bool(sent.get('skipped', False)))
                 if terminal_run_id:
                     terminal_run_ids.add(terminal_run_id)
                     _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered', output_id=output_id)

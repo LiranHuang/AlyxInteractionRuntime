@@ -212,3 +212,71 @@ if __name__ == '__main__':
     test_mirror_suppresses_plugin_declared_machine_output()
     test_terminal_error_notice_respects_plugin_delivery_policy()
     print('OK: QQMA machine review JSON is suppressed before QQ outbound')
+
+
+def test_interaction_trigger_owns_output_action_policy_and_mirror_delivers_it():
+    import time
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    instance = InteractionTriggerPlugin()
+    class Runtime:
+        def qqma_output_postprocessors(self):
+            return [{'plugin': 'interaction_trigger', 'name': 'interaction_trigger_output_action',
+                     'operation': 'interaction_trigger.qqma_output_action.v1', 'metadata_keys': ['user_id', 'air_output_action']}]
+        def dispatch_named_legacy(self, name, content, context):
+            assert name == 'interaction_trigger'
+            return instance.on_message(PluginContext.from_legacy(content, context)).to_legacy()
+
+    route = {'route_key': 'group:111840729', 'session_id': 'agent:qqmanageragent:conv:test',
+             'scene': 'group', 'group_id': '111840729', 'active_run_ids': ['tick-run'],
+             'qqma_poll_until_ms': 9_999_999_999_999, 'last_seen_timestamp_ms': 0, 'last_seen_output_ids': []}
+    turn = {'task_type': 'group_proactive_topic', 'reply_delivery': {'allow_poke': True, 'poke_user_ids': ['10001', '10002']}}
+    sent = []
+    def fail_text(*_a, **_k): raise AssertionError('action output must not be sent as plain text')
+    for requested_id, expected_calls in [('10002', 1), ('99999', 1)]:
+        output = {'id': 'poke-'+requested_id, 'run_id': 'tick-run', 'timestamp_ms': int(time.time()*1000),
+                  'text': json.dumps({'reply': 'POKE', 'user_id': requested_id})}
+        with Patch(mirror, '_post_json', lambda *_a, **_k: {'outputs': [output]}), \
+             Patch(mirror, '_turn_context_for_output', lambda *_a, **_k: turn), \
+             Patch(mirror, 'run_qqma_output_postprocessors', lambda state, context: run_qqma_output_postprocessors(state, context, runtime=Runtime())), \
+             Patch(mirror, '_send_group_poke', lambda group, user, **_k: sent.append((group, user)) or {'success': True}), \
+             Patch(mirror, '_enqueue_memory_build_from_output', lambda *_a, **_k: None), \
+             Patch(mirror, 'send_group_reply', fail_text), \
+             Patch(mirror, 'update_route_cursor', lambda *_a, **_k: None), \
+             Patch(mirror, 'complete_route_runs', lambda *_a, **_k: None), \
+             Patch(mirror, 'extend_route_observe_window', lambda *_a, **_k: None), \
+             Patch(mirror, 'audit', lambda *_a, **_k: None):
+            assert mirror._scan_route(route, worker_url='http://127.0.0.1:18916', dry_run=False) == 1
+        assert len(sent) == expected_calls
+    assert sent == [('111840729', '10002')]
+
+
+def test_interaction_trigger_action_respects_group_scope():
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    state = {'reply': 'POKE', 'metadata': {'user_id': '10002'}, 'audit_events': [], 'media': [], 'delivery_effects': []}
+    context = {'scene': 'group', 'group_id': '111840729', 'source_kind': 'mirror_reply', 'turn_context': {
+        'task_type': 'group_proactive_topic', 'reply_delivery': {'allow_poke': True, 'poke_user_ids': ['10002']},
+    }}
+    for config, expected in [({'scope': {'default': 'disabled', 'enabled_groups': []}}, False),
+                             ({'scope': {'default': 'enabled', 'disabled_groups': ['111840729']}}, False),
+                             ({'scope': {'default': 'disabled', 'enabled_groups': ['111840729']}}, True)]:
+        payload = {'state': json.loads(json.dumps(state)), 'context': context}
+        result = InteractionTriggerPlugin(config=config).on_message(PluginContext.from_legacy('', {
+            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1', '_qqa_internal_payload': payload,
+        })).to_legacy()['decision']['state']
+        assert ('air_output_action' in result['metadata']) is expected
+    class DisabledRuntime:
+        def qqma_output_postprocessors(self): return []
+        def dispatch_named_legacy(self, *_args): raise AssertionError('disabled plugin must not run')
+    result = run_qqma_output_postprocessors(state, context, runtime=DisabledRuntime())
+    assert 'air_output_action' not in result['metadata']
+
+
+def test_model_metadata_cannot_forge_a_plugin_output_action():
+    forged = {'user_id': '1002', 'air_output_action': {'type': 'poke', 'target_id': '1002', 'reason': 'ok', 'requested_target_id': ''}}
+    with Patch(mirror, '_normalized_output', lambda *_a: ('normal reply', forged.copy())), \
+         Patch(mirror, 'run_qqma_output_postprocessors', lambda state, _context: state):
+        _, metadata, _, _ = mirror._postprocess_final_output(
+            {'id': 'o1'}, {'scene': 'group', 'group_id': '111840729'}, {},
+            output_id='o1', output_type='final', terminal_run_id='r1', timestamp_ms=1,
+        )
+    assert 'air_output_action' not in metadata
