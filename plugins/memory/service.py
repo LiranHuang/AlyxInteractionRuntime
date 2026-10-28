@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import Any
 
 
-class MemoryServiceAdapter:
-    """AIR implementation of the public memory service contract."""
+class MemoryPluginService:
+    """Memory plugin's implementation of the public memory-service contract."""
 
     def status(self) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.build_l2_memory import memory_v2_status

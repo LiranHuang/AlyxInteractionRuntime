@@ -13,7 +13,6 @@ from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.config_service import resolve_plugin_config_path
 from qq_agent_service.app.framework_bridge import build_framework_bridge
 from qq_agent_service.app.multimodal_service_adapter import build_multimodal_service
-from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
 
 
 def _audit_plugin_event(event_type: str, payload: dict[str, Any]) -> None:
@@ -28,10 +27,17 @@ def _configured_qqma_prompt_fragment_collector(payload: dict[str, Any]) -> list[
 _PLUGIN_RUNTIME = PluginRuntime(config_path=resolve_plugin_config_path(), services=PluginServices(
     logger=_audit_plugin_event,
     framework=build_framework_bridge(),
-    memory=MemoryServiceAdapter(),
     multimodal=build_multimodal_service(),
     qqma_prompt_fragment_collector=_configured_qqma_prompt_fragment_collector,
 ))
+
+
+def configured_plugin_service(name: str) -> Any:
+    """Resolve one configured plugin service through AIR's generic runtime."""
+    service = _PLUGIN_RUNTIME.get_service(str(name or '').strip())
+    if service is None:
+        raise RuntimeError(f'configured_plugin_service_unavailable:{name}')
+    return service
 _QQMA_PROMPT_SLOT = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_PROMPT_PRIORITY_MIN = 1
 _QQMA_PROMPT_PRIORITY_MAX = 89

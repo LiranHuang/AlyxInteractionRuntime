@@ -19,7 +19,7 @@ from typing import Any
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
 from qq_agent_service.app.qqma_session_routes import DEFAULT_PENDING_TIMEOUT_MS, PROACTIVE_TOPIC_REPLY_TTL_MS, activate_route_polling, ensure_bound_group_session_observed, record_turn, replace_route_session, route_lifecycle_lock, route_session_binding_matches, session_key_for_route, upsert_route
-from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter as MemoryService
+from qqa_plugin_sdk.memory import MemoryService
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import reset_session
 
 BASE = Path(__file__).resolve().parents[1]
@@ -44,6 +44,16 @@ QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
 QQMA_SESSION_CONTRACT_GENERATION = hashlib.sha256(
     f'{QQMA_MEMORY_PROMPT_CONTRACT_VERSION}\n{QQMA_OPENCLAW_IDENTITY_CONTRACT_VERSION}\nagent:{get_active_chat_agent_id()}'.encode('utf-8')
 ).hexdigest()[:12]
+
+
+def _memory_service() -> MemoryService:
+    """Obtain the enabled plugin-owned memory service through AIR composition."""
+    from qq_agent_service.app.plugin_dispatch import configured_plugin_service
+
+    service = configured_plugin_service('memory')
+    if not isinstance(service, MemoryService):
+        raise RuntimeError('memory_plugin_service_invalid')
+    return service
 
 
 @dataclass(frozen=True)
@@ -220,7 +230,7 @@ def _qqma_memory_v2_context_lines(payload: dict[str, Any], *, current_text: str)
     # three layers so the model can reconcile the new fact with existing state.
     _log('memory_front_prompt_start', {'user_id': uid[:64], 'group_id': gid[:64]})
     try:
-        packet = MemoryService().assemble_front_prompt(
+        packet = _memory_service().assemble_front_prompt(
             user_id=uid,
             group_id=gid,
             current_text=current_text,
@@ -269,7 +279,7 @@ def _qqma_tick_memory_v2_context_lines(payload: dict[str, Any], *, current_text:
     if not gid:
         return []
     try:
-        packet = MemoryService().assemble_tick_prompt(
+        packet = _memory_service().assemble_tick_prompt(
             group_id=gid,
             group_recent_context=recent_ctx,
             current_text=current_text,
@@ -309,7 +319,7 @@ def _mark_qqma_l1_prompt_injected(*, user_id: str, group_id: str, injected_ids: 
     if not any(isinstance(injected_ids.get(key), list) and injected_ids.get(key) for key in ('user_recent_context', 'group_recent_context')):
         return
     try:
-        marked = MemoryService().mark_l1_prompt_injected(
+        marked = _memory_service().mark_l1_prompt_injected(
             user_id=user_id,
             group_id=group_id,
             injected_refs=injected_ids,

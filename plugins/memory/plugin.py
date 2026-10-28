@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
@@ -52,10 +53,15 @@ class MemoryPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = MemoryPluginService()
         self.owner_user_ids = [str(item) for item in (self.config.get('owner_user_ids') or ['534612161'])]
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+
+    def _memory_service(self) -> MemoryPluginService:
+        """Use an explicit test/embed provider, otherwise this plugin's service."""
+        return self.services.memory if self.services.memory is not None else self.service
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
@@ -320,7 +326,7 @@ class MemoryPlugin:
         if denied is not None:
             return denied
         try:
-            status = self.services.memory_service().status()
+            status = self._memory_service().status()
         except Exception as exc:
             return PluginResult.reply_(f'记忆状态读取失败：{exc.__class__.__name__}', plugin=self.name, payload={'handled': True, 'memory_action': 'status_failed'})
         l2_active = _count_from_status(status, 'l2_active')
@@ -350,7 +356,7 @@ class MemoryPlugin:
         if not query:
             return PluginResult.reply_('请给出要召回的查询文本喵。', plugin=self.name, payload={'handled': True, 'memory_action': 'recall_missing_query'})
         try:
-            result = self.services.memory_service().recall_l2(user_id=context.user_id, group_id=context.group_id, query=query, top_k=int(self.config.get('debug_top_k') or 5), min_score=0.0)
+            result = self._memory_service().recall_l2(user_id=context.user_id, group_id=context.group_id, query=query, top_k=int(self.config.get('debug_top_k') or 5), min_score=0.0)
         except Exception as exc:
             return PluginResult.reply_(f'记忆召回失败：{exc.__class__.__name__}', plugin=self.name, payload={'handled': True, 'memory_action': 'recall_failed'})
         items = result.get('items') if isinstance(result.get('items'), list) else []
@@ -367,7 +373,7 @@ class MemoryPlugin:
         if denied is not None:
             return denied
         try:
-            result = self.services.memory_service().inspect_l2(user_id=context.user_id, group_id=context.group_id, limit=int(self.config.get('inspect_limit') or 10))
+            result = self._memory_service().inspect_l2(user_id=context.user_id, group_id=context.group_id, limit=int(self.config.get('inspect_limit') or 10))
         except Exception as exc:
             return PluginResult.reply_(f'L2 检查失败：{exc.__class__.__name__}', plugin=self.name, payload={'handled': True, 'memory_action': 'inspect_l2_failed'})
         items = result.get('items') if isinstance(result.get('items'), list) else []
@@ -381,7 +387,7 @@ class MemoryPlugin:
         import time
 
         try:
-            result = self.services.memory_service().daily_audit(now=time.time())
+            result = self._memory_service().daily_audit(now=time.time())
         except Exception as exc:
             return PluginResult.reply_(f'记忆审计启动失败：{exc.__class__.__name__}', plugin=self.name, payload={'handled': True, 'memory_action': 'daily_audit_failed'})
         warning_count = len(result.get('warnings') or []) if isinstance(result, dict) else 0

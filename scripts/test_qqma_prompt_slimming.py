@@ -178,7 +178,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
         }
 
     with patch('plugins.persona_progression.plugin.get_wardrobe_state', return_value=wardrobe), patch(
-        'qq_agent_service.app.plugin_service_adapters.MemoryServiceAdapter.get_possible_scenes', return_value=scenes,
+        'plugins.memory.service.MemoryPluginService.get_possible_scenes', return_value=scenes,
     ), patch(
         'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
         return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],

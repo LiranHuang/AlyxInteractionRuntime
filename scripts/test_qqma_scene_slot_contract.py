@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from qqa_plugin_sdk import PluginContext, PluginServices
-from qq_agent_service.app.plugin_service_adapters import MemoryServiceAdapter
+from plugins.memory.service import MemoryPluginService
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
@@ -24,7 +24,7 @@ from plugins.persona_progression.wardrobe import (
 
 
 def _presence_fragment(payload: dict, *, current_text: str) -> dict:
-    decision = PersonaProgressionPlugin(services=PluginServices(memory=MemoryServiceAdapter())).on_message(PluginContext.from_legacy('', {
+    decision = PersonaProgressionPlugin(services=PluginServices(memory=MemoryPluginService())).on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
         '_qqa_internal_payload': {
             'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),
@@ -140,13 +140,13 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
             os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = old_scene
 
 
-def test_memory_service_adapter_writes_and_reads_scene_scope() -> None:
+def test_memory_plugin_service_writes_and_reads_scene_scope() -> None:
     old_scene = os.environ.get('QQMA_POSSIBLE_SCENE_DB_PATH')
     try:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'scene.sqlite3'
             os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = str(path)
-            memory = MemoryServiceAdapter()
+            memory = MemoryPluginService()
 
             group = memory.update_possible_scene(
                 user_id='u1', group_id='g1',
@@ -303,6 +303,6 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
 
 if __name__ == '__main__':
     test_wardrobe_and_scene_state_have_one_prompt_owner()
-    test_memory_service_adapter_writes_and_reads_scene_scope()
+    test_memory_plugin_service_writes_and_reads_scene_scope()
     test_legacy_per_user_group_scenes_migrate_once_to_group_scope()
     print('PASS: QQMA wardrobe/current outfit/current scene/potential scene injection')

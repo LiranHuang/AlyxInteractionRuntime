@@ -154,12 +154,21 @@ def test_actual_economy_plugin_exposes_the_typed_provider() -> None:
                     os.environ[key] = value
 
 
-def test_core_dispatch_no_longer_owns_economy_adapter() -> None:
+def test_memory_plugin_exposes_typed_provider_without_core_adapter() -> None:
+    from qqa_plugin_sdk.memory import MemoryService
+    from plugins.memory.plugin import MemoryPlugin
+
+    plugin = MemoryPlugin(config={}, services=PluginServices())
+    assert isinstance(plugin.service, MemoryService)
+    resolved = PluginServices(service_lookup=lambda name: plugin.service if name == 'memory' else None).memory_service()
+    assert resolved is plugin.service
+
+
+def test_core_dispatch_no_longer_owns_domain_adapters() -> None:
     root = Path(__file__).resolve().parents[1]
     dispatch = (root / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
-    adapters = (root / 'qq_agent_service/app/plugin_service_adapters.py').read_text(encoding='utf-8')
     assert 'EconomyServiceAdapter' not in dispatch
-    assert 'class EconomyServiceAdapter' not in adapters
+    assert not (root / 'qq_agent_service/app/plugin_service_adapters.py').exists()
 
 
 if __name__ == '__main__':
@@ -167,5 +176,6 @@ if __name__ == '__main__':
     test_unavailable_or_invalid_provider_fails_closed()
     test_explicit_embedding_provider_remains_supported()
     test_actual_economy_plugin_exposes_the_typed_provider()
-    test_core_dispatch_no_longer_owns_economy_adapter()
+    test_memory_plugin_exposes_typed_provider_without_core_adapter()
+    test_core_dispatch_no_longer_owns_domain_adapters()
     print('OK: economy provider composition verified')
