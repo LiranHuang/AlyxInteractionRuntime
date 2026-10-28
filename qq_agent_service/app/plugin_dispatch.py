@@ -196,6 +196,13 @@ def dispatch_configured_admitted_message_action(action: str, payload: dict[str, 
     )
 
 
+def resolve_configured_router_capability(capability: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve one manifest-declared, plugin-owned Router projection."""
+    return _PLUGIN_RUNTIME.resolve_configured_router_capability(
+        str(capability or ''), deepcopy(payload if isinstance(payload, dict) else {})
+    )
+
+
 def resolve_configured_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
     """Resolve one manifest-declared terminal-command phase without translating it."""
     return _PLUGIN_RUNTIME.resolve_configured_pre_qqma_terminal_command(

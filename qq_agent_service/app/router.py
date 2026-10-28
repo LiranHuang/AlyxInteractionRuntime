@@ -42,6 +42,7 @@ from qq_agent_service.app.plugin_dispatch import (
     dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
+    resolve_configured_router_capability as shared_resolve_configured_router_capability,
     resolve_configured_pre_qqma_terminal_command as shared_resolve_configured_pre_qqma_terminal_command,
     resolve_configured_qqma_turn_policy as shared_resolve_configured_qqma_turn_policy,
     resolve_configured_qqma_turn_entitlement as shared_resolve_configured_qqma_turn_entitlement,
@@ -74,6 +75,15 @@ def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _resolve_qqma_turn_entitlement(payload: dict[str, Any]) -> dict[str, Any] | None:
     return shared_resolve_configured_qqma_turn_entitlement(payload)
+
+
+def _resolve_router_capability(capability: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve a manifest-declared opaque projection for one Router consumer."""
+    try:
+        return shared_resolve_configured_router_capability(capability, payload)
+    except Exception as exc:
+        plugin_audit('router_capability_unavailable', capability=str(capability or ''), error_type=exc.__class__.__name__)
+        return None
 
 
 def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, phase: str) -> dict[str, Any] | None:
@@ -525,7 +535,7 @@ def _role_label(user_id: str | None) -> str:
 
 
 def _find_wotb_binding_for_user(user_id: str | None) -> dict[str, Any] | None:
-    decision = _request_plugin_decision('wotb', 'wotb.binding_lookup.v1', {'user_id': user_id})
+    decision = _resolve_router_capability('speaker-binding-projection', {'user_id': user_id})
     binding = decision.get('binding') if isinstance(decision, dict) else None
     return dict(binding) if isinstance(binding, dict) else None
 

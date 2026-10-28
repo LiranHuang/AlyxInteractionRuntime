@@ -4,6 +4,7 @@ import sys
 import os
 import tempfile
 import importlib
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -124,6 +125,116 @@ def test_manifest_owned_non_at_registry_overlays_target_delivery_metadata():
         'mention_sender': True, 'extract_leading_mentions': False, 'media_first': True,
     }
     assert [event for event, _payload in events] == ['plugin_dispatch_handled']
+
+
+def test_configured_router_capability_is_targeted_bounded_and_detached():
+    class CapabilityPlugin:
+        name = 'profile_projection'
+        priority = 1
+
+        def __init__(self, decision):
+            self.decision = decision
+            self.received = None
+
+        def on_message(self, context):
+            self.received = context.extras['_qqa_internal_payload']
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
+
+    manifest = PluginManifest(name='profile_projection', module='plugins.profile_projection', config={
+        'router_capabilities': [{'name': 'speaker-binding-projection', 'operation': 'profile_projection.binding_lookup.v1'}],
+    })
+    plugin = CapabilityPlugin({'binding': {'user_id': 'u1'}})
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': 1})()]
+    request = {'user_id': 'u1', 'nested': {'source': 'router'}}
+    result = host.resolve_configured_router_capability('speaker-binding-projection', request)
+    assert result == {'binding': {'user_id': 'u1'}}
+    request['nested']['source'] = 'mutated'
+    assert plugin.received == {'user_id': 'u1', 'nested': {'source': 'router'}}
+    result['binding']['user_id'] = 'mutated'
+    assert plugin.decision == {'binding': {'user_id': 'u1'}}
+
+    disabled = PluginHost([PluginManifest(name='profile_projection', module='plugins.profile_projection', enabled=False, config=manifest.config)])
+    assert disabled.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+    duplicate = PluginHost([
+        manifest,
+        PluginManifest(name='second_projection', module='plugins.second_projection', config={
+            'router_capabilities': [{'name': 'speaker-binding-projection', 'operation': 'second_projection.binding_lookup.v1'}],
+        }),
+    ])
+    assert duplicate.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+    malformed = PluginHost([PluginManifest(name='profile_projection', module='plugins.profile_projection', config={
+        'router_capabilities': [{'name': 'speaker-binding-projection', 'operation': 'other.binding_lookup.v1'}],
+    })])
+    assert malformed.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+
+    duplicate_operation = PluginHost([
+        manifest,
+        PluginManifest(name='second_projection', module='plugins.second_projection', config={
+            'router_capabilities': [{'name': 'other-projection', 'operation': 'profile_projection.binding_lookup.v1'}],
+        }),
+    ])
+    assert duplicate_operation.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+
+    plugin.decision = {'nested': {'a': {'b': {'c': {'d': {'e': {'f': {'g': {'h': {'i': {'j': {'k': {'l': 'too deep'}}}}}}}}}}}}}
+    assert host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+
+    plugin.decision = {'invalid': {1}}
+    assert host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+    plugin.decision = {'large': 'x' * 24_000}
+    assert host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
+
+    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    wotb_manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'wotb'))
+    plugin.decision = {'binding': {'user_id': 'configured'}}
+    plugin.name = 'wotb'
+    configured_host = PluginHost([wotb_manifest])
+    configured_host.plugins = [type('Loaded', (), {'manifest': wotb_manifest, 'instance': plugin, 'name': 'wotb', 'priority': 1})()]
+    assert configured_host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'configured'}) == {'binding': {'user_id': 'configured'}}
+    assert plugin.received == {'user_id': 'configured'}
+
+    previous = {name: os.environ.get(name) for name in ('ALYX_RUNTIME_ROOT', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN')}
+    module_name = 'qq_agent_service.app.router'
+    prior_router = sys.modules.pop(module_name, None)
+    try:
+        with tempfile.TemporaryDirectory() as raw_root:
+            runtime_root = Path(raw_root)
+            (runtime_root / 'alyx-runtime.runtime-config.yaml').write_text(
+                'agent_runtime:\n  active_agent_id: qqmanageragent\n'
+                'external_dependencies:\n  qqmanageragent:\n    project_root: .\n    memory_root: .\n',
+                encoding='utf-8',
+            )
+            for name in ('alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
+                (runtime_root / name).write_text('{}\n', encoding='utf-8')
+            openclaw = runtime_root / 'openclaw.json'
+            openclaw.write_text('{}\n', encoding='utf-8')
+            os.environ.update({
+                'ALYX_RUNTIME_ROOT': str(runtime_root),
+                'OPENCLAW_CONFIG_PATH': str(openclaw),
+                'OPENCLAW_BIN': str(openclaw),
+            })
+            router = importlib.import_module(module_name)
+            original = router._resolve_router_capability
+            try:
+                router._resolve_router_capability = lambda name, payload: {'binding': {'user_id': payload['user_id']}} if name == 'speaker-binding-projection' else None
+                assert router._find_wotb_binding_for_user('u1') == {'user_id': 'u1'}
+                router._resolve_router_capability = lambda _name, _payload: None
+                assert router._find_wotb_binding_for_user('u1') is None
+            finally:
+                router._resolve_router_capability = original
+    finally:
+        sys.modules.pop(module_name, None)
+        if prior_router is not None:
+            sys.modules[module_name] = prior_router
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    projection = source[source.index('def _find_wotb_binding_for_user'):source.index('\n\ndef _wotb_chat_gate_decision')]
+    assert "_request_plugin_decision('wotb'" not in projection
+    assert 'wotb.binding_lookup.v1' not in projection
 
 
 def test_non_at_registry_excludes_invalid_and_ambiguous_declarations():
@@ -1551,6 +1662,7 @@ def test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive():
 
 if __name__ == '__main__':
     test_dispatcher_orders_plugins_and_stops_on_reply()
+    test_configured_router_capability_is_targeted_bounded_and_detached()
     test_legacy_context_roundtrip_preserves_existing_fields()
     test_manifest_from_dict_defines_plugin_contract()
     test_qqma_output_postprocessors_are_targeted_ordered_and_ambiguity_isolated()

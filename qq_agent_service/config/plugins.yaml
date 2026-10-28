@@ -10,6 +10,9 @@ plugins:
   - wotb.identity_gate
   state_dir: qq_agent_service/state/plugins/wotb
   config:
+    router_capabilities:
+    - name: speaker-binding-projection
+      operation: wotb.binding_lookup.v1
     admitted_message_terminal_handler:
       name: wotb-post-context-terminal
       operation: wotb.admitted_message_terminal.v1

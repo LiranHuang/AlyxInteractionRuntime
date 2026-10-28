@@ -52,6 +52,8 @@ _ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context'
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
 _ADMITTED_MESSAGE_TERMINAL_AUDIT_BYTES_MAX = 16_384
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
+_ROUTER_CAPABILITY_MAX_BYTES = 24_000
+_ROUTER_CAPABILITY_MAX_DEPTH = 12
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
 _PRE_QQMA_TERMINAL_COMMAND_PHASES = frozenset({'early', 'late'})
@@ -95,6 +97,10 @@ class ConfiguredPluginAdmittedMessageActionError(ValueError):
 
 class ConfiguredPluginAdmittedMessageTerminalHandlerError(ValueError):
     """A manifest-declared post-admission terminal handler is malformed or ambiguous."""
+
+
+class ConfiguredPluginRouterCapabilityError(ValueError):
+    """A manifest-declared generic router capability is malformed or ambiguous."""
 
 
 class ConfiguredPluginPostNormalizationMessageGateError(ValueError):
@@ -1472,6 +1478,114 @@ class PluginHost:
         )
 
     @classmethod
+    def _validate_router_capability_specs(cls, manifest: PluginManifest) -> list[dict[str, str]]:
+        """Validate generic, plugin-owned values that Router is allowed to project."""
+        raw = manifest.config.get('router_capabilities') if isinstance(manifest.config, dict) else None
+        if raw is None:
+            return []
+        if not isinstance(raw, list) or not raw:
+            raise ConfiguredPluginRouterCapabilityError(f'router_capabilities_spec_invalid:{manifest.name}')
+        specs: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, dict) or set(item) != {'name', 'operation'}:
+                raise ConfiguredPluginRouterCapabilityError(f'router_capability_spec_invalid:{manifest.name}')
+            name = item.get('name')
+            operation = item.get('operation')
+            if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
+                raise ConfiguredPluginRouterCapabilityError(f'router_capability_name_invalid:{manifest.name}')
+            if (
+                not isinstance(operation, str)
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+                or not operation.startswith(f'{manifest.name}.')
+            ):
+                raise ConfiguredPluginRouterCapabilityError(f'router_capability_operation_invalid:{manifest.name}')
+            specs.append({'name': name, 'operation': operation})
+        if len({spec['name'] for spec in specs}) != len(specs) or len({spec['operation'] for spec in specs}) != len(specs):
+            raise ConfiguredPluginRouterCapabilityError(f'router_capability_ambiguous:{manifest.name}')
+        return specs
+
+    @staticmethod
+    def _copy_bounded_router_capability_mapping(value: Any) -> dict[str, Any] | None:
+        """Copy only small, JSON-safe values across the framework/plugin boundary."""
+        if not isinstance(value, dict):
+            return None
+
+        def is_bounded_json(item: Any, depth: int) -> bool:
+            if depth > _ROUTER_CAPABILITY_MAX_DEPTH:
+                return False
+            if item is None or isinstance(item, (str, bool, int, float)):
+                return True
+            if isinstance(item, dict):
+                return all(isinstance(key, str) and is_bounded_json(child, depth + 1) for key, child in item.items())
+            if isinstance(item, (list, tuple)):
+                return all(is_bounded_json(child, depth + 1) for child in item)
+            return False
+
+        if not is_bounded_json(value, 0):
+            return None
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        except (TypeError, ValueError):
+            return None
+        if len(encoded.encode('utf-8')) > _ROUTER_CAPABILITY_MAX_BYTES:
+            return None
+        return copy.deepcopy(value)
+
+    def resolve_configured_router_capability(self, capability: str, payload: Any) -> dict[str, Any] | None:
+        """Resolve one manifest-declared, target-only Router capability.
+
+        AIR deliberately projects an opaque bounded JSON object. The calling
+        Router function remains responsible for its own typed interpretation.
+        """
+        target = str(capability or '').strip()
+        if not _HTTP_CAPABILITY.fullmatch(target):
+            self.services.audit('configured_router_capability_neutral', classification='invalid_name')
+            return None
+        request = self._copy_bounded_router_capability_mapping(payload)
+        if request is None:
+            self.services.audit('configured_router_capability_neutral', capability=target, classification='invalid_payload')
+            return None
+        declarations: list[tuple[PluginManifest, dict[str, str]]] = []
+        try:
+            for manifest in self.manifests:
+                for spec in self._validate_router_capability_specs(manifest):
+                    declarations.append((manifest, spec))
+        except ConfiguredPluginRouterCapabilityError as exc:
+            self.services.audit('configured_router_capability_neutral', capability=target, classification='invalid', error=str(exc))
+            return None
+        names = [spec['name'] for _manifest, spec in declarations]
+        operations = [spec['operation'] for _manifest, spec in declarations]
+        if len(names) != len(set(names)) or len(operations) != len(set(operations)):
+            self.services.audit('configured_router_capability_neutral', capability=target, classification='ambiguous')
+            return None
+        matches = [(manifest, spec) for manifest, spec in declarations if spec['name'] == target]
+        if len(matches) != 1:
+            self.services.audit('configured_router_capability_neutral', capability=target, classification='missing' if not matches else 'ambiguous')
+            return None
+        manifest, spec = matches[0]
+        if not manifest.enabled:
+            self.services.audit('configured_router_capability_neutral', capability=target, plugin=manifest.name, classification='disabled')
+            return None
+        try:
+            result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                '_qqa_internal_operation': spec['operation'],
+                '_qqa_internal_payload': request,
+            }))
+        except Exception as exc:
+            self.services.audit('configured_router_capability_neutral', capability=target, plugin=manifest.name, classification='dispatch_error', error_type=exc.__class__.__name__)
+            return None
+        if result.type == PluginResultType.PASS:
+            self.services.audit('configured_router_capability_neutral', capability=target, plugin=manifest.name, classification='pass')
+            return None
+        routed = result.to_legacy()
+        receipt = routed.get('decision') if isinstance(routed, dict) else None
+        valid = self._copy_bounded_router_capability_mapping(receipt)
+        if valid is None:
+            self.services.audit('configured_router_capability_neutral', capability=target, plugin=manifest.name, classification='invalid_receipt')
+            return None
+        return valid
+
+    @classmethod
     def _validate_admitted_message_terminal_handler_spec(cls, manifest: PluginManifest) -> dict[str, Any] | None:
         raw = manifest.config.get('admitted_message_terminal_handler') if isinstance(manifest.config, dict) else None
         if raw is None:
@@ -2129,6 +2243,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
         return self.host().dispatch_configured_admitted_message_action(action, payload)
+
+    def resolve_configured_router_capability(self, capability: str, payload: Any) -> dict[str, Any] | None:
+        return self.host().resolve_configured_router_capability(capability, payload)
 
     def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_ingress_gates(event)
