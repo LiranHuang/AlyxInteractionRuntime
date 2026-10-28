@@ -110,3 +110,13 @@ if __name__ == '__main__':
     test_corrupted_silence_fragment_is_not_delivered_as_text()
     test_embedded_json_shell_discards_preamble_and_keeps_sticker_token()
     print('OK: loose reply extraction verified')
+
+
+def test_embedded_reply_shell_accepts_plugin_declared_field_names():
+    raw = '前缀 {"reply":"你好", "custom_plugin_output":{"x":1}}'
+    assert normalize_model_reply(raw) == '你好'
+
+
+def test_malformed_reply_shell_uses_generic_field_boundary():
+    raw = '{"reply":"改成"干部群"了", "custom_plugin_output":{"x":1}}'
+    assert normalize_model_reply(raw) == '改成"干部群"了'

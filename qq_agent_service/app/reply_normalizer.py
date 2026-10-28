@@ -290,7 +290,7 @@ def _find_embedded_json_shell(text: str) -> str:
         return ''
     for match in re.finditer(r'\{', s):
         candidate = s[match.start():].strip()
-        if '"reply"' in candidate and any(k in candidate for k in ['"safety"', '"reason"', '"affinity"']):
+        if '"reply"' in candidate and re.search(r'["\']reply["\']\s*[:：]', candidate) and re.search(r',\s*["\'][A-Za-z_][A-Za-z0-9_]*["\']\s*[:：]', candidate):
             return candidate
     return ''
 
@@ -314,7 +314,7 @@ def _extract_loose_reply_text(text: str) -> str:
     # A naive quoted-string regex stops at the first inner quote and truncates
     # the visible reply. Instead, when a following top-level field exists, take
     # everything up to that field delimiter as the reply body.
-    m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)(?:\1\s*,\s*["\'](?:safety|reason|affinity|ok|message|metadata)["\']\s*[:：])', s)
+    m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)(?:\1\s*,\s*["\'][A-Za-z_][A-Za-z0-9_]*["\']\s*[:：])', s)
     if m:
         return _unescape_jsonish_string(m.group(2)).strip()
     m = re.search(r'(?is)(?:^|[,{\n\r])\s*["\']?reply["\']?\s*[:：]\s*(["\'])(.*?)\1', s)
