@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import io
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,15 @@ sys.path.append(str(ROOT / 'qq_agent_service'))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
 from plugins.image_context import sources as inbound_image_sources
+
+
+def test_image_plugin_import_does_not_require_openclaw_backend() -> None:
+    env = dict(os.environ)
+    for key in ('OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN', 'ALYX_RUNTIME_ROOT'):
+        env.pop(key, None)
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    code = "import sys; import plugins.image_context.plugin; assert 'qq_agent_service.app.openclaw_persistent_backend' not in sys.modules"
+    subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, check=True)
 
 
 def test_snowluma_mface_is_preserved_as_inbound_media() -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 from plugins.image_context import sources
 
 OPERATION = 'image_context.project.v1'
@@ -41,8 +42,8 @@ class ImageContextPlugin:
             lines.append('本轮引用内容中包含图片；这些是被引用消息里的图片，不是当前用户自己新发送的图片。只有当当前文字要求查看/评价/分析引用内容时，才把它们作为引用图片读取：')
             lines.extend(f"- quoted_image_{int(x.get('index', 0) or 0)}: {str(x.get('path') or '')}" for x in quoted)
         if forwarded:
-            lines.append('合并转发聊天记录中包含图片；这里只附前 10 张代表图片供视觉分析，其余图片只保留为 [图片] 占位。请调用 image 工具读取这些本地图片路径，并结合合并转发文字作答：')
-            lines.extend(f"- forward_record_image_{int(x.get('index', 0) or 0)}: {str(x.get('path') or '')}" for x in forwarded[:10])
+            lines.append(f'合并转发聊天记录中包含图片；这里只附前 {IMAGE_TOOL_SOURCE_LIMIT} 张代表图片供视觉分析，其余图片只保留为 [图片] 占位。请调用 image 工具读取这些本地图片路径，并结合合并转发文字作答：')
+            lines.extend(f"- forward_record_image_{int(x.get('index', 0) or 0)}: {str(x.get('path') or '')}" for x in forwarded[:IMAGE_TOOL_SOURCE_LIMIT])
         text = f"{str(data.get('current_text') or '')}\n\n" + '\n'.join(lines)
         projection = {'current_user_message': text, 'content': text, 'raw_content': text,
                       'image_tool_required': bool(current or forwarded),

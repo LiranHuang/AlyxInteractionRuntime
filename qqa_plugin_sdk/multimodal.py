@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+IMAGE_TOOL_SOURCE_LIMIT = 10
+
 
 @runtime_checkable
 class MultimodalService(Protocol):

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT as QQMA_IMAGE_TOOL_SOURCE_LIMIT
 
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_agent_sessions_path, get_active_chat_agent_id, normalize_model_id, session_key_matches_active_agent, session_model_override
 from qq_agent_service.app.reply_normalizer import extract_clean_reply as rn_extract_clean_reply, normalize_model_reply, normalize_model_reply_with_metadata
@@ -32,7 +33,6 @@ _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 # Regular QQ image-tool sources may reach QQMA as local paths.  Direct model
 # attachments use a separate, deliberately smaller payload budget below.
-QQMA_IMAGE_TOOL_SOURCE_LIMIT = 10
 QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()

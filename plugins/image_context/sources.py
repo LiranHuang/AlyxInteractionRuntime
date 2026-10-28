@@ -9,7 +9,7 @@ import time
 import urllib.request
 import uuid
 
-from qq_agent_service.app.openclaw_persistent_backend import QQMA_IMAGE_TOOL_SOURCE_LIMIT
+from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
@@ -207,4 +207,4 @@ def prepare_inbound_image_sources(media: dict | None, message_segments: list[dic
             audit.append({'source': source, 'name': path_obj.name, 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'image_context': image_context, 'is_quoted_image': image_context == 'quoted_message', 'is_forward_record_image': image_context == 'forward_record_image'})
         else:
             audit.append({'source': source or 'unresolved', 'name': Path(raw_path or raw_url).name[:120], 'mime_type': '', 'file_id_present': bool(raw_file_id), 'note': note or ('file_id_only' if raw_file_id else 'no_usable_image_ref')})
-    return image_sources[:QQMA_IMAGE_TOOL_SOURCE_LIMIT], audit
+    return image_sources[:IMAGE_TOOL_SOURCE_LIMIT], audit
