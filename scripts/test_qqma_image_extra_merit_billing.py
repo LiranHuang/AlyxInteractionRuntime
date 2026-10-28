@@ -15,7 +15,7 @@ from qq_agent_service.app import router
 from qq_agent_service.app.router import _append_delivery_effect
 from plugins.economy import plugin as economy_plugin
 from plugins.economy import qqma_quota_overage as quota_overage
-from qqa_plugin_sdk import PluginServices
+from qqa_plugin_sdk import PluginContext, PluginServices
 
 
 class Patch:
@@ -173,9 +173,29 @@ def test_async_delivery_effect_requires_confirmed_recipient_match():
 
 
 def test_image_generation_detection_uses_manager_tool_names():
-    result = {'profile': {'manager_tools': {'tool_names': ['image_generate']}}}
-    assert router._qqma_result_used_image_generation(result, '好的喵') is True
-    assert router._qqma_result_used_image_generation({'profile': {'manager_tools': {'tool_names': ['memory_search']}}}, '好的喵') is False
+    detect = economy_plugin._model_result_used_image_generation
+    assert detect({'tool_names': ['image_generate'], 'reply': '好的喵'}) is True
+    assert detect({'tool_names': ['memory_search'], 'reply': '好的喵'}) is False
+    assert detect({'reply': 'MEDIA:/assets/generated/example.png'}) is True
+    assert not hasattr(router, '_qqma_result_used_image_generation')
+
+
+def test_model_result_charging_is_plugin_owned_and_scope_limited():
+    economy = _economy_for_extra_usage()
+    calls = []
+    def charge(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'}
+    def invoke(group, facts):
+        payload = {'phase': 'model_result', 'scene': 'group', 'group_id': group, 'user_id': '10001', 'message_id': 'm1', 'usage_facts': facts}
+        context = PluginContext(content='', extras={'_qqa_internal_operation': economy_plugin.QQMA_TURN_ENTITLEMENT_OPERATION, '_qqa_internal_payload': payload})
+        return economy.on_message(context).to_legacy()['decision']
+    with Patch(economy_plugin, 'charge_qqma_extra_usage', charge):
+        assert invoke('g1', {'tool_names': ['memory_search']})['outcome'] == 'allow'
+        assert invoke('other', {'tool_names': ['image_generate']})['outcome'] == 'allow'
+        assert calls == []
+        assert invoke('g1', {'tool_names': ['image_generate'], 'task_type': 'chat'})['outcome'] == 'allow'
+        assert len(calls) == 1 and calls[0][1]['meta']['task_type'] == 'chat'
 
 
 def test_router_no_longer_owns_image_generation_keyword_gate():
@@ -249,6 +269,21 @@ def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
         },
         'persistent_submit_only': True,
     }
+
+    # The router collects the persona-owned fragments before calling the backend.
+    from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
+    fragment_payload = {
+        'task_type': 'chat', 'user_id': '10001', 'group_id': '1138387946',
+        'identity_augmentation': {'user_id': '10001', 'augmentation': payload['user_profile_context']},
+    }
+    decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_qqa_internal_payload': fragment_payload,
+    })).payload['decision']
+    payload['plugin_prompt_fragments'] = [
+        {**fragment, 'owner': 'persona_progression', 'manifest_position': 0}
+        for fragment in decision['fragments']
+    ]
 
     result = backend.generate_reply_via_persistent_session(payload, 5)
 

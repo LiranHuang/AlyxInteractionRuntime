@@ -868,23 +868,6 @@ def _apply_qqma_turn_entitlement(
     return receipt['allowed'], receipt['reply'], state
 
 
-def _reply_has_generated_image_media(reply: str) -> bool:
-    for path in re.findall(r'(?m)^MEDIA:(.+)$', str(reply or '')):
-        normalized = str(path or '').strip().replace('\\', '/')
-        if any(token in normalized for token in ('/assets/generated/', '/assets/generated_images/', '/assets/nfsw_image/')):
-            return True
-    return False
-
-
-def _qqma_result_used_image_generation(result: dict[str, Any], reply: str) -> bool:
-    profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
-    tools = profile.get('manager_tools') if isinstance(profile.get('manager_tools'), dict) else {}
-    names = [str(name or '').strip().lower() for name in list(tools.get('tool_names') or []) if str(name or '').strip()]
-    if any(re.search(r'(^|[._-])(imagegen|image_generate|image_generation|image_gen)([._-]|$)', name) for name in names):
-        return True
-    return _reply_has_generated_image_media(reply)
-
-
 def _handle_group_turn_entitlement(
     group_id: str | None,
     user_id: str | None,
@@ -1740,19 +1723,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
         reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
-        if _qqma_result_used_image_generation(result, reply):
-            extra_allowed, extra_reply, qqma_delivery_state = _apply_qqma_turn_entitlement(
-                phase='usage', usage_kind='image_output', scene=scene,
-                user_id=user_id,
-                group_id=group_id,
-                content=content,
-                message_id=message_id,
-                delivery_state=qqma_delivery_state,
-                audit_events=audit_events,
-                usage_facts={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or '')},
-            )
-            if not extra_allowed:
-                return str(extra_reply or ''), audit_events
+        result_profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
+        result_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
+        extra_allowed, extra_reply, qqma_delivery_state = _apply_qqma_turn_entitlement(
+            phase='model_result', scene=scene, user_id=user_id, group_id=group_id,
+            content=content, message_id=message_id, delivery_state=qqma_delivery_state,
+            audit_events=audit_events,
+            usage_facts={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or ''), 'tool_names': result_tools.get('tool_names') or [], 'reply': reply},
+        )
+        if not extra_allowed:
+            return str(extra_reply or ''), audit_events
         qqma_direct_reply = True
         audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
         audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})

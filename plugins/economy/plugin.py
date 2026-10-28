@@ -33,6 +33,17 @@ _QQMA_QUOTA_EXEMPT_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 Handler = Callable[[str, dict[str, Any] | None], Any]
 
 
+def _model_result_used_image_generation(facts: dict[str, Any]) -> bool:
+    names = [str(name or '').strip().lower() for name in list(facts.get('tool_names') or []) if str(name or '').strip()]
+    if any(re.search(r'(^|[._-])(imagegen|image_generate|image_generation|image_gen)([._-]|$)', name) for name in names):
+        return True
+    for path in re.findall(r'(?m)^MEDIA:(.+)$', str(facts.get('reply') or '')):
+        normalized = path.strip().replace('\\', '/')
+        if any(token in normalized for token in ('/assets/generated/', '/assets/generated_images/', '/assets/nfsw_image/')):
+            return True
+    return False
+
+
 def _strip(text: str) -> str:
     return ' '.join(str(text or '').strip().split())
 
@@ -682,6 +693,17 @@ class EconomyPlugin:
                     scene=scene, user_id=payload.get('user_id'), group_id=payload.get('group_id'),
                     message_id=payload.get('message_id'), meta=payload.get('usage_facts') if isinstance(payload.get('usage_facts'), dict) else {},
                 )
+            elif phase == 'model_result':
+                facts = payload.get('usage_facts') if isinstance(payload.get('usage_facts'), dict) else {}
+                if _model_result_used_image_generation(facts):
+                    decision = self.qqma_extra_usage(
+                        charge_type='image_generation', label='图片生成', scene=scene,
+                        user_id=payload.get('user_id'), group_id=payload.get('group_id'),
+                        message_id=payload.get('message_id'),
+                        meta={key: facts.get(key, '') for key in ('task_type', 'run_id', 'backend_used')},
+                    )
+                else:
+                    decision = self._qqma_turn_entitlement_receipt(allowed=True)
             elif phase == 'context' and scene == 'private':
                 decision = self._qqma_turn_entitlement_receipt(
                     allowed=True,
