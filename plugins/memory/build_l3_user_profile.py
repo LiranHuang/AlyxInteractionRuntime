@@ -37,7 +37,7 @@ from plugins.memory.build_l2_memory import (
     mark_l3_consumer_jobs,
     pending_l3_consumer_rows,
 )
-from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
+from plugins.memory.machine_session_lifecycle import (
     complete_machine_session_event,
     prepare_machine_session,
 )

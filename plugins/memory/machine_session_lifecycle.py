@@ -28,8 +28,8 @@ MACHINE_SESSION_MAX_TOTAL_TOKENS = 48_000
 MACHINE_SESSION_MAX_HISTORY_MESSAGES = 48
 MACHINE_SESSION_MAX_COMPLETED_EVENTS = 32
 
-STATE_PATH = Path(__file__).resolve().parents[2] / 'state' / 'qqma_memory_machine_sessions.json'
-LOCK_PATH = Path(__file__).resolve().parents[2] / 'state' / 'qqma_memory_machine_sessions.lock'
+STATE_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'qqma_memory_machine_sessions.json'
+LOCK_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'qqma_memory_machine_sessions.lock'
 STATE_SCHEMA_VERSION = 1
 ARCHIVE_LIMIT_ERROR = 'Archive exceeds 268435456 bytes during encoding'
 

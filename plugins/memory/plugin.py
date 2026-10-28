@@ -585,7 +585,7 @@ class MemoryPlugin:
                 'service': 'qqa_plugin_sdk.MemoryService',
                 'state_dir': str(self.services.state_dir or ''),
                 'owner_user_ids': list(self.owner_user_ids),
-                'runtime_module': 'qq_agent_service.app.qqma_memory_v2',
+                'runtime_module': 'plugins.memory',
                 'prompt_injection_owner': 'qq_agent_service.app.openclaw_persistent_backend',
             },
         }

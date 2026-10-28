@@ -23,7 +23,7 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, get_active_agent_sessions_path, get_qqmanager_memory_root
 from plugins.memory.group_memory import parse_group_memory_entries
 from plugins.memory.group_recent_context import get_group_recent_context, safe_image_source_facts
-from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
+from plugins.memory.machine_session_lifecycle import (
     complete_machine_session_event,
     prepare_machine_session,
     session_key_for_lane,
