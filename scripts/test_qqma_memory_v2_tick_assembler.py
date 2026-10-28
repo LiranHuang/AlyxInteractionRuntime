@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_tick_memory_prompt as tick_assembler
+from plugins.memory import assemble_qqma_tick_memory_prompt as tick_assembler
 
 
 def main() -> None:

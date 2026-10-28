@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_memory_prompt as front
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
+from plugins.memory import assemble_qqma_memory_prompt as front
+from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt
 from plugins.memory.build_l1_packet import build_l1_packet_from_contexts
 
 

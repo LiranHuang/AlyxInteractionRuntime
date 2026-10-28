@@ -1,3 +1,4 @@
+"""Memory plugin assembly for incoming conversation prompts."""
 from __future__ import annotations
 
 import argparse

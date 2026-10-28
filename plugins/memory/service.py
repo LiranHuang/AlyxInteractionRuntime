@@ -30,7 +30,7 @@ class MemoryPluginService:
         return L3Maintenance(excluded_user_ids).process_drain(data, now)
 
     def assemble_unread_instruction_prompt(self, *, user_id: str) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
+        from plugins.memory.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
         return assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
 
     def consume_instruction_prompt(self, *, user_id: str, packet: dict[str, Any]) -> dict[str, int]:
@@ -100,7 +100,7 @@ class MemoryPluginService:
         current_speaker: dict[str, Any] | None = None, user_profile_context: dict[str, Any] | None = None,
         recalled_l2: list[dict[str, Any]] | None = None, recalled_l3: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_front_prompt
+        from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt
         return assemble_front_prompt(
             user_id=user_id, group_id=group_id, current_text=current_text, subject_context_text=subject_context_text,
             current_speaker=current_speaker or {}, user_profile_context=user_profile_context or {},
@@ -112,7 +112,7 @@ class MemoryPluginService:
         candidate_user_ids: list[str] | None = None, current_text: str = '', task_type: str = 'group_proactive_topic',
         batch_message_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
+        from plugins.memory.assemble_qqma_tick_memory_prompt import assemble_qqma_tick_memory_prompt
         return assemble_qqma_tick_memory_prompt(
             group_id=group_id, group_recent_context=group_recent_context, candidate_user_ids=candidate_user_ids,
             current_text=current_text, task_type=task_type,

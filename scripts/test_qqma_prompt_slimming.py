@@ -9,7 +9,7 @@ from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
-from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import render_front_memory_sections
+from plugins.memory.assemble_qqma_memory_prompt import render_front_memory_sections
 
 
 class _SceneMemory:
