@@ -25,9 +25,7 @@ PERSONA_KEYWORDS = [
     '你和LeonYellow什么关系', '你和 LeonYellow 什么关系', '你是LeonYellow的什么',
     '你的主人是谁', '你主人是谁', '你的人设是什么', '你记得我吗'
 ]
-KNOWLEDGE_CONTEXT_MAX_CHARS = 1800
 KB_PIPELINE_VERSION = 'kb_pipeline_2024_versions_v3'
-KNOWLEDGE_SNIPPET_MAX_CHARS = 500
 QQMA_JSON_REPLY_CONTRACT = '输出契约由 QQManagerAgent/AGENTS.md 和 persistent backend system prompt 统一负责；Alyx人格只保留角色风格，不承载 JSON/affinity 机器契约。'
 
 
@@ -105,14 +103,6 @@ def rebuild_knowledge_manifest() -> dict:
     return manifest
 
 
-def load_knowledge_manifest() -> dict:
-    manifest = _request_static_knowledge('memory.manifest_load.v1', {})
-    if manifest.get('ok') is False:
-        return manifest
-    _log('knowledge_manifest_loaded', {'documents_indexed': len(manifest.get('documents', [])), 'manifest_version': str(manifest.get('version', ''))})
-    return manifest
-
-
 def is_knowledge_base_reference_query(content: str) -> bool:
     result = _request_static_knowledge('memory.legacy_query_kind.v1', {'text': _normalize_command_text(content)})
     return bool(result.get('reference'))
@@ -145,91 +135,9 @@ def knowledge_retrieval_required(content: str) -> bool:
     return False
 
 
-def _safe_kb_path(value: str) -> str:
-    text = str(value or '').replace('\\', '/')
-    marker = 'knowledge_base/'
-    idx = text.find(marker)
-    return text[idx:] if idx >= 0 else text[:120]
-
-
 def _friendly_doc_title(source: str) -> str:
-    name = str(source or '').replace('\\', '/').split('/')[-1]
-    for suffix in ('.md', '.txt', '.json', '.pdf'):
-        if name.lower().endswith(suffix):
-            name = name[:-len(suffix)]
-    return name or '知识库记录'
-
-
-def _clean_knowledge_snippet(raw: str) -> tuple[str, int]:
-    removed = 0
-    lines = []
-    started = False
-    for line in str(raw or '').splitlines():
-        s = line.strip()
-        lower = s.lower()
-        if not s:
-            continue
-        if '## extracted text' in lower:
-            started = True
-            removed += 1
-            continue
-        if any(token in s for token in ['Source PDF', 'Suggested category', 'Extract chars']):
-            removed += 1
-            continue
-        if s.startswith('#'):
-            removed += 1
-            continue
-        if 'knowledge_base/' in lower or 'groups/ironblood_library/' in lower or 'rules/ironblood_library/' in lower:
-            removed += 1
-            continue
-        if lower.endswith(('.md', '.pdf')) and '/' in s:
-            removed += 1
-            continue
-        if len(s) < 3:
-            removed += 1
-            continue
-        if sum(ch.isalnum() for ch in s) < 2:
-            removed += 1
-            continue
-        lines.append(s)
-    if started:
-        tail = []
-        for line in str(raw or '').splitlines():
-            s = line.strip()
-            if '## Extracted Text' in s:
-                tail = []
-                continue
-            if s:
-                tail.append(s)
-        if tail:
-            lines = []
-            for s in tail:
-                lower = s.lower()
-                if any(token in s for token in ['Source PDF', 'Suggested category', 'Extract chars']):
-                    removed += 1
-                    continue
-                if s.startswith('#') or 'knowledge_base/' in lower or 'groups/ironblood_library/' in lower or 'rules/ironblood_library/' in lower:
-                    removed += 1
-                    continue
-                if len(s) < 3 or sum(ch.isalnum() for ch in s) < 2:
-                    removed += 1
-                    continue
-                lines.append(s)
-    cleaned = ' '.join(lines)
-    cleaned = cleaned.replace('{', '').replace('}', '').replace('[', '').replace(']', '')
-    cleaned = ' '.join(cleaned.split())
-    return cleaned[:1200], removed
-
-
-def _extract_query_title(text: str) -> str:
-    m = re.search(r'《([^》]{1,40})》', str(text or ''))
-    if m:
-        return m.group(1).strip()
-    q = _normalize_command_text(text)
-    for candidate in ['铁血编年史', '2025军团发展战略', '2024军团发展战略', '2023军团发展战略', '铁血信条']:
-        if candidate in q:
-            return candidate
-    return ''
+    result = _request_static_knowledge('memory.legacy_title.v1', {'source': source})
+    return str(result.get('title') or '')
 
 
 def _extract_core_points(text: str, limit: int = 5) -> list[str]:
@@ -250,13 +158,6 @@ def _extract_core_points(text: str, limit: int = 5) -> list[str]:
         if len(points) >= limit:
             break
     return points
-
-
-def _query_prefers_title_match(text: str, title: str) -> bool:
-    title = str(title or '').strip()
-    q = _normalize_command_text(text)
-    query_title = _extract_query_title(text)
-    return bool(title and ((query_title and query_title in title) or title in q))
 
 
 def _rewrite_leaked_metadata(text: str) -> bool:
@@ -347,217 +248,20 @@ def _request_static_knowledge(operation: str, payload: dict[str, Any]) -> dict[s
 
 
 def _kb_native_search_context(content: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
-    audit_events: list[dict] = []
-    status: dict[str, Any] = {'available': True, 'called': False, 'error': '', 'hit': False}
-    audit_events.append({'event_type': 'qqma_knowledge_tool_available', 'payload': {'available': True, 'mode': _knowledge_mode()}})
-    search_result = _request_static_knowledge('memory.static_knowledge_search.v1', {'query': content})
-    status['called'] = True
-    audit_events.append({'event_type': 'qqma_knowledge_search_called', 'payload': {'query': str(content or '')[:120], 'mode': _knowledge_mode()}})
-    if not isinstance(search_result, dict) or not bool(search_result.get('ok')):
-        error = ((search_result or {}).get('error', {}) if isinstance(search_result, dict) else {}) if isinstance(search_result, dict) else {}
-        status['error'] = str((error or {}).get('code', 'search_failed') or 'search_failed')
-        audit_events.append({'event_type': 'qqma_knowledge_tool_error', 'payload': {'stage': 'search', 'code': status['error']}})
-        return [], audit_events, status
-    rows = search_result.get('results', []) if isinstance(search_result.get('results'), list) else []
-    if not rows:
-        audit_events.append({'event_type': 'qqma_knowledge_search_miss', 'payload': {'query': str(content or '')[:120]}})
-        return [], audit_events, status
-    status['hit'] = True
-    audit_events.append({'event_type': 'qqma_knowledge_search_hit', 'payload': {'count': len(rows), 'sources': [str(item.get('source', '')) for item in rows[:3]]}})
-    context: list[dict] = []
-    total_chars = 0
-    for item in rows[:3]:
-        rel = str(item.get('source', '') or '')
-        read_result = _request_static_knowledge('memory.static_knowledge_read.v1', {'source': rel})
-        audit_events.append({'event_type': 'qqma_knowledge_read_called', 'payload': {'source': rel}})
-        if not isinstance(read_result, dict) or not bool(read_result.get('ok')):
-            error = ((read_result or {}).get('error', {}) if isinstance(read_result, dict) else {}) if isinstance(read_result, dict) else {}
-            audit_events.append({'event_type': 'qqma_knowledge_tool_error', 'payload': {'stage': 'read', 'code': str((error or {}).get('code', 'read_failed') or 'read_failed'), 'source': rel}})
-            continue
-        body = str(read_result.get('content', '') or '')
-        cleaned_body, removed_lines = _clean_knowledge_snippet(body)
-        snippet = str(item.get('snippet', '') or '')
-        merged = (snippet + '\n' + cleaned_body[:1200]).strip()[:1400]
-        safe_source = str(read_result.get('source', rel) or rel)
-        total_chars += len(merged)
-        context.append({
-            'source': safe_source,
-            'short_title': str(item.get('title', '') or _friendly_doc_title(safe_source)),
-            'title': str(item.get('title', '') or _friendly_doc_title(safe_source)),
-            'snippet': snippet[:420],
-            'cleaned_snippet': merged,
-            'score': int(item.get('score', 0) or 0),
-            'removed_metadata_lines': removed_lines,
-            'query': str(content or '')[:120],
-        })
-        if total_chars >= 3000:
-            break
-    return context[:3], audit_events, status
-
+    result = _request_static_knowledge('memory.legacy_native_search.v1', {'content': content, 'mode': _knowledge_mode()})
+    context = result.get('context') if isinstance(result.get('context'), list) else []
+    events = result.get('events') if isinstance(result.get('events'), list) else []
+    status = result.get('status') if isinstance(result.get('status'), dict) else {'available': False, 'called': False, 'error': 'plugin_unavailable', 'hit': False}
+    return context, events, status
 
 def build_knowledge_context(content: str) -> tuple[list[dict], list[dict], str]:
-    audit_events: list[dict] = []
-    text = _normalize_command_text(content)
-    kb_cfg = _knowledge_mode_cfg()
-    if str(kb_cfg.get('mode', '')) == 'qqagent_vector_retrieval':
-        audit_events.append({'event_type': 'kb_search_started', 'payload': {'query': text[:120]}})
-        result = _request_static_knowledge('memory.index_search.v1', {'query': text, 'config': kb_cfg})
-        if result.get('ok') is False:
-            audit_events.append({'event_type': 'kb_search_unavailable', 'payload': {'reason': 'plugin_unavailable'}})
-            return [], audit_events, 'qqagent-vector'
-        audit_events.append({'event_type': 'kb_query_normalized', 'payload': {'normalized_query': str(result.get('normalized_query', ''))[:120]}})
-        audit_events.append({'event_type': 'kb_embedding_backend', 'payload': {'embedding_backend': str(result.get('embedding_backend', 'lexical_only')), 'vector_available': bool(result.get('vector_available', False))}})
-        rows = result.get('results', []) if isinstance(result, dict) else []
-        audit_events.append({'event_type': 'kb_candidate_count', 'payload': {'count': len(rows)}})
-        if not rows:
-            audit_events.append({'event_type': 'kb_search_miss', 'payload': {'query': text[:120]}})
-            return [], audit_events, 'qqagent-vector'
-        total_chars = 0
-        context = []
-        for row in rows:
-            snippet = str(row.get('snippet', '') or '')
-            if not snippet:
-                continue
-            projected = total_chars + len(snippet)
-            if projected > KNOWLEDGE_CONTEXT_MAX_CHARS:
-                break
-            total_chars = projected
-            context.append({'source': str(row.get('source', '') or ''), 'short_title': str(row.get('title', '') or ''), 'title': str(row.get('title', '') or ''), 'heading': str(row.get('heading', '') or ''), 'snippet': snippet, 'cleaned_snippet': snippet, 'query': text[:120], 'score': row.get('score', 0), 'matched_fields': row.get('matched_fields', []), 'source_type': row.get('source_type', 'content')})
-        audit_events.append({'event_type': 'kb_rerank_done', 'payload': {'count': len(context)}})
-        audit_events.append({'event_type': 'kb_mmr_applied', 'payload': {'enabled': bool(kb_cfg.get('enable_mmr', True))}})
-        audit_events.append({'event_type': 'kb_search_hit', 'payload': {'count': len(context)}})
-        audit_events.append({'event_type': 'kb_context_attached', 'payload': {'count': len(context), 'chars': total_chars}})
-        audit_events.append({'event_type': 'kb_top_sources', 'payload': {'sources': [item['source'] for item in context[:5]]}})
-        return context, audit_events, 'qqagent-vector'
-    manifest = load_knowledge_manifest()
-    manifest_version = str(manifest.get('version', 'empty'))
-    _log('knowledge_manifest_version', {'value': manifest_version})
-    trigger_details = _knowledge_trigger_details(text)
-    if not bool(trigger_details.get('triggered')):
-        return [], audit_events, manifest_version
-    audit_events.append({'event_type': 'knowledge_retrieval_triggered', 'payload': {'query': text[:120]}})
-    audit_events.append({'event_type': 'knowledge_trigger_reason', 'payload': {'query': text[:120], 'mode': trigger_details.get('mode', ''), 'matched_terms': trigger_details.get('matched_terms', [])[:8]}})
-    audit_events.append({'event_type': 'knowledge_trigger_mode', 'payload': {'mode': trigger_details.get('mode', '')}})
-    audit_events.append({'event_type': 'knowledge_trigger_matched_terms', 'payload': {'matched_terms': trigger_details.get('matched_terms', [])[:8]}})
-    documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
-    aliases = _request_static_knowledge('memory.legacy_aliases_snapshot.v1', {}).get('aliases', {})
-    matched_alias_targets: list[str] = []
-    if isinstance(aliases, dict):
-        for key, values in aliases.items():
-            if key and key in text:
-                matched_alias_targets.extend(list(values)[:5])
-    if is_knowledge_base_reference_query(text) and not _is_specific_kb_query(text):
-        categories: dict[str, list[str]] = {}
-        for doc in documents[:50]:
-            if not isinstance(doc, dict):
-                continue
-            category = str(doc.get('category', 'root') or 'root')
-            categories.setdefault(category, []).append(str(doc.get('title', ''))[:40])
-        lines = []
-        for category, titles in list(categories.items())[:6]:
-            lines.append(f"{category}: {'、'.join(titles[:4])}")
-        snippet = '当前知识库主要收录：' + '；'.join(lines)
-        context = [{'source': 'knowledge_base/manifest.json', 'snippet': snippet[:KNOWLEDGE_SNIPPET_MAX_CHARS], 'query': text[:120], 'score': 999}]
-        audit_events.append({'event_type': 'local_knowledge_search_hit', 'payload': {'count': 1}})
-        audit_events.append({'event_type': 'knowledge_context_attached', 'payload': {'count': 1, 'chars': len(snippet)}})
-        audit_events.append({'event_type': 'knowledge_context_sources', 'payload': {'sources': ['knowledge_base/manifest.json']}})
-        return context, audit_events, manifest_version
-    query_title = _extract_query_title(text)
-    exact_title_mode = bool(query_title)
-    scored: list[tuple[int, dict, str, str, int]] = []
-    for doc in documents:
-        if not isinstance(doc, dict):
-            continue
-        document = _request_static_knowledge('memory.legacy_document_read.v1', {'source': str(doc.get('path', ''))})
-        if not document.get('ok'):
-            continue
-        raw = str(document.get('content') or '')
-        cleaned_body, removed_lines = _clean_knowledge_snippet(raw)
-        tokens = list(doc.get('keywords', []) or []) + list(doc.get('aliases', []) or []) + matched_alias_targets
-        score = 0
-        path_text = str(doc.get('path', '') or '')
-        title_text = str(doc.get('title', '') or '')
-        base_name = Path(path_text).name
-        if 'ironblood_ingest_draft' in path_text or 'classification' in path_text or 'index' in path_text or 'manifest' in path_text:
-            score -= 80
-        if path_text.endswith(('manifest.json', 'aliases.json')):
-            score -= 120
-        if any(seg in path_text for seg in ['groups/ironblood_library', 'legion/ironblood_library', 'rules/ironblood_library']):
-            score += 40
-        if exact_title_mode:
-            if query_title in title_text or query_title in base_name:
-                score += 100
-            if query_title in base_name:
-                score += 60
-            if query_title and query_title not in title_text and query_title not in base_name:
-                score -= 80
-        if _query_prefers_title_match(text, title_text):
-            score += 120
-        if '铁血编年史' in title_text:
-            score += 60
-        if '军团发展战略' in title_text:
-            score += 60
-        if '铁血信条' in title_text:
-            score += 60
-        search_body = cleaned_body or raw
-        for token in tokens:
-            lowered = str(token or '').lower().strip()
-            if not lowered:
-                continue
-            if lowered in str(doc.get('title', '')).lower():
-                score += 8
-            count = search_body.lower().count(lowered)
-            if count:
-                score += min(count, 5) * 3
-        if score <= 0:
-            continue
-        snippet = search_body[:KNOWLEDGE_SNIPPET_MAX_CHARS]
-        best_pos = len(search_body)
-        for token in tokens + [text, title_text]:
-            pos = search_body.lower().find(str(token or '').lower())
-            if pos >= 0 and pos < best_pos:
-                best_pos = pos
-        if best_pos != len(search_body):
-            start = max(0, best_pos - 120)
-            end = min(len(search_body), best_pos + 520)
-            snippet = search_body[start:end]
-        snippet = ' '.join(snippet.split())[:KNOWLEDGE_SNIPPET_MAX_CHARS]
-        scored.append((score, doc, snippet, cleaned_body[:KNOWLEDGE_SNIPPET_MAX_CHARS], removed_lines))
-    scored.sort(key=lambda item: (-item[0], len(str(item[1].get('path', '')))))
-    if exact_title_mode:
-        filtered = []
-        for item in scored:
-            doc = item[1]
-            path_text = str(doc.get('path', '') or '')
-            title_text = str(doc.get('title', '') or '')
-            base_name = Path(path_text).name
-            if query_title in title_text or query_title in base_name:
-                filtered.append(item)
-        if filtered:
-            scored = filtered
-    context: list[dict] = []
-    total_chars = 0
-    removed_total = 0
-    for score, doc, snippet, cleaned_body, removed_lines in scored[:3]:
-        source = _safe_kb_path(str(doc.get('path', '')))
-        short_title = _friendly_doc_title(str(doc.get('title', '') or doc.get('path', '')))
-        projected = total_chars + len(short_title) + len(snippet)
-        if projected > KNOWLEDGE_CONTEXT_MAX_CHARS:
-            break
-        total_chars = projected
-        removed_total += int(removed_lines)
-        context.append({'source': source, 'short_title': short_title, 'snippet': snippet, 'cleaned_snippet': cleaned_body or snippet, 'query': text[:120], 'score': score})
-    if context:
-        audit_events.append({'event_type': 'knowledge_context_cleaned', 'payload': {'count': len(context)}})
-        audit_events.append({'event_type': 'removed_metadata_lines_count', 'payload': {'count': removed_total}})
-        audit_events.append({'event_type': 'local_knowledge_search_hit', 'payload': {'count': len(context)}})
-        audit_events.append({'event_type': 'knowledge_memory_hit', 'payload': {'count': len(context)}})
-        audit_events.append({'event_type': 'knowledge_context_attached', 'payload': {'count': len(context), 'chars': total_chars}})
-        audit_events.append({'event_type': 'knowledge_context_sources', 'payload': {'sources': [item['source'] for item in context]}})
-        return context, audit_events, manifest_version
-    audit_events.append({'event_type': 'knowledge_memory_miss', 'payload': {'reason': 'no_local_results'}})
-    return [], audit_events, manifest_version
-
+    result = _request_static_knowledge('memory.legacy_context.v1', {'content': _normalize_command_text(content), 'config': _knowledge_mode_cfg()})
+    context = result.get('context') if isinstance(result.get('context'), list) else []
+    events = result.get('events') if isinstance(result.get('events'), list) else []
+    version = str(result.get('version') or 'unavailable')
+    if version not in {'qqagent-vector', 'unavailable'}:
+        _log('knowledge_manifest_version', {'value': version})
+    return context, events, version
 
 def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str, search_context: dict | None = None, debug_backend: str = '', debug_skip_cache: bool = False, debug_force_persistent_fail: bool = False) -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
