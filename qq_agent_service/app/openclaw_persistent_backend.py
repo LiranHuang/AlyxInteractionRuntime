@@ -1122,14 +1122,10 @@ def _message_text_for_payload(payload: dict) -> str:
     quoted_author = str(quoted.get('author') or quoted.get('sender') or quoted.get('nickname') or quoted.get('user_id') or '').strip()
     quoted_present = bool(quoted.get('present')) or bool(quoted_text)
 
-    proactive_task = str(payload.get('task_type') or '').strip() in {'group_proactive_topic', 'group_user_followup'}
-    if proactive_task and not (isinstance(speaker, dict) and str(speaker.get('user_id') or '').strip()):
-        plan = PromptPlan(scene='group_tick')
-        plan.add('tick_contract', [
-            '【QQA主动协作任务】',
-            f"task_type: {str(payload.get('task_type') or '')}",
-        ], source='proactive_payload', priority=10)
-        for fragment in _prompt_fragments_for_payload(payload):
+    fragments = _prompt_fragments_for_payload(payload)
+    if not str(speaker.get('user_id') or '').strip() and fragments:
+        plan = PromptPlan(scene='task')
+        for fragment in fragments:
             plan.add(
                 f"plugin:{str(fragment['slot'])}", list(fragment['lines']),
                 source=f"plugin_prompt_fragment:{str(fragment['owner'])}",
@@ -1145,7 +1141,7 @@ def _message_text_for_payload(payload: dict) -> str:
         is_group = bool(group_id)
         is_observed = str(payload.get('task_type') or '').strip() == 'observed_group_chat'
         plan = PromptPlan(scene='group_chat' if is_group else 'private_chat')
-        for fragment in _prompt_fragments_for_payload(payload):
+        for fragment in fragments:
             plan.add(
                 f"plugin:{str(fragment['slot'])}",
                 list(fragment['lines']),

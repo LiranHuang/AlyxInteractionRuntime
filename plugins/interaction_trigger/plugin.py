@@ -219,8 +219,16 @@ class InteractionTriggerPlugin:
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
+            fragments = []
+            task_type = str(payload.get('task_type') or '').strip()
+            speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+            if task_type in {'group_proactive_topic', 'group_user_followup'} and not str(speaker.get('user_id') or '').strip():
+                fragments.append({'slot': 'tick_contract', 'priority': 10, 'lines': [
+                    '【QQA主动协作任务】', f'task_type: {task_type}',
+                ]})
             lines = _reply_strategy_prompt_lines(payload)
-            fragments = [{'slot': 'reply_strategy', 'priority': 15, 'lines': lines}] if lines else []
+            if lines:
+                fragments.append({'slot': 'reply_strategy', 'priority': 15, 'lines': lines})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': fragments}})
         if operation == CONVERSATION_TRIGGER_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')

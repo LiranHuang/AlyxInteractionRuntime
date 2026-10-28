@@ -850,6 +850,10 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         if expected_mode: assert strategy['reply_mode'] == expected_mode
         if expected_key == 'batch_id': assert strategy['general_reply_mode_roll'] != 0.822194
         assert render(payload) == result, 'retry must retain the same deterministic roll'
+        if expected_key == 'batch_id':
+            assert result.count('【QQA主动协作任务】') == 1
+            assert result.index('【QQA主动协作任务】') < result.index('【本轮回复策略】')
+            assert next(f for f in payload['plugin_prompt_fragments'] if f['slot'] == 'tick_contract')['owner'] == 'interaction_trigger'
 
     from qq_agent_service.app import router
     def collect_context(payload):
@@ -865,6 +869,15 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         )
     assert any(f['owner'] == 'interaction_trigger' and f['slot'] == 'reply_strategy' for f in private['plugin_prompt_fragments'])
     assert '【本轮回复策略】' in _message_text_for_payload(private)
+
+    generic_task = {'task_type': 'another_plugin_task', 'current_user_message': 'generic task',
+                    'plugin_prompt_fragments': [{'slot': 'example', 'priority': 10, 'lines': ['plugin context'], 'owner': 'example', 'manifest_position': 0}]}
+    generic_text = _message_text_for_payload(generic_task)
+    assert generic_task['_prompt_plan']['scene'] == 'task'
+    assert 'plugin context' in generic_text and 'generic task' in generic_text
+    assert '【QQA主动协作任务】' not in generic_text
+    no_contributor = {'task_type': 'group_proactive_topic', 'current_user_message': 'bare task', 'plugin_prompt_fragments': []}
+    assert _message_text_for_payload(no_contributor) == 'bare task'
 
     disabled = dict(cases[0][0]); disabled['plugin_prompt_fragments'] = []
     assert '【本轮回复策略】' not in _message_text_for_payload(disabled)
@@ -953,7 +966,7 @@ def test_prompt_plan_scene_contracts() -> None:
         'owner': 'moderation', 'manifest_position': 16,
     }]
     tick_message = _message_text_for_payload(tick)
-    assert tick['_prompt_plan']['scene'] == 'group_tick'
+    assert tick['_prompt_plan']['scene'] == 'task'
     assert [row['block_id'] for row in tick['_prompt_plan']['blocks']].count('plugin:memory_tick') == 1
     assert tick_message.count('【QQMA群管上下文】') == 1
     assert '【猫娘道具库存】' not in tick_message

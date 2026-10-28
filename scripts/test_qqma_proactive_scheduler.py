@@ -595,6 +595,30 @@ def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     assert '否则 reply 必须精确写 NO_REPLY' in observe['current_user_message']
 
 
+def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> None:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+    instance = InteractionTriggerPlugin()
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [{'plugin': 'interaction_trigger', 'operation': 'interaction_trigger.qqma_prompt_fragments.v1', 'enabled': True, 'manifest_position': 0}]
+        def dispatch_named_legacy(self, name, content, context):
+            assert name == 'interaction_trigger'
+            return instance.on_message(PluginContext.from_legacy(content, context)).to_legacy()
+    recent = _recent('1072756612')
+    recent['batch_id'] = 'qqma-g10-1072756612-test-2'
+    recent['batch_message_ids'] = ['9001', '9002']
+    with Patch(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', lambda payload: collect_qqma_prompt_fragments(payload, runtime=Runtime())):
+        payload = scheduler._topic_payload('1072756612', recent)
+    fragments = payload['plugin_prompt_fragments']
+    assert [(f['owner'], f['slot']) for f in fragments] == [('interaction_trigger', 'tick_contract'), ('interaction_trigger', 'reply_strategy')]
+    rendered = openclaw_persistent_backend._message_text_for_payload(payload)
+    assert rendered.count('【QQA主动协作任务】') == 1
+    assert [b['block_id'] for b in payload['_prompt_plan']['blocks']].count('plugin:reply_strategy') == 1
+    assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
+
+
 def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None:
     calls: list[str] = []
 
