@@ -10,7 +10,7 @@ from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
 from qqa_core.plugin_host import PluginHost
-from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
 
 def _persona_selector():

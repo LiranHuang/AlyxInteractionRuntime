@@ -62,9 +62,7 @@ def _load_dispatch_module():
         multimodal.build_multimodal_service = lambda: None
         sys.modules[multimodal.__name__] = multimodal
         adapters = types.ModuleType('qq_agent_service.app.plugin_service_adapters')
-        adapters.EconomyServiceAdapter = type('EconomyServiceAdapter', (), {})
         adapters.MemoryServiceAdapter = type('MemoryServiceAdapter', (), {})
-        adapters.ProfileServiceAdapter = type('ProfileServiceAdapter', (), {})
         sys.modules[adapters.__name__] = adapters
         sys.modules.pop('qq_agent_service.app.plugin_dispatch', None)
         return importlib.import_module('qq_agent_service.app.plugin_dispatch')

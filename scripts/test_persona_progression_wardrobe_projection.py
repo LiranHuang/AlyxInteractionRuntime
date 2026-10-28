@@ -133,7 +133,7 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
 def test_profile_service_adapter_forwards_user_seen_without_rewriting_state() -> None:
     from qqa_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     calls: list[tuple] = []
     original = user_profile_service.update_user_seen

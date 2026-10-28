@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def test_external_identity_adapter_preserves_canonical_mapping() -> None:
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     calls: list[tuple[str, tuple, dict]] = []
     module_name = 'plugins.persona_progression.profile_state'

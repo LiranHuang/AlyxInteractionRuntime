@@ -267,7 +267,7 @@ def test_persona_affinity_commands_use_the_profile_service_boundary() -> None:
     command = source[source.index('    def _handle_affinity_command'):source.index('    @staticmethod\n    def _affinity_command_display_name')]
     non_at = source[source.index('    def _handle_non_at_affinity_self_service'):source.index('    def _apply_affinity_metadata')]
     for method in (command, non_at):
-        assert 'self.services.profile_service()' in method
+        assert 'self._profile_service()' in method
     assert 'load_user_profile(' not in command
     assert 'get_affinity_context(' not in command
 

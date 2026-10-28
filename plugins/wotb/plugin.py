@@ -114,7 +114,7 @@ class WotbPlugin:
 
     def _configure_runtime_services(self) -> None:
         try:
-            profile_service = self.services.profile_service()
+            profile_service = self.services.plugin_service('persona_progression')
         except Exception:
             profile_service = None
         wotb_runtime.configure_profile_service(profile_service)

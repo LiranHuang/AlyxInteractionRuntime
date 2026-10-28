@@ -96,7 +96,7 @@ def main() -> None:
         assert retired not in router_source, f'router retained persona cutscene policy: {retired}'
     persona_source = Path(persona_progression.__file__).read_text(encoding='utf-8')
     cutscene_method = persona_source[persona_source.index('    def _generate_qqma_cutscene'):persona_source.index('    def _qqma_identity_augmentation')]
-    assert 'self.services.profile_service().cutscene_story_context' in cutscene_method
+    assert 'self._profile_service().cutscene_story_context' in cutscene_method
     assert 'load_user_profile(' not in cutscene_method
     assert 'get_affinity_context(' not in cutscene_method
     print('OK: persona plugin owns cutscene policy and emits generic output media plan')

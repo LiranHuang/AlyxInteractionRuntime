@@ -10,6 +10,7 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
+from plugins.persona_progression.profile_service import PersonaProfileService
 from plugins.persona_progression import sticker_presentation
 from plugins.economy import cat_feeding
 from plugins.persona_progression.profile_state import (
@@ -165,10 +166,15 @@ class PersonaProgressionPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        self.service = PersonaProfileService()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         sticker_presentation.configure_audit(services.audit)
+
+    def _profile_service(self) -> Any:
+        """Use a supplied test double, otherwise the persona-owned provider."""
+        return self.services.profile if self.services.profile is not None else self.service
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
@@ -235,7 +241,7 @@ class PersonaProgressionPlugin:
         context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
         user_id = str(context.get('user_id') or context.get('speaker_user_id') or '').strip()
         try:
-            affinity_level = self.services.profile_service().current_affinity_level(user_id=user_id) if user_id else 'neutral'
+            affinity_level = self._profile_service().current_affinity_level(user_id=user_id) if user_id else 'neutral'
         except Exception:
             affinity_level = 'neutral'
         asset_path = sticker_presentation.resolve_sticker_asset(
@@ -254,7 +260,7 @@ class PersonaProgressionPlugin:
         try:
             effect = payload.get('effect') if isinstance(payload.get('effect'), dict) else None
             request = effect if effect is not None else payload
-            notice = self.services.profile_service().chapter_unlock_notice_text(
+            notice = self._profile_service().chapter_unlock_notice_text(
                 user_id=str(request.get('user_id') or ''),
                 affinity_ret=request.get('affinity_ret') if isinstance(request.get('affinity_ret'), dict) else {},
             )
@@ -275,7 +281,7 @@ class PersonaProgressionPlugin:
     def _record_user_seen(self, payload: dict[str, Any]) -> PluginResult:
         """Own the nonterminal profile-seen mutation for one inbound message."""
         try:
-            self.services.profile_service().update_user_seen(
+            self._profile_service().update_user_seen(
                 user_id=str(payload.get('user_id') or ''),
                 group_id=str(payload.get('group_id') or ''),
                 display_name=str(payload.get('display_name') or ''),
@@ -321,7 +327,7 @@ class PersonaProgressionPlugin:
         if not bool(apply_ret.get('updated', False)):
             return self._cutscene_decision('pass')
         try:
-            story_context = self.services.profile_service().cutscene_story_context(user_id=user_id)
+            story_context = self._profile_service().cutscene_story_context(user_id=user_id)
             storyline = story_context.get('storyline') if isinstance(story_context.get('storyline'), dict) else {}
             chapter_progress = int(apply_ret.get('chapter_progress') or story_context.get('chapter_progress') or 0)
             chapter = self._chapter_by_progress(chapter_progress)
@@ -381,7 +387,7 @@ class PersonaProgressionPlugin:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                     'outcome': 'failed', 'error': 'profile_user_mismatch',
                 }})
-            identity = self.services.profile_service().build_qqma_identity_augmentation(
+            identity = self._profile_service().build_qqma_identity_augmentation(
                 user_id=user_id,
                 current_text=current_text,
                 task_type=task_type,
@@ -604,17 +610,17 @@ class PersonaProgressionPlugin:
 
         if content in {'查看我的好感度', '我的好感度'}:
             return self._affinity_command_reply(
-                self.services.profile_service().affinity_status_text(user_id=actor_user_id, include_score=False),
+                self._profile_service().affinity_status_text(user_id=actor_user_id, include_score=False),
             )
         if content in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
-            return self._affinity_command_reply(self.services.profile_service().memory_album_text(user_id=actor_user_id))
+            return self._affinity_command_reply(self._profile_service().memory_album_text(user_id=actor_user_id))
         if content in {'本周结算', '章节结算', '周结算'}:
-            return self._affinity_command_reply(self.services.profile_service().weekly_settlement_text(user_id=actor_user_id))
+            return self._affinity_command_reply(self._profile_service().weekly_settlement_text(user_id=actor_user_id))
 
         if target_user_id and re.search(r'查看.*好感度', content):
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            if self.services.profile_service().is_affinity_external_query_protected(user_id=target_user_id):
+            if self._profile_service().is_affinity_external_query_protected(user_id=target_user_id):
                 return self._affinity_command_reply('这个用户的好感度不支持被“他的好感度”查询喵。')
             target_display_name = self._affinity_command_target_display_name(
                 target_user_id=target_user_id,
@@ -622,7 +628,7 @@ class PersonaProgressionPlugin:
                 group_id=str(payload.get('group_id') or ''),
             )
             return self._affinity_command_reply(
-                self.services.profile_service().affinity_status_text(
+                self._profile_service().affinity_status_text(
                     user_id=target_user_id,
                     include_score=True,
                     display_name=target_display_name,
@@ -633,8 +639,8 @@ class PersonaProgressionPlugin:
         if adjust and target_user_id:
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            new_score = self.services.profile_service().current_affinity_score(user_id=target_user_id) + int(adjust.group(1))
-            result = self.services.profile_service().set_affinity_score(
+            new_score = self._profile_service().current_affinity_score(user_id=target_user_id) + int(adjust.group(1))
+            result = self._profile_service().set_affinity_score(
                 user_id=target_user_id,
                 score=new_score,
                 reason=str(adjust.group(2) or '').strip(),
@@ -649,7 +655,7 @@ class PersonaProgressionPlugin:
         if target_user_id and re.search(r'重置\s*@?\S+\s*好感度$', content):
             if not is_system_master(actor_user_id):
                 return self._affinity_command_reply('该命令仅 system master 可用喵。')
-            result = self.services.profile_service().reset_affinity(
+            result = self._profile_service().reset_affinity(
                 user_id=target_user_id,
                 operator_user_id=actor_user_id,
             )
@@ -785,12 +791,12 @@ class PersonaProgressionPlugin:
                     reply='请 @一个要查询的用户喵。', action='affinity_other_view_missing_target', mention_sender=False,
                 )
             target = targets[0]
-            if self.services.profile_service().is_affinity_external_query_protected(user_id=target['user_id']):
+            if self._profile_service().is_affinity_external_query_protected(user_id=target['user_id']):
                 return self._non_at_affinity_self_service_reply(
                     reply='这个用户的好感度不支持被“他的好感度”查询喵。', action='affinity_other_view_protected', mention_sender=False,
                 )
             return self._non_at_affinity_self_service_reply(
-                reply=self.services.profile_service().affinity_status_text(
+                reply=self._profile_service().affinity_status_text(
                     user_id=target['user_id'], include_score=False, display_name=target['display_name'],
                 ),
                 action='affinity_other_view', mention_sender=False,
@@ -800,18 +806,18 @@ class PersonaProgressionPlugin:
         )
         if content in {'查看我的好感度', '我的好感度'}:
             return self._non_at_affinity_self_service_reply(
-                reply=self.services.profile_service().affinity_status_text(
+                reply=self._profile_service().affinity_status_text(
                     user_id=user_id, include_score=False, display_name=display_name,
                 ),
                 action='affinity_self_view', mention_sender=False,
             )
         if content in {'回忆', '查看回忆', '/回忆', '回忆册', '我的回忆册', '查看回忆册'}:
             return self._non_at_affinity_self_service_reply(
-                reply=self.services.profile_service().memory_album_text(user_id=user_id), action='affinity_memory_album',
+                reply=self._profile_service().memory_album_text(user_id=user_id), action='affinity_memory_album',
             )
         if content in {'本周结算', '章节结算', '周结算'}:
             return self._non_at_affinity_self_service_reply(
-                reply=self.services.profile_service().weekly_settlement_text(user_id=user_id), action='affinity_weekly_settlement',
+                reply=self._profile_service().weekly_settlement_text(user_id=user_id), action='affinity_weekly_settlement',
             )
         return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
 
@@ -1065,7 +1071,7 @@ class PersonaProgressionPlugin:
                 effective_affinity['progress_delta'] = None
                 effective_affinity['scene_id'] = ''
         try:
-            result = self.services.profile_service().apply_affinity_delta(
+            result = self._profile_service().apply_affinity_delta(
                 user_id=user_id,
                 delta=effective_affinity.get('delta', effective_affinity.get('delta_affinity', 0)),
                 delta_affinity=effective_affinity.get('delta_affinity', effective_affinity.get('delta', 0)),

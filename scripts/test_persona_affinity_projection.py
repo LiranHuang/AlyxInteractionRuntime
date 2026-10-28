@@ -184,7 +184,7 @@ def test_router_explicit_empty_affinity_preserves_legacy_default_write() -> None
 def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
     from qqa_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     calls: list[dict] = []
     original = user_profile_service.apply_affinity_delta
@@ -212,7 +212,7 @@ def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
 def test_profile_service_adapter_preserves_affinity_command_projection_contract() -> None:
     from qqa_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     calls: list[tuple[str, tuple, dict]] = []
     originals = (
@@ -270,7 +270,7 @@ def test_profile_service_adapter_preserves_affinity_command_projection_contract(
 def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profile() -> None:
     from qqa_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     profile = {'user_id': 'u-cutscene', 'private': 'do not expose'}
     storyline = {'animation_node': 'scene-a', 'animation_title': '第一幕'}
@@ -309,7 +309,7 @@ def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profil
 
 def test_profile_service_adapter_builds_private_bound_identity_projection() -> None:
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     profile = {
         'user_id': 'u-projection',
@@ -355,7 +355,7 @@ def test_profile_service_adapter_builds_private_bound_identity_projection() -> N
 
 def test_profile_service_adapter_rejects_mismatched_profile_before_private_projection() -> None:
     from plugins.persona_progression import profile_state as user_profile_service
-    from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
+    from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
     calls: list[str] = []
     originals = (
