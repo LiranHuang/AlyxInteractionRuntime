@@ -634,12 +634,10 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
     from plugins.wotb.plugin import WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, WotbPlugin
 
     plugin = WotbPlugin()
-    plugin.service.binding_for_user = lambda user_id: {'user_id': user_id}
     plugin.service.handle_priority = lambda content, context: {'handled': True, 'reply': content + context['group_id']}
     plugin.service.looks_like_command = lambda text, context: text == context['content']
     plugin.service.extract_game_id_candidates_from_card = lambda text: ['_BA_Ushio_Noa_'] if text == 'card raw' else []
     cases = [
-        ('wotb.binding_lookup.v1', {'user_id': 'u1'}, {'binding': {'user_id': 'u1'}}),
         ('wotb.priority_handle.v1', {'content': 'x', 'context': {'group_id': 'g1'}}, {'result': {'handled': True, 'reply': 'xg1'}}),
         ('wotb.command_classification.v1', {'text': 'x', 'context': {'content': 'x'}}, {'matches': True}),
     ]

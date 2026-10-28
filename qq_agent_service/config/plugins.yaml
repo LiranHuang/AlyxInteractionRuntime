@@ -13,8 +13,6 @@ plugins:
   state_dir: qq_agent_service/state/plugins/wotb
   config:
     router_capabilities:
-    - name: speaker-binding-projection
-      operation: wotb.binding_lookup.v1
     - name: wotb-chat-gate-applicability
       operation: wotb.chat_gate_applicability.v1
     - name: wotb-chat-gate-decision

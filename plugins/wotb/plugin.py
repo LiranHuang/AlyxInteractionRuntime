@@ -10,7 +10,6 @@ from plugins.wotb import runtime as wotb_runtime
 
 WOTB_HANDLER_KEY = 'plugins.wotb.runtime.try_handle'
 _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
-WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
 WOTB_QQMA_PROMPT_FRAGMENTS_OPERATION = 'wotb.qqma_prompt_fragments.v1'
 WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
@@ -191,9 +190,6 @@ class WotbPlugin:
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}})
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': {'outcome': 'stopped'}})
-        if operation == WOTB_BINDING_LOOKUP_OPERATION:
-            decision = {'binding': self.service.binding_for_user(payload.get('user_id'))}
-            return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
         if operation == WOTB_QQMA_PROMPT_FRAGMENTS_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'wotb_operation': operation,
