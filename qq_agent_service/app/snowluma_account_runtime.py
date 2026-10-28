@@ -8,7 +8,6 @@ from typing import Any
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'snowluma_active_account.json'
-LEGACY_QQBOT_USER_IDS = {'2267236706'}
 
 
 def read_snowluma_account_state() -> dict[str, Any]:
@@ -39,11 +38,8 @@ def snowluma_webui_session() -> tuple[str, str]:
 
 
 def bot_user_ids() -> set[str]:
-    ids = set(LEGACY_QQBOT_USER_IDS)
     active = active_snowluma_account_id(require_ready=False)
-    if active:
-        ids.add(active)
-    return ids
+    return {active} if active else set()
 
 
 def is_bot_user_id(value: Any) -> bool:

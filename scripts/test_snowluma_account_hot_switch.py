@@ -39,8 +39,9 @@ def main() -> int:
             assert snowluma_account_runtime.validate_snowluma_inbound_account('534612161')[0]
             assert snowluma_account_runtime.validate_snowluma_inbound_account('2267236706')[1] == 'snowluma_account_generation_mismatch'
             assert snowluma_account_runtime.validate_snowluma_inbound_account('')[1] == 'snowluma_self_id_missing'
-            assert snowluma_account_runtime.bot_user_ids() == {'2267236706', '534612161'}
+            assert snowluma_account_runtime.bot_user_ids() == {'534612161'}
             assert snowluma_account_runtime.is_bot_user_id('534612161')
+            assert not snowluma_account_runtime.is_bot_user_id('2267236706')
 
             client = SnowlumaClientService()
             client.snowluma_onebot_base = 'http://127.0.0.1:3001'
@@ -139,6 +140,23 @@ def main() -> int:
     assert network['httpServers'][0]['token'] == ''
     print('snowluma account hot-switch tests passed')
     return 0
+
+
+def test_bot_identity_tracks_only_the_current_account_and_plugin_mentions(monkeypatch, tmp_path):
+    from plugins.economy import runtime_merit
+    state_path = tmp_path / 'account.json'
+    monkeypatch.setattr(snowluma_account_runtime, 'STATE_PATH', state_path)
+    assert snowluma_account_runtime.bot_user_ids() == set()
+    mentions = {'message_segments': [
+        {'type': 'at', 'data': {'qq': '10001'}},
+        {'type': 'at', 'data': {'qq': '10002'}},
+    ]}
+    state_path.write_text(json.dumps({'active_self_id': '10001', 'api_ready': True}), encoding='utf-8')
+    assert snowluma_account_runtime.bot_user_ids() == {'10001'}
+    assert runtime_merit._mentioned_user_ids(mentions) == ['10002']
+    state_path.write_text(json.dumps({'active_self_id': '10002', 'api_ready': True}), encoding='utf-8')
+    assert snowluma_account_runtime.bot_user_ids() == {'10002'}
+    assert runtime_merit._mentioned_user_ids(mentions) == ['10001']
 
 
 if __name__ == '__main__':
