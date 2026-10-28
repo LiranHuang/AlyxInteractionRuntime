@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_tool_payload_from_action_output
+from plugins.arsenal.recharge_action_payload import recharge_action_tool_payload_from_action_output
 from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _submit_to_recharge_session
 from qq_agent_service.app.qqma_recharge_tool_runtime import load_recharge_tool_module
 

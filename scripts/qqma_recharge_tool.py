@@ -20,7 +20,7 @@ from qq_agent_service.app import arsenal_orders
 from qq_agent_service.app import qqma_recharge_session_lifecycle
 from qq_agent_service.app import qqma_recharge_login_worker as worker
 from qq_agent_service.app import qqma_session_routes
-from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_decision_from_payload
+from plugins.arsenal.recharge_action_payload import recharge_action_decision_from_payload
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,

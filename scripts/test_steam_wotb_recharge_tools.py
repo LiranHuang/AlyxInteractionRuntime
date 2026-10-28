@@ -16170,7 +16170,7 @@ def test_recharge_tool_qqma_visible_page_fields_map_unknown_to_waiting_for_judgm
 
 
 def test_internal_recharge_action_endpoint_accepts_only_canonical_flattened_args() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
+    helper = load_repo_module("plugins/arsenal/recharge_action_payload.py")
     body = {"action": "scroll_store", "page_type": "shop_page", "wheel_delta": -1800, "reason": "scan shop"}
     assert helper.recharge_action_payload_from_request_body(body) == {
         "page_type": "shop_page", "wheel_delta": -1800, "reason": "scan shop"
@@ -16178,7 +16178,7 @@ def test_internal_recharge_action_endpoint_accepts_only_canonical_flattened_args
 
 
 def test_internal_recharge_action_endpoint_rejects_legacy_and_unknown_fields() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
+    helper = load_repo_module("plugins/arsenal/recharge_action_payload.py")
     for field, value in {
         "target_type": "shop_category", "grid_json": "/tmp/grid.json", "relative_point": [1, 2],
         "task_id": "qqma-recharge-x", "source_order_id": "x", "order_id": "x", "schema_version": "v1",
@@ -16192,7 +16192,7 @@ def test_internal_recharge_action_endpoint_rejects_legacy_and_unknown_fields() -
 
 
 def test_internal_recharge_action_abort_report_is_preserved() -> None:
-    helper = load_repo_module("qq_agent_service/app/qqma_recharge_action_payload.py")
+    helper = load_repo_module("plugins/arsenal/recharge_action_payload.py")
     assert helper.recharge_action_payload_from_request_body({
         "action": "abort_with_report", "report": {"code": "blocked"},
         "terminal_status": "aborted", "reason": "OCR gate failed",

@@ -21,7 +21,7 @@ from qq_agent_service.app import (
     qqma_recharge_session_lifecycle,
     telegram_recharge_bot,
 )
-from qq_agent_service.app.qqma_recharge_action_payload import recharge_action_payload_from_request_body
+from plugins.arsenal.recharge_action_payload import recharge_action_payload_from_request_body
 from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
 from plugins.arsenal.launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
