@@ -38,18 +38,18 @@ def test_router_only_decodes_a_strict_moderation_receipt() -> None:
     ):
         assert retired not in source
 
-    original = router._request_plugin_decision
-    calls: list[tuple[str, str, dict]] = []
+    original = router._resolve_router_capability
+    calls: list[tuple[str, dict]] = []
     try:
-        def handled(plugin: str, operation: str, payload: dict) -> dict:
-            calls.append((plugin, operation, dict(payload)))
+        def handled(capability: str, payload: dict) -> dict:
+            calls.append((capability, dict(payload)))
             return {'outcome': 'handled', 'result': {'category': 'plugin_owned', 'reply': '插件拒答'}}
 
-        router._request_plugin_decision = handled
+        router._resolve_router_capability = handled
         assert router._group_session_refusal('group', '测试内容', 'g', 'u', 'm') == {
             'category': 'plugin_owned', 'reply': '插件拒答',
         }
-        assert calls == [('moderation', moderation.GROUP_SESSION_REFUSAL_OPERATION, {
+        assert calls == [('group-session-refusal', {
             'scene': 'group', 'content': '测试内容', 'group_id': 'g', 'user_id': 'u', 'message_id': 'm',
         })]
         for malformed in (
@@ -59,10 +59,16 @@ def test_router_only_decodes_a_strict_moderation_receipt() -> None:
             {'outcome': 'handled', 'result': {'category': 'x', 'reply': 'y', 'extra': True}},
             {'outcome': 'handled', 'result': {'category': '', 'reply': 'y'}},
         ):
-            router._request_plugin_decision = lambda *_args, _result=malformed, **_kwargs: _result
+            router._resolve_router_capability = lambda *_args, _result=malformed, **_kwargs: _result
             assert router._group_session_refusal('group', '测试内容', 'g', 'u', 'm') is None
     finally:
-        router._request_plugin_decision = original
+        router._resolve_router_capability = original
+
+    projection = source[source.index('def _group_session_refusal'):source.index('\n\ndef _bot_self_id')]
+    assert '_resolve_router_capability(' in projection
+    assert 'group-session-refusal' in projection
+    assert moderation.GROUP_SESSION_REFUSAL_OPERATION not in projection
+    assert "_request_plugin_decision('moderation'" not in projection
 
 
 def main() -> None:

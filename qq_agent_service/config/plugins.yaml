@@ -989,6 +989,9 @@ plugins:
   - moderation.qqma_actions
   state_dir: qq_agent_service/state
   config:
+    router_capabilities:
+    - name: group-session-refusal
+      operation: moderation.group_session_refusal.v1
     post_normalization_message_gate:
       gate: moderation-recall
       operation: moderation.group_recall_policy.v1

@@ -395,7 +395,7 @@ def _group_session_refusal(
     message_id: str | None,
 ) -> dict[str, str] | None:
     """Decode only the strict Moderation-owned group-boundary receipt."""
-    decision = _request_plugin_decision('moderation', 'moderation.group_session_refusal.v1', {
+    decision = _resolve_router_capability('group-session-refusal', {
         'scene': str(scene or ''),
         'content': str(content or ''),
         'group_id': str(group_id or ''),

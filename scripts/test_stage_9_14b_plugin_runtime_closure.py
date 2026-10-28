@@ -1824,6 +1824,31 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
     assert 'moderation.group_recall_policy.v1' not in source
 
 
+def test_moderation_group_session_refusal_is_a_configured_router_capability() -> None:
+    from plugins.moderation.plugin import ModerationPlugin
+
+    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'moderation'))
+    assert manifest.config['router_capabilities'] == [{
+        'name': 'group-session-refusal',
+        'operation': 'moderation.group_session_refusal.v1',
+    }]
+    plugin = ModerationPlugin()
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {
+        'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority,
+    })()]
+    payload = {'scene': 'group', 'content': '阴囊发黑正常吗', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
+    decision = host.resolve_configured_router_capability('group-session-refusal', payload)
+    assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
+    assert decision.get('result', {}).get('category') == 'medical_private_body'
+    assert host.resolve_configured_router_capability('group-session-refusal', {**payload, 'scene': 'private'}) == {'outcome': 'pass'}
+    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    projection = source[source.index('def _group_session_refusal'):source.index('\n\ndef _bot_self_id')]
+    assert 'moderation.group_session_refusal.v1' not in projection
+    assert "_request_plugin_decision('moderation'" not in projection
+
+
 def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
     from qq_agent_service.app import framework_bridge as app_bridge
 
@@ -3776,6 +3801,7 @@ if __name__ == '__main__':
     test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
     test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
     test_moderation_group_recall_policy_is_plugin_owned()
+    test_moderation_group_session_refusal_is_a_configured_router_capability()
     test_moderation_group_recall_transport_is_framework_bridge_owned()
     test_moderation_user_poke_reply_is_plugin_owned()
     test_group_memory_capture_is_a_manifest_declared_admitted_action()
