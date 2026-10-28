@@ -34,6 +34,7 @@ QQMA_OUTPUT_AFFINITY_OPERATION = 'persona_progression.qqma_output_affinity.v1'
 RECORD_USER_SEEN_OPERATION = 'persona_progression.record_user_seen.v1'
 CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
 OUTBOUND_PRESENTATION_TOKEN_OPERATION = 'persona_progression.resolve_outbound_presentation_token.v1'
+IDENTITY_PROFILE_OPERATION = 'persona_progression.identity_profile.v1'
 CUTSCENE_TIMEOUT_SECONDS = 240
 CUTSCENE_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'assets' / 'nfsw_image'
 _WARDROBE_DETAIL_MARKERS = (
@@ -192,11 +193,14 @@ class PersonaProgressionPlugin:
             RECORD_USER_SEEN_OPERATION,
             CHAPTER_UNLOCK_NOTICE_OPERATION,
             OUTBOUND_PRESENTATION_TOKEN_OPERATION,
+            IDENTITY_PROFILE_OPERATION,
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == IDENTITY_PROFILE_OPERATION:
+            return self._identity_profile(payload)
         if operation == QQMA_POSSIBLE_SCENE_METADATA_OPERATION:
             return self._apply_possible_scene_metadata(payload)
         if operation == QQMA_AFFINITY_METADATA_OPERATION:
@@ -232,6 +236,34 @@ class PersonaProgressionPlugin:
         if operation == OUTBOUND_PRESENTATION_TOKEN_OPERATION:
             return self._resolve_outbound_presentation_token(payload)
         return self._apply_wardrobe_metadata(payload)
+
+    def _identity_profile(self, payload: dict[str, Any]) -> PluginResult:
+        """Own optional transport identity/profile lookups and associations."""
+        from plugins.persona_progression import profile_state
+
+        action = str(payload.get('action') or '')
+        if action == 'resolve_external':
+            result = profile_state.resolve_user_id_by_external_identity(
+                provider=str(payload.get('provider') or ''), external_id=str(payload.get('external_id') or ''),
+            )
+        elif action == 'resolve_alias':
+            result = profile_state.resolve_user_id_by_exact_alias(
+                group_id=str(payload.get('group_id') or ''), alias=str(payload.get('alias') or ''),
+                excluded_user_ids={str(item) for item in payload.get('excluded_user_ids', []) if isinstance(item, str)},
+            )
+        elif action == 'link':
+            profile_state.link_user_external_identity(
+                str(payload.get('user_id') or ''), provider=str(payload.get('provider') or ''),
+                external_id=str(payload.get('external_id') or ''), display_name=str(payload.get('display_name') or ''),
+                group_id=str(payload.get('group_id') or ''),
+            )
+            result = {}
+        elif action == 'display_name':
+            profile = profile_state.load_user_profile(str(payload.get('user_id') or ''))
+            result = {'display_name': str(profile.get('display_name') or '')[:80]}
+        else:
+            return PluginResult.pass_(plugin=self.name, reason='unknown_identity_profile_action')
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': result or {}})
 
     def _resolve_outbound_presentation_token(self, payload: dict[str, Any]) -> PluginResult:
         if str(payload.get('namespace') or '').strip().lower() != 'sticker':

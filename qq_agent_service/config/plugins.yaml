@@ -996,6 +996,9 @@ plugins:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression
   config:
+    router_capabilities:
+    - name: identity-profile
+      operation: persona_progression.identity_profile.v1
     admitted_message_actions:
     - action: profile-seen
       operation: persona_progression.record_user_seen.v1

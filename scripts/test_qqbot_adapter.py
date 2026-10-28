@@ -12,6 +12,8 @@ from app.adapters import qqbot_adapter
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
 from qq_agent_service.app import qqbot_transport
 from plugins.persona_progression import profile_state as ups
+from qqa_core.plugin_host import PluginHost
+from qqa_plugin_sdk.manifest import PluginManifest
 
 
 class QQBotAdapterTests(unittest.TestCase):
@@ -23,6 +25,15 @@ class QQBotAdapterTests(unittest.TestCase):
         self.original_registry = qqbot_adapter.REGISTRY_PATH
         self.original_profile_root = ups.PROFILE_ROOT
         self.original_profile_log = ups.LOG_PATH
+        self.original_identity_profile = qqbot_adapter._identity_profile
+        self.identity_manifest = PluginManifest(
+            name='persona_progression', module='plugins.persona_progression.plugin',
+            config={'router_capabilities': [{'name': 'identity-profile', 'operation': 'persona_progression.identity_profile.v1'}]},
+        )
+        self.identity_host = PluginHost([self.identity_manifest])
+        qqbot_adapter._identity_profile = lambda action, **payload: self.identity_host.resolve_configured_router_capability(
+            'identity-profile', {'action': action, **payload},
+        )
         self.config_path = root / 'qqbot_adapter.yaml'
         self.snowluma_config_path = root / 'snowluma.yaml'
         qqbot_adapter.get_qqbot_adapter_config_path = lambda: self.config_path
@@ -55,7 +66,29 @@ class QQBotAdapterTests(unittest.TestCase):
         qqbot_adapter.REGISTRY_PATH = self.original_registry
         ups.PROFILE_ROOT = self.original_profile_root
         ups.LOG_PATH = self.original_profile_log
+        qqbot_adapter._identity_profile = self.original_identity_profile
         self.temp.cleanup()
+
+    def test_disabled_identity_plugin_preserves_basic_ingress(self) -> None:
+        self.identity_manifest.enabled = False
+        body = qqbot_adapter.qqbot_payload_to_snowluma({
+            'scene': 'private', 'sender_openid': 'NEW', 'sender_name': 'Example',
+            'message_id': 'test', 'text': 'hello',
+        })
+        self.assertTrue(body['user_id'])
+        self.assertEqual(body['raw_message'], 'hello')
+        self.assertEqual(body['user_id'], qqbot_adapter.canonical_identity('user', 'NEW', sender_name='Example'))
+        self.assertFalse(ups.PROFILE_ROOT.exists())
+
+    def test_unavailable_identity_plugin_preserves_basic_ingress(self) -> None:
+        self.identity_manifest.module = 'missing_identity_plugin_for_test'
+        body = qqbot_adapter.qqbot_payload_to_snowluma({
+            'scene': 'private', 'sender_openid': 'FAIL', 'sender_name': 'Example',
+            'message_id': 'test', 'text': 'hello',
+        })
+        self.assertTrue(body['user_id'])
+        self.assertEqual(body['raw_message'], 'hello')
+        self.assertFalse(ups.PROFILE_ROOT.exists())
 
     def _write_historical_name(self, user_id: str, name: str, group_id: str = '111840729') -> None:
         recent_root = ups.PROFILE_ROOT.parent / 'user_recent_context'

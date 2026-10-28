@@ -259,13 +259,14 @@ def _retired_virtual_user_ids(registry: dict[str, Any]) -> set[str]:
 def _resolve_historical_user_id(*, sender_name: str, group_id: str, registry: dict[str, Any]) -> dict[str, Any] | None:
     if not str(sender_name or '').strip() or not str(group_id or '').strip():
         return None
-    from plugins.persona_progression.profile_state import resolve_user_id_by_exact_alias
+    return _identity_profile('resolve_alias', group_id=str(group_id), alias=str(sender_name),
+                             excluded_user_ids=sorted(_retired_virtual_user_ids(registry)))
 
-    return resolve_user_id_by_exact_alias(
-        group_id=str(group_id),
-        alias=str(sender_name),
-        excluded_user_ids=_retired_virtual_user_ids(registry),
-    )
+
+def _identity_profile(action: str, **payload: Any) -> dict[str, Any] | None:
+    """Request optional identity enrichment through the configured plugin boundary."""
+    from qq_agent_service.app.plugin_dispatch import resolve_configured_router_capability
+    return resolve_configured_router_capability('identity-profile', {'action': action, **payload})
 
 
 def canonical_identity(kind: str, native_id: Any, *, sender_name: str = '', group_id: str = '') -> str:
@@ -278,15 +279,13 @@ def canonical_identity(kind: str, native_id: Any, *, sender_name: str = '', grou
     if native in explicit:
         canonical = explicit[native]
     elif normalized_kind == 'user':
-        from plugins.persona_progression.profile_state import resolve_user_id_by_external_identity
-
         with _LOCK:
             registry = _read_registry()
         bucket = registry.get('users') if isinstance(registry.get('users'), dict) else {}
         existing = bucket.get(native) if isinstance(bucket.get(native), dict) else {}
         existing_source = str(existing.get('source') or '')
         existing_canonical = str(existing.get('canonical_id') or '').strip()
-        external_match = resolve_user_id_by_external_identity(provider='qqbot', external_id=native)
+        external_match = _identity_profile('resolve_external', provider='qqbot', external_id=native)
         external_canonical = str((external_match or {}).get('user_id') or '').strip()
         provisional_external_match = bool(
             external_canonical
@@ -445,8 +444,6 @@ def _media_segment(media_type: str, path: str, url: str) -> dict[str, Any] | Non
 def _canonical_mentioned_users(native_mentions: list[Any], *, group_id: str) -> list[dict[str, str]]:
     users: list[dict[str, str]] = []
     seen: set[str] = set()
-    from plugins.persona_progression.profile_state import link_user_external_identity, load_user_profile
-
     for raw_mention in native_mentions:
         mention = raw_mention if isinstance(raw_mention, dict) else {}
         native_id = str(
@@ -463,14 +460,14 @@ def _canonical_mentioned_users(native_mentions: list[Any], *, group_id: str) -> 
         if not canonical_id:
             continue
         if target_name:
-            link_user_external_identity(
-                canonical_id,
+            _identity_profile(
+                'link', user_id=canonical_id,
                 provider='qqbot',
                 external_id=native_id,
                 display_name=target_name,
                 group_id=group_id,
             )
-        profile = load_user_profile(canonical_id)
+        profile = _identity_profile('display_name', user_id=canonical_id) or {}
         display_name = target_name or str(profile.get('display_name') or '').strip() or canonical_id
         users.append({
             'native_id': native_id,
@@ -546,9 +543,8 @@ def qqbot_payload_to_snowluma(payload: dict[str, Any]) -> dict[str, Any]:
     user_id = canonical_identity('user', native_user_id, sender_name=display_name, group_id=group_id)
     if not user_id:
         raise QQBotUserIdentityUnresolved(native_user_id, display_name, group_id)
-    from plugins.persona_progression.profile_state import link_user_external_identity
-    link_user_external_identity(
-        user_id,
+    _identity_profile(
+        'link', user_id=user_id,
         provider='qqbot',
         external_id=native_user_id,
         display_name=display_name,
