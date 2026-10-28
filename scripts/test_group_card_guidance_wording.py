@@ -57,6 +57,23 @@ def test_wotb_card_gate_guidance_uses_new_card_format():
         wotb_stats._search_candidates = old_search
 
 
+def test_wotb_optional_member_card_lookup_falls_back_to_inbound_identity():
+    old_lookup = wotb_stats._call_snowluma
+    try:
+        def unavailable_lookup(*_args, **_kwargs):
+            raise ConnectionError('transient_adapter_failure')
+
+        wotb_stats._call_snowluma = unavailable_lookup
+        resolved = wotb_stats._resolve_sender_card({
+            'group_id': '111840729',
+            'user_id': '3970457260',
+            'nickname': 'Death132',
+        })
+        assert resolved == 'Death132', resolved
+    finally:
+        wotb_stats._call_snowluma = old_lookup
+
+
 def test_wotb_card_gate_prefix_invalid_auto_bind_and_fix_card():
     old_candidates = wotb_stats.extract_game_id_candidates_from_card
     old_prefix = wotb_stats.parse_card_prefix
@@ -109,6 +126,7 @@ if __name__ == '__main__':
     test_external_join_welcome_mentions_friend_helper_once()
     test_external_join_welcome_config_mentions_friend_helper_once()
     test_wotb_card_gate_guidance_uses_new_card_format()
+    test_wotb_optional_member_card_lookup_falls_back_to_inbound_identity()
     test_wotb_card_gate_prefix_invalid_auto_bind_and_fix_card()
     test_unbound_card_game_id_uses_wotb_autobind_guidance_even_when_rate_limited()
     print('OK: group card guidance wording verified')

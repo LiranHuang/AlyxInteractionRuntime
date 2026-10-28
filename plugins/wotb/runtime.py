@@ -646,7 +646,18 @@ def _resolve_sender_card(context: dict[str, Any]) -> str:
     user_id = str(context.get('user_id') or '').strip()
     if not group_id or not user_id or not group_id.isdigit() or not user_id.isdigit():
         return str(context.get('nickname') or context.get('display_name') or '').strip()
-    res = _call_snowluma('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': True})
+    try:
+        res = _call_snowluma('/get_group_member_info', {'group_id': int(group_id), 'user_id': int(user_id), 'no_cache': True})
+    except Exception as exc:
+        # Member metadata enriches the raw inbound event; it is not an
+        # authentication dependency.  Preserve the caller's fallback identity
+        # so a transient adapter failure reaches the normal card guidance.
+        _log('chat_gate_member_card_lookup_failed', {
+            'group_id': group_id,
+            'user_id': user_id,
+            'error_type': exc.__class__.__name__,
+        })
+        return str(context.get('nickname') or context.get('display_name') or '').strip()
     data = res.get('data') if isinstance(res, dict) else None
     if isinstance(data, dict):
         got = str(data.get('card') or '').strip()
