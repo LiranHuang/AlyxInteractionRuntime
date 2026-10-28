@@ -3532,7 +3532,12 @@ def test_session_mirror_uses_typed_moderation_event_results() -> None:
 def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
-    assert 'memory.mark_router_instruction_interaction.v1' in source
+    config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    assert 'memory.mark_router_instruction_interaction.v1' not in source
+    assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in source
+    assert 'admitted_message_actions:' in config
+    assert 'action: router-instruction-interaction' in config
+    assert 'operation: memory.mark_router_instruction_interaction.v1' in config
     assert 'from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context' not in source
     assert 'ROUTER_INSTRUCTION_INTERACTION_OPERATION' in memory_source
     assert 'def mark_router_instruction_interaction(' in memory_source

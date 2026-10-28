@@ -1405,38 +1405,46 @@ class PluginHost:
         return None
 
     @classmethod
-    def _validate_admitted_message_action_spec(cls, manifest: PluginManifest) -> dict[str, str] | None:
-        raw = manifest.config.get('admitted_message_action') if isinstance(manifest.config, dict) else None
+    def _validate_admitted_message_action_specs(cls, manifest: PluginManifest) -> list[dict[str, str]]:
+        """Validate the manifest-owned actions for one generic AIR phase."""
+        raw = manifest.config.get('admitted_message_actions') if isinstance(manifest.config, dict) else None
         if raw is None:
-            return None
-        if not isinstance(raw, dict) or set(raw) != {'action', 'operation', 'receipt'}:
-            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_spec_invalid:{manifest.name}')
-        action = raw.get('action')
-        if not isinstance(action, str) or not _HTTP_CAPABILITY.fullmatch(action):
-            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_name_invalid:{manifest.name}')
-        operation = raw.get('operation')
-        if (
-            not isinstance(operation, str)
-            or not _VERSIONED_OPERATION.fullmatch(operation)
-            or not operation.startswith(f'{manifest.name}.')
-        ):
-            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_operation_invalid:{manifest.name}')
-        receipt = raw.get('receipt')
-        if not isinstance(receipt, str) or receipt not in _ADMITTED_MESSAGE_ACTION_RECEIPTS:
-            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest.name}')
-        return {'action': action, 'operation': operation, 'receipt': receipt}
+            return []
+        if not isinstance(raw, list) or not raw:
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_actions_spec_invalid:{manifest.name}')
+        specs: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, dict) or set(item) != {'action', 'operation', 'receipt'}:
+                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_actions_spec_invalid:{manifest.name}')
+            action = item.get('action')
+            if not isinstance(action, str) or not _HTTP_CAPABILITY.fullmatch(action):
+                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_name_invalid:{manifest.name}')
+            operation = item.get('operation')
+            if (
+                not isinstance(operation, str)
+                or not _VERSIONED_OPERATION.fullmatch(operation)
+                or not operation.startswith(f'{manifest.name}.')
+            ):
+                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_operation_invalid:{manifest.name}')
+            receipt = item.get('receipt')
+            if not isinstance(receipt, str) or receipt not in _ADMITTED_MESSAGE_ACTION_RECEIPTS:
+                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_receipt_invalid:{manifest.name}')
+            specs.append({'action': action, 'operation': operation, 'receipt': receipt})
+        if len({spec['action'] for spec in specs}) != len(specs):
+            raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{manifest.name}')
+        return specs
 
     def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
         """Run one closed, target-only post-normalization action and project its mechanical receipt."""
         target = str(action or '').strip()
         declared: tuple[PluginManifest, dict[str, str]] | None = None
         for manifest in self.manifests:
-            spec = self._validate_admitted_message_action_spec(manifest)
-            if spec is None or spec['action'] != target:
-                continue
-            if declared is not None:
-                raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{target}')
-            declared = (manifest, spec)
+            for spec in self._validate_admitted_message_action_specs(manifest):
+                if spec['action'] != target:
+                    continue
+                if declared is not None:
+                    raise ConfiguredPluginAdmittedMessageActionError(f'admitted_message_action_ambiguous:{target}')
+                declared = (manifest, spec)
         if declared is None:
             return False
         manifest, spec = declared

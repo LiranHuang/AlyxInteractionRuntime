@@ -189,6 +189,13 @@ def resolve_configured_qqma_turn_entitlement(payload: dict[str, Any]) -> dict[st
     )
 
 
+def dispatch_configured_admitted_message_action(action: str, payload: dict[str, Any]) -> bool:
+    """Dispatch one manifest-declared mechanical ingress action."""
+    return _PLUGIN_RUNTIME.dispatch_configured_admitted_message_action(
+        str(action or ''), deepcopy(payload if isinstance(payload, dict) else {})
+    )
+
+
 def resolve_configured_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
     """Resolve one manifest-declared terminal-command phase without translating it."""
     return _PLUGIN_RUNTIME.resolve_configured_pre_qqma_terminal_command(

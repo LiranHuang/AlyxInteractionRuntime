@@ -638,9 +638,12 @@ plugins:
   - memory.manage
   state_dir: qq_agent_service/state/plugins/memory
   config:
-    admitted_message_action:
-      action: group-memory-capture
+    admitted_message_actions:
+    - action: group-memory-capture
       operation: memory.group_capture.v1
+      receipt: wrote_boolean
+    - action: router-instruction-interaction
+      operation: memory.mark_router_instruction_interaction.v1
       receipt: wrote_boolean
     owner_user_ids:
     - '534612161'

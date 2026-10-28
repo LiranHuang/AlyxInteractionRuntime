@@ -1112,8 +1112,9 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
             self.payloads.append(context.extras)
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
 
-    spec = {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'}
-    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_action': spec})
+    capture_spec = {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'}
+    instruction_spec = {'action': 'router-instruction-interaction', 'operation': 'memory.mark_router_instruction_interaction.v1', 'receipt': 'wrote_boolean'}
+    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, instruction_spec]})
     plugin = ActionPlugin()
     host = PluginHost([manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 10})()]
@@ -1122,11 +1123,23 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     assert plugin.payloads == [{
         '_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': payload,
     }]
+    assert host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is True
+    assert plugin.payloads[-1] == {
+        '_qqa_internal_operation': 'memory.mark_router_instruction_interaction.v1', '_qqa_internal_payload': payload,
+    }
+    from plugins.memory.plugin import MemoryPlugin
+    actual_plugin = MemoryPlugin()
+    actual_plugin.mark_router_instruction_interaction = lambda _payload: True
+    actual_host = PluginHost([manifest])
+    actual_host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': actual_plugin, 'name': 'memory', 'priority': 10})()]
+    assert actual_host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is True
+    actual_plugin.mark_router_instruction_interaction = lambda _payload: False
+    assert actual_host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is False
     for decision in ({}, {'outcome': 'success'}, {'outcome': 'success', 'wrote': 1}, {'outcome': 'failed', 'wrote': True}):
         plugin.decision = decision
         assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
-    assert PluginHost([PluginManifest(name='memory', module='plugins.memory', enabled=False, config={'admitted_message_action': spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
-    assert PluginHost([PluginManifest(name='memory', module='plugins.missing', config={'admitted_message_action': spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    assert PluginHost([PluginManifest(name='memory', module='plugins.memory', enabled=False, config={'admitted_message_actions': [capture_spec]})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
+    assert PluginHost([PluginManifest(name='memory', module='plugins.missing', config={'admitted_message_actions': [capture_spec]})]).dispatch_configured_admitted_message_action('group-memory-capture', payload) is False
     invalid_specs = (
         {'action': 'group-memory-capture', 'operation': 'other.capture.v1', 'receipt': 'wrote_boolean'},
         {'action': 'bad action', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'},
@@ -1134,14 +1147,14 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     )
     for invalid_spec in invalid_specs:
         try:
-            PluginHost([PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_action': invalid_spec})]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
+            PluginHost([PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [invalid_spec]})]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
         except Exception as exc:
             assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageActionError'
         else:
             raise AssertionError('invalid admitted-message action must fail closed')
-    duplicate = PluginManifest(name='second', module='plugins.second', config={'admitted_message_action': {
+    duplicate = PluginManifest(name='second', module='plugins.second', config={'admitted_message_actions': [{
         'action': 'group-memory-capture', 'operation': 'second.capture.v1', 'receipt': 'wrote_boolean',
-    }})
+    }]})
     try:
         PluginHost([manifest, duplicate]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
     except Exception as exc:
@@ -1149,6 +1162,16 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         assert str(exc) == 'admitted_message_action_ambiguous:group-memory-capture'
     else:
         raise AssertionError('duplicate admitted-message action must fail closed')
+    local_duplicate = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, capture_spec]})
+    try:
+        PluginHost([local_duplicate]).dispatch_configured_admitted_message_action('group-memory-capture', payload)
+    except Exception as exc:
+        assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageActionError'
+    else:
+        raise AssertionError('duplicate action names within one plugin must fail closed')
+    router_source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
+    assert 'memory.mark_router_instruction_interaction.v1' not in router_source
+    assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in router_source
 
 
 def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_and_neutral_on_failure():

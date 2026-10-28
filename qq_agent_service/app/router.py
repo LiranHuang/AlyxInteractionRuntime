@@ -38,6 +38,7 @@ from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_prompt_context,
     collect_qqma_prompt_fragments,
     dispatch_named_plugin_legacy,
+    dispatch_configured_admitted_message_action as shared_dispatch_configured_admitted_message_action,
     dispatch_configured_admitted_message_terminal_handlers as shared_dispatch_configured_admitted_message_terminal_handlers,
     emit_plugin_event as shared_emit_plugin_event,
     plugin_runtime,
@@ -477,7 +478,7 @@ def _record_arsenal_instruction_interaction(
     if skill_reply.get('qqma_unread_instruction_interaction') is not True:
         return False
     try:
-        decision = _request_plugin_decision('memory', 'memory.mark_router_instruction_interaction.v1', {
+        return shared_dispatch_configured_admitted_message_action('router-instruction-interaction', {
             'user_id': user_id,
             'group_id': group_id,
             'scene': 'group' if str(group_id or '').strip() else 'private',
@@ -488,7 +489,6 @@ def _record_arsenal_instruction_interaction(
             'sender_card': sender_card,
             'nickname': nickname,
         })
-        return isinstance(decision, dict) and decision.get('outcome') == 'success'
     except Exception:
         return False
 

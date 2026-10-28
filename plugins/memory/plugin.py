@@ -79,7 +79,7 @@ class MemoryPlugin:
                 })
             return PluginResult.reply_('', plugin=self.name, payload={
                 'memory_operation': operation,
-                'decision': {'outcome': 'success', 'upgraded': bool(upgraded)},
+                'decision': {'outcome': 'success', 'wrote': bool(upgraded)},
             })
         if operation == FORWARD_INCIDENT_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
