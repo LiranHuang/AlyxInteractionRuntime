@@ -7,6 +7,8 @@ from pathlib import Path
 
 from app.qqma_delivery_projection import runtime_from_events
 from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
+from plugins.memory.plugin import MemoryPlugin, STATIC_KNOWLEDGE_READ_OPERATION, STATIC_KNOWLEDGE_SEARCH_OPERATION
+from qqa_plugin_sdk import PluginContext
 from qq_agent_service.app.openclaw_persistent_backend import _sanitize_manager_tool_observation
 
 
@@ -32,6 +34,25 @@ def test_static_knowledge_interface_is_explicitly_not_an_openclaw_tool() -> None
     assert callable(read_static_knowledge)
     module = sys.modules[search_static_knowledge.__module__]
     assert all(not hasattr(module, identifier) for identifier in RETIRED_IDENTIFIERS)
+
+
+def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
+    plugin = MemoryPlugin()
+    search = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': STATIC_KNOWLEDGE_SEARCH_OPERATION,
+        '_qqa_internal_payload': {'query': ''},
+    })).to_legacy()
+    read = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': STATIC_KNOWLEDGE_READ_OPERATION,
+        '_qqa_internal_payload': {'source': ''},
+    })).to_legacy()
+    assert search and search['decision']['outcome'] == 'success'
+    assert search['decision']['result']['error']['code'] == 'empty_query'
+    assert read and read['decision']['outcome'] == 'success'
+    assert read['decision']['result']['error']['code'] == 'empty_relative_path'
+    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_core.py').read_text(encoding='utf-8')
+    assert 'plugins.memory.static_knowledge' not in manager_source
+    assert "request_plugin_decision('memory', operation, payload)" in manager_source
 
 
 def test_generic_observation_survives_without_retired_tool_fields() -> None:
@@ -77,6 +98,7 @@ process.stdout.write(JSON.stringify(observation));
 def main() -> None:
     test_retired_openclaw_knowledge_tool_identifiers_are_absent_from_active_runtime()
     test_static_knowledge_interface_is_explicitly_not_an_openclaw_tool()
+    test_static_knowledge_is_reached_through_memory_plugin_operations()
     test_generic_observation_survives_without_retired_tool_fields()
     test_worker_keeps_generic_tool_and_source_observation()
     print('OK: retired OpenClaw knowledge-tool cleanup verified')

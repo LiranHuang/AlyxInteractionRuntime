@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident
@@ -21,6 +22,8 @@ GROUP_CAPTURE_OPERATION = 'memory.group_capture.v1'
 ROUTER_TURN_CONTEXT_OPERATION = 'memory.record_router_turn_context.v1'
 ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_interaction.v1'
 FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
+STATIC_KNOWLEDGE_SEARCH_OPERATION = 'memory.static_knowledge_search.v1'
+STATIC_KNOWLEDGE_READ_OPERATION = 'memory.static_knowledge_read.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
@@ -56,6 +59,18 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation in {STATIC_KNOWLEDGE_SEARCH_OPERATION, STATIC_KNOWLEDGE_READ_OPERATION}:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='static_knowledge_payload_invalid')
+            if operation == STATIC_KNOWLEDGE_SEARCH_OPERATION:
+                result = search_static_knowledge(str(payload.get('query') or ''))
+            else:
+                result = read_static_knowledge(str(payload.get('source') or ''))
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'memory_operation': operation,
+                'decision': {'outcome': 'success', 'result': result},
+            })
         if operation == ROUTER_TURN_CONTEXT_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):

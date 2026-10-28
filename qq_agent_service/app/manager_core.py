@@ -11,11 +11,11 @@ from typing import Any
 
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
-from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.knowledge_base import rebuild_kb_index, search_knowledge_base
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
 from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root, load_runtime_config
+from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 MEMORY_DIR = get_qqmanager_memory_root()
@@ -735,11 +735,21 @@ def _knowledge_mode() -> str:
     return mode if mode in {'qqagent_inject', 'qqmanager_tool', 'hybrid', 'qqmanager_only', 'native_tool'} else 'hybrid'
 
 
+def _request_static_knowledge(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Obtain one static-knowledge receipt through the generic plugin runtime."""
+    try:
+        decision = request_plugin_decision('memory', operation, payload)
+    except Exception:
+        return {'ok': False, 'error': {'code': 'plugin_unavailable'}}
+    result = decision.get('result') if isinstance(decision, dict) else None
+    return dict(result) if isinstance(result, dict) else {'ok': False, 'error': {'code': 'plugin_unavailable'}}
+
+
 def _kb_native_search_context(content: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
     audit_events: list[dict] = []
     status: dict[str, Any] = {'available': True, 'called': False, 'error': '', 'hit': False}
     audit_events.append({'event_type': 'qqma_knowledge_tool_available', 'payload': {'available': True, 'mode': _knowledge_mode()}})
-    search_result = search_static_knowledge(content)
+    search_result = _request_static_knowledge('memory.static_knowledge_search.v1', {'query': content})
     status['called'] = True
     audit_events.append({'event_type': 'qqma_knowledge_search_called', 'payload': {'query': str(content or '')[:120], 'mode': _knowledge_mode()}})
     if not isinstance(search_result, dict) or not bool(search_result.get('ok')):
@@ -757,7 +767,7 @@ def _kb_native_search_context(content: str) -> tuple[list[dict], list[dict], dic
     total_chars = 0
     for item in rows[:3]:
         rel = str(item.get('source', '') or '')
-        read_result = read_static_knowledge(rel)
+        read_result = _request_static_knowledge('memory.static_knowledge_read.v1', {'source': rel})
         audit_events.append({'event_type': 'qqma_knowledge_read_called', 'payload': {'source': rel}})
         if not isinstance(read_result, dict) or not bool(read_result.get('ok')):
             error = ((read_result or {}).get('error', {}) if isinstance(read_result, dict) else {}) if isinstance(read_result, dict) else {}
