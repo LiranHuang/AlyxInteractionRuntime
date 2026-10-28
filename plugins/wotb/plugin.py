@@ -13,6 +13,7 @@ _WOTB_CACHE_TTL_DEFAULT = int(wotb_runtime.CACHE_TTL_SECONDS)
 WOTB_BINDING_LOOKUP_OPERATION = 'wotb.binding_lookup.v1'
 WOTB_PRIORITY_HANDLE_OPERATION = 'wotb.priority_handle.v1'
 WOTB_COMMAND_CLASSIFICATION_OPERATION = 'wotb.command_classification.v1'
+WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION = 'wotb.admitted_message_terminal.v1'
 WOTB_CHAT_GATE_OPERATION = 'wotb.chat_gate_identity_check.v1'
 WOTB_CHAT_GATE_BYPASS_OPERATION = 'wotb.chat_gate_bypass_decision.v1'
 WOTB_CHAT_GATE_APPLICABILITY_OPERATION = 'wotb.chat_gate_applicability.v1'
@@ -175,6 +176,48 @@ class WotbPlugin:
         if operation == WOTB_COMMAND_CLASSIFICATION_OPERATION:
             decision = {'matches': self.service.looks_like_command(str(payload.get('text') or ''), payload.get('context') if isinstance(payload.get('context'), dict) else {})}
             return PluginResult.reply_('', plugin=self.name, payload={'wotb_operation': operation, 'decision': decision})
+        if operation == WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION:
+            command_text = str(payload.get('mention_stripped_content') or '').strip()
+            execution_context = dict(payload)
+            execution_context.pop('mention_stripped_content', None)
+            if not self.service.looks_like_command(command_text, execution_context):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+            self.services.audit(
+                'wotb_hard_route_triggered',
+                content=command_text[:120],
+                message_id=context.message_id,
+                group_id=context.group_id,
+                user_id=context.user_id,
+            )
+            result = wotb_runtime.try_handle(str(execution_context.get('content') or context.content), execution_context)
+            if isinstance(result, dict) and result.get('handled') is True and isinstance(result.get('reply'), str):
+                reply = result['reply']
+            elif isinstance(result, str) and result.strip():
+                reply = result
+            else:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
+            self.services.audit(
+                'wotb_hard_route_handled',
+                handled=True,
+                has_reply=bool(reply),
+                message_id=context.message_id,
+                group_id=context.group_id,
+                user_id=context.user_id,
+            )
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                'outcome': 'handled',
+                'reply': reply,
+                'audit_events': [
+                    {
+                        'event_type': 'wotb_hard_route_triggered',
+                        'payload': {'content': command_text[:120], 'message_id': context.message_id},
+                    },
+                    {
+                        'event_type': 'wotb_hard_route_handled',
+                        'payload': {'handled': True, 'has_reply': bool(reply), 'message_id': context.message_id},
+                    },
+                ],
+            }})
         if operation == WOTB_CHAT_GATE_BYPASS_OPERATION:
             outcome = self.service.chat_gate_bypass_decision(
                 str(payload.get('text') or ''),

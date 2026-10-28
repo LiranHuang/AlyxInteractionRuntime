@@ -3583,7 +3583,15 @@ def test_admitted_message_terminal_handler_is_generic_and_pre_observation() -> N
     observation_index = router_source.index("_emit_plugin_event('qqa.inbound_activity.v1'", terminal_index)
     assert terminal_index < observation_index
     assert "ADMITTED_MESSAGE_TERMINAL_OPERATION = 'all_members_counter.admitted_message_terminal.v1'" in plugin_source
-    assert 'admitted_message_terminal_handler:' in config_source
+    assert 'phase: pre_observation' in config_source
+
+    post_context_index = router_source.index('post_context_terminal = _dispatch_admitted_message_terminal_handlers(')
+    priority_index = router_source.index("priority_decision = _request_plugin_decision('wotb', 'wotb.priority_handle.v1'", terminal_index)
+    late_terminal_index = router_source.index("terminal_reply = _resolve_pre_qqma_terminal_command(", post_context_index)
+    generic_plugin_index = router_source.index('skill_reply = _route_plugins(', post_context_index)
+    assert priority_index < post_context_index < late_terminal_index < generic_plugin_index
+    assert 'wotb.admitted_message_terminal.v1' in (ROOT / 'plugins/wotb/plugin.py').read_text(encoding='utf-8')
+    assert 'phase: post_context' in config_source
 
 
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from scripts import help_plugin_test_support as _test_support  # noqa: F401
 from plugins.wotb import runtime as wotb_stats
 from qq_agent_service.app import router
 
@@ -127,23 +128,23 @@ def test_strict_leading_underscore_query_uses_single_raw_candidate_search() -> N
 
 def test_qqbot_self_mention_bind_command_enters_wotb_hard_route(monkeypatch) -> None:
     seen: list[tuple[str, str]] = []
+    def fake_terminal_handler(payload: dict, *, phase: str):
+        seen.append((phase, str(payload.get('mention_stripped_content') or '')))
+        if phase == 'post_context':
+            return {
+                'plugin': 'wotb', 'reply': 'BOUND',
+                'audit_events': [
+                    {'event_type': 'wotb_hard_route_triggered', 'payload': {'content': str(payload['mention_stripped_content']), 'message_id': str(payload['message_id'])}},
+                    {'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': True, 'message_id': str(payload['message_id'])}},
+                ],
+            }
+        return None
 
-    def fake_looks(text: str, _ctx: dict) -> bool:
-        seen.append(('looks', text))
-        return text.startswith('绑定WOTB账号')
-
-    def fake_route(text: str, _ctx: dict) -> dict:
-        seen.append(('route', text))
-        return {'handled': True, 'reply': 'BOUND'}
-
-    class WotbService:
-        def handle_priority(self, *_args, **_kwargs):
-            return None
-        def looks_like_command(self, text, context):
-            return fake_looks(text, context)
-
-    monkeypatch.setattr(router, '_plugin_service', lambda name: WotbService() if name == 'wotb' else None)
-    monkeypatch.setattr(router, '_route_named_plugin', lambda _name, text, context: fake_route(text, context))
+    monkeypatch.setattr(router, '_dispatch_admitted_message_terminal_handlers', fake_terminal_handler)
+    monkeypatch.setattr(router, '_wotb_chat_gate_applicability', lambda _context: 'pass')
+    monkeypatch.setattr(router, '_request_plugin_decision', lambda _plugin, operation, _payload: {'result': None} if operation == 'wotb.priority_handle.v1' else None)
+    monkeypatch.setattr(router, '_emit_plugin_event', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(router, '_resolve_pre_qqma_terminal_command', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(router, '_record_user_seen', lambda *args, **kwargs: None)
     monkeypatch.setattr(router, '_bot_self_id', lambda: '2267236706')
     reply, events = router.handle_message(
@@ -167,7 +168,8 @@ def test_qqbot_self_mention_bind_command_enters_wotb_hard_route(monkeypatch) -> 
     )
 
     assert reply == 'BOUND'
-    assert ('route', '绑定WOTB账号 finalending') in seen
+    assert ('post_context', '绑定WOTB账号 finalending') in seen
+    assert any(event.get('event_type') == 'wotb_hard_route_triggered' for event in events)
     assert any(event.get('event_type') == 'wotb_hard_route_handled' for event in events)
 
 

@@ -10,6 +10,11 @@ plugins:
   - wotb.identity_gate
   state_dir: qq_agent_service/state/plugins/wotb
   config:
+    admitted_message_terminal_handler:
+      name: wotb-post-context-terminal
+      operation: wotb.admitted_message_terminal.v1
+      order: 30
+      phase: post_context
     non_at_handler: {handler_id: wotb, order: 16, dispatch: message, source: wotb_non_at, reason: wotb_non_at, mention_sender: true, extract_leading_mentions: false, media_first: false, timing_audit_prefix: wotb_non_at}
     scope:
       default: enabled
@@ -677,6 +682,7 @@ plugins:
       name: all-members-counter
       operation: all_members_counter.admitted_message_terminal.v1
       order: 49
+      phase: pre_observation
     non_at_handler: {handler_id: all_members_counter, order: 21, dispatch: message, source: all_members_counter, reason: all_members_counter, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
       default: enabled

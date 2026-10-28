@@ -134,21 +134,22 @@ def test_manifest_terminal_handler_preserves_empty_terminal_reply_and_normal_pas
                 'name': 'all-members-counter',
                 'operation': 'all_members_counter.admitted_message_terminal.v1',
                 'order': 49,
+                'phase': 'pre_observation',
             },
         })
         plugin = AllMembersCounterPlugin(services=services)
         host = PluginHost([manifest], services=services)
         host.plugins = [LoadedPlugin(manifest, plugin)]
         payload = {**_ctx(role='admin', message_id='terminal-first'), 'content': '@全体成员 开会'}
-        first = host.dispatch_configured_admitted_message_terminal_handlers(payload)
+        first = host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation')
         assert first and first['plugin'] == 'all_members_counter'
         assert '本周你已使用 @全体 1 次。' in first['reply']
         for event_type in ('all_members_counter_plugin_claimed', 'plugin_dispatch_handled'):
             event_payload = next(payload for observed_type, payload in audits if observed_type == event_type)
             assert (event_payload['message_id'], event_payload['group_id'], event_payload['user_id']) == ('terminal-first', '10001', '20001')
-        duplicate = host.dispatch_configured_admitted_message_terminal_handlers(payload)
+        duplicate = host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation')
         assert duplicate == {'plugin': 'all_members_counter', 'reply': ''}
-        assert host.dispatch_configured_admitted_message_terminal_handlers({**_ctx(segments=[], message_id='terminal-pass'), 'content': '普通消息'}) is None
+        assert host.dispatch_configured_admitted_message_terminal_handlers({**_ctx(segments=[], message_id='terminal-pass'), 'content': '普通消息'}, phase='pre_observation') is None
 
 
 def test_snowluma_envelope_preserves_sender_role() -> None:

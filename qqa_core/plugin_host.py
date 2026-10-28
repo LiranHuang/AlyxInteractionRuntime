@@ -48,6 +48,9 @@ _QQMA_WORKER_CONTEXT_RESERVED_KEYS = frozenset({
 _ADMITTED_MESSAGE_GATE_RESERVED_RESPONSE_KEYS = frozenset({'accepted', 'handled', 'ignored', 'reason'})
 _ADMITTED_MESSAGE_ACTION_RECEIPTS = frozenset({'wrote_boolean'})
 _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS = 12_000
+_ADMITTED_MESSAGE_TERMINAL_PHASES = frozenset({'pre_observation', 'post_context'})
+_ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX = 16
+_ADMITTED_MESSAGE_TERMINAL_AUDIT_BYTES_MAX = 16_384
 _POST_NORMALIZATION_MESSAGE_GATE_POLICIES = frozenset({'pass'})
 _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
@@ -1461,13 +1464,14 @@ class PluginHost:
         raw = manifest.config.get('admitted_message_terminal_handler') if isinstance(manifest.config, dict) else None
         if raw is None:
             return None
-        if not isinstance(raw, dict) or set(raw) != {'name', 'operation', 'order'}:
+        if not isinstance(raw, dict) or set(raw) != {'name', 'operation', 'order', 'phase'}:
             raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
                 f'admitted_message_terminal_handler_spec_invalid:{manifest.name}'
             )
         name = raw.get('name')
         operation = raw.get('operation')
         order = raw.get('order')
+        phase = raw.get('phase')
         if not isinstance(name, str) or not _HTTP_CAPABILITY.fullmatch(name):
             raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
                 f'admitted_message_terminal_handler_name_invalid:{manifest.name}'
@@ -1484,22 +1488,76 @@ class PluginHost:
             raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
                 f'admitted_message_terminal_handler_order_invalid:{manifest.name}'
             )
-        return {'name': name, 'operation': operation, 'order': order}
+        if not isinstance(phase, str) or phase not in _ADMITTED_MESSAGE_TERMINAL_PHASES:
+            raise ConfiguredPluginAdmittedMessageTerminalHandlerError(
+                f'admitted_message_terminal_handler_phase_invalid:{manifest.name}'
+            )
+        return {'name': name, 'operation': operation, 'order': order, 'phase': phase}
 
-    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any) -> dict[str, str] | None:
-        """Run ordered plugin-owned terminal handlers before inbound observation.
+    @staticmethod
+    def _normalize_admitted_message_terminal_audit_events(value: Any) -> list[dict[str, Any]] | None:
+        """Accept only bounded JSON audit records from a terminal plugin receipt."""
+        if not isinstance(value, list) or len(value) > _ADMITTED_MESSAGE_TERMINAL_AUDIT_EVENTS_MAX:
+            return None
+
+        def json_tree_valid(item: Any, depth: int = 0) -> bool:
+            if depth > 32:
+                return False
+            if item is None or isinstance(item, (str, int, float, bool)):
+                return True
+            if isinstance(item, list):
+                return all(json_tree_valid(child, depth + 1) for child in item)
+            if isinstance(item, dict):
+                return all(isinstance(key, str) and json_tree_valid(child, depth + 1) for key, child in item.items())
+            return False
+
+        for event in value:
+            if (
+                not isinstance(event, dict)
+                or set(event) != {'event_type', 'payload'}
+                or not isinstance(event.get('event_type'), str)
+                or not event['event_type'].strip()
+                or len(event['event_type']) > 96
+                or not isinstance(event.get('payload'), dict)
+                or len(event['payload']) > 32
+                or not json_tree_valid(event['payload'])
+            ):
+                return None
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            if len(encoded.encode('utf-8')) > _ADMITTED_MESSAGE_TERMINAL_AUDIT_BYTES_MAX:
+                return None
+            normalized = json.loads(encoded)
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return None
+        if not isinstance(normalized, list) or not all(
+            isinstance(event, dict)
+            and set(event) == {'event_type', 'payload'}
+            and isinstance(event.get('event_type'), str)
+            and isinstance(event.get('payload'), dict)
+            for event in normalized
+        ):
+            return None
+        return normalized
+
+    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
+        """Run ordered plugin-owned terminal handlers for one AIR ingress phase.
 
         A handler's explicit ``handled`` outcome is terminal even for an empty
         reply. Missing, disabled, malformed, or failing declarations remain
         neutral so they cannot suppress an otherwise normal AIR turn.
         """
+        phase_value = str(phase or '').strip()
+        if phase_value not in _ADMITTED_MESSAGE_TERMINAL_PHASES:
+            self.services.audit('configured_admitted_message_terminal_handler_phase_invalid', phase=phase_value)
+            return None
         declarations: list[tuple[PluginManifest, dict[str, Any]]] = []
         try:
             for manifest in self.manifests:
                 if not manifest.enabled:
                     continue
                 spec = self._validate_admitted_message_terminal_handler_spec(manifest)
-                if spec is not None:
+                if spec is not None and spec['phase'] == phase_value:
                     declarations.append((manifest, spec))
         except ConfiguredPluginAdmittedMessageTerminalHandlerError as exc:
             self.services.audit('configured_admitted_message_terminal_handler_invalid', error=str(exc))
@@ -1527,14 +1585,19 @@ class PluginHost:
             decision = routed.get('decision') if isinstance(routed, dict) else None
             if isinstance(decision, dict) and set(decision) == {'outcome'} and decision.get('outcome') == 'pass':
                 continue
-            if (
-                isinstance(decision, dict)
-                and set(decision) == {'outcome', 'reply'}
-                and decision.get('outcome') == 'handled'
-                and isinstance(decision.get('reply'), str)
-                and len(decision['reply']) <= _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS
-            ):
-                return {'plugin': manifest.name, 'reply': decision['reply']}
+            if isinstance(decision, dict) and decision.get('outcome') == 'handled' and isinstance(decision.get('reply'), str) and len(decision['reply']) <= _ADMITTED_MESSAGE_TERMINAL_REPLY_MAX_CHARS:
+                audit_events = self._normalize_admitted_message_terminal_audit_events(decision.get('audit_events', []))
+                if (
+                    set(decision) in ({'outcome', 'reply'}, {'outcome', 'reply', 'audit_events'})
+                    and audit_events is not None
+                ):
+                    response: dict[str, Any] = {'plugin': manifest.name, 'reply': decision['reply']}
+                    if audit_events:
+                        response['audit_events'] = [
+                            {'event_type': event['event_type'], 'payload': dict(event['payload'])}
+                            for event in audit_events
+                        ]
+                    return response
             self.services.audit('configured_admitted_message_terminal_handler_invalid_receipt', plugin=manifest.name)
         return None
 
@@ -1983,8 +2046,8 @@ class PluginRuntime:
     def dispatch_configured_admitted_message_ingress_gates(self, event: Any) -> dict[str, Any] | None:
         return self.host().dispatch_configured_admitted_message_ingress_gates(event)
 
-    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any) -> dict[str, str] | None:
-        return self.host().dispatch_configured_admitted_message_terminal_handlers(payload)
+    def dispatch_configured_admitted_message_terminal_handlers(self, payload: Any, *, phase: str) -> dict[str, Any] | None:
+        return self.host().dispatch_configured_admitted_message_terminal_handlers(payload, phase=phase)
 
     def dispatch_configured_post_normalization_message_gate(self, gate: str, payload: Any) -> tuple[int, dict[str, Any]] | None:
         return self.host().dispatch_configured_post_normalization_message_gate(gate, payload)

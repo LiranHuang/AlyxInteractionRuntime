@@ -96,6 +96,9 @@ def test_router_has_no_direct_all_members_counter_runtime_dependency() -> None:
     assert 'all_members_counter.try_handle' not in source
     assert 'all_members_counter' not in source
     assert 'dispatch_configured_admitted_message_terminal_handlers' in source
+    assert "_route_named_plugin('wotb'" not in source
+    assert 'wotb.command_classification.v1' not in source
+    assert 'wotb_hard_route_' not in source
 
 
 if __name__ == '__main__':

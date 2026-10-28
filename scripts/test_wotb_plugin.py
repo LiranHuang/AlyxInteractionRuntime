@@ -7,10 +7,11 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from plugins.wotb.plugin import WOTB_HANDLER_KEY, WotbPlugin  # noqa: E402
+from scripts import help_plugin_test_support as _test_support  # noqa: F401,E402
+from plugins.wotb.plugin import WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION, WOTB_HANDLER_KEY, WotbPlugin  # noqa: E402
 from plugins.wotb import runtime as wotb_runtime  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from qqa_core.plugin_host import LoadedPlugin, PluginHost, build_default_plugin_host  # noqa: E402
+from qqa_plugin_sdk import PluginContext, PluginManifest, PluginServices  # noqa: E402
 from qq_agent_service.app import router as router  # noqa: E402
 
 
@@ -79,6 +80,57 @@ def test_plugin_host_routes_wotb_through_canonical_chain() -> None:
         wotb_runtime.try_handle = original_try_handle
 
 
+def test_wotb_post_context_terminal_handler_preserves_mention_stripped_classification_and_original_execution_context() -> None:
+    calls: list[tuple[str, dict]] = []
+    audits: list[tuple[str, dict]] = []
+    original_looks_like = wotb_runtime._looks_like_wotb_command  # noqa: SLF001
+    original_try_handle = wotb_runtime.try_handle
+    try:
+        def fake_looks_like(text, context):
+            assert context['content'] == '@Alyx 绑定账号 LeonYellow'
+            return text == '绑定账号 LeonYellow'
+
+        def fake_try_handle(content, context=None):
+            calls.append((str(content), dict(context or {})))
+            return {'handled': True, 'reply': ''}
+
+        wotb_runtime._looks_like_wotb_command = fake_looks_like  # noqa: SLF001
+        wotb_runtime.try_handle = fake_try_handle
+        services = PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload)))
+        manifest = PluginManifest(name='wotb', module='plugins.wotb.plugin', config={
+            'admitted_message_terminal_handler': {
+                'name': 'wotb-post-context-terminal',
+                'operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+                'order': 30,
+                'phase': 'post_context',
+            },
+        })
+        plugin = WotbPlugin(services=services)
+        host = PluginHost([manifest], services=services)
+        host.plugins = [LoadedPlugin(manifest, plugin)]
+        payload = {
+            **_ctx(),
+            'content': '@Alyx 绑定账号 LeonYellow',
+            'raw_text': '@Alyx 绑定账号 LeonYellow',
+            'mention_stripped_content': '绑定账号 LeonYellow',
+        }
+        assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='post_context') == {
+            'plugin': 'wotb', 'reply': '',
+            'audit_events': [
+                {'event_type': 'wotb_hard_route_triggered', 'payload': {'content': '绑定账号 LeonYellow', 'message_id': 'wotb-plugin-test-1'}},
+                {'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': False, 'message_id': 'wotb-plugin-test-1'}},
+            ],
+        }
+        assert calls == [('@Alyx 绑定账号 LeonYellow', {key: value for key, value in payload.items() if key != 'mention_stripped_content'})]
+        for event_type in ('wotb_hard_route_triggered', 'wotb_hard_route_handled', 'plugin_dispatch_handled'):
+            audit_payload = next(payload for observed_type, payload in audits if observed_type == event_type)
+            assert (audit_payload['message_id'], audit_payload['group_id'], audit_payload['user_id']) == ('wotb-plugin-test-1', '111840729', '534612161')
+        assert host.dispatch_configured_admitted_message_terminal_handlers({**payload, 'mention_stripped_content': '普通聊天'}, phase='post_context') is None
+    finally:
+        wotb_runtime._looks_like_wotb_command = original_looks_like  # noqa: SLF001
+        wotb_runtime.try_handle = original_try_handle
+
+
 def test_non_wotb_ping_plugin_still_routes() -> None:
     result = router._route_plugins('ping', {'scene': 'private'})
     assert result == {'handled': True, 'reply': 'pong', 'plugin': 'ping'}
@@ -97,6 +149,7 @@ if __name__ == '__main__':
     test_configured_plugin_order_and_legacy_exclusion()
     test_wotb_plugin_claims_query_and_binding_commands()
     test_plugin_host_routes_wotb_through_canonical_chain()
+    test_wotb_post_context_terminal_handler_preserves_mention_stripped_classification_and_original_execution_context()
     test_non_wotb_ping_plugin_still_routes()
     test_wotb_admin_schema()
     print('OK: unified WOTB plugin verified')

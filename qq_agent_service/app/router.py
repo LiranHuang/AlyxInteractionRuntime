@@ -70,21 +70,40 @@ def _resolve_qqma_turn_policy(payload: dict[str, Any]) -> dict[str, Any]:
     return shared_resolve_configured_qqma_turn_policy(payload)
 
 
-def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any]) -> dict[str, str] | None:
-    """Run generic, plugin-owned terminal handling before inbound observation."""
+def _dispatch_admitted_message_terminal_handlers(payload: dict[str, Any], *, phase: str) -> dict[str, Any] | None:
+    """Run one generic, plugin-owned terminal handling phase."""
     try:
-        decision = shared_dispatch_configured_admitted_message_terminal_handlers(payload)
+        decision = shared_dispatch_configured_admitted_message_terminal_handlers(payload, phase=phase)
     except Exception as exc:
         plugin_audit('admitted_message_terminal_handler_unavailable', error_type=exc.__class__.__name__)
         return None
     if (
         isinstance(decision, dict)
-        and set(decision) == {'plugin', 'reply'}
+        and set(decision) in ({'plugin', 'reply'}, {'plugin', 'reply', 'audit_events'})
         and isinstance(decision.get('plugin'), str)
         and decision['plugin'].strip()
         and isinstance(decision.get('reply'), str)
+        and (
+            'audit_events' not in decision
+            or (
+                isinstance(decision.get('audit_events'), list)
+                and all(
+                    isinstance(event, dict)
+                    and set(event) == {'event_type', 'payload'}
+                    and isinstance(event.get('event_type'), str)
+                    and isinstance(event.get('payload'), dict)
+                    for event in decision['audit_events']
+                )
+            )
+        )
     ):
-        return {'plugin': decision['plugin'].strip(), 'reply': decision['reply']}
+        response: dict[str, Any] = {'plugin': decision['plugin'].strip(), 'reply': decision['reply']}
+        if decision.get('audit_events'):
+            response['audit_events'] = [
+                {'event_type': event['event_type'], 'payload': dict(event['payload'])}
+                for event in decision['audit_events']
+            ]
+        return response
     return None
 
 
@@ -1937,7 +1956,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'timestamp': timestamp,
         'content': content,
         'dry_run': dry_run,
-    })
+    }, phase='pre_observation')
     if pre_observation_terminal is not None:
         audit_events.append({'event_type': 'admitted_message_terminal_handler_handled', 'payload': {
             'plugin': pre_observation_terminal['plugin'],
@@ -2032,13 +2051,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
         return reply_text, audit_events
 
-    # Hard-route WOTB commands to avoid falling through generic chat runtime.
-    # QQBot preserves the self mention as literal ``@Alyx`` for ordinary QQMA
-    # context.  Command ownership must instead use the already-normalized text,
-    # otherwise an explicit bot-at causes a valid binding command to miss this
-    # route and leak into generic chat.
-    wotb_command_text = _strip_mentions(str(raw_text or content or ''), message_segments).strip()
-    wotb_command_context = {
+    post_context_terminal = _dispatch_admitted_message_terminal_handlers({
+        'recent': recent,
         'scene': scene,
         'user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
@@ -2053,37 +2067,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'timestamp': timestamp,
         'content': content,
         'dry_run': dry_run,
-    }
-    command_decision = _request_plugin_decision('wotb', 'wotb.command_classification.v1', {'text': wotb_command_text, 'context': wotb_command_context})
-    if bool(command_decision.get('matches', False)) if isinstance(command_decision, dict) else False:
-        audit_events.append({'event_type': 'wotb_hard_route_triggered', 'payload': {'content': wotb_command_text[:120], 'message_id': str(message_id or '')}})
-        direct_wotb = _route_named_plugin('wotb', wotb_command_text, {
-            'recent': recent,
-            'scene': scene,
-            'user_id': str(user_id or ''),
-            'group_id': str(group_id or ''),
-            'display_name': display_name,
-            'sender_card': sender_card,
-            'nickname': nickname,
-            'sender_title': sender_title,
-            'raw_text': raw_text,
-            'media': media or {},
-            'message_segments': message_segments or [],
-            'message_id': message_id,
-            'timestamp': timestamp,
-            'content': content,
-            'dry_run': dry_run,
-        })
-        if isinstance(direct_wotb, dict) and direct_wotb.get('handled'):
-            reply_text = str(direct_wotb.get('reply') or '')
-            audit_events.append({'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': bool(reply_text), 'message_id': str(message_id or '')}})
-            if reply_text:
-                _append_conversation_turn(user_id, group_id, 'assistant', reply_text)
-            return reply_text, audit_events
-        if isinstance(direct_wotb, str) and direct_wotb.strip():
-            audit_events.append({'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': True, 'message_id': str(message_id or '')}})
-            _append_conversation_turn(user_id, group_id, 'assistant', direct_wotb)
-            return direct_wotb, audit_events
+        'mention_stripped_content': _strip_mentions(str(raw_text or content or ''), message_segments).strip(),
+    }, phase='post_context')
+    if post_context_terminal is not None:
+        audit_events.extend(post_context_terminal.get('audit_events', []))
+        audit_events.append({'event_type': 'admitted_message_terminal_handler_handled', 'payload': {
+            'phase': 'post_context', 'plugin': post_context_terminal['plugin'],
+        }})
+        if post_context_terminal['reply']:
+            _append_conversation_turn(user_id, group_id, 'assistant', post_context_terminal['reply'])
+        return post_context_terminal['reply'], audit_events
 
     terminal_reply = _resolve_pre_qqma_terminal_command({
         'content': content,

@@ -1173,8 +1173,8 @@ def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_an
         'content': '@all', 'identity': {'user_id': 'u1'}, 'scene': 'group',
         'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1',
     }
-    first_spec = {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 10}
-    second_spec = {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20}
+    first_spec = {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 10, 'phase': 'pre_observation'}
+    second_spec = {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20, 'phase': 'pre_observation'}
     first_manifest = PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': first_spec})
     second_manifest = PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': second_spec})
     first = TerminalPlugin('first', {'outcome': 'pass'})
@@ -1184,7 +1184,7 @@ def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_an
         type('Loaded', (), {'manifest': first_manifest, 'instance': first, 'name': 'first', 'priority': 1})(),
         type('Loaded', (), {'manifest': second_manifest, 'instance': second, 'name': 'second', 'priority': 1})(),
     ]
-    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'second', 'reply': ''}
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') == {'plugin': 'second', 'reply': ''}
     assert payload == {
         'content': '@all', 'identity': {'user_id': 'u1'}, 'scene': 'group',
         'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1',
@@ -1192,37 +1192,51 @@ def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_an
     assert len(first.payloads) == 1 and len(second.payloads) == 1
     assert (first.contexts[0].scene, first.contexts[0].group_id, first.contexts[0].user_id, first.contexts[0].message_id) == ('group', 'g1', 'u1', 'm1')
     assert (second.contexts[0].scene, second.contexts[0].group_id, second.contexts[0].user_id, second.contexts[0].message_id) == ('group', 'g1', 'u1', 'm1')
+    source_audit_events = [{'event_type': 'plugin_terminal_observed', 'payload': {'message_id': 'm1', 'nested': {'stable': True}}}]
+    first.decision = {'outcome': 'handled', 'reply': '', 'audit_events': source_audit_events}
+    projected = host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation')
+    assert projected == {
+        'plugin': 'first', 'reply': '',
+        'audit_events': [{'event_type': 'plugin_terminal_observed', 'payload': {'message_id': 'm1', 'nested': {'stable': True}}}],
+    }
+    source_audit_events[0]['payload']['nested']['stable'] = False
+    assert projected['audit_events'][0]['payload']['nested']['stable'] is True
     first.decision = {'outcome': 'handled', 'reply': 'first terminal'}
-    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'first', 'reply': 'first terminal'}
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') == {'plugin': 'first', 'reply': 'first terminal'}
     assert len(second.payloads) == 1
     for decision in (
         {}, {'outcome': 'handled'}, {'outcome': 'handled', 'reply': 1},
         {'outcome': 'handled', 'reply': 'x' * 12_001}, {'outcome': 'pass', 'extra': True},
+        {'outcome': 'handled', 'reply': '', 'audit_events': [{'event_type': '', 'payload': {}}]},
+        {'outcome': 'handled', 'reply': '', 'audit_events': [{'event_type': 'unsafe', 'payload': {'unsafe': object()}}]},
+        {'outcome': 'handled', 'reply': '', 'audit_events': [{'event_type': 'oversized', 'payload': {'text': 'x' * 16_385}}]},
+        {'outcome': 'handled', 'reply': '', 'audit_events': [{'event_type': 'non_string_key', 'payload': {1: 'bad'}}]},
     ):
         first.decision = decision
         second.decision = {'outcome': 'pass'}
-        assert host.dispatch_configured_admitted_message_terminal_handlers(payload) is None
-    assert PluginHost([PluginManifest(name='first', module='plugins.first', enabled=False, config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
-    assert PluginHost([PluginManifest(name='first', module='plugins.missing', config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+        assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
+    assert PluginHost([PluginManifest(name='first', module='plugins.first', enabled=False, config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
+    assert PluginHost([PluginManifest(name='first', module='plugins.missing', config={'admitted_message_terminal_handler': first_spec})]).dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
     first = TerminalPlugin('first', {'outcome': 'pass'}, raises=True)
     second = TerminalPlugin('second', {'outcome': 'handled', 'reply': 'failure isolated'})
     host.plugins = [
         type('Loaded', (), {'manifest': first_manifest, 'instance': first, 'name': 'first', 'priority': 1})(),
         type('Loaded', (), {'manifest': second_manifest, 'instance': second, 'name': 'second', 'priority': 1})(),
     ]
-    assert host.dispatch_configured_admitted_message_terminal_handlers(payload) == {'plugin': 'second', 'reply': 'failure isolated'}
+    assert host.dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') == {'plugin': 'second', 'reply': 'failure isolated'}
     for duplicate in (
-        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'first-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20}}),
-        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 20}}),
-        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 10}}),
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'first-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 20, 'phase': 'pre_observation'}}),
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 20, 'phase': 'pre_observation'}}),
+        PluginManifest(name='second', module='plugins.second', config={'admitted_message_terminal_handler': {'name': 'second-terminal', 'operation': 'second.admitted_message_terminal.v1', 'order': 10, 'phase': 'pre_observation'}}),
     ):
-        assert PluginHost([first_manifest, duplicate]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+        assert PluginHost([first_manifest, duplicate]).dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
     for invalid in (
-        {}, {'name': 'bad name', 'operation': 'first.admitted_message_terminal.v1', 'order': 10},
-        {'name': 'first-terminal', 'operation': 'other.admitted_message_terminal.v1', 'order': 10},
-        {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': True},
+        {}, {'name': 'bad name', 'operation': 'first.admitted_message_terminal.v1', 'order': 10, 'phase': 'pre_observation'},
+        {'name': 'first-terminal', 'operation': 'other.admitted_message_terminal.v1', 'order': 10, 'phase': 'pre_observation'},
+        {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': True, 'phase': 'pre_observation'},
+        {'name': 'first-terminal', 'operation': 'first.admitted_message_terminal.v1', 'order': 10, 'phase': 'invalid'},
     ):
-        assert PluginHost([PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': invalid})]).dispatch_configured_admitted_message_terminal_handlers(payload) is None
+        assert PluginHost([PluginManifest(name='first', module='plugins.first', config={'admitted_message_terminal_handler': invalid})]).dispatch_configured_admitted_message_terminal_handlers(payload, phase='pre_observation') is None
 
 
 def test_configured_post_normalization_message_gates_are_closed_and_targeted():
