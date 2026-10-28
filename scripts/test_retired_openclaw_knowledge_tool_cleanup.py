@@ -55,6 +55,26 @@ def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
     assert "request_plugin_decision('memory', operation, payload)" in manager_source
 
 
+def test_knowledge_task_classification_is_scoped_to_memory_plugin() -> None:
+    from qq_agent_service.app import manager_client
+    from qqa_core.plugin_host import PluginHost
+    from qqa_plugin_sdk import PluginManifest
+
+    manifest = PluginManifest(name='memory', module='plugins.memory', config={'router_capabilities': [
+        {'name': 'message-task-classification', 'operation': 'memory.classify_task.v1'},
+    ]})
+    plugin = MemoryPlugin(config={'scope': {'default': 'disabled', 'enabled_groups': ['g1']}})
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 47})()]
+    request = {'content': '铁血军团是什么', 'group_id': 'g1', 'user_id': 'u1'}
+    assert host.resolve_configured_router_capability('message-task-classification', request) == {'task_type': 'knowledge_native'}
+    assert host.resolve_configured_router_capability('message-task-classification', {**request, 'group_id': 'g2'}) is None
+    assert host.resolve_configured_router_capability('message-task-classification', {**request, 'content': '今天天气'}) is None
+    manifest.enabled = False
+    assert host.resolve_configured_router_capability('message-task-classification', request) is None
+    assert manager_client.classify_task_type('铁血军团是什么') != 'knowledge_native'
+
+
 def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tmp_path) -> None:
     from plugins.memory import knowledge_index, static_knowledge
     from qq_agent_service.app import manager_core

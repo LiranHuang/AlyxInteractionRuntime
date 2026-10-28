@@ -84,6 +84,15 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == 'memory.classify_task.v1':
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict) or not self._scope_enabled(str(payload.get('group_id') or '')):
+                return PluginResult.pass_(plugin=self.name, reason='task_classification_out_of_scope')
+            text = str(payload.get('content') or '').strip()
+            keywords = ('知识库', '文献库', '档案库', '铁血', '铁血军团', '铁血编年史', '2025军团发展战略', '铁血信条', '分团', '战团', '梯队', '版本', '2024')
+            if not any(keyword in text for keyword in keywords):
+                return PluginResult.pass_(plugin=self.name, reason='task_classification_no_match')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'task_type': 'knowledge_native'}})
         if operation in {ROUTER_TURN_CONTEXT_OPERATION, ROUTER_INSTRUCTION_INTERACTION_OPERATION, FORWARD_INCIDENT_OPERATION, GROUP_CAPTURE_OPERATION}:
             payload = context.extras.get('_qqa_internal_payload')
             if isinstance(payload, dict) and not self._scope_enabled(str(payload.get('group_id') or '')):

@@ -9,11 +9,6 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/manager_client.log'
 FALLBACK_REPLY = {'reply': '这个我现在不太确定喵。'}
 
-KNOWLEDGE_QUERY_KEYWORDS = (
-    '知识库', '文献库', '档案库', '铁血', '铁血军团', '铁血编年史', '2025军团发展战略',
-    '铁血信条', '分团', '战团', '梯队', '版本', '2024'
-)
-
 
 def reply_max_chars(task_type: str) -> int:
     cfg = load_config().get('reply_policy', {}) or {}
@@ -41,17 +36,10 @@ def load_config() -> dict:
     return load_runtime_config()
 
 
-def _is_knowledge_query(content: str) -> bool:
-    text = str(content or '').strip()
-    return bool(text) and any(keyword in text for keyword in KNOWLEDGE_QUERY_KEYWORDS)
-
-
 def classify_task_type(content: str) -> str:
     text = (content or '').strip()
     if not text:
         return 'unknown'
-    if _is_knowledge_query(text):
-        return 'knowledge_native'
     if text.startswith('/summarize') or '总结' in text:
         return 'summary'
     if any(x in text for x in ['为什么', '怎么', '啥意思', '解释']):

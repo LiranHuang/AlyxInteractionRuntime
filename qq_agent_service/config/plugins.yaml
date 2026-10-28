@@ -658,6 +658,9 @@ plugins:
     internal_http_capabilities:
       memory-manifest-snapshot:
         operation: memory.knowledge_manifest_snapshot.v1
+    router_capabilities:
+    - name: message-task-classification
+      operation: memory.classify_task.v1
     admitted_message_actions:
     - action: router-turn-context
       operation: memory.record_router_turn_context.v1

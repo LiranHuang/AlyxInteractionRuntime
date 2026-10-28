@@ -1770,6 +1770,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     qqma_delivery_state: dict[str, Any] = {'prompt_context': {}, 'delivery_effect': None}
     audit_events.append({'event_type': 'before_kb_precheck', 'payload': {'query': str(content or '')[:120], 'message_id': str(message_id or '')}})
     payload_preview = build_manager_payload(content=content, recent=recent, user_id=str(user_id or ''), role='user', group_id=str(group_id or ''), allowed=True)
+    classification = _resolve_router_capability('message-task-classification', {
+        'content': str(content or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+    })
+    if isinstance(classification, dict) and set(classification) == {'task_type'}:
+        plugin_task_type = classification.get('task_type')
+        if isinstance(plugin_task_type, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', plugin_task_type):
+            payload_preview['task_type'] = plugin_task_type
     payload_preview['_openclaw_ingress'] = {
         'user_trigger': True,
         'transport': inbound_transport,

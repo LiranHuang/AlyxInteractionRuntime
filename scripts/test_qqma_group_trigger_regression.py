@@ -196,6 +196,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, '_record_user_seen', lambda *args, **kwargs: None, create=True),
         patch.object(router, '_route_plugins', lambda *args, **kwargs: None, create=False),
         patch.object(router, '_request_plugin_decision', lambda *args, **kwargs: None, create=False),
+        patch.object(router, '_resolve_router_capability', lambda name, payload: {'task_type': 'knowledge_native'} if name == 'message-task-classification' and '铁血' in payload.get('content', '') else None),
         patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),
         patch.object(router, 'try_acquire', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
@@ -212,11 +213,12 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
             for patched in patches:
                 stack.enter_context(patched)
             reply, _events = router.handle_message(
-                'group', 'u1', 'g1', f'{label} hello', message_id=f'{label}-payload', raw_text=f'{label} hello',
+                'group', 'u1', 'g1', f'{label} 铁血 hello', message_id=f'{label}-payload', raw_text=f'{label} 铁血 hello',
                 message_segments=segments, reply_to_bot_mention=reply_to_bot_mention,
             )
         assert reply == 'QQMA回答'
-        assert submitted[-1]['payload']['content'] == f'{label} hello'
+        assert submitted[-1]['payload']['content'] == f'{label} 铁血 hello'
+        assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
 
 
 if __name__ == '__main__':
