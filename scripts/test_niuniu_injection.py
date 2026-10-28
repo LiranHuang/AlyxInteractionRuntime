@@ -382,7 +382,7 @@ def run() -> dict:
         assert farm_delivery['media_first'] is True
         assert other_delivery['media_first'] is False
 
-    def t_non_at_injection_is_wotb_gated_before_local_command_route():
+    def t_non_at_injection_uses_wotb_terminal_without_a_duplicate_local_gate():
         from plugins.non_at_business import runtime as non_at_runtime
 
         old_route = non_at_runtime.route
@@ -397,20 +397,16 @@ def run() -> dict:
                     return {'decision': {'result': None}}
                 if name == 'team_match' and operation == 'team_match.due_task_processing.v1':
                     return {'decision': {'processed': True}}
-                if name == 'niuniu' and operation == 'niuniu.injection_command_classification.v1':
-                    return {'decision': {'is_injection_command': payload['_qqa_internal_payload']['text'] == '注入'}}
-                if name == 'wotb' and operation == 'wotb.chat_gate_identity_check.v1':
-                    return {'decision': {'gate': {'allowed': False, 'reply': 'WOTB gate denied'}}}
                 raise AssertionError(f'unexpected operation: {name}:{operation}')
 
             context = {'scene': 'group', 'group_id': 'g1', 'user_id': '10001', 'message_segments': [], '_plugin_dispatch_named': dispatch}
-            ret = non_at_runtime.orchestrate_ingress('注入', context, chat_gate_enabled=True)
-            assert ret == {'kind': 'gate', 'result': {'handled': True, 'reply': 'WOTB gate denied', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
-            assert local_calls == []
-
-            ret = non_at_runtime.orchestrate_ingress('注入排行', context, chat_gate_enabled=True)
+            ret = non_at_runtime.orchestrate_ingress('注入', context)
             assert ret is None
-            assert local_calls == ['注入排行']
+            assert local_calls == ['注入']
+
+            ret = non_at_runtime.orchestrate_ingress('注入排行', context)
+            assert ret is None
+            assert local_calls == ['注入', '注入排行']
             assert n._parse('注入排行', {'message_segments': []}) == {'kind': 'inject_rank', 'mentions': []}
         finally:
             non_at_runtime.route = old_route
@@ -444,7 +440,7 @@ def run() -> dict:
     test_case('inject_rank_uses_event_ledger_for_actor_and_target_top_five', t_inject_rank_uses_event_ledger_for_actor_and_target_top_five)
     test_case('non_at_injection_reply_context_has_no_media_caption_switch', t_non_at_injection_reply_context_has_no_media_caption_switch)
     test_case('non_at_selector_owns_media_first_delivery_metadata', t_non_at_selector_owns_media_first_delivery_metadata)
-    test_case('non_at_injection_is_wotb_gated_before_local_command_route', t_non_at_injection_is_wotb_gated_before_local_command_route)
+    test_case('non_at_injection_uses_wotb_terminal_without_a_duplicate_local_gate', t_non_at_injection_uses_wotb_terminal_without_a_duplicate_local_gate)
     test_case('mentions_and_resolved_targets_prefer_sender_card_over_nickname', t_mentions_and_resolved_targets_prefer_sender_card_over_nickname)
     return out
 

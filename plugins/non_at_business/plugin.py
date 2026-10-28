@@ -42,7 +42,6 @@ class NonAtBusinessPlugin:
                 result = orchestrate_ingress(
                     str(payload.get('content') or context.content or ''),
                     legacy_context,
-                    chat_gate_enabled=self.services.framework_bridge().feature_enabled(context.group_id, 'chat_gate'),
                     selector=self.services.dispatch_non_at_handlers,
                 )
             except Exception as exc:

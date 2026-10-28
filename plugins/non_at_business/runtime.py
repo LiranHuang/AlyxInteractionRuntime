@@ -54,7 +54,6 @@ def orchestrate_ingress(
     content: str,
     context: dict[str, Any] | None = None,
     *,
-    chat_gate_enabled: bool = False,
     selector=None,
 ) -> dict[str, Any] | None:
     """Own the ordered local non-@ lane without creating a QQMA route."""
@@ -91,31 +90,6 @@ def orchestrate_ingress(
             'user_id': str(ctx.get('user_id') or ''),
             'error': str(exc)[:300],
         })
-
-    if chat_gate_enabled:
-        classifier = _named_operation('niuniu', 'niuniu.injection_command_classification.v1', {'text': text, 'context': ctx}, ctx)
-        if isinstance(classifier, dict) and classifier.get('is_injection_command') is True:
-            try:
-                gate_decision = _named_operation('wotb', 'wotb.chat_gate_identity_check.v1', {'context': ctx, 'content': text}, ctx)
-                if isinstance(gate_decision, dict) and gate_decision.get('outcome') == 'failed':
-                    raise RuntimeError(str(gate_decision.get('error') or 'wotb_gate_failed'))
-                gate = gate_decision.get('gate') if isinstance(gate_decision, dict) else None
-                if not isinstance(gate, dict) or not isinstance(gate.get('allowed'), bool):
-                    _audit(ctx, 'wotb_service_unavailable_gate_closed', {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or '')})
-                    return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_service_unavailable_gate_closed'}}
-            except Exception as exc:
-                payload = {'group_id': str(ctx.get('group_id') or ''), 'user_id': str(ctx.get('user_id') or ''), 'message_id': str(ctx.get('message_id') or ''), 'error_type': exc.__class__.__name__, 'error': str(exc)[:300]}
-                _audit(ctx, 'wotb_chat_gate_before_non_at_injection_failed', payload)
-                _audit(ctx, 'wotb_service_error_gate_closed', payload)
-                return {'kind': 'gate', 'result': {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_service_error_gate_closed'}}
-            if gate.get('allowed') is not True:
-                _audit(ctx, 'wotb_chat_gate_before_non_at_injection_checked', {
-                    'group_id': str(ctx.get('group_id') or ''),
-                    'user_id': str(ctx.get('user_id') or ''),
-                    'message_id': str(ctx.get('message_id') or ''),
-                    'handled': True,
-                })
-                return {'kind': 'gate', 'result': {'handled': True, 'reply': str(gate.get('reply') or ''), 'source': 'wotb_chat_gate_before_non_at_injection', 'reason': 'wotb_chat_gate_before_non_at_injection'}}
 
     local = route(text, ctx, selector=selector)
     if isinstance(local, dict) and local.get('handled') is True:

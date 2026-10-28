@@ -2496,25 +2496,24 @@ def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_ope
     assert 'def _non_at_business_handle_decision' not in source
 
 
-def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
+def test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplication() -> None:
     from plugins.non_at_business import runtime
     from plugins.non_at_business.plugin import NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION, NonAtBusinessPlugin
 
     context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
     original_orchestrate = runtime.orchestrate_ingress
-    bridge_calls: list[tuple[str, str]] = []
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
         mark_group_essence=lambda _message_id: {},
-        feature_enabled_lookup=lambda group_id, feature: bridge_calls.append((group_id, feature)) or (group_id == 'g1' and feature == 'chat_gate'),
+        feature_enabled_lookup=lambda _group_id, _feature: False,
     )
     try:
-        runtime.orchestrate_ingress = lambda content, received, *, chat_gate_enabled, selector=None: (
-            {'kind': 'gate', 'result': {'handled': True, 'reply': 'denied', 'reason': 'closed'}}
-            if content == '注入' and received['group_id'] == 'g1' and chat_gate_enabled is True else None
+        runtime.orchestrate_ingress = lambda content, received, *, selector=None: (
+            {'kind': 'local', 'result': {'handled': True, 'reply': 'handled', 'source': 'test_non_at'}}
+            if content == '注入' and received['group_id'] == 'g1' else None
         )
         plugin = NonAtBusinessPlugin(services=PluginServices(framework=bridge))
         result = plugin.on_message(PluginContext.from_legacy('注入', {
@@ -2523,10 +2522,9 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
             **context,
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {
-            'outcome': 'handled', 'reply': 'denied',
-            'delivery': {'mode': 'group_text', 'source': 'non_at_gate'},
+            'outcome': 'handled', 'reply': 'handled',
+            'delivery': {'mode': 'group_reply', 'source': 'test_non_at', 'media_first': False},
         }
-        assert bridge_calls == [('g1', 'chat_gate')]
         orchestration_calls: list[str] = []
         runtime.orchestrate_ingress = lambda *_args, **_kwargs: orchestration_calls.append('called') or None
         unavailable = NonAtBusinessPlugin()
@@ -2535,7 +2533,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed() -> None:
             '_qqa_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy() is None
-        assert orchestration_calls == []
+        assert orchestration_calls == ['called']
     finally:
         runtime.orchestrate_ingress = original_orchestrate
 
@@ -3041,8 +3039,7 @@ def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
         runner.resume_catalog_session = originals['resume']
 
 
-def test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_fail_open() -> None:
-    from app import main
+def test_niuniu_injection_command_classification_is_plugin_owned() -> None:
     from plugins.niuniu.plugin import NiuniuPlugin
 
     plugin = NiuniuPlugin()
@@ -3066,70 +3063,6 @@ def test_niuniu_injection_command_classification_is_plugin_owned_and_keeps_gate_
         assert isinstance(malformed, dict) and malformed['decision'] == {'is_injection_command': False}
     finally:
         plugin.is_injection_command_text = original_classifier
-
-    original_enabled = main.is_feature_enabled
-    original_dispatch = main._dispatch_named_plugin
-    wotb_calls: list[dict] = []
-    try:
-        main.is_feature_enabled = lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate'
-        main._dispatch_named_plugin = lambda name, _content, payload: (
-            plugin.on_message(PluginContext(content='', extras=payload)).to_legacy()
-            if name == 'niuniu' else wotb_calls.append(payload) or {'decision': {'gate': {'allowed': False, 'reply': 'denied'}}}
-        )
-        denied = main._wotb_gate_for_non_at_injection_command('注入', {'group_id': 'g1', 'user_id': 'u1', 'message_segments': []})
-        assert denied == {'handled': True, 'reply': 'denied', 'reason': 'wotb_chat_gate_before_non_at_injection'}
-        assert len(wotb_calls) == 1
-        assert main._wotb_gate_for_non_at_injection_command('注入排行', {'group_id': 'g1', 'user_id': 'u1', 'message_segments': []}) is None
-        assert len(wotb_calls) == 1
-        malformed_plugin = NiuniuPlugin()
-        malformed_plugin.is_injection_command_text = lambda _text, _context: 'truthy'
-        main._dispatch_named_plugin = lambda name, _content, payload: (
-            malformed_plugin.on_message(PluginContext(content='', extras=payload)).to_legacy()
-            if name == 'niuniu' else (_ for _ in ()).throw(AssertionError('malformed classifier must not invoke WotB'))
-        )
-        assert main._wotb_gate_for_non_at_injection_command('注入', {'group_id': 'g1', 'user_id': 'u1', 'message_segments': []}) is None
-    finally:
-        main.is_feature_enabled = original_enabled
-        main._dispatch_named_plugin = original_dispatch
-    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == '_wotb_gate_for_non_at_injection_command')
-    function_source = ast.get_source_segment(source, function)
-    assert "_plugin_route_service('niuniu')" not in function_source
-    assert '.is_injection_command_text(' not in function_source
-
-
-def test_injection_gate_service_exception_stays_closed_before_local_route() -> None:
-    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == '_wotb_gate_for_non_at_injection_command')
-
-    class RaisingWotbService:
-        def chat_gate_identity_check(self, _context, _content):
-            raise RuntimeError('gate dependency unavailable')
-
-    events: list[str] = []
-    namespace = {
-        'Any': object,
-        'is_feature_enabled': lambda group_id, feature: group_id == 'g1' and feature == 'chat_gate',
-        '_dispatch_named_plugin': lambda name, _content, payload: {'decision': {'is_injection_command': True}} if name == 'niuniu' and payload['_qqa_internal_operation'] == 'niuniu.injection_command_classification.v1' else {'decision': {'outcome': 'failed', 'error': 'RuntimeError:gate dependency unavailable'}} if name == 'wotb' and payload['_qqa_internal_operation'] == 'wotb.chat_gate_identity_check.v1' else None,
-        'audit': lambda event, payload: events.append(event),
-    }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), str(ROOT / 'app/main.py'), 'exec'), namespace)
-    result = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
-    downstream_called = False
-    if not bool((result or {}).get('handled')):
-        downstream_called = True
-    assert result and result['handled'] is True
-    assert result['reason'] == 'wotb_service_error_gate_closed'
-    assert not downstream_called
-    assert 'wotb_chat_gate_before_non_at_injection_failed' in events
-    assert 'wotb_service_error_gate_closed' in events
-    namespace['_dispatch_named_plugin'] = lambda name, _content, _payload: {'decision': {'is_injection_command': True}} if name == 'niuniu' else {'decision': {'gate': {'allowed': 'true'}}}
-    malformed = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
-    assert malformed == {'handled': True, 'reply': '身份验证服务暂不可用，请稍后再试。', 'reason': 'wotb_service_unavailable_gate_closed'}
-    namespace['_dispatch_named_plugin'] = lambda name, _content, _payload: {'decision': {'is_injection_command': True}} if name == 'niuniu' else {'decision': {'outcome': 'failed', 'error': 'dependency unavailable', 'gate': {'allowed': True}}}
-    contradictory = namespace['_wotb_gate_for_non_at_injection_command']('注入命令', {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})
-    assert contradictory and contradictory['handled'] is True and contradictory['reason'] == 'wotb_service_error_gate_closed'
-
 
 def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
     from plugins.proactive.plugin import ProactivePlugin
@@ -3840,7 +3773,7 @@ if __name__ == '__main__':
     test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed()
     test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
     test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open()
-    test_non_at_ingress_orchestration_is_plugin_owned_and_gate_closed()
+    test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplication()
     test_media_generation_operations_are_plugin_owned_and_fail_closed()
     test_media_internal_endpoints_fail_closed_for_non_success_decisions()
     test_group_card_audit_operations_are_plugin_owned()

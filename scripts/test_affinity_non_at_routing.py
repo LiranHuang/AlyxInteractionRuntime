@@ -114,8 +114,8 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
             audit=lambda event_type, **payload: events.append((event_type, dict(payload))),
         )))
         context = _ctx()
-        context['_qqa_internal_operation'] = 'non_at_business.orchestrate_ingress.v1'
-        context['_qqa_internal_payload'] = {'content': 'ordinary', 'chat_gate_enabled': False}
+        context['_qqa_internal_operation'] = 'non_at_business.admitted_ingress.v1'
+        context['_qqa_internal_payload'] = {'content': 'ordinary'}
         result = plugin.on_message(PluginContext.from_legacy('ordinary', context))
     finally:
         non_at_group_commands._named_operation = original_named_operation
@@ -131,24 +131,24 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     def capture_typed_operation(_name: str, _content: str, forwarded_context: dict):
         nested_contexts.append(dict(forwarded_context))
         operation = forwarded_context.get('_qqa_internal_operation')
-        if operation == 'niuniu.injection_command_classification.v1':
-            return {'decision': {'is_injection_command': True}}
-        if operation == 'wotb.chat_gate_identity_check.v1':
-            return {'decision': {'gate': {'allowed': True}}}
         return {'decision': {'outcome': 'pass'}}
 
     nested_context = _ctx()
     nested_context['_framework_audit'] = lambda *_args, **_kwargs: None
     nested_context['_plugin_dispatch_named'] = capture_typed_operation
-    non_at_group_commands.orchestrate_ingress('ordinary', nested_context, chat_gate_enabled=True)
+    non_at_group_commands.orchestrate_ingress('ordinary', nested_context)
     typed_contexts = [
         child['_qqa_internal_payload']['context']
         for child in nested_contexts
         if isinstance(child.get('_qqa_internal_payload'), dict)
         and isinstance(child['_qqa_internal_payload'].get('context'), dict)
     ]
-    assert len(typed_contexts) >= 4
+    assert len(typed_contexts) >= 2
     assert all('_framework_audit' not in child for child in typed_contexts)
+    assert all(
+        child.get('_qqa_internal_operation') != 'wotb.chat_gate_identity_check.v1'
+        for child in nested_contexts
+    )
 
     callback_context = _ctx()
     callback_context['_framework_audit'] = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('audit unavailable'))
