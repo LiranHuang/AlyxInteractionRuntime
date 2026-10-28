@@ -22,6 +22,8 @@ grep -Fq 'After=network-online.target qqagent.service' "$tick_unit"
 grep -Fq 'WorkingDirectory=/mnt/d/OpenClawWorkspaces/QQAgent' "$tick_unit"
 grep -Fq 'ExecStart=%h/.venvs/qqagent-wsl/bin/python /mnt/d/OpenClawWorkspaces/QQAgent/scripts/team_match_tick.py' "$tick_unit"
 grep -Fq 'repo_root="${QQAGENT_REPO_ROOT:-/mnt/d/OpenClawWorkspaces/QQAgent}"' "$worker_launcher"
+grep -Fq 'node_bin="${QQAGENT_NODE_BIN:-/home/leon/.nvm/versions/node/v24.22.1/bin/node}"' "$worker_launcher"
+! grep -Fq '/home/leon/.nvm/versions/node/v24.18.0/' "$worker_launcher"
 
 if [[ -e "$ROOT/deploy/windows" || -e "$ROOT/scripts/qqagent_restart_broker.py" || -e "$ROOT/scripts/restart_qqagent_windows.py" ]]; then
   echo 'Windows owner entrypoint remains active in the repository' >&2

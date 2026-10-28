@@ -9,7 +9,7 @@ from qq_agent_service.app.config_service import get_openclaw_cli_path
 
 
 OPENCLAW_BIN = str(get_openclaw_cli_path())
-OPENCLAW_NODE_BIN_DIR = str(Path(os.environ.get('OPENCLAW_NODE_BIN_DIR') or '/home/leon/.nvm/versions/node/v24.18.0/bin').expanduser())
+OPENCLAW_NODE_BIN_DIR = str(Path(os.environ.get('OPENCLAW_NODE_BIN_DIR') or '/home/leon/.nvm/versions/node/v24.22.1/bin').expanduser())
 # The delete can archive a large persistent session. Keep the CLI RPC deadline
 # explicit and let the Python watchdog outlive it so Gateway can return its own
 # structured timeout/error rather than being killed locally first.

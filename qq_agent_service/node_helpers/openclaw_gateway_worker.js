@@ -8,7 +8,7 @@ import { airEnvironmentValue } from './air_environment.js';
 const __filename = fileURLToPath(import.meta.url);
 
 const OPENCLAW_DIST = airEnvironmentValue('ALYX_OPENCLAW_DIST', 'QQAGENT_OPENCLAW_DIST')
-  || '/home/leon/.nvm/versions/node/v24.18.0/lib/node_modules/openclaw/dist';
+  || '/home/leon/.nvm/versions/node/v24.22.1/lib/node_modules/openclaw/dist';
 const GATEWAY_URL = airEnvironmentValue('ALYX_GATEWAY_URL', 'QQAGENT_GATEWAY_URL', 'ws://127.0.0.1:18789');
 const GATEWAY_SCOPES = [
   'operator.read',
