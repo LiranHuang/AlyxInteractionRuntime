@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from typing import Any
 
-_MODEL_DIR = Path(__file__).resolve().parents[2] / 'state' / 'models' / 'air-reranker-small'
+_MODEL_DIR = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'models' / 'air-reranker-small'
 _MODEL_LOCK = threading.Lock()
 _MODEL: tuple[Any, Any] | None = None
 _MODEL_FAILED = False

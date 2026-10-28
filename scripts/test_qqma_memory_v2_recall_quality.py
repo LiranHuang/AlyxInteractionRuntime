@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app.qqma_memory_v2 import recall_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as l3
-from qq_agent_service.app.qqma_memory_v2 import recall_hybrid as hybrid
+from plugins.memory import recall_hybrid as hybrid
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_tick_memory_prompt as tick
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import _cross_layer_same_fact, _dedupe_section_items, _fair_allocate_recall_candidates, build_memory_recall_query_plan, render_front_memory_sections
 

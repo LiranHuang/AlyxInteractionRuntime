@@ -1,3 +1,4 @@
+"""Recall today's group observations for the Memory plugin."""
 from __future__ import annotations
 
 import math

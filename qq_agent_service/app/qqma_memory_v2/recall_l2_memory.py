@@ -10,7 +10,7 @@ from typing import Any
 
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import EMBEDDING_BACKEND, L2_VECTOR_INDEX_BACKEND, L2_VECTOR_INDEX_NUMPY_BACKEND, connect_l2, embed_text, l2_db_path, l2_faiss_index_path, l2_vector_index_path, l2_vector_index_status
 from plugins.memory.recall_query_guard import should_skip_recall_query
-from qq_agent_service.app.qqma_memory_v2.recall_hybrid import informative_terms, lexical_relevance, rerank_and_admit
+from plugins.memory.recall_hybrid import informative_terms, lexical_relevance, rerank_and_admit
 
 DEFAULT_TOP_K = 6
 DEFAULT_MIN_SCORE = 0.20
