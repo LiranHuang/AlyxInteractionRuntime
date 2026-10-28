@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 
 from qq_agent_service.app import qqma_session_mirror as mirror
+from plugins.join_workflows.plugin import JoinWorkflowsPlugin, _is_review_output
+from qqa_plugin_sdk import PluginContext
+from qq_agent_service.app.plugin_dispatch import run_qqma_output_postprocessors
 
 
 class Patch:
@@ -49,10 +52,36 @@ def test_join_request_review_schema_detection():
         'item_changes': [],
     }, ensure_ascii=False)
 
-    assert mirror._looks_like_join_request_review_machine_output(strict_json)
-    assert mirror._looks_like_join_request_review_machine_output(python_dict)
-    assert not mirror._looks_like_join_request_review_machine_output(normal_qqma_reply)
-    assert not mirror._looks_like_join_request_review_machine_output('建议 reject，但这是普通说明文字')
+    assert _is_review_output(strict_json)
+    assert _is_review_output(python_dict)
+    assert not _is_review_output(normal_qqma_reply)
+    assert not _is_review_output('建议 reject，但这是普通说明文字')
+
+
+def test_review_guard_short_circuits_later_plugin_stages():
+    plugin = JoinWorkflowsPlugin()
+    calls = []
+
+    class Runtime:
+        def qqma_output_postprocessors(self):
+            return [
+                {'plugin': 'join_workflows', 'name': 'join_review_output_guard', 'operation': 'join_workflows.qqma_output_guard.v1', 'metadata_keys': ['air_output_disposition']},
+                {'plugin': 'example', 'name': 'later', 'operation': 'example.output.v1', 'metadata_keys': []},
+            ]
+
+        def dispatch_named_legacy(self, name, _content, context):
+            calls.append(name)
+            if name == 'join_workflows':
+                return plugin.on_message(PluginContext.from_legacy('', context)).to_legacy()
+            return {'decision': {'outcome': 'available', 'state': context['_qqa_internal_payload']['state']}}
+
+    state = {'reply': 'text', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}
+    result = run_qqma_output_postprocessors(state, {'raw_output_text': json.dumps(_review_payload())}, runtime=Runtime())
+    assert result['metadata']['air_output_disposition'] == 'handled'
+    assert calls == ['join_workflows']
+    calls.clear()
+    result = run_qqma_output_postprocessors(state, {'raw_output_text': 'ordinary reply'}, runtime=Runtime())
+    assert result['reply'] == 'text' and calls == ['join_workflows', 'example']
 
 
 def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_wrong():
@@ -75,12 +104,21 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
     }
     cursor_updates: list[dict] = []
     audits: list[tuple[str, dict]] = []
+    plugin = JoinWorkflowsPlugin()
+
+    class Runtime:
+        def qqma_output_postprocessors(self):
+            return [{'plugin': 'join_workflows', 'name': 'join_review_output_guard', 'operation': 'join_workflows.qqma_output_guard.v1', 'metadata_keys': ['air_output_disposition']}]
+
+        def dispatch_named_legacy(self, _plugin, _content, context):
+            return plugin.on_message(PluginContext.from_legacy('', context)).to_legacy()
 
     def fail_send(*_args, **_kwargs):
         raise AssertionError('machine review JSON must not be sent to QQ')
 
     with Patch(mirror, '_post_json', lambda *_a, **_k: {'outputs': [output]}), \
          Patch(mirror, '_turn_context_for_output', lambda *_a, **_k: {'task_type': 'newcomer_joined'}), \
+         Patch(mirror, 'run_qqma_output_postprocessors', lambda state, context: run_qqma_output_postprocessors(state, context, runtime=Runtime())), \
          Patch(mirror, 'send_group_reply', fail_send), \
          Patch(mirror, 'update_route_cursor', lambda route_key, **kwargs: cursor_updates.append({'route_key': route_key, **kwargs})), \
          Patch(mirror, 'complete_route_runs', lambda *_a, **_k: None), \
@@ -88,10 +126,9 @@ def test_mirror_suppresses_runless_machine_review_even_when_turn_correlation_is_
          Patch(mirror, 'audit', lambda event_type, **payload: audits.append((event_type, payload))):
         delivered = mirror._scan_route(route, worker_url='http://127.0.0.1:18916', dry_run=False)
 
-    assert delivered == 0
+    assert delivered == 1
     assert cursor_updates == [{'route_key': 'group:111840729', 'output_id': 'machine-review-output-1', 'timestamp_ms': 1_779_980_512_345}]
-    suppressed = [payload for event, payload in audits if event == 'qqma_mirror_machine_review_output_suppressed']
-    assert suppressed and suppressed[-1]['suppress_reason'] == 'join_review_schema'
+    assert any(event == 'qqma_mirror_output_plugin_handled' for event, _payload in audits)
 
 
 def test_mirror_suppresses_plugin_declared_machine_output():

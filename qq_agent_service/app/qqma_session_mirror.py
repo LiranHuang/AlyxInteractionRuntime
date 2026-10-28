@@ -33,7 +33,6 @@ _TYPING_STATUS_LAST_SENT_MS: dict[str, int] = {}
 
 
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
-JOIN_REQUEST_REVIEW_DECISIONS = {'approve', 'manual_review', 'reject'}
 INTERNAL_DELIVERY_STATUS_PREFIXES = (
     'no further action needed',
     'already delivered',
@@ -390,22 +389,6 @@ def _is_visible_interim_output(output_type: str, *, route_is_pending: bool, acti
     if output_run_id and output_run_id not in active_run_ids:
         return False
     return not _looks_like_qqma_json_final(raw_text)
-
-
-def _looks_like_join_request_review_machine_output(text: str) -> bool:
-    payload = _jsonish_object(text)
-    if not isinstance(payload, dict):
-        return False
-    if any(key in payload for key in ('reply', 'user_id', 'safety', 'affinity', 'item_changes')):
-        return False
-    decision = str(payload.get('suggested_decision') or '').strip().lower()
-    if decision not in JOIN_REQUEST_REVIEW_DECISIONS:
-        return False
-    if not isinstance(payload.get('parsed'), dict):
-        return False
-    if 'confidence' not in payload:
-        return False
-    return any(key in payload for key in ('risk_flags', 'recommended_card', 'reason'))
 
 
 def _speaker_user_id(output: dict[str, Any], route: dict[str, Any], metadata: dict[str, Any] | None = None, turn: dict[str, Any] | None = None) -> str:
@@ -977,13 +960,6 @@ def _scan_route(
                 terminal_run_ids.add(terminal_run_id)
                 _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
             audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='delivery_policy', reply_preview=preview_text(raw_text, 120))
-            continue
-        if _looks_like_join_request_review_machine_output(text):
-            _mark_terminal_output_seen(route_key, output_id, ts)
-            if terminal_run_id:
-                terminal_run_ids.add(terminal_run_id)
-                _complete_terminal_route_runs(route_key, [terminal_run_id], status='suppressed_terminal', output_id=output_id)
-            audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='join_review_schema', reply_preview=preview_text(text, 120))
             continue
         if not text:
             _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)

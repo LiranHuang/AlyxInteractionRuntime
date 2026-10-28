@@ -538,6 +538,8 @@ def run_qqma_output_postprocessors(
             plugin_audit('qqma_output_postprocessor_receipt_invalid', plugin=plugin, stage=stage)
             continue
         current = next_state
+        if current['metadata'].get('air_output_disposition') == 'handled':
+            break
     return current
 
 

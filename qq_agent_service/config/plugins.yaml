@@ -812,6 +812,11 @@ plugins:
   enabled: true
   qqma_execution_profile:
     operation: join_workflows.qqma_execution_profile.v1
+  qqma_output_postprocessors:
+  - name: join_review_output_guard
+    operation: join_workflows.qqma_output_guard.v1
+    order: 1
+    metadata_keys: [air_output_disposition]
   permissions:
   - group.join_review
   - group.join_card

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -14,6 +15,7 @@ JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION = 'join_workflows.system_requ
 JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION = 'join_workflows.system_request_poll_lifecycle_stop.v1'
 JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION = 'join_workflows.division_join_notice.v1'
 JOIN_WORKFLOWS_QQMA_EXECUTION_PROFILE_OPERATION = 'join_workflows.qqma_execution_profile.v1'
+JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION = 'join_workflows.qqma_output_guard.v1'
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 
@@ -21,6 +23,24 @@ MAIN_GROUP_ALLOWED_INVITER_ID = '534612161'
 def _outbound_dry_run(framework) -> bool:
     config = framework.runtime_config()
     return bool((config.get('staging', {}) or {}).get('outbound_dry_run', False) or (config.get('outbound', {}) or {}).get('dry_run', False))
+
+
+def _is_review_output(text: str) -> bool:
+    value = str(text or '').strip()
+    if not (value.startswith('{') and value.endswith('}')):
+        return False
+    try:
+        payload = json.loads(value)
+    except Exception:
+        try:
+            payload = ast.literal_eval(value)
+        except Exception:
+            return False
+    if not isinstance(payload, dict) or any(key in payload for key in ('reply', 'user_id', 'safety', 'affinity', 'item_changes')):
+        return False
+    return (str(payload.get('suggested_decision') or '').strip().lower() in {'approve', 'manual_review', 'reject'}
+            and isinstance(payload.get('parsed'), dict) and 'confidence' in payload
+            and any(key in payload for key in ('risk_flags', 'recommended_card', 'reason')))
 
 
 def _qqma_execution_profile(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -145,6 +165,16 @@ class JoinWorkflowsPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION:
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
+                return PluginResult.pass_(plugin=self.name, reason='output_guard_state_invalid')
+            if _is_review_output(str(output_context.get('raw_output_text') or state.get('reply') or '')):
+                state['reply'] = ''
+                state['metadata']['air_output_disposition'] = 'handled'
+                state['audit_events'].append({'event_type': 'join_review_output_suppressed', 'payload': {}})
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == JOIN_WORKFLOWS_QQMA_EXECUTION_PROFILE_OPERATION:
             profile = _qqma_execution_profile(payload)
             if profile is None:
