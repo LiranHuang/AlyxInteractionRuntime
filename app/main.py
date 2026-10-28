@@ -1030,24 +1030,24 @@ async def _adapter_webhook(request: Request):
                         return JSONResponse({'accepted': True, 'handled': True, 'reason': 'admitted_message_ingress_router'})
                 except Exception as exc:
                     audit('admitted_message_ingress_router_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            group_memory_recorded = False
+            observation_count = 0
             if str(user_id or '') != str(self_id or ''):
                 try:
                     group_context_message_id = str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or '')
-                    group_memory_recorded = plugin_runtime().dispatch_configured_admitted_message_action('group-memory-capture', {
+                    observation_count = plugin_runtime().dispatch_configured_admitted_message_observers('observed-group-message', {
                         'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
                         'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
                         'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
                         'media': dict(media or {}),
                     })
                 except Exception as exc:
-                    audit('group_memory_capture_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
+                    audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
             if image_tick_owned:
                 audit('non_at_image_not_paired_with_later_mention', {
                     'group_id': str(group_id or ''),
                     'user_id': str(user_id or ''),
                     'message_id': str(envelope.get('message_id', '') or ''),
-                    'group_memory_recorded': bool(group_memory_recorded),
+                    'observation_count': observation_count,
                 })
                 return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})

@@ -1572,6 +1572,36 @@ class PluginHost:
             and decision['wrote']
         )
 
+    def dispatch_configured_admitted_message_observers(self, event: str, payload: Any) -> int:
+        """Notify each enabled plugin that declares this observation event."""
+        target = str(event or '').strip()
+        notified = 0
+        for manifest in sorted(self.manifests, key=self._manifest_order_key):
+            if not manifest.enabled:
+                continue
+            try:
+                specs = self._validate_admitted_message_action_specs(manifest)
+                for spec in specs:
+                    if spec['action'] != target:
+                        continue
+                    if spec['receipt'] != 'wrote_boolean':
+                        raise ConfiguredPluginAdmittedMessageActionError('observer_receipt_invalid')
+                    result = self.dispatch_named_message(manifest.name, PluginContext.from_legacy('', {
+                        '_qqa_internal_operation': spec['operation'],
+                        '_qqa_internal_payload': copy.deepcopy(payload) if isinstance(payload, dict) else {},
+                    }))
+                    if result.type == PluginResultType.PASS:
+                        continue
+                    routed = result.to_legacy()
+                    decision = routed.get('decision') if isinstance(routed, dict) else None
+                    if isinstance(decision, dict) and set(decision) == {'outcome', 'wrote'} and decision.get('outcome') == 'success' and type(decision.get('wrote')) is bool:
+                        notified += int(decision['wrote'])
+                    else:
+                        self.services.audit('configured_admitted_message_observer_invalid_receipt', plugin=manifest.name, event=target)
+            except Exception as exc:
+                self.services.audit('configured_admitted_message_observer_error', plugin=manifest.name, event=target, error_type=exc.__class__.__name__)
+        return notified
+
     def resolve_configured_admitted_message_action_receipt(self, action: str, payload: Any) -> dict[str, Any] | None:
         """Run one manifest-declared write action and return only its declared structured receipt."""
         target = str(action or '').strip()
@@ -2634,6 +2664,9 @@ class PluginRuntime:
 
     def dispatch_configured_admitted_message_action(self, action: str, payload: Any) -> bool:
         return self.host().dispatch_configured_admitted_message_action(action, payload)
+
+    def dispatch_configured_admitted_message_observers(self, event: str, payload: Any) -> int:
+        return self.host().dispatch_configured_admitted_message_observers(event, payload)
 
     def resolve_configured_admitted_message_action_receipt(self, action: str, payload: Any) -> dict[str, Any] | None:
         return self.host().resolve_configured_admitted_message_action_receipt(action, payload)

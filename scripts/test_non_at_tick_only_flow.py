@@ -38,7 +38,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
-            'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
+            'dispatch_configured_admitted_message_observers': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or 1,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
             'resolve_configured_admitted_message_ingress_router': lambda _self, _payload: None,
@@ -55,7 +55,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         })
         assert response.status_code == 200, response.text
         assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'}
-        assert captured, 'ordinary group traffic must remain available to the proactive memory owner'
+        assert len(captured) == 1 and captured[0]['action'] == 'observed-group-message'
         assert dispatched == [], 'ordinary non-@ ingress must never create an immediate QQMA route'
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth'])
@@ -85,7 +85,7 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_inbound_account_validator(lambda _self_id: (True, '', {'generation': 1}))
         main.group_message_access_decision = lambda _group_id: (True, '')
         main.plugin_runtime = lambda: type('Runtime', (), {
-            'dispatch_configured_admitted_message_action': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or True,
+            'dispatch_configured_admitted_message_observers': lambda _self, action, payload: captured.append({'action': action, 'payload': payload}) or 1,
             'dispatch_configured_admitted_message_ingress_gates': lambda _self, _event: None,
             'dispatch_configured_post_normalization_message_gate': lambda _self, _gate, _payload: None,
             'resolve_configured_admitted_message_ingress_router': lambda _self, _payload: {

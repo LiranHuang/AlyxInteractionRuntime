@@ -1166,6 +1166,46 @@ def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_order
             raise AssertionError('ambiguous admitted-message gates must fail closed')
 
 
+def test_observation_fanout_is_plugin_declared_and_failure_isolated():
+    received = []
+    class Observer:
+        priority = 10
+        def __init__(self, name, fail=False):
+            self.name = name
+            self.fail = fail
+        def on_message(self, context):
+            payload = context.extras['_qqa_internal_payload']
+            received.append((self.name, payload['text']))
+            payload['text'] = 'mutated'
+            if self.fail:
+                raise RuntimeError('observer failed')
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': True}})
+
+    def manifest(name, enabled=True):
+        return PluginManifest(name=name, module='plugins.' + name, enabled=enabled, config={'admitted_message_actions': [{
+            'action': 'observed-group-message', 'operation': name + '.observe.v1', 'receipt': 'wrote_boolean',
+        }]})
+    manifests = [manifest('broken'), manifest('first'), manifest('second'), manifest('disabled', False)]
+    host = PluginHost(manifests)
+    host.plugins = [type('Loaded', (), {'manifest': m, 'instance': Observer(m.name, m.name == 'broken'), 'name': m.name, 'priority': 10})() for m in manifests]
+    payload = {'text': 'hello'}
+    assert host.dispatch_configured_admitted_message_observers('observed-group-message', payload) == 2
+    assert received == [('broken', 'hello'), ('first', 'hello'), ('second', 'hello')]
+    assert payload == {'text': 'hello'}
+    assert host.dispatch_configured_admitted_message_observers('unsubscribed-event', payload) == 0
+    from plugins.memory.plugin import MemoryPlugin
+    memory_manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [{
+        'action': 'observed-group-message', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean',
+    }]})
+    memory = MemoryPlugin()
+    writes = []
+    memory.capture_group_message = lambda data: writes.append(data) or True
+    memory_host = PluginHost([memory_manifest])
+    memory_host.plugins = [type('Loaded', (), {'manifest': memory_manifest, 'instance': memory, 'name': 'memory', 'priority': 10})()]
+    assert memory_host.dispatch_configured_admitted_message_observers('observed-group-message', {'group_id': 'g1', 'user_id': 'u1'}) == 1
+    assert writes[0]['group_id'] == 'g1'
+
+
 def test_configured_admitted_message_actions_are_closed_and_targeted():
     class ActionPlugin:
         name = 'memory'

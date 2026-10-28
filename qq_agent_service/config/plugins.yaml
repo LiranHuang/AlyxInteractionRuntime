@@ -662,7 +662,7 @@ plugins:
     - action: router-turn-context
       operation: memory.record_router_turn_context.v1
       receipt: wrote_boolean
-    - action: group-memory-capture
+    - action: observed-group-message
       operation: memory.group_capture.v1
       receipt: wrote_boolean
     - action: router-instruction-interaction
