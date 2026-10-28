@@ -6,7 +6,7 @@ import pytest
 from plugins.arsenal import runtime
 from qq_agent_service.app import arsenal_catalog as catalog
 from qq_agent_service.app import arsenal_catalog_update_recording as recording
-from qq_agent_service.app import telegram_recharge_bot as telegram
+from plugins.arsenal import telegram_recharge_bot as telegram
 
 
 @pytest.mark.parametrize('title', ['集装箱、金币和铁杯订阅', 'Brennos集装箱 x1', '坦克礼包'])

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qq_agent_service.app import telegram_recharge_bot as bot
+from plugins.arsenal import telegram_recharge_bot as bot
 
 
 def test_telegram_recharge_webhook_dry_run_route() -> None:
