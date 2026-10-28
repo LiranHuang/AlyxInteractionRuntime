@@ -664,7 +664,7 @@ def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
     evidence = normalized['metadata']['memory_build_evidence']
     assert evidence['subject_user_id'] == '343282863'
     assert evidence['group_id'] == '1072756612'
-    assert evidence['evidence_message_ids'] == ['1999397264']
+    assert evidence['evidence_message_ids'] == ['1999397264', 'qqa-in-bad']
     assert evidence['confidence'] == 0.91
 
 

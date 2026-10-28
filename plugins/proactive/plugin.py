@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.proactive import runtime as proactive_runtime
@@ -152,11 +153,37 @@ class ProactivePlugin:
             source = 'active_mention_reply' if bool(delivery.get('direct_bot_mention')) else ('private_direct_reply' if route_scene == 'private' and not group_id else '')
         if not source:
             return PluginResult.pass_(plugin=self.name, reason='model_final_memory_not_eligible')
+        normalized = proactive_runtime._normalize_memory_build_evidence(evidence)
+        if len(normalized) != 1:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_invalid')
+        candidate = normalized[0]
+        if not re.fullmatch(r'\d{5,20}', candidate['subject_user_id']):
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_invalid')
+        if route_scene == 'private':
+            speaker = str(turn.get('speaker_user_id') or '').strip()
+            inbound_id = str(turn.get('inbound_message_id') or '').strip()
+            raw_ids = evidence.get('evidence_message_ids') or evidence.get('message_ids') or evidence.get('evidence_ids') or []
+            if isinstance(raw_ids, (str, int)):
+                raw_ids = [raw_ids]
+            if (not speaker or candidate['subject_user_id'] != speaker or str(evidence.get('group_id') or '').strip()
+                    or not re.fullmatch(r'\d{1,20}', inbound_id)
+                    or not isinstance(raw_ids, list) or [str(item).strip() for item in raw_ids] != [inbound_id]
+                    or (origin == 'session_mirror' and user_id != speaker)):
+                return PluginResult.pass_(plugin=self.name, reason='model_final_memory_provenance_mismatch')
+        else:
+            raw_ids = evidence.get('evidence_message_ids') or evidence.get('message_ids') or evidence.get('evidence_ids') or []
+            if isinstance(raw_ids, (str, int)):
+                raw_ids = [raw_ids]
+            numeric_ids = {str(item or '').strip() for item in raw_ids if re.fullmatch(r'\d{1,20}', str(item or '').strip())} if isinstance(raw_ids, list) else set()
+            candidate['evidence_message_ids'] = [mid for mid in candidate['evidence_message_ids'] if mid in numeric_ids]
+            if (not re.fullmatch(r'\d{5,20}', candidate['group_id'])
+                    or candidate['group_id'] != group_id or not candidate['evidence_message_ids']):
+                return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_invalid')
         try:
             result = self.evaluate_memory_build_trigger({
                 'source_kind': 'model_final',
                 'subtype': source,
-                'evidence': dict(evidence),
+                'evidence': candidate,
                 'reply_text': str(payload.get('reply_text') or ''),
                 'task_type': task_type,
                 'route_scene': route_scene,
@@ -199,6 +226,10 @@ class ProactivePlugin:
             return {'enqueued': 0, 'skipped': True, 'reason': 'memory_service_unavailable'}
         if service is None:
             return {'enqueued': 0, 'skipped': True, 'reason': 'memory_plugin_disabled'}
+        if str(payload.get('source_kind') or '') == 'model_final':
+            check_scope = getattr(service, 'scope_enabled', None)
+            if not callable(check_scope) or not check_scope(str(payload.get('group_id') or '')):
+                return {'enqueued': 0, 'skipped': True, 'reason': 'memory_scope_disabled'}
         return proactive_runtime.evaluate_memory_build_trigger(payload)
 
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from qq_agent_service.app.audit_logger import audit
 
@@ -12,6 +12,12 @@ MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS = 30 * MEMORY_RELIABILITY_DAILY_INTE
 
 class MemoryPluginService:
     """Memory plugin's implementation of the public memory-service contract."""
+
+    def __init__(self, scope_enabled: Callable[[str], bool] | None = None) -> None:
+        self._scope_enabled = scope_enabled
+
+    def scope_enabled(self, group_id: str) -> bool:
+        return bool(self._scope_enabled is not None and self._scope_enabled(str(group_id or '')))
 
     def get_group_recent_context(self, *, group_id: str, limit: int) -> dict[str, Any]:
         from plugins.memory.group_recent_context import get_group_recent_context

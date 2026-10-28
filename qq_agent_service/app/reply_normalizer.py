@@ -187,69 +187,6 @@ def _normalize_message_confidence_meta(value: Any) -> dict[str, Any] | None:
     return {'score': score, 'stance': stance}
 
 
-def _normalize_memory_build_evidence_item(value: Any) -> dict[str, Any] | None:
-    value = _jsonish_to_value(value)
-    if not isinstance(value, dict):
-        return None
-    subject_user_id = _normalize_reply_user_id(
-        value.get('subject_user_id')
-        or value.get('candidate_user_id')
-        or value.get('user_id')
-    )
-    group_id = _normalize_reply_user_id(value.get('group_id'))
-    raw_ids = (
-        value.get('evidence_message_ids')
-        or value.get('message_ids')
-        or value.get('evidence_ids')
-        or []
-    )
-    if isinstance(raw_ids, (str, int)):
-        raw_ids = [raw_ids]
-    evidence_ids: list[str] = []
-    seen: set[str] = set()
-    if isinstance(raw_ids, list):
-        for raw in raw_ids:
-            mid = str(raw or '').strip()
-            if not re.fullmatch(r'\d{1,20}', mid) or mid in seen:
-                continue
-            seen.add(mid)
-            evidence_ids.append(mid)
-            if len(evidence_ids) >= 8:
-                break
-    try:
-        confidence = float(value.get('confidence', 0.0) or 0.0)
-    except Exception:
-        confidence = 0.0
-    confidence = max(0.0, min(1.0, confidence))
-    reason = str(value.get('reason') or '').strip()[:160]
-    if not subject_user_id or not group_id or not evidence_ids:
-        return None
-    return {
-        'subject_user_id': subject_user_id,
-        'group_id': group_id,
-        'evidence_message_ids': evidence_ids,
-        'confidence': confidence,
-        'reason': reason,
-    }
-
-
-def _normalize_memory_build_evidence_meta(value: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
-    value = _jsonish_to_value(value)
-    if isinstance(value, dict) and isinstance(value.get('items'), list):
-        value = value.get('items')
-    if isinstance(value, list):
-        out: list[dict[str, Any]] = []
-        for raw in value:
-            item = _normalize_memory_build_evidence_item(raw)
-            if item:
-                out.append(item)
-            if len(out) >= 4:
-                break
-        return out if out else None
-    item = _normalize_memory_build_evidence_item(value)
-    return item if item else None
-
-
 def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]:
     current = value
     depth = 0
@@ -290,9 +227,9 @@ def _extract_metadata_from_any(value: Any, max_depth: int = 4) -> dict[str, Any]
                     moderation_actions = _metadata_action_list(raw_actions)
                     found['moderation_actions'] = moderation_actions
                 if 'memory_build_evidence' in candidate and 'memory_build_evidence' not in found:
-                    memory_build_evidence = _normalize_memory_build_evidence_meta(candidate.get('memory_build_evidence'))
-                    if memory_build_evidence:
-                        found['memory_build_evidence'] = memory_build_evidence
+                    opaque = _bounded_opaque_metadata(candidate.get('memory_build_evidence'))
+                    if opaque is not None:
+                        found['memory_build_evidence'] = opaque
                 if 'meme_learning' in candidate and 'meme_learning' not in found:
                     opaque = _bounded_opaque_metadata(candidate.get('meme_learning'))
                     if opaque is not None:
@@ -551,9 +488,10 @@ def _canonical_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
                 verdict[name] = [str(x).strip()[:80] for x in item[:8] if isinstance(x, (str, int, float, bool))]
         if verdict:
             out['canonical_safety_verdict'] = verdict
-    memory_build_evidence = _normalize_memory_build_evidence_meta(raw.get('memory_build_evidence')) if 'memory_build_evidence' in raw else None
-    if memory_build_evidence:
-        out['memory_build_evidence'] = memory_build_evidence
+    if 'memory_build_evidence' in raw:
+        opaque = _bounded_opaque_metadata(raw['memory_build_evidence'])
+        if opaque is not None:
+            out['memory_build_evidence'] = opaque
     if 'meme_learning' in raw:
         opaque = _bounded_opaque_metadata(raw['meme_learning'])
         if opaque is not None:

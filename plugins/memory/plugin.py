@@ -62,7 +62,7 @@ class MemoryPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = MemoryPluginService()
+        self.service = MemoryPluginService(scope_enabled=self._scope_enabled)
         self.owner_user_ids = [str(item) for item in (self.config.get('owner_user_ids') or ['534612161'])]
 
     def setup(self, services: PluginServices) -> None:

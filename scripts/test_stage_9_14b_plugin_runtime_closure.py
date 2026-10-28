@@ -3111,15 +3111,15 @@ def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
     plugin.evaluate_memory_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
     result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
         'origin': 'persistent_backend',
-        'metadata': {'memory_build_evidence': {'subject_user_id': 'u1'}},
+        'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
         'reply_text': '收到',
         'output_is_interim': False,
-        'turn': {'reply_delivery': {}, 'task_type': '', 'current_speaker': {'user_id': 'u1'}, 'group': {}},
+        'turn': {'reply_delivery': {}, 'task_type': '', 'speaker_user_id': '10001', 'inbound_message_id': '123456', 'current_speaker': {'user_id': '10001'}, 'group': {}},
     }})
     assert result.reason == 'model_final_memory_build_checked'
     assert captured == {'signal': {
         'source_kind': 'model_final', 'subtype': 'private_direct_reply',
-        'evidence': {'subject_user_id': 'u1'}, 'reply_text': '收到',
+        'evidence': {'subject_user_id': '10001', 'group_id': '', 'evidence_message_ids': ['123456'], 'confidence': 0.9, 'reason': ''}, 'reply_text': '收到',
         'task_type': '', 'route_scene': 'private', 'group_id': '',
     }}
     assert plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {'origin': 'persistent_backend'}}).type == PluginResultType.PASS
@@ -3132,6 +3132,75 @@ def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
         assert '.evaluate_memory_build_trigger(' not in source
         assert "'proactive.memory_build_trigger.v1'" not in source
         assert "emit_plugin_event('air.model_final.v1'" in source
+
+
+def test_private_model_evidence_requires_exact_turn_provenance() -> None:
+    from plugins.proactive.plugin import ProactivePlugin
+    from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+
+    plugin = ProactivePlugin()
+    calls = []
+    plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
+    evidence = {'subject_user_id': '10001', 'group_id': '', 'evidence_message_ids': ['123456'], 'confidence': 0.9}
+    metadata = normalize_model_reply_with_metadata({'reply': '收到', 'memory_build_evidence': evidence})['metadata']
+    turn = {'speaker_user_id': '10001', 'inbound_message_id': '123456', 'route': {'scene': 'private', 'user_id': '10001'}}
+    def emit(evidence_value, turn_value):
+        return plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
+            'origin': 'session_mirror', 'metadata': {'memory_build_evidence': evidence_value},
+            'reply_text': '收到', 'turn': turn_value,
+        }})
+    assert emit(metadata['memory_build_evidence'], turn).reason == 'model_final_memory_build_checked'
+    assert len(calls) == 1 and calls[0]['evidence']['subject_user_id'] == '10001'
+    assert emit({**evidence, 'subject_user_id': '20002'}, turn).reason == 'model_final_memory_provenance_mismatch'
+    assert emit({**evidence, 'evidence_message_ids': ['123456', '999999']}, turn).reason == 'model_final_memory_provenance_mismatch'
+    assert emit({**evidence, 'group_id': 'invalid'}, turn).reason == 'model_final_memory_provenance_mismatch'
+    assert emit(evidence, {**turn, 'inbound_message_id': ''}).reason == 'model_final_memory_provenance_mismatch'
+    assert emit(evidence, {**turn, 'route': {'scene': 'private', 'user_id': '20002'}}).reason == 'model_final_memory_provenance_mismatch'
+    assert len(calls) == 1
+
+
+def test_group_model_evidence_retains_numeric_identifier_boundary() -> None:
+    from plugins.proactive.plugin import ProactivePlugin
+
+    plugin = ProactivePlugin()
+    calls = []
+    plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
+    turn = {'reply_delivery': {'direct_bot_mention': True}, 'route': {'scene': 'group', 'group_id': '10002'}}
+    def emit(ids):
+        return plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
+            'origin': 'session_mirror', 'reply_text': '收到', 'turn': turn,
+            'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'group_id': '10002', 'evidence_message_ids': ids, 'confidence': 0.9}},
+        }})
+    assert emit(['123456', 'qqa-in-999999']).reason == 'model_final_memory_build_checked'
+    assert calls[0]['evidence']['evidence_message_ids'] == ['123456']
+    assert emit(['qqa-in-999999']).reason == 'model_final_memory_evidence_invalid'
+    assert len(calls) == 1
+
+
+def test_model_memory_build_respects_memory_plugin_scope(monkeypatch) -> None:
+    from plugins.memory.plugin import MemoryPlugin
+    from plugins.proactive import runtime
+    from plugins.proactive.plugin import ProactivePlugin
+    from qqa_plugin_sdk import PluginServices
+
+    memory = MemoryPlugin(config={'scope': {'default': 'enabled', 'private_enabled': False, 'disabled_groups': ['10002']}})
+    proactive = ProactivePlugin(services=PluginServices(memory=memory.service))
+    calls = []
+    monkeypatch.setattr(runtime, 'evaluate_memory_build_trigger', lambda payload: calls.append(payload) or {'enqueued': 1})
+    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': ''})['reason'] == 'memory_scope_disabled'
+    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': '10002'})['reason'] == 'memory_scope_disabled'
+    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': '10003'})['enqueued'] == 1
+    assert len(calls) == 1
+    event = {'event_type': 'air.model_final.v1', 'payload': {
+        'origin': 'persistent_backend', 'reply_text': '收到',
+        'turn': {'speaker_user_id': '10001', 'inbound_message_id': '123456'},
+        'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
+    }}
+    proactive.on_event(event)
+    assert len(calls) == 1
+    memory.config['scope']['private_enabled'] = True
+    proactive.on_event(event)
+    assert len(calls) == 2 and calls[-1]['evidence']['subject_user_id'] == '10001'
 
 
 def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:
