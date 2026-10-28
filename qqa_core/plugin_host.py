@@ -1257,6 +1257,21 @@ class PluginHost:
                 )
         return sorted(accepted, key=lambda item: int(item['order']))
 
+    def qqma_event_metadata_keys(self) -> list[str]:
+        """Collect bounded declarations from enabled event consumers."""
+        keys: set[str] = set()
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_event_metadata_keys
+            if raw is None:
+                continue
+            if (not isinstance(raw, list) or len(raw) > 16
+                    or any(not isinstance(key, str) or not _QQMA_WORKER_CONTEXT_KEY.fullmatch(key) for key in raw)
+                    or len(set(raw)) != len(raw)):
+                self.services.audit('qqma_event_metadata_declaration_invalid', plugin=manifest.name)
+                continue
+            keys.update(raw)
+        return sorted(keys)
+
     def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
         """Return the sole manifest-declared user identity augmentation provider.
 
@@ -2724,6 +2739,9 @@ class PluginRuntime:
 
     def qqma_output_postprocessors(self) -> list[dict[str, str | int]]:
         return self.host().qqma_output_postprocessors()
+
+    def qqma_event_metadata_keys(self) -> list[str]:
+        return self.host().qqma_event_metadata_keys()
 
     def outbound_presentation_token_resolvers(self) -> list[dict[str, str | int]]:
         return self.host().outbound_presentation_token_resolvers()

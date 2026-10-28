@@ -1891,3 +1891,18 @@ if __name__ == '__main__':
     test_runtime_health_projection_facade_delegates_without_translation()
     test_plugin_host_forwards_qqma_prompt_fragment_collector_to_proactive()
     print('OK: plugin SDK dispatcher verified')
+
+
+def test_event_metadata_declarations_are_enabled_bounded_and_validated():
+    events = []
+    services = PluginServices(logger=lambda name, payload: events.append((name, payload)))
+    manifests = [
+        PluginManifest.from_dict({'name': 'one', 'module': 'x', 'qqma_event_metadata_keys': ['memory_fact', 'meme_fact']}),
+        PluginManifest.from_dict({'name': 'two', 'module': 'x', 'qqma_event_metadata_keys': ['meme_fact']}),
+        PluginManifest.from_dict({'name': 'off', 'module': 'x', 'enabled': False, 'qqma_event_metadata_keys': ['disabled_fact']}),
+        PluginManifest.from_dict({'name': 'bad', 'module': 'x', 'qqma_event_metadata_keys': ['invalid-key']}),
+        PluginManifest.from_dict({'name': 'duplicate', 'module': 'x', 'qqma_event_metadata_keys': ['x', 'x']}),
+    ]
+    host = PluginHost(manifests=manifests, services=services)
+    assert host.qqma_event_metadata_keys() == ['meme_fact', 'memory_fact']
+    assert sum(name == 'qqma_event_metadata_declaration_invalid' for name, _ in events) == 2
