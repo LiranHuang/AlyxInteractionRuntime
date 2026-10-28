@@ -199,6 +199,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'should_async', lambda *args, **kwargs: (False, 'chat', 'group:g1', False), create=True),
         patch.object(router, 'try_acquire', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
+        patch.object(router, '_resolve_quoted_message', lambda *args, **kwargs: (None, [], [])),
         patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}, create=True),
         patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}, create=True),
     ]
