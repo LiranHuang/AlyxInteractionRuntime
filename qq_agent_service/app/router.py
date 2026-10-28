@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import html
-import importlib.util
 import mimetypes
 import time
 import json
@@ -52,7 +51,6 @@ from qq_agent_service.app.plugin_dispatch import (
 from qq_agent_service.app.qqma_session_control import handle_qqma_session_control
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-QQAGENT_ROOT = SERVICE_ROOT.parent
 
 
 def _route_plugins(content: str, context: dict[str, Any] | None = None) -> str | dict[str, Any] | None:
@@ -289,13 +287,6 @@ def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | N
     return isinstance(decision, dict) and decision.get('active') is True
 
 
-_MENTION_PARSE_PATH = QQAGENT_ROOT / 'app' / 'mention_parse.py'
-_MENTION_PARSE_SPEC = importlib.util.spec_from_file_location('qqagent_shared_mention_parse', _MENTION_PARSE_PATH)
-if _MENTION_PARSE_SPEC is None or _MENTION_PARSE_SPEC.loader is None:
-    raise RuntimeError(f'Cannot load mention parser from {_MENTION_PARSE_PATH}')
-_MENTION_PARSE_MODULE = importlib.util.module_from_spec(_MENTION_PARSE_SPEC)
-_MENTION_PARSE_SPEC.loader.exec_module(_MENTION_PARSE_MODULE)
-_shared_extract_textual_bot_mention = _MENTION_PARSE_MODULE.extract_textual_bot_mention
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
 MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
 # One backend-owned cap governs every regular QQ image-tool source sent to
@@ -424,15 +415,6 @@ def _record_plugin_instruction_interaction(
         })
     except Exception:
         return False
-
-
-def is_textual_bot_mention(content: str) -> bool:
-    hit, _, _, _ = _extract_textual_bot_mention(content)
-    return hit
-
-
-def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
-    return _shared_extract_textual_bot_mention(content)
 
 
 def _role_label(user_id: str | None) -> str:

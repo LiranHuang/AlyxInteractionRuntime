@@ -297,15 +297,6 @@ def audit(event_type: str, payload: dict[str, Any]) -> None:
     unified_audit(event_type, **payload)
 
 
-def _extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
-    # Delegate to a dependency-light helper module so we can unit-test mention parsing
-    # without importing the whole FastAPI runtime.
-    from app.mention_parse import extract_textual_bot_mention
-
-    return extract_textual_bot_mention(content)
-
-
-
 def admin_token() -> str:
     admin = CFG.get('admin', {}) or {}
     env_name = str(admin.get('auth_token_env', 'QQAGENT_ADMIN_TOKEN'))

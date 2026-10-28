@@ -12,10 +12,55 @@ LIFECYCLE_STOP_OPERATION = 'interaction_trigger.lifecycle_stop.v1'
 CONVERSATION_TRIGGER_OPERATION = 'interaction_trigger.conversation_trigger.v1'
 
 
+def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
+    """Detect textual @Alyx / Alyx wake-ups in raw text.
+
+    Returns: (hit, source, matched_prefix, preserved_text)
+    - hit: whether the message should be treated as directly mentioning the bot
+    - source: textual_at|textual_name|textual_at_tail|none
+    - matched_prefix: the portion that matched the wake-up (for auditing/debug)
+    - preserved_text: the original message text; mention detection must never rewrite content
+    """
+    raw = str(content or '').strip()
+    if not raw:
+        return False, 'none', '', ''
+
+    # Support the common group-card suffix like: @Alyx(稳定性测试中)
+    mention_suffix = r'(?:\s*[\(（][^\)）]*[\)）])?'
+
+    # 1) @Alyx / ＠Alyx
+    m_at = re.match(rf'^[\s\u3000]*[@＠]\s*(alyx){mention_suffix}(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    if m_at:
+        prefix = raw[:m_at.end()].strip()
+        return True, 'textual_at', prefix, raw
+
+    # 2) Alyx 开头 + 分隔符
+    m_name = re.match(rf'^[\s\u3000]*(alyx){mention_suffix}(?=$|[\s\u3000:：,，.!?！？])', raw, flags=re.I)
+    if m_name:
+        prefix = raw[:m_name.end()].strip()
+        return True, 'textual_name', prefix, raw
+
+    # 3) Alyx 开头 + 无分隔常见唤醒短句白名单
+    m_head = re.match(rf'^[\s\u3000]*(alyx){mention_suffix}(.+)$', raw, flags=re.I)
+    if m_head:
+        suffix = str(m_head.group(2) or '').strip()
+        wake_starts = (
+            '在不在', '在吗', '醒醒', '你好', '帮我', '查', '查询', '绑定', 'help', '帮助'
+        )
+        if any(suffix.lower().startswith(x.lower()) for x in wake_starts):
+            prefix = raw[:m_head.end() - len(suffix)].strip()
+            return True, 'textual_name', prefix, raw
+
+    # 4) 尾部 @Alyx
+    m_tail = re.search(rf'([\s\u3000]*[@＠]\s*alyx{mention_suffix}[\s\u3000]*)$', raw, flags=re.I)
+    if m_tail:
+        return True, 'textual_at_tail', m_tail.group(0).strip(), raw
+
+    return False, 'none', '', raw
+
+
 def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
     """Decide whether normalized inbound facts initiate a model conversation."""
-    from app.mention_parse import extract_textual_bot_mention
-
     scene = str(payload.get('scene') or '')
     text = str(payload.get('content') or '').strip()
     raw_text = str(payload.get('raw_text') or '').strip()
