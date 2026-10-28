@@ -14,6 +14,14 @@ class MemoryPluginService:
         from plugins.memory.user_recent_context import get_user_recent_context
         return get_user_recent_context(user_id, limit=limit)
 
+    def mark_l3_pending(self, state: dict[str, Any], *, item: dict[str, Any], result: dict[str, Any], now: float, excluded_user_ids: set[str]) -> None:
+        from plugins.memory.l3_maintenance import L3Maintenance
+        L3Maintenance(excluded_user_ids).mark_pending(state, item=item, result=result, now=now)
+
+    def process_l3_drain(self, data: dict[str, Any], now: float, *, excluded_user_ids: set[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+        from plugins.memory.l3_maintenance import L3Maintenance
+        return L3Maintenance(excluded_user_ids).process_drain(data, now)
+
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.build_l2_memory import build_l2_memory
         return build_l2_memory(

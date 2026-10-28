@@ -5,6 +5,12 @@ import re
 from typing import Any
 
 
+def normalize_decimal_identifier(value: Any) -> str:
+    """Return a bounded decimal identifier or an empty string."""
+    text = str(value or '').strip()
+    return text if text.isdigit() and len(text) <= 20 else ''
+
+
 def prompt_message_id(value: Any) -> str:
     """Return a stable transport message ID suitable for AIR context payloads."""
     raw = str(value or '').strip()

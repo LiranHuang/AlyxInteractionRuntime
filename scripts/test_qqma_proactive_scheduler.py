@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from qq_agent_service.app import openclaw_persistent_backend
 from qqa_core import build_default_plugin_host
 from plugins.proactive import runtime as scheduler
+from plugins.memory.l3_maintenance import L3Maintenance, L3_BUILD_PENDING_MIN_L2_ITEMS, L3_BUILD_PENDING_MAX_DELAY_SECONDS, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN
 from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.message_ids import prompt_message_id
@@ -84,6 +85,17 @@ def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
     stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
+    stack.enter_context(Patch(scheduler, '_process_l2_lifecycle_maintenance', lambda data, _now: (data, {'skipped': True})))
+    stack.enter_context(Patch(scheduler, '_process_memory_reliability_controls', lambda data, _now: (data, {'skipped': True})))
+
+
+def _test_memory_maintenance_service() -> SimpleNamespace:
+    return SimpleNamespace(
+        mark_l3_pending=lambda state, *, item, result, now, excluded_user_ids: L3Maintenance(excluded_user_ids).mark_pending(
+            state, item=item, result=result, now=now,
+        ),
+        process_l3_drain=lambda data, _now, **_kwargs: (data, {'skipped': True, 'reason': 'test_no_l3_work'}),
+    )
 
 
 def _iso(ts: float) -> str:
@@ -123,9 +135,9 @@ def test_proactive_tick_uses_single_3_minute_window() -> None:
     assert scheduler.MEMORY_BUILD_DRAIN_STEP_SECONDS == 60
     assert scheduler.MEMORY_BUILD_WAKE_WINDOW_SECONDS == 300
     assert scheduler.L1_RECENT_INGRESS_TRIGGER_MESSAGES == 5
-    assert scheduler.L3_BUILD_PENDING_MIN_L2_ITEMS == 5
-    assert scheduler.L3_BUILD_PENDING_MAX_DELAY_SECONDS == 600
-    assert scheduler.L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
+    assert L3_BUILD_PENDING_MIN_L2_ITEMS == 5
+    assert L3_BUILD_PENDING_MAX_DELAY_SECONDS == 600
+    assert L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
 def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
@@ -1084,6 +1096,7 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
 
         idle = scheduler.run_once()
@@ -1170,6 +1183,7 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
@@ -1186,6 +1200,55 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
     assert entry['quality_gate_reject_reasons'] == {'short_lived': 1, 'missing_stable_fact': 1}
     assert state['memory_build']['queue'] == {}
     assert 'l3_pending' not in state['memory_build']
+
+
+def test_memory_build_keeps_queue_when_l3_pending_registration_fails() -> None:
+    now = 10_000.0
+    data = {'memory_build': {
+        'queue': {'g1:1001': {'subject_user_id': '1001', 'group_id': 'g1', 'attempts': 0}},
+        'wake_until_at': now + 300, 'next_drain_at': now, 'wake_processed_count': 0,
+    }}
+
+    def fail_mark(*_args, **_kwargs):
+        raise RuntimeError('pending registration failed')
+
+    with Patch(scheduler, '_run_triggered_memory_build', lambda _item: {'ok': True, 'l2_inserted': 1}), \
+         Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(mark_l3_pending=fail_mark)), \
+         Patch(scheduler, 'audit', lambda *_args, **_kwargs: None):
+        updated, result = scheduler._process_memory_build_drain(data, now)
+    assert result['processed'] is False
+    assert 'g1:1001' in updated['memory_build']['queue']
+    assert updated['memory_build']['queue']['g1:1001']['backoff_until_at'] > now
+
+
+def test_memory_plugin_owns_l3_pending_and_excludes_bot_identity() -> None:
+    from plugins.memory.service import MemoryPluginService
+
+    state = {}
+    MemoryPluginService().mark_l3_pending(
+        state,
+        item={'subject_user_id': '1001', 'group_id': '1072756612'},
+        result={'l2_inserted': 2, 'l2': {
+            'touched_subject_user_ids': ['2267236706', '1001', '1001'],
+            'touched_group_ids': ['1072756612'],
+        }},
+        now=1000,
+        excluded_user_ids={'2267236706'},
+    )
+    assert state['l3_pending']['user_ids'] == ['1001']
+    assert state['l3_pending']['group_ids'] == ['1072756612']
+    assert state['l3_pending']['pending_l2_items'] == 2
+    assert state['l3_pending']['next_due_at'] == 1000 + L3_BUILD_PENDING_MAX_DELAY_SECONDS
+
+
+def test_memory_service_l3_drain_skips_without_profile_backlog() -> None:
+    from plugins.memory.service import MemoryPluginService
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+
+    with Patch(l2_builder, 'l3_consumer_backlog', lambda: {'pending': []}):
+        data, result = MemoryPluginService().process_l3_drain({'memory_build': {}}, 1000, excluded_user_ids=set())
+    assert data == {'memory_build': {}}
+    assert result == {'skipped': True, 'reason': 'no_l3_pending'}
 
 
 def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
@@ -1287,7 +1350,7 @@ def test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once() -> None:
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'rebuild_l3_kg', fake_kg))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', fake_l2_kg))
-        data, result = scheduler._process_l3_build_drain(data, now['value'])
+        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now['value'])
 
     assert result['processed'] is True
     assert result['users_built'] == 3
@@ -1340,8 +1403,8 @@ def test_l3_group_profile_success_is_not_reinvoked_on_next_drain() -> None:
         stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', fake_group_work))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', fake_group))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, first = scheduler._process_l3_build_drain(data, now)
-        data, second = scheduler._process_l3_build_drain(data, now + scheduler.TICK_SECONDS)
+        data, first = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now)
+        data, second = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now + scheduler.TICK_SECONDS)
 
     assert first['processed'] is True
     assert second == {'skipped': True, 'reason': 'no_l3_pending'}
@@ -1375,8 +1438,8 @@ def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
 
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', raise_group_failure))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **_kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, first = scheduler._process_l3_build_drain(data, now)
-        data, second = scheduler._process_l3_build_drain(data, now + scheduler.TICK_SECONDS)
+        data, first = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now)
+        data, second = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, now + scheduler.TICK_SECONDS)
 
     pending = data['memory_build']['l3_pending']
     assert first['processed'] is True
@@ -1386,7 +1449,7 @@ def test_l3_group_profile_exception_is_deferred_until_next_due_window() -> None:
     assert len(group_work_calls) == 2
     assert pending['group_ids'] == ['1072756612']
     assert pending['pending_l2_items'] == 1
-    assert pending['next_due_at'] == now + scheduler.L3_BUILD_PENDING_MAX_DELAY_SECONDS
+    assert pending['next_due_at'] == now + L3_BUILD_PENDING_MAX_DELAY_SECONDS
 
 
 def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
@@ -1398,7 +1461,7 @@ def test_l3_group_profile_ignores_knowledge_graph_only_backlog() -> None:
             {'consumer': 'knowledge_graph_extractor', 'subject_user_id': '', 'group_id': '1072756612', 'count': 9},
         ]}))
         stack.enter_context(Patch(l2_builder, 'pending_l3_group_profile_work', lambda **kwargs: group_work_calls.append(kwargs) or []))
-        data, result = scheduler._process_l3_build_drain({'memory_build': {}}, 30_000.0)
+        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain({'memory_build': {}}, 30_000.0)
 
     assert result == {'skipped': True, 'reason': 'no_l3_pending'}
     assert data == {'memory_build': {}}
@@ -1423,7 +1486,7 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles_batch', lambda **kwargs: user_calls.append(kwargs) or {'ok': True, 'users_built': 1, 'failed_user_ids': []}))
         stack.enter_context(Patch(l3_builder, 'build_l3_group_profiles', lambda **kwargs: group_calls.append(kwargs) or {'ok': True, 'groups_built': 0}))
         stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: {'ok': True, 'processed': 0, 'failed': 0}))
-        data, result = scheduler._process_l3_build_drain(data, 20_000.0)
+        data, result = L3Maintenance(scheduler.BOT_USER_IDS).process_drain(data, 20_000.0)
 
     assert result['processed'] is True
     assert user_calls[0]['user_ids'] == ['1004']
@@ -1527,6 +1590,7 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
 
         ret = scheduler.evaluate_memory_build_trigger(
@@ -1582,6 +1646,7 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
+        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
 
         ret = scheduler.evaluate_memory_build_trigger(
