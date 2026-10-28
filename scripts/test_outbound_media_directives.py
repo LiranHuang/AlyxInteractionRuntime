@@ -47,6 +47,10 @@ class FakeSnowluma:
         self.private_forward_calls.append((user_id, messages))
         return {'ok': self.private_ok, 'status_code': 200, 'body': {'retcode': 0 if self.private_ok else 200, 'status': 'ok' if self.private_ok else 'failed', 'data': {'message_id': 123}}}
 
+    def perform_action(self, action, *, target_id, message, delivery_context):
+        assert action == 'send_private_forward'
+        return self.send_private_forward_msg(target_id, message)
+
 
 class UnknownStatusSnowluma(FakeSnowluma):
     def send_group_segments(self, group_id, segments, **_kwargs):
@@ -168,10 +172,11 @@ def test_snowluma_media_segments_use_longer_transport_timeout():
 
 
 def test_private_forward_text_sends_chunked_nodes():
-    old_client = outbound.get_snowluma_client
     fake = FakeSnowluma()
+    old_transport, old_identity = outbound._outbound_message_transport, outbound.get_bot_identity
     try:
-        outbound.get_snowluma_client = lambda: fake
+        outbound._outbound_message_transport = lambda *_args, **_kwargs: ('snowluma', fake)
+        outbound.get_bot_identity = lambda: {'self_id': 'bot-a', 'name': 'Bot A'}
         result = outbound.send_private_forward_text(
             '534612161',
             '铁血信条 总览',
@@ -179,15 +184,40 @@ def test_private_forward_text_sends_chunked_nodes():
             source='test_private_forward_text',
         )
     finally:
-        outbound.get_snowluma_client = old_client
+        outbound._outbound_message_transport, outbound.get_bot_identity = old_transport, old_identity
     assert result['success'] is True
     assert len(fake.private_forward_calls) == 1
     uid, nodes = fake.private_forward_calls[0]
     assert uid == '534612161'
     assert len(nodes) >= 2
     assert all(node['type'] == 'node' for node in nodes)
+    assert all(node['data']['uin'] == 'bot-a' and node['data']['name'] == 'Bot A' for node in nodes)
     assert '【铁血信条 总览】' in nodes[0]['data']['content']
     assert '(1/' in nodes[0]['data']['content']
+
+
+def test_private_forward_uses_explicit_identity_and_fails_closed_when_unknown(monkeypatch):
+    fake = FakeSnowluma()
+    monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *_args, **_kwargs: ('snowluma', fake))
+    monkeypatch.setattr(outbound, 'get_bot_identity', lambda: {'self_id': 'bot-a', 'name': 'Bot A'})
+    result = outbound.send_private_forward_text('user', 'title', 'text', context={'self_id': 'bot-b', 'bot_name': 'Bot B'})
+    assert result['success'] is True
+    assert fake.private_forward_calls[0][1][0]['data']['uin'] == 'bot-b'
+    assert fake.private_forward_calls[0][1][0]['data']['name'] == 'Bot B'
+    monkeypatch.setattr(outbound, 'get_bot_identity', lambda: {'self_id': '', 'name': 'Alyx'})
+    result = outbound.send_private_forward_text('user', 'title', 'text')
+    assert result == {'success': False, 'skipped': True, 'reason': 'bot_identity_unavailable'}
+    assert len(fake.private_forward_calls) == 1
+
+
+def test_bot_identity_never_falls_back_to_an_unrelated_account(monkeypatch, tmp_path):
+    from qq_agent_service.app import config_service
+    monkeypatch.setattr(config_service, 'active_snowluma_account_id', lambda: '')
+    monkeypatch.setattr(config_service, 'resolve_bridge_config_path', lambda: tmp_path / 'missing-bridge.yaml')
+    monkeypatch.setattr(config_service, 'get_snowluma_adapter_config_path', lambda: tmp_path / 'missing-adapter.yaml')
+    assert config_service.get_bot_identity()['self_id'] == ''
+    monkeypatch.setattr(config_service, 'active_snowluma_account_id', lambda: 'bot-c')
+    assert config_service.get_bot_identity()['self_id'] == 'bot-c'
 
 
 def test_group_media_directives_are_sent_as_image_segments():

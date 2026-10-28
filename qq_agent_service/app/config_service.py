@@ -494,7 +494,7 @@ def get_bot_identity() -> dict[str, str]:
                     return {'self_id': self_id, 'name': str(item.get('name') or 'Alyx').strip() or 'Alyx'}
         except Exception:
             continue
-    return {'self_id': '2267236706', 'name': 'Alyx'}
+    return {'self_id': '', 'name': 'Alyx'}
 
 
 def get_wotb_bindings_path() -> Path:

@@ -1109,7 +1109,7 @@ def send_private_file(user_id: str, file_path: str | Path, *, name: str = '', so
     return payload
 
 
-def _forward_text_nodes(title: str, text: str, *, node_max_chars: int = FORWARD_NODE_MAX_CHARS) -> list[dict[str, Any]]:
+def _forward_text_nodes(title: str, text: str, *, bot_user_id: str, bot_name: str, node_max_chars: int = FORWARD_NODE_MAX_CHARS) -> list[dict[str, Any]]:
     heading = str(title or '文档').strip() or '文档'
     body = str(text or '').strip()
     if not body:
@@ -1137,12 +1137,19 @@ def _forward_text_nodes(title: str, text: str, *, node_max_chars: int = FORWARD_
         prefix = f'【{heading}】'
         if total > 1:
             prefix += f'\n({idx}/{total})'
-        nodes.append({'type': 'node', 'data': {'name': 'Alyx', 'uin': '2267236706', 'content': f'{prefix}\n\n{chunk}'}})
+        nodes.append({'type': 'node', 'data': {'name': bot_name, 'uin': bot_user_id, 'content': f'{prefix}\n\n{chunk}'}})
     return nodes
 
 
 def send_private_forward_text(user_id: str, title: str, text: str, *, source: str = '', context: dict[str, Any] | None = None) -> dict[str, Any]:
-    nodes = _forward_text_nodes(title, text)
+    identity = get_bot_identity()
+    ctx = context if isinstance(context, dict) else {}
+    bot_user_id = str(ctx.get('bot_self_id') or ctx.get('self_id') or identity.get('self_id') or '').strip()
+    bot_name = str(ctx.get('bot_name') or identity.get('name') or 'Alyx').strip() or 'Alyx'
+    if not bot_user_id:
+        audit('outbound_private_forward_text_skipped', source=str(source or ''), user_id=safe_user_id(user_id), reason='bot_identity_unavailable')
+        return {'success': False, 'skipped': True, 'reason': 'bot_identity_unavailable'}
+    nodes = _forward_text_nodes(title, text, bot_user_id=bot_user_id, bot_name=bot_name)
     audit('outbound_private_forward_text_attempt', source=str(source or ''), user_id=safe_user_id(user_id), title=preview_text(title, 120), node_count=len(nodes), text_chars=len(str(text or '')))
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
     res = client.send_private_forward_msg(user_id, nodes) if transport_name == 'qqbot' else client.perform_action('send_private_forward', target_id=user_id, message=nodes, delivery_context=context or {})
