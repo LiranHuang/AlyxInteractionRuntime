@@ -184,6 +184,27 @@ def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None
         main.audit = original['audit']
 
 
+def test_router_bot_identity_uses_active_or_configured_account_only(monkeypatch, tmp_path) -> None:
+    from qq_agent_service.app import router
+    config = tmp_path / 'snowluma.yaml'
+    config.write_text('snowluma: {accounts: {default: {self_id: "10002"}}}\n', encoding='utf-8')
+    monkeypatch.setattr(router, 'get_snowluma_adapter_config_path', lambda: config)
+    monkeypatch.setattr(router, 'active_snowluma_account_id', lambda: '10001')
+    assert router._bot_self_id() == '10001'
+    monkeypatch.setattr(router, 'active_snowluma_account_id', lambda: '')
+    assert router._bot_self_id() == '10002'
+    config.write_text('snowluma: {}\n', encoding='utf-8')
+    assert router._bot_self_id() == ''
+
+
+def test_empty_bot_identity_does_not_trigger_empty_at_segment(monkeypatch) -> None:
+    from qq_agent_service.app import router
+    monkeypatch.setattr(router, '_bot_self_id', lambda: '')
+    reply, events = router.handle_message('group', 'u1', 'g1', '普通聊天', message_segments=[{'type': 'at', 'data': {}}])
+    assert reply == '__NO_REPLY__'
+    assert any(event['event_type'] == 'non_at_group_router_tick_owned' for event in events)
+
+
 def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
     from qq_agent_service.app import router
 

@@ -358,7 +358,7 @@ def _bot_self_id() -> str:
         raise
     except (OSError, UnicodeError, yaml.YAMLError):
         pass
-    return '2267236706'
+    return ''
 
 
 def _append_conversation_turn(
@@ -1426,7 +1426,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         inbound_transport = 'snowluma'
     trace_id = _trace_id_for_message(message_id, ingress_started_at)
     bot_self_id = _bot_self_id()
-    qq_at_segment_hit = bool(scene == 'private' or any(seg.get('type') == 'at' and str((seg.get('data') or {}).get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict)))
+    qq_at_segment_hit = bool(scene == 'private' or (bot_self_id and any(seg.get('type') == 'at' and isinstance(seg.get('data'), dict) and str(seg['data'].get('qq', '')).strip() == bot_self_id for seg in (message_segments or []) if isinstance(seg, dict))))
     textual_hit, textual_source, matched_prefix, clean_content = _extract_textual_bot_mention(content)
     if not textual_hit:
         raw_hit, raw_source, raw_prefix, raw_clean = _extract_textual_bot_mention(raw_text)
