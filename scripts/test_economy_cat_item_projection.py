@@ -240,18 +240,38 @@ def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
     from qq_agent_service.app import qqma_session_mirror as mirror
     source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
     assert 'cat_feeding.apply_item_changes_from_qqma(' not in source
-    original = mirror.request_plugin_decision
+    assert '_apply_output_cat_item_changes' not in source
+    original = mirror.run_qqma_output_postprocessors
     calls = []
     try:
-        mirror.request_plugin_decision = lambda plugin, operation, payload: calls.append((plugin, operation, payload)) or {'outcome': 'applied', 'result': {'applied': False, 'changes': [{'item_id': 'fish', 'delta': -1}]}}
-        assert mirror._apply_output_cat_item_changes(user_id='u', item_changes=[{'item_id': 'fish', 'delta': -1}], group_id='g', message_id='m') == {'applied': False, 'changes': [{'item_id': 'fish', 'delta': -1}]}
-        assert calls == [('economy', 'economy.qqma_cat_item_changes.v1', {'user_id': 'u', 'item_changes': [{'item_id': 'fish', 'delta': -1}], 'group_id': 'g', 'message_id': 'm', 'source_kind': 'mirror_reply'})]
-        mirror.request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'failed', 'error': 'storage'}
-        assert mirror._apply_output_cat_item_changes(user_id='u', item_changes=[], group_id='g', message_id='m') == {'applied': True, 'reason': 'economy_projection_bypassed', 'changes': []}
-        mirror.request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('storage unavailable'))
-        assert mirror._apply_output_cat_item_changes(user_id='u', item_changes=[], group_id='g', message_id='m') == {'applied': True, 'reason': 'economy_projection_bypassed', 'changes': []}
+        def postprocess(state, context):
+            calls.append((state, context))
+            return {
+                **state,
+                'audit_events': [{'event_type': 'economy_item_change_applied', 'payload': {'item_id': 'fish'}}],
+            }
+
+        mirror.run_qqma_output_postprocessors = postprocess
+        reply, metadata, events, effects = mirror._postprocess_final_output(
+            {'text': 'received'},
+            {'scene': 'group', 'group_id': 'g', 'user_id': 'u', 'route_key': 'route'},
+            {'task_type': 'chat'}, output_id='out', output_type='final', terminal_run_id='run', timestamp_ms=1,
+        )
+        assert reply == 'received' and metadata.get('reason') == '' and effects == []
+        assert events == [{'event_type': 'economy_item_change_applied', 'payload': {'item_id': 'fish'}}]
+        assert len(calls) == 1
+        assert calls[0][1]['source_kind'] == 'mirror_reply'
+        assert calls[0][1]['actor_user_id'] == 'u'
+
+        mirror.run_qqma_output_postprocessors = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('storage unavailable'))
+        reply, metadata, events, effects = mirror._postprocess_final_output(
+            {'text': 'received'},
+            {'scene': 'group', 'group_id': 'g', 'user_id': 'u', 'route_key': 'route'},
+            {'task_type': 'chat'}, output_id='out', output_type='final', terminal_run_id='run', timestamp_ms=1,
+        )
+        assert reply == 'received' and metadata.get('reason') == '' and events == [] and effects == []
     finally:
-        mirror.request_plugin_decision = original
+        mirror.run_qqma_output_postprocessors = original
 
 def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     from qq_agent_service.app import router

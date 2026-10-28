@@ -53,7 +53,7 @@ def _base_patches(model_calls: list[dict], *, charge_result: dict, quota: int = 
         Patch(router, 'get_recent', lambda *a, **k: []),
         Patch(router, '_record_user_seen', lambda *a, **k: None),
         Patch(router, '_read_group_member_identity_for_prompt', lambda *a, **_kwargs: None),
-        Patch(router, '_wotb_chat_gate_applicability', lambda *_args, **_kwargs: 'skip'),
+        Patch(router, '_dispatch_admitted_message_terminal_handlers', lambda *_args, **_kwargs: None),
         Patch(router, '_route_plugins', lambda *a, **k: None),
         Patch(router, 'should_async', lambda *a, **k: (False, 'chat', 'group:g1', False)),
         Patch(router, 'try_acquire', lambda *a, **k: True),
