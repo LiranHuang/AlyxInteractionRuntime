@@ -11,13 +11,10 @@ from typing import Any
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, load_acl
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.model_backend import FALLBACK_REPLY, generate_reply as generate_llm_reply, requires_web_lookup
-from qq_agent_service.app.config_service import get_openclaw_cli_path, get_qqmanager_memory_knowledge_root, load_runtime_config
+from qq_agent_service.app.config_service import get_openclaw_cli_path, load_runtime_config
 from qq_agent_service.app.plugin_dispatch import request_plugin_decision
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-KNOWLEDGE_BASE_DIR = get_qqmanager_memory_knowledge_root()
-KNOWLEDGE_MANIFEST_PATH = KNOWLEDGE_BASE_DIR / 'manifest.json'
-KNOWLEDGE_ALIASES_PATH = KNOWLEDGE_BASE_DIR / 'aliases.json'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 KNOWLEDGE_REBUILD_COMMANDS = {'重建知识库索引'}
@@ -94,15 +91,6 @@ def cache_enabled() -> bool:
     return bool(cfg.get('enabled', False))
 
 
-def _load_json(path: Path) -> dict:
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        return {}
-
-
 def get_cached_reply(content: str, task_type: str, knowledge_context_hash: str | None = None, is_knowledge_query: bool = False, skip_cache: bool = False) -> dict | None:
     return None
 
@@ -173,10 +161,11 @@ def build_knowledge_base_listing_reply(content: str) -> tuple[str | None, list[d
     if not is_knowledge_base_reference_query(content):
         return None, audit_events
     audit_events.append({'event_type': 'knowledge_base_listing_intent', 'payload': {'query': _normalize_command_text(content)[:120]}})
-    if not KNOWLEDGE_MANIFEST_PATH.exists():
+    snapshot = _request_static_knowledge('memory.legacy_manifest_snapshot.v1', {})
+    if not snapshot.get('exists'):
         audit_events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_missing'}})
         return '知识库索引还没建立喵，可以让 Master 先执行重建知识库索引。', audit_events
-    manifest = _load_json(KNOWLEDGE_MANIFEST_PATH)
+    manifest = snapshot.get('manifest', {})
     docs = manifest.get('documents', []) if isinstance(manifest, dict) else []
     if not isinstance(docs, list) or not docs:
         audit_events.append({'event_type': 'knowledge_base_listing_failed', 'payload': {'reason': 'manifest_empty'}})
@@ -203,7 +192,7 @@ def build_knowledge_base_listing_reply(content: str) -> tuple[str | None, list[d
 def _knowledge_trigger_details(content: str) -> dict[str, Any]:
     text = _normalize_command_text(content)
     manifest = load_knowledge_manifest()
-    aliases = _load_json(KNOWLEDGE_ALIASES_PATH)
+    aliases = _request_static_knowledge('memory.legacy_aliases_snapshot.v1', {}).get('aliases', {})
     documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
     year_terms = [term for term in ['2015', '2022', '2023', '2024', '2025', 'm41', 'm41.2024', '2015-2024', '2015-2023', '版本', '版'] if term in text.lower() or term in text]
     doc_terms = [term for term in ['编年史', '信条', '战略', '团史', '记录', '档案', '文献', '资料', '规则'] if term in text]
@@ -549,7 +538,7 @@ def build_knowledge_context(content: str) -> tuple[list[dict], list[dict], str]:
     audit_events.append({'event_type': 'knowledge_trigger_mode', 'payload': {'mode': trigger_details.get('mode', '')}})
     audit_events.append({'event_type': 'knowledge_trigger_matched_terms', 'payload': {'matched_terms': trigger_details.get('matched_terms', [])[:8]}})
     documents = manifest.get('documents', []) if isinstance(manifest.get('documents'), list) else []
-    aliases = _load_json(KNOWLEDGE_ALIASES_PATH)
+    aliases = _request_static_knowledge('memory.legacy_aliases_snapshot.v1', {}).get('aliases', {})
     matched_alias_targets: list[str] = []
     if isinstance(aliases, dict):
         for key, values in aliases.items():
@@ -577,10 +566,10 @@ def build_knowledge_context(content: str) -> tuple[list[dict], list[dict], str]:
     for doc in documents:
         if not isinstance(doc, dict):
             continue
-        path = KNOWLEDGE_BASE_DIR / str(doc.get('path', ''))
-        if not path.exists() or path.suffix.lower() not in {'.md', '.txt', '.json'}:
+        document = _request_static_knowledge('memory.legacy_document_read.v1', {'source': str(doc.get('path', ''))})
+        if not document.get('ok'):
             continue
-        raw = path.read_text(encoding='utf-8', errors='ignore')
+        raw = str(document.get('content') or '')
         cleaned_body, removed_lines = _clean_knowledge_snippet(raw)
         tokens = list(doc.get('keywords', []) or []) + list(doc.get('aliases', []) or []) + matched_alias_targets
         score = 0

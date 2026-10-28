@@ -71,6 +71,19 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation in {'memory.legacy_manifest_snapshot.v1', 'memory.legacy_aliases_snapshot.v1', 'memory.legacy_document_read.v1'}:
+            from plugins.memory import static_knowledge
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='legacy_knowledge_payload_invalid')
+            if operation == 'memory.legacy_manifest_snapshot.v1':
+                result = {'exists': static_knowledge.MANIFEST_PATH.exists(), 'manifest': static_knowledge.read_knowledge_manifest_snapshot()}
+            elif operation == 'memory.legacy_aliases_snapshot.v1':
+                aliases = static_knowledge._load_json(static_knowledge.ALIASES_PATH)
+                result = {'aliases': aliases if isinstance(aliases, dict) else {}}
+            else:
+                result = static_knowledge.read_static_knowledge(str(payload.get('source') or ''), max_chars=None)
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
             from plugins.memory.knowledge_index import load_knowledge_manifest, rebuild_kb_index, rebuild_knowledge_manifest, search_knowledge_base
             payload = context.extras.get('_qqa_internal_payload')

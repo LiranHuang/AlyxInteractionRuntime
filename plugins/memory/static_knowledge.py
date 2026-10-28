@@ -70,7 +70,7 @@ def _safe_source(path: Path) -> str:
     return path.resolve().relative_to(KB_ROOT).as_posix()
 
 
-def _safe_read(path: Path) -> str:
+def _safe_read(path: Path, *, max_chars: int | None = MAX_FILE_CHARS) -> str:
     resolved = path.resolve()
     try:
         resolved.relative_to(KB_ROOT)
@@ -82,14 +82,15 @@ def _safe_read(path: Path) -> str:
         raise ValueError('symlink_not_allowed')
     if not resolved.exists() or not resolved.is_file():
         raise FileNotFoundError(str(resolved))
-    return resolved.read_text(encoding='utf-8', errors='ignore')[:MAX_FILE_CHARS]
+    text = resolved.read_text(encoding='utf-8', errors='ignore')
+    return text if max_chars is None else text[:max_chars]
 
 
-def read_static_knowledge(relative_path: str) -> dict[str, Any]:
+def read_static_knowledge(relative_path: str, *, max_chars: int | None = MAX_FILE_CHARS) -> dict[str, Any]:
     try:
         path = _safe_relative_path(relative_path)
-        text = _safe_read(path)
-        return _ok({'source': _safe_source(path), 'content': text, 'truncated': len(text) >= MAX_FILE_CHARS})
+        text = _safe_read(path, max_chars=max_chars)
+        return _ok({'source': _safe_source(path), 'content': text, 'truncated': max_chars is not None and len(text) >= max_chars})
     except FileNotFoundError:
         return _error('not_found', 'knowledge base file not found')
     except ValueError as exc:

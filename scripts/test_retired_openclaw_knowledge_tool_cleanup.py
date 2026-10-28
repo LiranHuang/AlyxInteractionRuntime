@@ -56,19 +56,23 @@ def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
 
 
 def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tmp_path) -> None:
-    from plugins.memory import knowledge_index
+    from plugins.memory import knowledge_index, static_knowledge
     from qq_agent_service.app import manager_core
 
     kb = tmp_path / 'knowledge'
     index = tmp_path / 'index'
     kb.mkdir()
-    (kb / 'rules.md').write_text('# 铁血规则\n铁血军团加入规则需要审核。', encoding='utf-8')
+    content = '# 铁血规则\n铁血军团加入规则需要审核。' + ('资料' * 5000)
+    (kb / 'rules.md').write_text(content, encoding='utf-8')
     for name, path in {
         'KB_ROOT': kb, 'MANIFEST_PATH': kb / 'manifest.json', 'ALIASES_PATH': kb / 'aliases.json',
         'INDEX_DIR': index, 'DOC_INDEX_PATH': index / 'documents.json', 'CHUNK_INDEX_PATH': index / 'chunks.json',
         'VECTOR_INDEX_PATH': index / 'tfidf_index.json', 'INDEX_META_PATH': index / 'index.json',
     }.items():
         monkeypatch.setattr(knowledge_index, name, path)
+    monkeypatch.setattr(static_knowledge, 'KB_ROOT', kb)
+    monkeypatch.setattr(static_knowledge, 'MANIFEST_PATH', kb / 'manifest.json')
+    monkeypatch.setattr(static_knowledge, 'ALIASES_PATH', kb / 'aliases.json')
     plugin = MemoryPlugin()
     def request(operation, payload):
         return plugin.on_message(PluginContext(content='', extras={
@@ -78,10 +82,20 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     assert [row['path'] for row in manifest['documents']] == ['rules.md']
     assert request('memory.manifest_load.v1', {})['result'] == manifest
     assert (kb / 'aliases.json').is_file()
+    assert request('memory.legacy_manifest_snapshot.v1', {})['result']['manifest'] == manifest
+    assert isinstance(request('memory.legacy_aliases_snapshot.v1', {})['result']['aliases'], dict)
+    assert request('memory.legacy_document_read.v1', {'source': 'rules.md'})['result']['content'] == content
+    assert not request('memory.legacy_document_read.v1', {'source': '../outside.md'})['result']['ok']
+    assert len(static_knowledge.read_static_knowledge('rules.md')['content']) == static_knowledge.MAX_FILE_CHARS
     rebuilt = request('memory.index_rebuild.v1', {})['result']
     assert rebuilt['documents_indexed'] == 1 and rebuilt['chunks_indexed'] >= 1
     found = request('memory.index_search.v1', {'query': '铁血规则'})['result']
     assert found['ok'] and any(row['source'] == 'rules.md' for row in found['results'])
+    monkeypatch.setattr(manager_core, '_log', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_inject'}})
+    monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda _plugin, operation, payload: request(operation, payload))
+    context, _events, _version = manager_core.build_knowledge_context('铁血规则是什么')
+    assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in context)
     monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(manager_core, 'rebuild_knowledge_manifest', lambda: (_ for _ in ()).throw(AssertionError('disabled plugin must not rebuild')))
     reply, _events = manager_core.generate_reply('重建知识库索引', [], manager_core.MASTER_USER_ID, '')
