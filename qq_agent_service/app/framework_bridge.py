@@ -11,7 +11,6 @@ from qq_agent_service.app.acl import grant, is_leader_or_above, is_system_master
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
 from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.inbound_image_sources import prepare_inbound_image_sources
 from qq_agent_service.app.manager_client import build_manager_payload
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
@@ -170,7 +169,6 @@ def build_framework_bridge() -> FrameworkBridge:
         worker_post_json=_worker_post_json,
         send_group_text=send_group_text,
         mark_group_essence=_mark_group_essence,
-        inbound_image_source_preparer=prepare_inbound_image_sources,
         inbound_file_resolver=lambda file_id: active_qq_adapter_runtime().perform_action('resolve_inbound_file', file_id=file_id),
         public_asset_url_resolver=_public_asset_url,
         runtime_config_loader=load_runtime_config,

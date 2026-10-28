@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / 'qq_agent_service'))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
-from qq_agent_service.app import inbound_image_sources
+from plugins.image_context import sources as inbound_image_sources
 
 
 def test_snowluma_mface_is_preserved_as_inbound_media() -> None:

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from qq_agent_service.app import openclaw_persistent_backend as backend
 from qq_agent_service.app import router
-from qq_agent_service.app import inbound_image_sources
+from plugins.image_context import sources as inbound_image_sources
 
 
 def test_image_context_plugin_projection_through_runtime() -> None:
@@ -16,6 +16,9 @@ def test_image_context_plugin_projection_through_runtime() -> None:
         'router_capabilities': [{'name': 'image-context', 'operation': 'image_context.project.v1'}],
     })
     host = PluginHost([manifest])
+    image = {'images': [{'url': 'https://example.invalid/image.jpg'}]}
+    assert host.resolve_configured_router_capability('image-context', {'action': 'has_image', 'media': image, 'message_segments': []})['has_image'] is True
+    assert host.resolve_configured_router_capability('image-context', {'action': 'has_image', 'media': {}, 'message_segments': []})['has_image'] is False
     sources = [{'index': i, 'path': f'/tmp/image-{i}.jpg', 'is_quoted_image': i == 8, 'is_forward_record_image': i == 9} for i in range(10)]
     with patch.object(router, '_resolve_router_capability', host.resolve_configured_router_capability):
         result = router._attach_image_tool_sources_to_payload({'source_facts': []}, current_text='查看', image_tool_sources=sources)

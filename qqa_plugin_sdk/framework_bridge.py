@@ -5,10 +5,6 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 
-class InboundImageSourcePreparer(Protocol):
-    def __call__(self, media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]: ...
-
-
 class PublicAssetUrlResolver(Protocol):
     def __call__(self, path: str) -> str: ...
 
@@ -111,7 +107,6 @@ class FrameworkBridge:
     worker_post_json: Callable[[str, dict[str, Any], int, str], dict[str, Any]]
     send_group_text: Callable[..., dict[str, Any]]
     mark_group_essence: Callable[[str], dict[str, Any]]
-    inbound_image_source_preparer: InboundImageSourcePreparer | None = None
     inbound_file_resolver: Callable[[str], dict[str, Any]] | None = None
     public_asset_url_resolver: PublicAssetUrlResolver | None = None
     runtime_config_loader: Callable[[], dict[str, Any]] | None = None
@@ -159,11 +154,6 @@ class FrameworkBridge:
 
     def audit(self, event_type: str, **payload: Any) -> None:
         self.audit_event(event_type, dict(payload))
-
-    def prepare_inbound_image_sources(self, media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]:
-        if self.inbound_image_source_preparer is None:
-            raise RuntimeError('inbound image source preparer is not configured')
-        return self.inbound_image_source_preparer(media, message_segments, message_id, image_context=image_context)
 
     def resolve_inbound_file(self, file_id: str) -> dict[str, Any]:
         if self.inbound_file_resolver is None:

@@ -23,7 +23,6 @@ BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().pare
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
 from qq_agent_service.app.router import handle_message  # type: ignore
-from qq_agent_service.app.inbound_image_sources import has_qq_image
 from qq_agent_service.app.plugin_dispatch import emit_plugin_event  # type: ignore
 from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
@@ -956,7 +955,9 @@ async def _adapter_webhook(request: Request):
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
             text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
             image_placeholder_only = _has_inbound_image(media, message_segments) and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-            image_tick_owned = str(user_id or '') != str(self_id or '') and has_qq_image(media, message_segments) and (not text or image_placeholder_only)
+            image_candidate = str(user_id or '') != str(self_id or '') and (not text or image_placeholder_only)
+            image_decision = plugin_runtime().resolve_configured_router_capability('image-context', {'action': 'has_image', 'media': media or {}, 'message_segments': message_segments or []}) if image_candidate else None
+            image_tick_owned = image_candidate and isinstance(image_decision, dict) and image_decision.get('has_image') is True
             if not image_tick_owned:
                 try:
                     ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
