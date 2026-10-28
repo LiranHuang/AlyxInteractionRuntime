@@ -1188,6 +1188,7 @@ def test_mirror_suppresses_expired_proactive_topic_final_before_delivery():
             'submitted_at_ms': 1_785_662_951_000,
             'reply_delivery': {
                 'proactive_group_topic': True,
+                'freshness_started_at_ms': 1_785_662_937_546,
                 'freshness_ttl_seconds': 20,
                 'quote_from_metadata_message_id': True,
             },
@@ -1252,6 +1253,7 @@ def test_mirror_delivers_proactive_topic_final_despite_later_assistant_context_o
             'submitted_at_ms': 100,
             'reply_delivery': {
                 'proactive_group_topic': True,
+                'freshness_started_at_ms': 1_785_662_937_546,
                 'freshness_ttl_seconds': 60,
                 'quote_from_metadata_message_id': True,
             },

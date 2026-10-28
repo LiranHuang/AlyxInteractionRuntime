@@ -520,10 +520,10 @@ def _turn_requires_final_reply_only(turn_context: dict[str, Any] | None) -> bool
 
 def _turn_submitted_at_ms(turn_context: dict[str, Any] | None) -> int:
     data = turn_context if isinstance(turn_context, dict) else {}
-    inbound_message_id = str(data.get('inbound_message_id') or '').strip()
-    match = re.fullmatch(r'proactive-topic-[^-]+-(\d{12,})', inbound_message_id)
-    if match and str(data.get('task_type') or '').strip() == 'group_proactive_topic':
-        return int(match.group(1))
+    delivery = data.get('reply_delivery') if isinstance(data.get('reply_delivery'), dict) else {}
+    freshness_started = delivery.get('freshness_started_at_ms')
+    if type(freshness_started) is int and freshness_started > 0:
+        return freshness_started
     submitted_ms = int(data.get('submitted_at_ms') or 0)
     if submitted_ms > 0:
         return submitted_ms

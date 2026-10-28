@@ -652,6 +652,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
     poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
+    tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
     roll_key = batch_id or f'{group_id}|{"|".join(batch_message_ids)}'
     roll_hex = hashlib.sha256(f'{PROACTIVE_TOPIC_ROLL_SALT}|{roll_key}'.encode()).hexdigest()[:13]
@@ -681,7 +682,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'content': message,
         'raw_content': message,
         'current_user_message': message,
-        'message_id': f'proactive-topic-{batch_id}' if batch_id else f'proactive-topic-{group_id}-{int(_now() * 1000)}',
+        'message_id': f'proactive-topic-{batch_id}' if batch_id else f'proactive-topic-{group_id}-{tick_created_at_ms}',
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
         'group_recent_context': recent_ctx,
@@ -707,6 +708,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         },
         'reply_delivery': {
             '_air_delivery_policy': {'suppress_terminal_failure_notice': True},
+            **({'freshness_started_at_ms': tick_created_at_ms} if tick_created_at_ms else {}),
             'proactive_group_topic': True,
             'final_reply_only': True,
             'freshness_ttl_seconds': PROACTIVE_TOPIC_REPLY_TTL_SECONDS,

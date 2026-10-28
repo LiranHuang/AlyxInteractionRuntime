@@ -565,6 +565,19 @@ def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
     assert qqma_session_mirror._reply_freshness_ttl_ms({'task_type': 'group_proactive_topic'}) == 0
 
 
+def test_tick_freshness_start_is_plugin_owned(monkeypatch) -> None:
+    monkeypatch.setattr(scheduler, '_now', lambda: 1785662937.546)
+    monkeypatch.setattr(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', None)
+    payload = scheduler._topic_payload('10002', {})
+    start = payload['reply_delivery']['freshness_started_at_ms']
+    assert start == 1_785_662_937_546
+    assert payload['message_id'] == f'proactive-topic-10002-{start}'
+    assert qqma_session_mirror._turn_submitted_at_ms({'reply_delivery': payload['reply_delivery'], 'submitted_at_ms': start + 9000}) == start
+    assert qqma_session_mirror._turn_submitted_at_ms({'task_type': 'group_proactive_topic', 'inbound_message_id': payload['message_id'], 'submitted_at_ms': start + 9000}) == start + 9000
+    batch = scheduler._topic_payload('10002', {'batch_id': 'sealed-batch'})
+    assert 'freshness_started_at_ms' not in batch['reply_delivery']
+
+
 def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
     active_recent = _recent('1072756612')
     active_recent['batch_id'] = 'qqma-g10-1072756612-test-2'
