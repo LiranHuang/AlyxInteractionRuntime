@@ -9,7 +9,7 @@ from plugins.memory import group_today_nomic as recall
 from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt
 from plugins.memory.build_l1_packet import build_l1_packet_from_contexts, clean_recent_context_prompt_text
 from plugins.memory import build_l2_memory
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile
+from plugins.memory import build_l3_user_profile
 
 
 class _FixedRecallClock(datetime):

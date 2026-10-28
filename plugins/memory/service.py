@@ -136,7 +136,7 @@ class MemoryPluginService:
         if now - last_run_at < L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS:
             return data, {'skipped': True, 'reason': 'l2_lifecycle_not_due'}
         from plugins.memory.build_l2_memory import run_l2_dream_maintenance
-        from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+        from plugins.memory.build_l3_user_profile import (
             refresh_l3_kg_from_l2,
             retire_l3_profile_items_without_active_evidence,
         )

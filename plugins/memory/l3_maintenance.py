@@ -105,7 +105,7 @@ class L3Maintenance:
             max_facts_per_group=24,
         )
 
-        from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+        from plugins.memory.build_l3_user_profile import (
             build_l3_group_profiles,
             build_l3_user_profiles_batch,
             refresh_l3_kg_from_l2,

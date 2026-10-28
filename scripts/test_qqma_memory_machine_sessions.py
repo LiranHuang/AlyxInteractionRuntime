@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from plugins.memory import build_l2_memory as l2
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
+from plugins.memory import build_l3_user_profile as l3
 from qq_agent_service.app.qqma_memory_v2 import machine_session_lifecycle as lifecycle
 from qq_agent_service.app import alyx_session_cli as session_cli
 

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.memory import build_l2_memory as l2_builder
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+from plugins.memory import build_l3_user_profile as l3_builder
 from plugins.memory import user_memory
 from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt, build_memory_recall_query_plan
 from plugins.memory.build_l2_memory import connect_l2, embed_text, l2_vector_index_status, rebuild_l2_vector_index, run_l2_dream_maintenance

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import build_l3_group_profiles
+from plugins.memory.build_l3_user_profile import build_l3_group_profiles
 
 
 def main() -> int:

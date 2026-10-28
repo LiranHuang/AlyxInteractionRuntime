@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.memory import recall_l3_user_profile as recall_module
 from plugins.memory.build_l2_memory import VECTOR_DIMENSIONS
-from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
+from plugins.memory.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
 
 
 def test_knowledge_base_recall_dedupes_same_content_across_source_paths(tmp_path: Path) -> None:

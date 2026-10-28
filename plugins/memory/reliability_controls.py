@@ -23,7 +23,7 @@ from plugins.memory.build_l2_memory import (
     run_l2_semantic_quality_review,
 )
 from plugins.memory.group_memory import parse_group_memory_entries
-from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+from plugins.memory.build_l3_user_profile import (
     group_profile_root,
     l3_kg_db_path,
     l3_kg_health_report,

@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.memory import assemble_qqma_memory_prompt as assembler
 from plugins.memory.assemble_qqma_memory_prompt import build_memory_recall_query
-from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
+from plugins.memory.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
 from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 

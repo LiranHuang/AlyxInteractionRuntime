@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
+from plugins.memory import build_l3_user_profile as l3
 
 
 def main() -> None:

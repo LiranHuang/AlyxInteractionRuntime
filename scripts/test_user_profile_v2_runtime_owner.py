@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
+from plugins.memory import build_l3_user_profile as l3
 
 
 def test_runtime_profile_writes_only_to_user_profile_v2_and_preserves_l3_sections() -> None:

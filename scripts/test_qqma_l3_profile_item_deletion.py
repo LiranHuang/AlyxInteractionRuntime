@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
+from plugins.memory import build_l3_user_profile as l3
 
 
 def _source(item_id: str, content: str) -> l3.L2SourceItem:

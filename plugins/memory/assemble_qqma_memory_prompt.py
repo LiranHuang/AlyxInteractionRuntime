@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_agent_session_key
-from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profile_path, user_profile_root
+from plugins.memory.build_l3_user_profile import user_profile_path, user_profile_root
 from plugins.memory.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from plugins.memory.forward_incident_index import is_forward_incident_history_query, recall_forward_incidents
 from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env, pin_session_model
