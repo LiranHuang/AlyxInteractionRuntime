@@ -121,6 +121,61 @@ def test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots() -> None:
     assert plugin_dispatch.collect_qqma_prompt_fragments({}, runtime=Runtime(), dispatch=dispatch) == []
 
 
+def test_prompt_contributions_keep_plugin_source_facts_in_one_dispatch() -> None:
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [
+                {'plugin': 'memory_like', 'operation': 'memory_like.qqma_prompt_fragment.v1', 'priority': 1, 'manifest_position': 0},
+                {'plugin': 'broken', 'operation': 'broken.qqma_prompt_fragment.v1', 'priority': 2, 'manifest_position': 1},
+            ]
+
+        def dispatch_named_legacy(self, *_args):
+            raise AssertionError('explicit test dispatch required')
+
+    calls: list[str] = []
+
+    def dispatch(name: str, _content: str, _context: dict | None = None):
+        calls.append(name)
+        if name == 'memory_like':
+            return {'decision': {'outcome': 'available', 'fragments': [
+                {'slot': 'memory', 'priority': 20, 'lines': ['memory context']},
+            ], 'source_facts': [
+                {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'recalled:1'},
+            ]}}
+        return {'decision': {'outcome': 'available', 'fragments': [], 'source_facts': [
+            {'type': 'qq_chat_image_path'},
+        ]}}
+
+    contributions = plugin_dispatch.collect_qqma_prompt_contributions({}, runtime=Runtime(), dispatch=dispatch)
+    assert calls == ['memory_like', 'broken']
+    assert [fragment['slot'] for fragment in contributions['fragments']] == ['memory']
+    assert contributions['source_facts'] == [
+        {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'recalled:1'},
+    ]
+
+
+def test_router_attaches_plugin_source_facts_to_the_qqma_payload() -> None:
+    old_collector = router.collect_qqma_prompt_contributions
+    try:
+        router.collect_qqma_prompt_contributions = lambda _payload: {
+            'fragments': [],
+            'source_facts': [
+                {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'recalled:1'},
+            ],
+        }
+        payload, _ = router._build_qqma_prompt_payload(
+            base_payload={'source_facts': [{'type': 'existing', 'path': '/tmp/current.jpg'}]},
+            task_type='chat', current_text='hello', raw_content='hello', user_id='42', group_id='100',
+            display_name='tester', sender_card='', nickname='tester', current_speaker={}, recent=[],
+        )
+        assert payload['source_facts'] == [
+            {'type': 'existing', 'path': '/tmp/current.jpg'},
+            {'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg', 'media_ref': 'recalled:1'},
+        ]
+    finally:
+        router.collect_qqma_prompt_contributions = old_collector
+
+
 def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -> None:
     audits: list[tuple[str, dict]] = []
     runtime = PluginRuntime(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
@@ -171,5 +226,7 @@ if __name__ == '__main__':
     test_router_compatibility_and_runtime_entrypoint_use_the_neutral_facade()
     test_manifest_declared_prompt_contributors_are_target_only_and_closed()
     test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots()
+    test_prompt_contributions_keep_plugin_source_facts_in_one_dispatch()
+    test_router_attaches_plugin_source_facts_to_the_qqma_payload()
     test_identity_augmentation_provider_is_unique_target_only_and_user_bound()
     print('OK: plugin dispatch facade regression passed')

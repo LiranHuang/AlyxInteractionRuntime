@@ -34,7 +34,7 @@ from qq_agent_service.app.plugin_dispatch import (
     collect_qqma_identity_augmentation,
     collect_qqma_execution_profile,
     collect_qqma_prompt_context,
-    collect_qqma_prompt_fragments,
+    collect_qqma_prompt_contributions,
     dispatch_named_plugin_legacy,
     dispatch_configured_admitted_message_action as shared_dispatch_configured_admitted_message_action,
     resolve_configured_admitted_message_action_receipt as shared_resolve_configured_admitted_message_action_receipt,
@@ -656,11 +656,13 @@ def _build_qqma_prompt_payload(
     identity_augmentation = collect_qqma_identity_augmentation(plugin_context_request) if effective_task_type not in {
         'group_proactive_topic', 'observed_group_chat',
     } else {}
-    plugin_prompt_fragments = collect_qqma_prompt_fragments({
+    plugin_prompt_contributions = collect_qqma_prompt_contributions({
         **plugin_context_request,
         'identity_augmentation': identity_augmentation,
         'plugin_contexts': plugin_contexts,
     })
+    plugin_prompt_fragments = list(plugin_prompt_contributions['fragments'])
+    plugin_source_facts = list(plugin_prompt_contributions['source_facts'])
     profile_fragments = execution_profile.get('prompt_fragments') if isinstance(execution_profile.get('prompt_fragments'), list) else []
     claimed_slots = {str(item.get('slot') or '') for item in plugin_prompt_fragments if isinstance(item, dict)}
     for fragment in profile_fragments:
@@ -718,7 +720,10 @@ def _build_qqma_prompt_payload(
         'knowledge_mode': str(payload.get('knowledge_mode') or 'native_tool'),
         'knowledge_native_tool_expected': bool(effective_task_type == 'knowledge_native'),
         'knowledge_native_tool_status': payload.get('knowledge_native_tool_status') if isinstance(payload.get('knowledge_native_tool_status'), dict) else {'available': True, 'called': False, 'error': '', 'hit': False},
-        'source_facts': payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else [],
+        'source_facts': [
+            *(payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []),
+            *plugin_source_facts,
+        ],
         'answer_constraints': {
             'must_use_knowledge_context': False,
             'must_not_contradict_source_facts': False,

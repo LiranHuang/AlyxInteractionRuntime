@@ -44,6 +44,8 @@ _QQMA_PROMPT_PRIORITY_MAX = 89
 _QQMA_PROMPT_MAX_FRAGMENTS_PER_PLUGIN = 8
 _QQMA_PROMPT_MAX_LINES_PER_FRAGMENT = 19
 _QQMA_PROMPT_MAX_LINE_CHARS = 600
+_QQMA_PROMPT_MAX_SOURCE_FACTS_PER_PLUGIN = 10
+_QQMA_PROMPT_MAX_SOURCE_FACT_BYTES = 4_096
 _QQMA_CONTEXT_KEY = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _QQMA_CONTEXT_MAX_BYTES = 16_000
 _QQMA_EXECUTION_LANE = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
@@ -615,22 +617,46 @@ def _valid_qqma_prompt_fragments(value: Any) -> list[dict[str, Any]] | None:
     return fragments
 
 
-def collect_qqma_prompt_fragments(
+def _valid_qqma_prompt_source_facts(value: Any) -> list[dict[str, Any]] | None:
+    """Validate bounded model-readable source facts from one opted-in plugin."""
+    if not isinstance(value, list) or len(value) > _QQMA_PROMPT_MAX_SOURCE_FACTS_PER_PLUGIN:
+        return None
+    facts: list[dict[str, Any]] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            return None
+        path = raw.get('path')
+        if not isinstance(path, str) or not path.strip():
+            return None
+        try:
+            serialized = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        except (TypeError, ValueError):
+            return None
+        if len(serialized.encode('utf-8')) > _QQMA_PROMPT_MAX_SOURCE_FACT_BYTES:
+            return None
+        facts.append(dict(raw))
+    return facts
+
+
+def collect_qqma_prompt_contributions(
     payload: dict[str, Any],
     *,
     runtime: Any | None = None,
     dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
-) -> list[dict[str, Any]]:
-    """Collect prompt blocks from manifest-declared plugins without event fan-out.
+) -> dict[str, list[dict[str, Any]]]:
+    """Collect model prompt contributions from manifest-declared plugins.
 
     Each contributor is loaded only through its declared named operation. A
     bad declaration, dispatch failure, malformed receipt, or slot collision is
     isolated to the contributor and cannot prevent QQMA payload construction.
+    A contribution can add prompt blocks and model-readable source facts in one
+    dispatch, so plugins never need a framework-specific second injection path.
     """
     selected_runtime = runtime or _PLUGIN_RUNTIME
     contributors = selected_runtime.qqma_prompt_contributors()
     target_dispatch = dispatch or selected_runtime.dispatch_named_legacy
     candidates: list[dict[str, Any]] = []
+    source_fact_candidates: list[dict[str, Any]] = []
     for contributor in contributors:
         plugin = str(contributor.get('plugin') or '')
         operation = str(contributor.get('operation') or '')
@@ -646,11 +672,19 @@ def collect_qqma_prompt_fragments(
         except Exception as exc:
             plugin_audit('qqma_prompt_contributor_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
             continue
-        if not isinstance(decision, dict) or set(decision) != {'outcome', 'fragments'} or decision.get('outcome') != 'available':
+        if (
+            not isinstance(decision, dict)
+            or set(decision) not in ({'outcome', 'fragments'}, {'outcome', 'fragments', 'source_facts'})
+            or decision.get('outcome') != 'available'
+        ):
             plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
             continue
         fragments = _valid_qqma_prompt_fragments(decision.get('fragments'))
         if fragments is None:
+            plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
+            continue
+        source_facts = _valid_qqma_prompt_source_facts(decision.get('source_facts', []))
+        if source_facts is None:
             plugin_audit('qqma_prompt_contributor_receipt_invalid', plugin=plugin)
             continue
         for fragment in fragments:
@@ -659,6 +693,7 @@ def collect_qqma_prompt_fragments(
                 'owner': plugin,
                 'manifest_position': int(contributor.get('manifest_position') or 0),
             })
+        source_fact_candidates.extend(source_facts)
     slot_counts: dict[str, int] = {}
     for fragment in candidates:
         slot = str(fragment['slot'])
@@ -667,7 +702,7 @@ def collect_qqma_prompt_fragments(
     for slot, count in slot_counts.items():
         if count > 1:
             plugin_audit('qqma_prompt_contributor_slot_collision', slot=slot, contributor_count=count)
-    return sorted(
+    fragments = sorted(
         accepted,
         key=lambda fragment: (
             int(fragment['priority']),
@@ -676,6 +711,25 @@ def collect_qqma_prompt_fragments(
             str(fragment['slot']),
         ),
     )
+    source_facts: list[dict[str, Any]] = []
+    seen_source_fact_keys: set[tuple[str, str]] = set()
+    for source_fact in source_fact_candidates:
+        key = (str(source_fact.get('path') or '').strip(), str(source_fact.get('media_ref') or '').strip())
+        if key in seen_source_fact_keys:
+            continue
+        seen_source_fact_keys.add(key)
+        source_facts.append(source_fact)
+    return {'fragments': fragments, 'source_facts': source_facts}
+
+
+def collect_qqma_prompt_fragments(
+    payload: dict[str, Any],
+    *,
+    runtime: Any | None = None,
+    dispatch: Callable[[str, str, dict[str, Any] | None], str | dict[str, Any] | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Project the generic plugin contribution receipt to prompt blocks."""
+    return collect_qqma_prompt_contributions(payload, runtime=runtime, dispatch=dispatch)['fragments']
 
 
 def collect_qqma_execution_profile(
