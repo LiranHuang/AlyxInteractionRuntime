@@ -3402,13 +3402,13 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
         newcomer_followup.active_item = lambda group_id, user_id: {'group_id': group_id, 'user_id': user_id} if group_id == 'g1' else None
         active = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
-            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1'},
+            '_qqa_internal_payload': {'scene': 'group', 'has_bot_mention': True, 'group_id': 'g1', 'user_id': 'u1'},
         })).to_legacy()
         inactive = plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
             '_qqa_internal_payload': {'group_id': 'g2', 'user_id': 'u1'},
         })).to_legacy()
-        assert isinstance(active, dict) and active['decision'] == {'active': True}
+        assert isinstance(active, dict) and active['decision']['active'] is True and active['decision']['directive']['bypass_entitlement'] is True
         assert isinstance(inactive, dict) and inactive['decision'] == {'active': False}
         submitted: list[dict] = []
         newcomer_followup.submit_newcomer_non_at_message = lambda **kwargs: submitted.append(kwargs) or {'submitted': True, 'reason': 'active_newcomer_followup'}
@@ -3435,15 +3435,28 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
         host.plugins = [type('Loaded', (), {
             'manifest': join_manifest, 'instance': plugin, 'name': join_manifest.name, 'priority': join_manifest.priority,
         })()]
-        assert host.resolve_configured_router_capability('newcomer-followup-active', {'group_id': 'g1', 'user_id': 'u1'}) == {'active': True}
+        assert host.resolve_configured_router_capability('newcomer-followup-active', {'scene': 'group', 'has_bot_mention': True, 'group_id': 'g1', 'user_id': 'u1'})['active'] is True
         assert host.resolve_configured_router_capability('newcomer-followup-active', {'group_id': 'g2', 'user_id': 'u1'}) == {'active': False}
+        from qq_agent_service.app import router
+        original_resolver = router._resolve_router_capability
+        try:
+            router._resolve_router_capability = host.resolve_configured_router_capability
+            directive = router._configured_direct_turn_directive('group', 'g1', 'u1', True, 'm1')
+            assert directive['task_type'] == 'newcomer_group_chat'
+            assert directive['bypass_entitlement'] is True
+            assert directive['context']['newcomer_followup']['route'] == 'direct_mention_newcomer_session'
+            assert router._configured_direct_turn_directive('group', 'g1', 'u1', False, 'm1') is None
+            assert router._configured_direct_turn_directive('private', 'g1', 'u1', True, 'm1') is None
+            assert router._configured_direct_turn_directive('group', 'g2', 'u1', True, 'm1') is None
+        finally:
+            router._resolve_router_capability = original_resolver
     finally:
         newcomer_followup.active_item = original_active
 
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'def active_newcomer_followup(' not in source
     assert 'def submit_newcomer_non_at_message(' not in source
-    projection = source[source.index('def _newcomer_followup_active'):source.index('\n\n_MENTION_PARSE_PATH')]
+    projection = source[source.index('def _configured_direct_turn_directive'):source.index('\n\nQQ_DOWNLOAD_DIR')]
     assert '_resolve_router_capability(' in projection
     assert 'newcomer-followup-active' in projection
     assert 'join_workflows.newcomer_followup_active.v1' not in projection

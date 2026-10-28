@@ -37,10 +37,14 @@ def _framework_bridge(submitter, *, runtime_config_loader=None, feature_enabled_
 @contextmanager
 def _followup_bridge(submitter):
     original = nf._FRAMEWORK_BRIDGE
-    nf.configure_framework_bridge(_framework_bridge(submitter))
+    original_accessor = nf._framework_bridge
+    bridge = _framework_bridge(submitter)
+    nf.configure_framework_bridge(bridge)
+    nf._framework_bridge = lambda: bridge
     try:
         yield
     finally:
+        nf._framework_bridge = original_accessor
         nf.configure_framework_bridge(original)
 
 
@@ -302,7 +306,7 @@ def run() -> dict:
         orig_get_recent = router.get_recent
         orig__record_user_seen = router._record_user_seen
         orig_skill_route = router._route_plugins
-        orig_active = router._newcomer_followup_active
+        orig_active = router._configured_direct_turn_directive
         orig_quota = router._handle_group_turn_entitlement
         orig_generate = router.generate_model_reply
         orig_append_turn = router._append_conversation_turn
@@ -312,7 +316,7 @@ def run() -> dict:
             router.get_recent = lambda *a, **k: []
             router._record_user_seen = lambda *a, **k: None
             router._route_plugins = lambda *a, **k: None
-            router._newcomer_followup_active = lambda group_id, user_id: True
+            router._configured_direct_turn_directive = lambda scene, group_id, user_id, mention, message_id: {'task_type': 'newcomer_group_chat', 'bypass_entitlement': True, 'context': {'newcomer_followup': {'route': 'direct_mention_newcomer_session'}}, 'audit_event': {'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {}}}
             router._handle_group_turn_entitlement = lambda *args, **kwargs: quota_calls.append({'args': args, 'kwargs': kwargs}) or (False, 'should-not-run', {'allowed': False})
             router.generate_model_reply = lambda payload, timeout_seconds: captured.append(dict(payload)) or {'reply': '可以，先告诉我你的游戏昵称。', 'backend_used': 'test'}
             router._append_conversation_turn = lambda *a, **k: None
@@ -338,25 +342,35 @@ def run() -> dict:
             router.get_recent = orig_get_recent
             router._record_user_seen = orig__record_user_seen
             router._route_plugins = orig_skill_route
-            router._newcomer_followup_active = orig_active
+            router._configured_direct_turn_directive = orig_active
             router._handle_group_turn_entitlement = orig_quota
             router.generate_model_reply = orig_generate
             router._append_conversation_turn = orig_append_turn
 
     def t_router_newcomer_projection_is_strict_and_scene_gated():
+        from plugins.join_workflows.plugin import JoinWorkflowsPlugin
+        from qqa_plugin_sdk import PluginContext
+        plugin = JoinWorkflowsPlugin()
+        old_active = nf.active_item
         original = router._resolve_router_capability
-        calls: list[tuple[str, dict]] = []
         try:
-            router._resolve_router_capability = lambda capability, payload: calls.append((capability, dict(payload))) or {'active': True}
-            assert router._is_active_newcomer_direct_qqma_chat('private', 'g1', 'u1', True) is False
-            assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', False) is False
-            assert calls == []
-            assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', True) is True
-            assert calls == [('newcomer-followup-active', {'group_id': 'g1', 'user_id': 'u1'})]
-            for decision in ({'active': False}, {}, {'active': 'true'}, {'active': 1}, None, 'invalid'):
+            nf.active_item = lambda group_id, user_id: {'active': True}
+            def resolve(_capability, payload):
+                return plugin.on_message(PluginContext(content='', extras={
+                    '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+                    '_qqa_internal_payload': payload,
+                })).payload['decision']
+            router._resolve_router_capability = resolve
+            assert router._configured_direct_turn_directive('private', 'g1', 'u1', True, 'm1') is None
+            assert router._configured_direct_turn_directive('group', 'g1', 'u1', False, 'm1') is None
+            result = router._configured_direct_turn_directive('group', 'g1', 'u1', True, 'm1')
+            assert result['task_type'] == 'newcomer_group_chat' and result['bypass_entitlement'] is True
+            assert result['context']['newcomer_followup']['route'] == 'direct_mention_newcomer_session'
+            for decision in ({'active': False}, {}, {'active': 'true'}, {'active': True, 'directive': {'bypass_entitlement': True}}, None):
                 router._resolve_router_capability = lambda *_args, decision=decision, **_kwargs: decision
-                assert router._is_active_newcomer_direct_qqma_chat('group', 'g1', 'u1', True) is False
+                assert router._configured_direct_turn_directive('group', 'g1', 'u1', True, 'm1') is None
         finally:
+            nf.active_item = old_active
             router._resolve_router_capability = original
 
     test_case('newcomer_payload_uses_group_session', t_newcomer_payload_uses_group_session)

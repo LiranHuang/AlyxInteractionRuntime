@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import time
 import json
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -191,10 +193,25 @@ class JoinWorkflowsPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={'join_workflows_operation': operation, 'decision': {'outcome': outcome}})
         if operation == JOIN_WORKFLOWS_NEWCOMER_FOLLOWUP_ACTIVE_OPERATION:
             from plugins.join_workflows import newcomer_followup
-            item = newcomer_followup.active_item(str(payload.get('group_id') or ''), str(payload.get('user_id') or ''))
+            gid, uid = str(payload.get('group_id') or ''), str(payload.get('user_id') or '')
+            eligible = payload.get('scene') == 'group' and payload.get('has_bot_mention') is True
+            item = newcomer_followup.active_item(gid, uid) if eligible else None
+            decision = {'active': item is not None}
+            if item is not None:
+                message_id = str(payload.get('message_id') or '')
+                seed = message_id or f'{gid}:{uid}:{int(time.time() * 1000)}'
+                decision['directive'] = {
+                    'task_type': 'newcomer_group_chat',
+                    'bypass_entitlement': True,
+                    'context': {
+                        'newcomer_followup': {'enabled': True, 'route': 'direct_mention_newcomer_session', 'quota_bypass': 'active_newcomer_followup'},
+                        'observed_subsession_lane': 'observed_newcomer_' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8],
+                    },
+                    'audit_event': {'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {'group_id': gid, 'user_id': uid, 'message_id': message_id, 'task_type': 'newcomer_group_chat'}},
+                }
             return PluginResult.reply_('', plugin=self.name, payload={
                 'join_workflows_operation': operation,
-                'decision': {'active': item is not None},
+                'decision': decision,
             })
         if operation == JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION:
             correlation = payload.get('correlation') if isinstance(payload.get('correlation'), dict) else {}

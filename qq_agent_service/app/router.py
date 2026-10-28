@@ -279,11 +279,27 @@ def _append_post_primary_delivery_receipt(
     }})
 
 
-def _newcomer_followup_active(group_id: str | int | None, user_id: str | int | None) -> bool:
+def _configured_direct_turn_directive(scene: str | None, group_id: str | None, user_id: str | None, has_bot_mention: bool, message_id: str | None) -> dict[str, Any] | None:
+    if str(scene or '') != 'group' or has_bot_mention is not True:
+        return None
     decision = _resolve_router_capability('newcomer-followup-active', {
-        'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+        'scene': str(scene or ''), 'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+        'has_bot_mention': has_bot_mention is True, 'message_id': str(message_id or ''),
     })
-    return isinstance(decision, dict) and decision.get('active') is True
+    if not isinstance(decision, dict) or decision.get('active') is not True:
+        return None
+    directive = decision.get('directive')
+    if not isinstance(directive, dict) or set(directive) != {'task_type', 'bypass_entitlement', 'context', 'audit_event'}:
+        return None
+    task_type, context, event = directive['task_type'], directive['context'], directive['audit_event']
+    if (not isinstance(task_type, str) or re.fullmatch(r'[a-z][a-z0-9_]{0,63}', task_type) is None
+            or type(directive['bypass_entitlement']) is not bool or not isinstance(context, dict)
+            or any(not isinstance(key, str) or re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key) is None for key in context)
+            or not isinstance(event, dict) or set(event) != {'event_type', 'payload'}
+            or not isinstance(event['event_type'], str) or re.fullmatch(r'[a-z][a-z0-9_]{0,95}', event['event_type']) is None
+            or not isinstance(event['payload'], dict)):
+        return None
+    return directive
 
 
 QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
@@ -807,24 +823,6 @@ def load_config() -> dict:
     from qq_agent_service.app.config_service import load_runtime_config
     return load_runtime_config()
 
-
-
-def _is_active_newcomer_direct_qqma_chat(scene: str | None, group_id: str | None, user_id: str | None, has_bot_mention: bool) -> bool:
-    if str(scene or '') != 'group' or not has_bot_mention:
-        return False
-    return _newcomer_followup_active(group_id, user_id)
-
-
-def _mark_payload_as_newcomer_direct_chat(payload: dict[str, Any], *, group_id: str | None, user_id: str | None, message_id: str | None) -> None:
-    payload['task_type'] = 'newcomer_group_chat'
-    payload['newcomer_followup'] = {
-        'enabled': True,
-        'route': 'direct_mention_newcomer_session',
-        'quota_bypass': 'active_newcomer_followup',
-    }
-    payload['observed_subsession_lane'] = 'observed_newcomer_' + hashlib.sha256(
-        str(message_id or f'{group_id}:{user_id}:{int(time.time() * 1000)}').encode('utf-8')
-    ).hexdigest()[:8]
 
 
 def _turn_entitlement_receipt_or_none(decision: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1748,10 +1746,14 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     payload_preview['_trace_id'] = trace_id
     if ingress_started_at > 0:
         payload_preview['_ingress_started_at'] = float(ingress_started_at)
-    newcomer_direct_qqma_chat = _is_active_newcomer_direct_qqma_chat(scene, group_id, user_id, has_bot_mention)
-    if newcomer_direct_qqma_chat:
-        _mark_payload_as_newcomer_direct_chat(payload_preview, group_id=group_id, user_id=user_id, message_id=message_id)
-        audit_events.append({'event_type': 'newcomer_direct_qqma_quota_bypassed', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'task_type': 'newcomer_group_chat'}})
+    direct_turn = _configured_direct_turn_directive(scene, group_id, user_id, has_bot_mention, message_id)
+    reserved_context = set(payload_preview) | {'task_type', 'message_id', 'session_key', 'session_id', 'user_id', 'group_id', 'account_id', 'agent_id', 'model', 'delivery_policy'}
+    if direct_turn and not (set(direct_turn['context']) & reserved_context):
+        payload_preview.update(direct_turn['context'])
+        payload_preview['task_type'] = direct_turn['task_type']
+        audit_events.append(direct_turn['audit_event'])
+    else:
+        direct_turn = None
     group_refusal = _group_session_refusal(scene, content, group_id, user_id, message_id)
     if group_refusal is not None:
         audit_events.append({'event_type': 'qqma_group_session_c_refusal_short_reply', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'category': group_refusal['category'], 'route': 'direct_mention'}})
@@ -1787,7 +1789,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_acquired', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     qqma_direct_reply = False
     try:
-        if scene == 'group' and not newcomer_direct_qqma_chat:
+        if scene == 'group' and not (direct_turn and direct_turn['bypass_entitlement']):
             quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
                 group_id, user_id, content, message_id, audit_events,
                 quota_exempt=qqma_turn_policy['quota_exempt'],
