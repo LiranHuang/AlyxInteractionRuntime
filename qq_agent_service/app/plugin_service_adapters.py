@@ -216,6 +216,26 @@ class ProfileServiceAdapter:
             message_preview=message_preview,
         )
 
+    def link_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str,
+        display_name: str = '',
+        aliases: list[str] | None = None,
+        group_id: str = '',
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import link_user_external_identity
+        return link_user_external_identity(
+            user_id,
+            provider=provider,
+            external_id=external_id,
+            display_name=display_name,
+            aliases=aliases,
+            group_id=group_id,
+        )
+
     def update_wotb_binding_projection(
         self,
         *,

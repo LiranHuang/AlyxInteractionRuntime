@@ -61,6 +61,17 @@ class ProfileService(Protocol):
         message_preview: str = '',
     ) -> dict[str, Any]: ...
 
+    def link_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str,
+        display_name: str = '',
+        aliases: list[str] | None = None,
+        group_id: str = '',
+    ) -> dict[str, Any]: ...
+
     def update_wotb_binding_projection(
         self,
         *,

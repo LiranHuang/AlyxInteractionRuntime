@@ -514,6 +514,15 @@ def _profile_alias_values(profile: dict[str, Any], *, group_id: str = '') -> lis
         group_seen = groups[group_id]
         add(group_seen.get('display_name'), 'groups_seen_display_name')
         add(group_seen.get('last_card'), 'groups_seen_last_card')
+    external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+    for provider, raw_rows in external_ids.items():
+        provider_key = str(provider or '').strip().lower()
+        rows = raw_rows if isinstance(raw_rows, list) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for raw_alias in list(row.get('aliases') or [])[:PROFILE_ITEM_ALIAS_LIMIT]:
+                add(raw_alias, f'external_identity_{provider_key or "unknown"}')
     wotb = profile.get('wotb') if isinstance(profile.get('wotb'), dict) else {}
     add(wotb.get('bound_nickname'), 'wotb_bound_nickname')
     for item in _ensure_profile_items(profile):
@@ -4123,6 +4132,7 @@ def link_user_external_identity(
     provider: str,
     external_id: str,
     display_name: str = '',
+    aliases: list[str] | None = None,
     group_id: str = '',
 ) -> dict[str, Any]:
     """Attach a transport-native identifier without changing the numeric profile owner."""
@@ -4140,6 +4150,20 @@ def link_user_external_identity(
         row = {'id': native_id, 'first_seen_at': now, 'groups': []}
         rows.append(row)
     row['last_seen_at'] = now
+    if aliases is not None:
+        normalized_aliases: list[str] = []
+        seen_aliases: set[str] = set()
+        raw_aliases = aliases if isinstance(aliases, list) else []
+        for raw_alias in raw_aliases:
+            alias = ' '.join(str(raw_alias or '').split())[:80]
+            norm = _user_alias_norm(alias)
+            if len(norm) < PROFILE_ALIAS_MIN_LEN or norm in seen_aliases:
+                continue
+            seen_aliases.add(norm)
+            normalized_aliases.append(alias)
+            if len(normalized_aliases) >= PROFILE_ITEM_ALIAS_LIMIT:
+                break
+        row['aliases'] = normalized_aliases
     if display_name:
         row['display_name'] = str(display_name)[:80]
     gid = str(group_id or '').strip()
