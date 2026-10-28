@@ -85,8 +85,6 @@ def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
     stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
     stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
-    stack.enter_context(Patch(scheduler, '_process_l2_lifecycle_maintenance', lambda data, _now: (data, {'skipped': True})))
-    stack.enter_context(Patch(scheduler, '_process_memory_reliability_controls', lambda data, _now: (data, {'skipped': True})))
 
 
 def _test_memory_maintenance_service() -> SimpleNamespace:
@@ -95,6 +93,8 @@ def _test_memory_maintenance_service() -> SimpleNamespace:
             state, item=item, result=result, now=now,
         ),
         process_l3_drain=lambda data, _now, **_kwargs: (data, {'skipped': True, 'reason': 'test_no_l3_work'}),
+        process_l2_lifecycle=lambda data, _now: (data, {'skipped': True}),
+        process_reliability=lambda data, _now: (data, {'skipped': True}),
     )
 
 
@@ -1249,6 +1249,60 @@ def test_memory_service_l3_drain_skips_without_profile_backlog() -> None:
         data, result = MemoryPluginService().process_l3_drain({'memory_build': {}}, 1000, excluded_user_ids=set())
     assert data == {'memory_build': {}}
     assert result == {'skipped': True, 'reason': 'no_l3_pending'}
+
+
+def test_memory_service_owns_l2_lifecycle_and_due_window() -> None:
+    from plugins.memory.service import MemoryPluginService, L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS
+    from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2_builder
+    from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3_builder
+
+    calls = []
+    data = {'memory_build': {'l2_lifecycle': {'last_run_at': 1000}}}
+    service = MemoryPluginService()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(l2_builder, 'run_l2_dream_maintenance', lambda: calls.append('l2') or {'ok': True}))
+        stack.enter_context(Patch(l3_builder, 'retire_l3_profile_items_without_active_evidence', lambda: calls.append('profiles') or {'ok': True}))
+        stack.enter_context(Patch(l3_builder, 'refresh_l3_kg_from_l2', lambda **kwargs: calls.append(('kg', kwargs)) or {'ok': True}))
+        data, early = service.process_l2_lifecycle(data, 1001)
+        assert early['reason'] == 'l2_lifecycle_not_due'
+        assert calls == []
+        due_at = 1000 + L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS
+        data, result = service.process_l2_lifecycle(data, due_at)
+    assert calls[:2] == ['l2', 'profiles']
+    assert calls[2][1] == {'max_items': 1, 'only_pending': True, 'mark_processed': True, 'mode': 'deterministic_debug'}
+    assert result == {'l2': {'ok': True}, 'profiles': {'ok': True}, 'kg': {'ok': True}}
+    assert data['memory_build']['l2_lifecycle']['last_run_at'] == due_at
+
+
+def test_memory_service_reliability_due_windows_and_failure_retry() -> None:
+    import plugins.memory.service as memory_service
+    from qq_agent_service.app.qqma_memory_v2 import reliability_controls
+
+    calls = []
+    service = memory_service.MemoryPluginService()
+    data = {}
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(Patch(memory_service, 'audit', lambda *_args, **_kwargs: None))
+        stack.enter_context(Patch(reliability_controls, 'collect_daily_audit', lambda *, now: calls.append(now) or {'run_id': 'daily'}))
+        stack.enter_context(Patch(reliability_controls, 'run_weekly_quality_dry_run', lambda *, now: {'run_id': 'weekly'}))
+        stack.enter_context(Patch(reliability_controls, 'run_monthly_shadow_recovery', lambda *, now: {'run_id': 'monthly'}))
+        data, first = service.process_reliability(data, 1000)
+        assert first['daily']['run_id'] == 'daily'
+        assert first['weekly_quality_dry_run']['reason'] == 'initialized_waiting_for_due'
+        data, early = service.process_reliability(data, 1001)
+        assert early['daily']['reason'] == 'not_due'
+        assert calls == [1000]
+
+        def fail_daily(*, now):
+            raise RuntimeError('controlled failure')
+
+        stack.enter_context(Patch(reliability_controls, 'collect_daily_audit', fail_daily))
+        data, failed = service.process_reliability(data, 1000 + memory_service.MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS)
+        data, long_due = service.process_reliability(data, 1000 + memory_service.MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS)
+    assert failed['daily']['error_type'] == 'RuntimeError'
+    assert data['memory_reliability']['daily']['last_run_at'] == 1000
+    assert long_due['weekly_quality_dry_run']['run_id'] == 'weekly'
+    assert long_due['monthly_shadow_recovery']['run_id'] == 'monthly'
 
 
 def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:

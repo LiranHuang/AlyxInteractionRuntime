@@ -125,8 +125,6 @@ def test_disabled_memory_skips_all_memory_maintenance(tmp_path: Path) -> None:
     with patch.object(scheduler, 'STATE_PATH', state_path), \
          patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
          patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')), \
-         patch.object(scheduler, '_process_l2_lifecycle_maintenance', side_effect=AssertionError('disabled lifecycle')), \
-         patch.object(scheduler, '_process_memory_reliability_controls', side_effect=AssertionError('disabled reliability')), \
          patch.object(scheduler, '_run_plugin_maintenance', return_value={}), \
          patch.object(scheduler, '_process_arsenal_catalog_update', side_effect=lambda data, _now: data), \
          patch.object(scheduler, '_process_farm_crop_reminders', side_effect=lambda data: data), \
@@ -453,11 +451,13 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
         return data, {'processed': True}
 
     with patch.object(scheduler, 'STATE_PATH', state_path), \
-         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(process_l3_drain=lambda data, _now, **_kwargs: (data, {'skipped': True}))), \
+         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(
+             process_l3_drain=lambda data, _now, **_kwargs: (data, {'skipped': True}),
+             process_l2_lifecycle=slow_lifecycle,
+             process_reliability=lambda data, _now: (data, {'skipped': True}),
+         )), \
          patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, **_kwargs: {'processed': 0}), \
          patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
-         patch.object(scheduler, '_process_l2_lifecycle_maintenance', slow_lifecycle), \
-         patch.object(scheduler, '_process_memory_reliability_controls', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}), \
          patch.object(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}), \
          patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data), \

@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from qq_agent_service.app.audit_logger import audit
+
+L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS = 21600
+MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS = 86400
+MEMORY_RELIABILITY_WEEKLY_INTERVAL_SECONDS = 7 * MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS
+MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS = 30 * MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS
+
 
 class MemoryPluginService:
     """Memory plugin's implementation of the public memory-service contract."""
@@ -111,3 +118,69 @@ class MemoryPluginService:
     def daily_audit(self, *, now: float) -> dict[str, Any]:
         from qq_agent_service.app.qqma_memory_v2.reliability_controls import collect_daily_audit
         return collect_daily_audit(now=now)
+
+    def process_l2_lifecycle(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+        state = data.get('memory_build') if isinstance(data.get('memory_build'), dict) else {}
+        lifecycle = state.get('l2_lifecycle') if isinstance(state.get('l2_lifecycle'), dict) else {}
+        last_run_at = float(lifecycle.get('last_run_at') or 0.0)
+        if not last_run_at:
+            return data, {'skipped': True, 'reason': 'l2_lifecycle_not_initialized'}
+        if now - last_run_at < L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS:
+            return data, {'skipped': True, 'reason': 'l2_lifecycle_not_due'}
+        from qq_agent_service.app.qqma_memory_v2.build_l2_memory import run_l2_dream_maintenance
+        from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import (
+            refresh_l3_kg_from_l2,
+            retire_l3_profile_items_without_active_evidence,
+        )
+
+        l2_result = run_l2_dream_maintenance()
+        profile_result = retire_l3_profile_items_without_active_evidence()
+        kg_result = refresh_l3_kg_from_l2(
+            max_items=1,
+            only_pending=True,
+            mark_processed=True,
+            mode='deterministic_debug',
+        )
+        lifecycle = {
+            'last_run_at': now,
+            'last_result': {
+                'l2': l2_result,
+                'profiles': profile_result,
+                'kg': kg_result,
+            },
+        }
+        state['l2_lifecycle'] = lifecycle
+        data['memory_build'] = state
+        return data, lifecycle['last_result']
+
+    def process_reliability(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Memory-owned observability and shadow checks; never mutate production memory."""
+        from qq_agent_service.app.qqma_memory_v2 import reliability_controls
+
+        state = data.get('memory_reliability') if isinstance(data.get('memory_reliability'), dict) else {}
+        result: dict[str, Any] = {}
+        controls = (
+            ('daily', MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS, reliability_controls.collect_daily_audit),
+            ('weekly_quality_dry_run', MEMORY_RELIABILITY_WEEKLY_INTERVAL_SECONDS, reliability_controls.run_weekly_quality_dry_run),
+            ('monthly_shadow_recovery', MEMORY_RELIABILITY_MONTHLY_INTERVAL_SECONDS, reliability_controls.run_monthly_shadow_recovery),
+        )
+        for name, interval, runner in controls:
+            item = state.get(name) if isinstance(state.get(name), dict) else {}
+            last_run_at = float(item.get('last_run_at') or 0.0)
+            if not last_run_at and name != 'daily':
+                state[name] = {'last_run_at': now, 'last_result': {'skipped': True, 'reason': 'initialized_waiting_for_due'}}
+                result[name] = state[name]['last_result']
+                continue
+            if last_run_at and now - last_run_at < interval:
+                result[name] = {'skipped': True, 'reason': 'not_due'}
+                continue
+            try:
+                report = runner(now=now)
+                state[name] = {'last_run_at': now, 'last_result': report}
+                result[name] = report
+                audit('qqma_memory_reliability_control_completed', control=name, run_id=str(report.get('run_id') or ''), warning_count=len(report.get('warnings') or []), report_path=str(report.get('report_path') or ''))
+            except Exception as exc:
+                result[name] = {'ok': False, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240]}
+                audit('qqma_memory_reliability_control_failed', control=name, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
+        data['memory_reliability'] = state
+        return data, result
