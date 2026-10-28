@@ -263,20 +263,14 @@ def _record_user_seen(
 ) -> None:
     """Request one nonterminal persona-owned inbound-seen update without retries."""
     try:
-        decision = _request_plugin_decision(
-            'persona_progression',
-            'persona_progression.record_user_seen.v1',
-            {
-                'user_id': str(user_id or ''),
-                'group_id': str(group_id or ''),
-                'display_name': str(display_name or ''),
-                'card': str(card or ''),
-                'message_preview': str(message_preview or ''),
-            },
-        )
+        shared_dispatch_configured_admitted_message_action('profile-seen', {
+            'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''),
+            'display_name': str(display_name or ''),
+            'card': str(card or ''),
+            'message_preview': str(message_preview or ''),
+        })
     except Exception:
-        return
-    if decision != {'outcome': 'recorded'}:
         return
 
 
@@ -455,7 +449,7 @@ def _append_conversation_turn(
     append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(qqa_message_id) or prompt_message_id(message_id)
     try:
-        _request_plugin_decision('memory', 'memory.record_router_turn_context.v1', {
+        shared_dispatch_configured_admitted_message_action('router-turn-context', {
             'user_id': user_id,
             'group_id': group_id,
             'scene': scene or ('group' if str(group_id or '').strip() else 'private'),

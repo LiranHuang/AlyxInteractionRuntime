@@ -164,17 +164,15 @@ def main() -> None:
 
         captured: dict[str, str] = {}
         router.append_turn = lambda *args, **kwargs: None  # type: ignore[assignment]
-        router._request_plugin_decision = lambda plugin, operation, payload: captured.update({
-            'plugin': plugin,
-            'operation': operation,
+        router.shared_dispatch_configured_admitted_message_action = lambda action, payload: captured.update({
+            'action': action,
             'message_id': str(payload.get('message_id') or ''),
             'user_name': str(payload.get('display_name') or payload.get('nickname') or ''),
             'sender_card': str(payload.get('sender_card') or ''),
-        }) or {'outcome': 'success'}  # type: ignore[assignment]
+        }) or True  # type: ignore[assignment]
         router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='qqa-in-unit', qqa_message_id='1440273785', display_name='Display', sender_card='Card', nickname='Nick')
         assert captured.get('message_id') == '1440273785', 'router recent append path should prefer the short raw QQ message_id'
-        assert captured.get('plugin') == 'memory'
-        assert captured.get('operation') == 'memory.record_router_turn_context.v1'
+        assert captured.get('action') == 'router-turn-context'
         assert captured.get('user_name') == 'Display'
         assert captured.get('sender_card') == 'Card'
 
@@ -198,7 +196,7 @@ def main() -> None:
             })).to_legacy()
         finally:
             memory_plugin_module.append_user_memory = original_append_user_memory
-        assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'upgraded': True}
+        assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'wrote': True}
         instruction_entries = recent_context.get_user_recent_context('instruction-user', limit=8).get('entries') or []
         assert len(instruction_entries) == 1, 'instruction upgrade must not append a second L1 entry'
         assert instruction_entries[0].get('instruction_interaction') is True
@@ -210,7 +208,7 @@ def main() -> None:
                 'role': 'user', 'text': 'a different message must not become an instruction entry', 'message_id': '1440273787',
             },
         })).to_legacy()
-        assert isinstance(unmatched_result, dict) and unmatched_result.get('decision') == {'outcome': 'success', 'upgraded': False}
+        assert isinstance(unmatched_result, dict) and unmatched_result.get('decision') == {'outcome': 'success', 'wrote': False}
         assert len(recent_context.get_user_recent_context('instruction-user', limit=8).get('entries') or []) == 1
 
         recent_context.record_user_recent_context(
@@ -228,27 +226,26 @@ def main() -> None:
                 'role': 'user', 'text': '相同文字必须按消息 id 区分', 'message_id': '1440273789',
             },
         })).to_legacy()
-        assert isinstance(same_text_wrong_message, dict) and same_text_wrong_message.get('decision') == {'outcome': 'success', 'upgraded': False}
+        assert isinstance(same_text_wrong_message, dict) and same_text_wrong_message.get('decision') == {'outcome': 'success', 'wrote': False}
         same_text_entries = recent_context.get_user_recent_context('same-text-user', limit=8).get('entries') or []
         assert len(same_text_entries) == 1
         assert same_text_entries[0].get('message_id') == '1440273788'
         assert same_text_entries[0].get('instruction_interaction') is not True
 
-        original_request_plugin_decision = router._request_plugin_decision
+        original_admitted_action = router.shared_dispatch_configured_admitted_message_action
         dispatched_instruction: dict[str, object] = {}
         try:
-            router._request_plugin_decision = lambda plugin, operation, payload: dispatched_instruction.update({
-                'plugin': plugin, 'operation': operation, 'payload': payload,
-            }) or {'outcome': 'success'}  # type: ignore[assignment]
+            router.shared_dispatch_configured_admitted_message_action = lambda action, payload: dispatched_instruction.update({
+                'action': action, 'payload': payload,
+            }) or True  # type: ignore[assignment]
             assert router._record_arsenal_instruction_interaction(
                 {'qqma_unread_instruction_interaction': True},
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
             ) is True
-            assert dispatched_instruction['plugin'] == 'memory'
-            assert dispatched_instruction['operation'] == ROUTER_INSTRUCTION_INTERACTION_OPERATION
+            assert dispatched_instruction['action'] == 'router-instruction-interaction'
             payload = dispatched_instruction['payload']
             assert isinstance(payload, dict) and payload['role'] == 'user' and payload['message_id'] == '1440273786'
-            router._request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'failed'}  # type: ignore[assignment]
+            router.shared_dispatch_configured_admitted_message_action = lambda *_args, **_kwargs: False  # type: ignore[assignment]
             assert router._record_arsenal_instruction_interaction(
                 {'qqma_unread_instruction_interaction': True},
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
@@ -258,7 +255,7 @@ def main() -> None:
                 user_id='instruction-user', group_id='', user_text='确认后继续处理订单', message_id='1440273786',
             ) is False
         finally:
-            router._request_plugin_decision = original_request_plugin_decision
+            router.shared_dispatch_configured_admitted_message_action = original_admitted_action
 
         envelope = normalize_snowluma_event({'post_type': 'message', 'message_type': 'private', 'user_id': '534612161', 'message_id': 1440273785, 'message': '入口测试'}, 'private')
         assert str(envelope.get('message_id') or '') == '1440273785', 'Snowluma ingress should expose the short QQ message_id as canonical inbound message_id'

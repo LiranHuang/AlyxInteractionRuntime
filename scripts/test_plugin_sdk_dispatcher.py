@@ -1225,7 +1225,8 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
 
     capture_spec = {'action': 'group-memory-capture', 'operation': 'memory.group_capture.v1', 'receipt': 'wrote_boolean'}
     instruction_spec = {'action': 'router-instruction-interaction', 'operation': 'memory.mark_router_instruction_interaction.v1', 'receipt': 'wrote_boolean'}
-    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, instruction_spec]})
+    turn_spec = {'action': 'router-turn-context', 'operation': 'memory.record_router_turn_context.v1', 'receipt': 'wrote_boolean'}
+    manifest = PluginManifest(name='memory', module='plugins.memory', config={'admitted_message_actions': [capture_spec, instruction_spec, turn_spec]})
     plugin = ActionPlugin()
     host = PluginHost([manifest, PluginManifest(name='unrelated', module='plugins.unrelated')])
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 10})()]
@@ -1238,6 +1239,10 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     assert plugin.payloads[-1] == {
         '_qqa_internal_operation': 'memory.mark_router_instruction_interaction.v1', '_qqa_internal_payload': payload,
     }
+    assert host.dispatch_configured_admitted_message_action('router-turn-context', payload) is True
+    assert plugin.payloads[-1] == {
+        '_qqa_internal_operation': 'memory.record_router_turn_context.v1', '_qqa_internal_payload': payload,
+    }
     from plugins.memory.plugin import MemoryPlugin
     actual_plugin = MemoryPlugin()
     actual_plugin.mark_router_instruction_interaction = lambda _payload: True
@@ -1246,6 +1251,33 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     assert actual_host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is True
     actual_plugin.mark_router_instruction_interaction = lambda _payload: False
     assert actual_host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is False
+    import plugins.memory.plugin as memory_plugin_module
+    original_writers = (
+        memory_plugin_module.record_user_recent_context,
+        memory_plugin_module.record_group_recent_context,
+        memory_plugin_module.append_user_memory,
+    )
+    try:
+        memory_plugin_module.record_user_recent_context = lambda *_args, **_kwargs: False
+        memory_plugin_module.record_group_recent_context = lambda *_args, **_kwargs: False
+        memory_plugin_module.append_user_memory = lambda *_args, **_kwargs: False
+        no_write = actual_plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'memory.record_router_turn_context.v1',
+            '_qqa_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'user', 'text': 'no-op'},
+        })).to_legacy()
+        assert isinstance(no_write, dict) and no_write['decision'] == {'outcome': 'success', 'wrote': False}
+        memory_plugin_module.record_group_recent_context = lambda *_args, **_kwargs: True
+        partial_write = actual_plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'memory.record_router_turn_context.v1',
+            '_qqa_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'assistant', 'text': 'persisted'},
+        })).to_legacy()
+        assert isinstance(partial_write, dict) and partial_write['decision'] == {'outcome': 'success', 'wrote': True}
+    finally:
+        (
+            memory_plugin_module.record_user_recent_context,
+            memory_plugin_module.record_group_recent_context,
+            memory_plugin_module.append_user_memory,
+        ) = original_writers
     for decision in ({}, {'outcome': 'success'}, {'outcome': 'success', 'wrote': 1}, {'outcome': 'failed', 'wrote': True}):
         plugin.decision = decision
         assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is False

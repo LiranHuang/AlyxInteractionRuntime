@@ -177,17 +177,17 @@ def record_group_recent_context(
     display_name: str | None = '',
     sender_card: str | None = '',
     source_facts: list[dict[str, Any]] | None = None,
-) -> None:
+) -> bool:
     gid = _safe_group_id(group_id)
     if not gid:
-        return
+        return False
     role_value = 'assistant' if str(role or '').strip().lower() == 'assistant' else 'user'
     trimmed = _trim_text(text, role=role_value)
     if not trimmed:
-        return
+        return False
     path = _path(gid)
     if path is None:
-        return
+        return False
     uid = ''.join(ch for ch in str(user_id or '').strip() if ch.isalnum() or ch in {'_', '-'})[:64]
     item = {
         'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
@@ -212,9 +212,11 @@ def record_group_recent_context(
             if facts:
                 entries[-1]['source_facts'] = facts
             _write_entries(path, gid, entries)
-        return
+            return True
+        return False
     entries.append(item)
     _write_entries(path, gid, entries)
+    return True
 
 
 def get_group_recent_context(group_id: str | None, *, limit: int = RECENT_KEEP) -> dict[str, Any]:

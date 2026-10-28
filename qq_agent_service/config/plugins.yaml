@@ -642,6 +642,9 @@ plugins:
   state_dir: qq_agent_service/state/plugins/memory
   config:
     admitted_message_actions:
+    - action: router-turn-context
+      operation: memory.record_router_turn_context.v1
+      receipt: wrote_boolean
     - action: group-memory-capture
       operation: memory.group_capture.v1
       receipt: wrote_boolean
@@ -957,6 +960,10 @@ plugins:
   - persona.progression
   state_dir: qq_agent_service/state/plugins/persona_progression
   config:
+    admitted_message_actions:
+    - action: profile-seen
+      operation: persona_progression.record_user_seen.v1
+      receipt: wrote_boolean
     non_at_handler: {handler_id: affinity_self_service, order: 15, dispatch: operation, operation: persona_progression.non_at_affinity_self_service.v1, source: affinity_self_service_non_at, reason: affinity_self_service, mention_sender: false, extract_leading_mentions: false, media_first: false, terminal_on_failure: true}
     scope:
       default: enabled

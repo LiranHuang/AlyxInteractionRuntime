@@ -73,7 +73,7 @@ def test_plugin_owns_user_seen_write_and_failure_is_typed() -> None:
         'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
         'card': 'Card', 'message_preview': 'message',
     }))
-    assert result.payload['decision'] == {'outcome': 'recorded'}
+    assert result.payload['decision'] == {'outcome': 'success', 'wrote': True}
     assert calls == [{
         'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
         'card': 'Card', 'message_preview': 'message',
@@ -96,38 +96,38 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
 
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen' not in source
-    original = router._request_plugin_decision
-    calls: list[tuple[str, str, dict]] = []
+    original = router.shared_dispatch_configured_admitted_message_action
+    calls: list[tuple[str, dict]] = []
     try:
-        def recorded(plugin: str, operation: str, payload: dict):
-            calls.append((plugin, operation, payload))
-            return {'outcome': 'recorded'}
+        def recorded(action: str, payload: dict):
+            calls.append((action, payload))
+            return True
 
-        router._request_plugin_decision = recorded
+        router.shared_dispatch_configured_admitted_message_action = recorded
         router._record_user_seen(
             user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
         )
-        assert calls == [('persona_progression', persona_progression.RECORD_USER_SEEN_OPERATION, {
+        assert calls == [('profile-seen', {
             'user_id': 'u-1', 'group_id': 'g-1', 'display_name': 'Display',
             'card': 'Card', 'message_preview': 'message',
         })]
 
-        for decision in (None, {'outcome': 'failed', 'error': 'write failed'}, {'outcome': 'recorded', 'extra': True}):
+        for decision in (False, None):
             calls.clear()
-            router._request_plugin_decision = lambda *_args, decision=decision, **_kwargs: decision
+            router.shared_dispatch_configured_admitted_message_action = lambda *_args, decision=decision, **_kwargs: decision
             router._record_user_seen(
                 user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
             )
             assert calls == []
 
         calls.clear()
-        router._request_plugin_decision = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
+        router.shared_dispatch_configured_admitted_message_action = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('dispatch unavailable'))
         router._record_user_seen(
             user_id='u-1', group_id='g-1', display_name='Display', card='Card', message_preview='message',
         )
         assert calls == []
     finally:
-        router._request_plugin_decision = original
+        router.shared_dispatch_configured_admitted_message_action = original
 
 
 def test_profile_service_adapter_forwards_user_seen_without_rewriting_state() -> None:

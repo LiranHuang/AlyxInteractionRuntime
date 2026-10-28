@@ -3552,6 +3552,10 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
     config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
     assert 'memory.mark_router_instruction_interaction.v1' not in source
     assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in source
+    assert "shared_dispatch_configured_admitted_message_action('profile-seen'" in source
+    assert "shared_dispatch_configured_admitted_message_action('router-turn-context'" in source
+    assert 'persona_progression.record_user_seen.v1' not in source
+    assert 'memory.record_router_turn_context.v1' not in source
     assert 'admitted_message_actions:' in config
     assert 'action: router-instruction-interaction' in config
     assert 'operation: memory.mark_router_instruction_interaction.v1' in config

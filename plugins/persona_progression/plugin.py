@@ -278,7 +278,7 @@ class PersonaProgressionPlugin:
                 card=str(payload.get('card') or ''),
                 message_preview=str(payload.get('message_preview') or ''),
             )
-            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'recorded'}})
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': True}})
         except Exception as exc:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}',

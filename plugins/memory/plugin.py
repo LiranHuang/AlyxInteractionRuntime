@@ -60,10 +60,10 @@ class MemoryPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='router_turn_context_invalid')
-            self.record_router_turn_context(payload)
+            wrote = self.record_router_turn_context(payload)
             return PluginResult.reply_('', plugin=self.name, payload={
                 'memory_operation': operation,
-                'decision': {'outcome': 'success'},
+                'decision': {'outcome': 'success', 'wrote': bool(wrote)},
             })
         if operation == ROUTER_INSTRUCTION_INTERACTION_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
@@ -130,7 +130,7 @@ class MemoryPlugin:
             return self._daily_audit(context)
         return PluginResult.pass_(plugin=self.name, reason='not_memory')
 
-    def record_router_turn_context(self, payload: dict[str, Any]) -> None:
+    def record_router_turn_context(self, payload: dict[str, Any]) -> bool:
         """Persist one normalized framework turn with the prior best-effort semantics."""
         user_id = payload.get('user_id')
         group_id = payload.get('group_id')
@@ -142,8 +142,9 @@ class MemoryPlugin:
         nickname = str(payload.get('nickname') or '')
         scene = str(payload.get('scene') or ('group' if str(group_id or '').strip() else 'private'))
         user_name = display_name or nickname or ''
+        wrote = False
         try:
-            record_user_recent_context(
+            wrote = bool(record_user_recent_context(
                 user_id,
                 group_id=group_id,
                 scene=scene,
@@ -155,12 +156,12 @@ class MemoryPlugin:
                 sender_card=sender_card,
                 nickname=nickname,
                 instruction_interaction=bool(payload.get('instruction_interaction')),
-            )
+            )) or wrote
         except Exception as exc:
             self.services.audit('router_turn_user_recent_context_failed', error_type=exc.__class__.__name__)
         if role.strip().lower() != 'user':
             try:
-                record_group_recent_context(
+                wrote = bool(record_group_recent_context(
                     group_id,
                     user_id,
                     role=role,
@@ -170,21 +171,22 @@ class MemoryPlugin:
                     display_name=display_name,
                     sender_card=sender_card,
                     nickname=nickname,
-                )
+                )) or wrote
             except Exception as exc:
                 self.services.audit('router_turn_group_recent_context_failed', error_type=exc.__class__.__name__)
         if role.strip().lower() == 'user':
             try:
-                append_user_memory(
+                wrote = bool(append_user_memory(
                     str(user_id or ''),
                     str(text or ''),
                     group_id=group_id if str(group_id or '').strip() else 'private',
                     message_id=message_id,
                     source='live_user_turn',
                     confidence=0.82,
-                )
+                )) or wrote
             except Exception as exc:
                 self.services.audit('router_turn_user_memory_append_failed', error_type=exc.__class__.__name__)
+        return wrote
 
     def mark_router_instruction_interaction(self, payload: dict[str, Any]) -> bool:
         """Upgrade the current L1 user turn without writing stable memory.
