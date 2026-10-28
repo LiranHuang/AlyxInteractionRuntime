@@ -102,6 +102,7 @@ def main() -> None:
 
         profile_output = root / 'projected_profiles'
         l3_result = l3.build_l3_user_profiles(
+            excluded_user_ids={'999999'},
             user_id=owner_id,
             db_path=db_path,
             output_root=profile_output,

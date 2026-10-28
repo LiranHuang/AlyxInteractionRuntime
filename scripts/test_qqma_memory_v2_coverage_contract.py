@@ -137,6 +137,7 @@ def test_l3_jobs_settle_only_with_audited_per_item_outcome() -> None:
         }, ensure_ascii=False)
         try:
             result = l3.build_l3_user_profiles_batch(
+                excluded_user_ids={'999999'},
                 user_ids=['20001'], db_path=db, output_root=profiles,
                 min_l2_items=1, max_llm_calls=1, refresh_kg=False,
             )

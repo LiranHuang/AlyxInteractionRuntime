@@ -99,7 +99,6 @@ DEFAULT_L3_TIMEOUT_SECONDS = 120
 MIN_ITEM_CONFIDENCE = 0.62
 SECTIONS = ('identity', 'preferences', 'boundaries', 'relationships', 'stable_facts')
 GROUP_SECTIONS = ('rules', 'atmosphere', 'topics', 'boundaries', 'relationships', 'stable_facts')
-BOT_USER_IDS = {'2267236706'}
 PROMPT_MARKERS = (
     '【记忆包】',
     '【临时记忆】',
@@ -281,6 +280,7 @@ def _ensure_kg_edge_column(con: sqlite3.Connection, column: str, ddl: str) -> No
 def build_l3_user_profiles(
     *,
     user_id: str | None = None,
+    excluded_user_ids: set[str],
     db_path: Path | None = None,
     output_root: Path | None = None,
     mode: str = EXTRACTION_MODE_LLM,
@@ -292,6 +292,9 @@ def build_l3_user_profiles(
     timeout_seconds: int = DEFAULT_L3_TIMEOUT_SECONDS,
     refresh_kg: bool = True,
 ) -> dict[str, Any]:
+    excluded_user_ids = {_safe_id(value) for value in excluded_user_ids if _safe_id(value)}
+    if not excluded_user_ids:
+        return {'ok': False, 'error': 'self_identity_unavailable'}
     source_db = db_path or l2_db_path()
     if not source_db.exists():
         return {'ok': False, 'error': 'active_l2_db_missing', 'path': str(source_db)}
@@ -305,7 +308,7 @@ def build_l3_user_profiles(
         stats.users_seen = len(users)
         written_paths: list[str] = []
         for uid in users:
-            if uid in BOT_USER_IDS:
+            if uid in excluded_user_ids:
                 stats.users_skipped += 1
                 continue
             items = _load_l2_items(con, user_id=uid, limit=max_l2_items_per_user)
@@ -380,6 +383,7 @@ def build_l3_user_profiles(
 def build_l3_user_profiles_batch(
     *,
     user_ids: list[str],
+    excluded_user_ids: set[str],
     db_path: Path | None = None,
     output_root: Path | None = None,
     mode: str = EXTRACTION_MODE_LLM,
@@ -392,6 +396,9 @@ def build_l3_user_profiles_batch(
     refresh_kg: bool = True,
     required_profile_fact_ids: list[str] | None = None,
 ) -> dict[str, Any]:
+    excluded_user_ids = {_safe_id(value) for value in excluded_user_ids if _safe_id(value)}
+    if not excluded_user_ids:
+        return {'ok': False, 'error': 'self_identity_unavailable'}
     source_db = db_path or l2_db_path()
     if not source_db.exists():
         return {'ok': False, 'error': 'active_l2_db_missing', 'path': str(source_db), 'failed_user_ids': user_ids[:]}
@@ -402,7 +409,7 @@ def build_l3_user_profiles_batch(
     target_user_ids: list[str] = []
     for raw_uid in user_ids if isinstance(user_ids, list) else []:
         uid = _safe_id(raw_uid)
-        if uid and uid not in BOT_USER_IDS and uid not in target_user_ids:
+        if uid and uid not in excluded_user_ids and uid not in target_user_ids:
             target_user_ids.append(uid)
         if len(target_user_ids) >= max(1, int(max_users or 3)):
             break
@@ -4379,6 +4386,7 @@ def _normalize_mode(value: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description='Build QQMA memory v2 L3 user_profile from active L2 memory.')
     parser.add_argument('--user-id', default='')
+    parser.add_argument('--self-user-id', action='append', default=[], help='Current adapter account ID; required for user profile builds.')
     parser.add_argument('--group-id', default='')
     parser.add_argument('--db-path', default='')
     parser.add_argument('--output-root', default='')
@@ -4525,6 +4533,7 @@ def main() -> int:
     else:
         result = build_l3_user_profiles(
             user_id=args.user_id,
+            excluded_user_ids=set(args.self_user_id),
             db_path=Path(args.db_path) if args.db_path else None,
             output_root=Path(args.output_root) if args.output_root else None,
             mode=args.mode,

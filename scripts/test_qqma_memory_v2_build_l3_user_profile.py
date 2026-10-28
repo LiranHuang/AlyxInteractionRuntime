@@ -54,6 +54,27 @@ def _insert_l2(path: Path, *, item_id: str, user_id: str, content: str, group_id
         con.close()
 
 
+def test_l3_builders_use_current_adapter_identity(tmp_path: Path) -> None:
+    db_path = tmp_path / 'l2.sqlite3'
+    l2.connect_l2(db_path).close()
+    old_bot = '2267236706'
+    for self_id, expected in [('10001', 1), (old_bot, 0)]:
+        result = l3.build_l3_user_profiles_batch(
+            user_ids=[old_bot], excluded_user_ids={self_id}, db_path=db_path,
+            output_root=tmp_path / self_id, mode='deterministic', refresh_kg=False,
+        )
+        assert result['ok'] and result['users_seen'] == expected
+    out = tmp_path / 'missing-identity'
+    result = l3.build_l3_user_profiles_batch(
+        user_ids=[old_bot], excluded_user_ids=set(), db_path=db_path, output_root=out,
+    )
+    assert result == {'ok': False, 'error': 'self_identity_unavailable'}
+    assert not out.exists()
+    result = l3.build_l3_user_profiles(excluded_user_ids=set(), db_path=db_path, output_root=out)
+    assert result == {'ok': False, 'error': 'self_identity_unavailable'}
+    assert not out.exists()
+
+
 def test_incremental_profile_replaces_all_claims_from_refreshed_l2_id(tmp_path: Path) -> None:
     db_path = tmp_path / 'l2.sqlite3'
     _insert_l2(db_path, item_id='l2_phone', user_id='1736651719', content='1736651719使用苹果设备，并强烈厌恶苹果公司。')
@@ -369,6 +390,7 @@ def main() -> None:
 
         l3._call_l3_extractor = fake_call  # type: ignore[assignment]
         result = l3.build_l3_user_profiles(
+            excluded_user_ids={'999999'},
             user_id='534612161',
             db_path=db_path,
             output_root=output_root,
@@ -447,6 +469,7 @@ def main() -> None:
 
         l3._call_l3_extractor = fake_batch_call  # type: ignore[assignment]
         batch_result = l3.build_l3_user_profiles_batch(
+            excluded_user_ids={'999999'},
             user_ids=['534612161', '1002'],
             db_path=db_path,
             output_root=output_root,

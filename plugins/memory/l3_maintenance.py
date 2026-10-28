@@ -122,6 +122,7 @@ class L3Maintenance:
         if processed_user_ids:
             user_result = build_l3_user_profiles_batch(
                 user_ids=processed_user_ids,
+                excluded_user_ids=self.excluded_user_ids,
                 max_users=L3_BUILD_PENDING_MAX_USERS_PER_DRAIN,
                 min_l2_items=1,
                 max_l2_items_per_user=24,
