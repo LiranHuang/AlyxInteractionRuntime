@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+"""Run two disposable AIR containers and prove their instance boundaries."""
+
+import json
+import os
+import subprocess
+import tempfile
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+IMAGE = os.environ.get('ALYX_CONTAINER_SMOKE_IMAGE', 'alyx-interaction-runtime:container-smoke')
+
+
+def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(['docker', *args], cwd=ROOT, text=True, capture_output=True, check=check)
+
+
+def _write_instance(root: Path, *, self_id: str) -> tuple[Path, Path, Path, Path]:
+    runtime = root / 'runtime'
+    openclaw = root / 'openclaw'
+    state = root / 'state'
+    logs = root / 'logs'
+    for directory in (runtime, openclaw, state, logs):
+        directory.mkdir(parents=True)
+    (runtime / 'alyx-runtime.runtime-config.yaml').write_text(
+        'safe_root: /opt/alyx/qq_agent_service\n'
+        'acl: {allowed_groups: []}\n'
+        'groups: {}\nroles: {}\nsecurity: {}\n'
+        'manager: {enabled: false}\n'
+        'agent_runtime: {active_agent_id: qqmanageragent}\n'
+        'model_backend: {mode: persistent}\n'
+        'persistent_backend: {enabled: false}\n'
+        'async_reply: {enabled: false}\n'
+        'qqma_session_mirror: {enabled: false}\n'
+        'external_dependencies: {}\n',
+        encoding='utf-8',
+    )
+    (runtime / 'alyx-runtime.bridge.yaml').write_text(f'trigger: {{self_id: "{self_id}"}}\n', encoding='utf-8')
+    (runtime / 'snowluma.yaml').write_text(
+        'snowluma:\n'
+        '  auth: {enabled: false, header_name: Authorization, token: ""}\n'
+        '  accounts:\n'
+        f'    default: {{self_id: "{self_id}", api_base: "http://127.0.0.1:3001"}}\n',
+        encoding='utf-8',
+    )
+    (runtime / 'plugins.yaml').write_text(
+        'plugins:\n'
+        '  - name: ping\n'
+        '    module: plugins.ping.plugin\n'
+        '    factory: create_plugin\n'
+        '    priority: 54\n'
+        '    enabled: true\n',
+        encoding='utf-8',
+    )
+    (openclaw / 'openclaw.json').write_text('{}\n', encoding='utf-8')
+    return runtime, openclaw, state, logs
+
+
+def _mount(source: Path, target: str, *, readonly: bool = False) -> str:
+    suffix = ',readonly' if readonly else ''
+    return f'type=bind,source={source.resolve()},target={target}{suffix}'
+
+
+def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path) -> None:
+    result = _docker(
+        'run', '-d', '--name', name,
+        '--label', 'alyx.container_smoke=true',
+        '--mount', _mount(runtime, '/run/alyx/runtime', readonly=True),
+        '--mount', _mount(openclaw, '/run/alyx/openclaw', readonly=True),
+        '--mount', _mount(state, '/opt/alyx/qq_agent_service/state'),
+        '--mount', _mount(logs, '/opt/alyx/qq_agent_service/logs'),
+        '-e', 'ALYX_RUNTIME_ROOT=/run/alyx/runtime',
+        '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
+        '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
+        '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
+        '-p', '127.0.0.1::18910',
+        IMAGE, 'air',
+    )
+    assert result.stdout.strip(), result.stderr
+
+
+def _published_port(name: str) -> int:
+    inspect = json.loads(_docker('inspect', name).stdout)[0]
+    bindings = inspect['NetworkSettings']['Ports']['18910/tcp']
+    assert isinstance(bindings, list) and len(bindings) == 1
+    return int(bindings[0]['HostPort'])
+
+
+def _health(port: int) -> dict:
+    last_error: Exception | None = None
+    for _ in range(10):
+        try:
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=1) as response:
+                assert response.status == 200
+                payload = json.loads(response.read().decode('utf-8'))
+                assert payload.get('status') == 'ok'
+                return payload
+        except Exception as exc:  # startup is intentionally asynchronous
+            last_error = exc
+            time.sleep(1)
+    raise AssertionError(f'container_health_unavailable:{last_error}')
+
+
+def _mount_sources(name: str) -> dict[str, str]:
+    inspect = json.loads(_docker('inspect', name).stdout)[0]
+    mounts = inspect.get('Mounts') or []
+    return {str(item['Destination']): str(item['Source']) for item in mounts if isinstance(item, dict)}
+
+
+def _adapter_account_id(name: str) -> str:
+    code = (
+        'from app.adapter_runtime import build_qq_adapter_runtime; '
+        'runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda *_: None); '
+        'print(runtime.provider_config["accounts"]["default"]["self_id"])'
+    )
+    return _docker('exec', name, 'python3', '-c', code).stdout.strip()
+
+
+def _container_logs(name: str) -> str:
+    result = _docker('logs', '--tail', '30', name, check=False)
+    return (result.stdout + result.stderr).strip()[-2000:]
+
+
+def main() -> None:
+    if _docker('image', 'inspect', IMAGE, check=False).returncode != 0:
+        raise AssertionError(f'container_image_missing:{IMAGE}')
+    suffix = uuid.uuid4().hex[:10]
+    names = [f'alyx-container-smoke-{suffix}-alpha', f'alyx-container-smoke-{suffix}-beta']
+    try:
+        with tempfile.TemporaryDirectory(prefix='alyx-container-smoke-') as raw_root:
+            root = Path(raw_root)
+            alpha = _write_instance(root / 'alpha', self_id='container-alpha')
+            beta = _write_instance(root / 'beta', self_id='container-beta')
+            _launch(names[0], *alpha)
+            _launch(names[1], *beta)
+            alpha_health = _health(_published_port(names[0]))
+            beta_health = _health(_published_port(names[1]))
+            assert alpha_health['service'] == beta_health['service'] == 'qqagent-unified'
+            assert _adapter_account_id(names[0]) == 'container-alpha'
+            assert _adapter_account_id(names[1]) == 'container-beta'
+            alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
+            for destination in (
+                '/run/alyx/runtime', '/run/alyx/openclaw',
+                '/opt/alyx/qq_agent_service/state', '/opt/alyx/qq_agent_service/logs',
+            ):
+                assert alpha_mounts[destination] != beta_mounts[destination]
+    except Exception as exc:
+        details = '; '.join(
+            f'{name}:{_container_logs(name)}'
+            for name in names
+        )
+        raise AssertionError(f'{exc}; container_logs={details}') from exc
+    finally:
+        for name in names:
+            _docker('rm', '-f', name, check=False)
+    print('OK: two AIR containers started from one image with isolated runtime, account, state, and log mounts')
+
+
+if __name__ == '__main__':
+    main()
