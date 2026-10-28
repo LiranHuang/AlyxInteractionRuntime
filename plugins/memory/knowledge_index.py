@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import re
 from collections import Counter, defaultdict
@@ -22,6 +23,7 @@ ALLOWED_SUFFIXES = {'.md', '.txt', '.json'}
 PATH_DENY_TOKENS = ('../', '/home/', '/etc/', '/root/', '/var/', '~/.openclaw', '.env', 'auth-profile', 'token', 'secret', 'private key', 'logs/', 'config/')
 DEFAULT_CHUNK_SIZE = 800
 DEFAULT_CHUNK_OVERLAP = 120
+KNOWLEDGE_SUMMARY_CHARS = 500
 INTENT_KEYWORDS = {
     'definition_query': ['是什么', '介绍', '讲讲', '定义', '简介', '背景'],
     'summary_query': ['讲了什么', '总结', '重点', '内容', '概述'],
@@ -44,6 +46,75 @@ def _load_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding='utf-8'))
     except Exception:
         return None
+
+
+def _extract_heading_keywords(text: str) -> list[str]:
+    keywords: list[str] = []
+    for line in str(text or '').splitlines()[:40]:
+        stripped = line.strip().lstrip('#').strip()
+        if not stripped:
+            continue
+        for token in stripped.replace('：', ' ').replace(':', ' ').replace('，', ' ').replace(',', ' ').split():
+            token = token.strip()
+            if len(token) >= 2 and token not in keywords:
+                keywords.append(token[:30])
+    return keywords[:20]
+
+
+def _infer_aliases(title: str, keywords: list[str]) -> list[str]:
+    aliases: list[str] = []
+    for value in [title, *keywords]:
+        token = str(value or '').strip()
+        if len(token) >= 2 and token not in aliases:
+            aliases.append(token[:40])
+    return aliases[:12]
+
+
+def rebuild_knowledge_manifest() -> dict:
+    docs = []
+    alias_map: dict[str, list[str]] = {}
+    for path in KB_ROOT.rglob('*'):
+        if not path.is_file() or path.suffix.lower() not in {'.md', '.txt', '.json'}:
+            continue
+        if path.name in {'manifest.json', 'aliases.json'}:
+            continue
+        raw = path.read_text(encoding='utf-8', errors='ignore')
+        rel = path.relative_to(KB_ROOT).as_posix()
+        parts = rel.split('/')
+        category = '/'.join(parts[:-1]) if len(parts) > 1 else 'root'
+        title = path.stem.replace('_', ' ')
+        heading_keywords = _extract_heading_keywords(raw)
+        keywords = []
+        for token in [title, *parts[:-1], *heading_keywords]:
+            token = str(token or '').strip()
+            if len(token) >= 2 and token not in keywords:
+                keywords.append(token[:40])
+        summary = ' '.join(raw[:KNOWLEDGE_SUMMARY_CHARS].split())[:KNOWLEDGE_SUMMARY_CHARS]
+        aliases = _infer_aliases(title, keywords)
+        docs.append({'path': rel, 'title': title[:120], 'category': category[:120], 'keywords': keywords[:20],
+                     'aliases': aliases, 'summary': summary, 'updated_at': int(path.stat().st_mtime)})
+        if title and len(title) >= 2:
+            alias_map.setdefault(title[:20], [])
+        for alias in aliases:
+            if alias == title or len(alias) < 2:
+                continue
+            alias_map.setdefault(alias[:20], [])
+            base = title[:40]
+            if base not in alias_map[alias[:20]]:
+                alias_map[alias[:20]].append(base)
+    manifest = {'version': hashlib.sha256(json.dumps(docs, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:12] if docs else 'empty', 'documents': docs}
+    MANIFEST_PATH.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    ALIASES_PATH.write_text(json.dumps(alias_map, ensure_ascii=False, indent=2), encoding='utf-8')
+    return manifest
+
+
+def load_knowledge_manifest() -> dict:
+    if not MANIFEST_PATH.exists() or not ALIASES_PATH.exists():
+        return rebuild_knowledge_manifest()
+    manifest = _load_json(MANIFEST_PATH)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get('documents'), list):
+        return rebuild_knowledge_manifest()
+    return manifest
 
 
 def _save_json(path: Path, data: Any) -> None:

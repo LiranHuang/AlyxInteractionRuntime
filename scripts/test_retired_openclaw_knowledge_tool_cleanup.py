@@ -63,7 +63,6 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     index = tmp_path / 'index'
     kb.mkdir()
     (kb / 'rules.md').write_text('# 铁血规则\n铁血军团加入规则需要审核。', encoding='utf-8')
-    (kb / 'manifest.json').write_text(json.dumps({'documents': [{'path': 'rules.md', 'title': '铁血规则'}]}, ensure_ascii=False), encoding='utf-8')
     for name, path in {
         'KB_ROOT': kb, 'MANIFEST_PATH': kb / 'manifest.json', 'ALIASES_PATH': kb / 'aliases.json',
         'INDEX_DIR': index, 'DOC_INDEX_PATH': index / 'documents.json', 'CHUNK_INDEX_PATH': index / 'chunks.json',
@@ -75,6 +74,10 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
         return plugin.on_message(PluginContext(content='', extras={
             '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
         })).to_legacy()['decision']
+    manifest = request('memory.manifest_rebuild.v1', {})['result']
+    assert [row['path'] for row in manifest['documents']] == ['rules.md']
+    assert request('memory.manifest_load.v1', {})['result'] == manifest
+    assert (kb / 'aliases.json').is_file()
     rebuilt = request('memory.index_rebuild.v1', {})['result']
     assert rebuilt['documents_indexed'] == 1 and rebuilt['chunks_indexed'] >= 1
     found = request('memory.index_search.v1', {'query': '铁血规则'})['result']

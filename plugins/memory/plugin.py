@@ -26,7 +26,10 @@ FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
 STATIC_KNOWLEDGE_SEARCH_OPERATION = 'memory.static_knowledge_search.v1'
 STATIC_KNOWLEDGE_READ_OPERATION = 'memory.static_knowledge_read.v1'
 KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION = 'memory.knowledge_manifest_snapshot.v1'
-KNOWLEDGE_INDEX_OPERATIONS = {'memory.index_search.v1', 'memory.index_rebuild.v1', 'memory.index_available.v1'}
+KNOWLEDGE_INDEX_OPERATIONS = {
+    'memory.index_search.v1', 'memory.index_rebuild.v1', 'memory.index_available.v1',
+    'memory.manifest_rebuild.v1', 'memory.manifest_load.v1',
+}
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
 _STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
 _IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
@@ -69,7 +72,7 @@ class MemoryPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
-            from plugins.memory.knowledge_index import rebuild_kb_index, search_knowledge_base
+            from plugins.memory.knowledge_index import load_knowledge_manifest, rebuild_kb_index, rebuild_knowledge_manifest, search_knowledge_base
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='knowledge_index_payload_invalid')
@@ -78,6 +81,10 @@ class MemoryPlugin:
                 result = search_knowledge_base(str(payload.get('query') or ''), config)
             elif operation == 'memory.index_rebuild.v1':
                 result = rebuild_kb_index(config)
+            elif operation == 'memory.manifest_rebuild.v1':
+                result = rebuild_knowledge_manifest()
+            elif operation == 'memory.manifest_load.v1':
+                result = load_knowledge_manifest()
             else:
                 result = {'available': True}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})

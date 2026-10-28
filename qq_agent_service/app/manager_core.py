@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -43,7 +42,6 @@ KNOWLEDGE_QUERY_KEYWORDS = ['铁血', '铁血军团', '铁血编年史', '编年
 KNOWLEDGE_CONTEXT_MAX_CHARS = 1800
 KB_PIPELINE_VERSION = 'kb_pipeline_2024_versions_v3'
 KNOWLEDGE_SNIPPET_MAX_CHARS = 500
-KNOWLEDGE_SUMMARY_CHARS = 500
 KNOWLEDGE_REFERENCE_KEYWORDS = ['知识库', '文献库', '档案库', '资料库', '库里有什么', '有哪些内容', '收录了什么']
 QQMA_JSON_REPLY_CONTRACT = '输出契约由 QQManagerAgent/AGENTS.md 和 persistent backend system prompt 统一负责；Alyx人格只保留角色风格，不承载 JSON/affinity 机器契约。'
 
@@ -338,80 +336,18 @@ def read_memory_reply(user_id: str, group_id: str) -> str:
     return ('我现在记得的是：' + persona_context)[:140]
 
 
-def _extract_heading_keywords(text: str) -> list[str]:
-    keywords: list[str] = []
-    for line in str(text or '').splitlines()[:40]:
-        stripped = line.strip().lstrip('#').strip()
-        if not stripped:
-            continue
-        for token in stripped.replace('：', ' ').replace(':', ' ').replace('，', ' ').replace(',', ' ').split():
-            token = token.strip()
-            if len(token) >= 2 and token not in keywords:
-                keywords.append(token[:30])
-    return keywords[:20]
-
-
-def _infer_aliases(title: str, keywords: list[str]) -> list[str]:
-    aliases: list[str] = []
-    for value in [title, *keywords]:
-        token = str(value or '').strip()
-        if len(token) >= 2 and token not in aliases:
-            aliases.append(token[:40])
-    return aliases[:12]
-
-
 def rebuild_knowledge_manifest() -> dict:
-    docs = []
-    alias_map: dict[str, list[str]] = {}
-    for path in KNOWLEDGE_BASE_DIR.rglob('*'):
-        if not path.is_file() or path.suffix.lower() not in {'.md', '.txt', '.json'}:
-            continue
-        if path.name in {'manifest.json', 'aliases.json'}:
-            continue
-        raw = path.read_text(encoding='utf-8', errors='ignore')
-        rel = path.relative_to(KNOWLEDGE_BASE_DIR).as_posix()
-        parts = rel.split('/')
-        category = '/'.join(parts[:-1]) if len(parts) > 1 else 'root'
-        title = path.stem.replace('_', ' ')
-        heading_keywords = _extract_heading_keywords(raw)
-        keywords = []
-        for token in [title, *parts[:-1], *heading_keywords]:
-            token = str(token or '').strip()
-            if len(token) >= 2 and token not in keywords:
-                keywords.append(token[:40])
-        summary = ' '.join(raw[:KNOWLEDGE_SUMMARY_CHARS].split())[:KNOWLEDGE_SUMMARY_CHARS]
-        aliases = _infer_aliases(title, keywords)
-        docs.append({
-            'path': rel,
-            'title': title[:120],
-            'category': category[:120],
-            'keywords': keywords[:20],
-            'aliases': aliases,
-            'summary': summary,
-            'updated_at': int(path.stat().st_mtime),
-        })
-        if title and len(title) >= 2:
-            alias_map.setdefault(title[:20], [])
-        for alias in aliases:
-            if alias == title or len(alias) < 2:
-                continue
-            alias_map.setdefault(alias[:20], [])
-            base = title[:40]
-            if base not in alias_map[alias[:20]]:
-                alias_map[alias[:20]].append(base)
-    manifest = {'version': hashlib.sha256(json.dumps(docs, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:12] if docs else 'empty', 'documents': docs}
-    KNOWLEDGE_MANIFEST_PATH.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
-    KNOWLEDGE_ALIASES_PATH.write_text(json.dumps(alias_map, ensure_ascii=False, indent=2), encoding='utf-8')
-    _log('knowledge_manifest_rebuilt', {'documents_indexed': len(docs), 'manifest_version': manifest['version']})
+    manifest = _request_static_knowledge('memory.manifest_rebuild.v1', {})
+    if manifest.get('ok') is False:
+        return manifest
+    _log('knowledge_manifest_rebuilt', {'documents_indexed': len(manifest.get('documents', [])), 'manifest_version': manifest.get('version', '')})
     return manifest
 
 
 def load_knowledge_manifest() -> dict:
-    if not KNOWLEDGE_MANIFEST_PATH.exists() or not KNOWLEDGE_ALIASES_PATH.exists():
-        return rebuild_knowledge_manifest()
-    manifest = _load_json(KNOWLEDGE_MANIFEST_PATH)
-    if not isinstance(manifest, dict) or not isinstance(manifest.get('documents'), list):
-        return rebuild_knowledge_manifest()
+    manifest = _request_static_knowledge('memory.manifest_load.v1', {})
+    if manifest.get('ok') is False:
+        return manifest
     _log('knowledge_manifest_loaded', {'documents_indexed': len(manifest.get('documents', [])), 'manifest_version': str(manifest.get('version', ''))})
     return manifest
 
@@ -976,6 +912,8 @@ def generate_reply(content: str, recent: list[dict], user_id: str, group_id: str
         if not availability.get('available'):
             return '知识库插件当前不可用，请稍后重试喵。', audit_events
         manifest = rebuild_knowledge_manifest()
+        if manifest.get('ok') is False:
+            return '知识库清单重建失败，请稍后重试喵。', audit_events
         kb_stats = _request_static_knowledge('memory.index_rebuild.v1', {'config': _knowledge_mode_cfg()})
         if kb_stats.get('ok') is False:
             return '知识库索引重建失败，请稍后重试喵。', audit_events
