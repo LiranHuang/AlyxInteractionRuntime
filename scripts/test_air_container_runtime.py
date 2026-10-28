@@ -172,8 +172,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 class Handler(BaseHTTPRequestHandler):
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
-  if self.path == '/send_private_msg': print(json.dumps({'path': self.path, 'body': body}), flush=True)
-  data = {'message_id': 12345} if self.path == '/send_private_msg' else {}
+  if self.path in ('/send_private_msg', '/send_group_msg'): print(json.dumps({'path': self.path, 'body': body}), flush=True)
+  data = {'message_id': 12345} if self.path in ('/send_private_msg', '/send_group_msg') else {}
   raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': data}).encode()
   self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
  def log_message(self, *args): pass
@@ -181,7 +181,7 @@ HTTPServer(('0.0.0.0', 3001), Handler).serve_forever()
 '''
 
 
-def _wait_mock_delivery(name: str) -> dict:
+def _wait_mock_delivery(name: str, path: str) -> dict:
     for _ in range(30):
         result = _docker('logs', name, check=False)
         for line in result.stdout.splitlines():
@@ -189,10 +189,19 @@ def _wait_mock_delivery(name: str) -> dict:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get('path') == '/send_private_msg':
+            if event.get('path') == path:
                 return event['body']
         time.sleep(1)
     raise AssertionError(f'mock_delivery_missing:{name}')
+
+
+def test_ping_only_strips_the_current_bot_mention() -> None:
+    from plugins.ping.runtime import try_handle
+    segments = [{'type': 'at', 'data': {'qq': '10001'}}, {'type': 'text', 'data': {'text': ' ping'}}]
+    assert try_handle('@Alyx ping', {'bot_self_id': '10001', 'message_segments': segments}) == 'pong'
+    assert try_handle('@Alyx ping', {'bot_self_id': '10002', 'message_segments': segments}) is None
+    assert try_handle('ping', {'bot_self_id': '10001', 'message_segments': []}) == 'pong'
+    assert try_handle('@Alyx ping @other', {'bot_self_id': '10001', 'message_segments': segments + [{'type': 'at', 'data': {'qq': '10002'}}]}) is None
 
 
 def main() -> None:
@@ -227,8 +236,11 @@ def main() -> None:
             assert _post_group_message(ports[1], '10001', 5)['reason'] == 'snowluma_account_generation_mismatch'
             for idx, self_id in enumerate(('10001', '10002')):
                 assert _post_private_ping(ports[idx], self_id, 10 + idx)['accepted'] is True
-                delivery = _wait_mock_delivery(mocks[idx])
+                delivery = _wait_mock_delivery(mocks[idx], '/send_private_msg')
                 assert str(delivery.get('user_id')) == '987654' and 'pong' in json.dumps(delivery, ensure_ascii=False)
+                assert _post_group_message(ports[idx], self_id, 20 + idx, mention=True)['accepted'] is True
+                delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg')
+                assert str(delivery.get('group_id')) == '987123' and 'pong' in json.dumps(delivery, ensure_ascii=False)
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
