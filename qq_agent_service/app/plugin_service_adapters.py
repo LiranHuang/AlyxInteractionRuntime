@@ -236,24 +236,36 @@ class ProfileServiceAdapter:
             group_id=group_id,
         )
 
-    def update_wotb_binding_projection(
+    def set_user_external_identity(
         self,
         *,
         user_id: str,
-        bound_nickname: str,
-        server: str,
-        clan_tag: str,
-        group_id: str | None,
+        provider: str,
+        external_id: str,
+        aliases: list[str] | None = None,
+        group_id: str = '',
     ) -> dict[str, Any]:
-        from qq_agent_service.app.user_profile_service import update_user_wotb_binding
-        return update_user_wotb_binding(
+        from qq_agent_service.app.user_profile_service import set_user_external_identity
+        return set_user_external_identity(
             user_id,
-            {
-                'bound_nickname': bound_nickname,
-                'server': server,
-                'clan_tag': clan_tag,
-            },
+            provider=provider,
+            external_id=external_id,
+            aliases=aliases,
             group_id=group_id,
+        )
+
+    def unlink_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str = '',
+    ) -> dict[str, Any]:
+        from qq_agent_service.app.user_profile_service import unlink_user_external_identity
+        return unlink_user_external_identity(
+            user_id,
+            provider=provider,
+            external_id=external_id,
         )
 
     def build_qqma_identity_augmentation(

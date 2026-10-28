@@ -72,14 +72,22 @@ class ProfileService(Protocol):
         group_id: str = '',
     ) -> dict[str, Any]: ...
 
-    def update_wotb_binding_projection(
+    def set_user_external_identity(
         self,
         *,
         user_id: str,
-        bound_nickname: str,
-        server: str,
-        clan_tag: str,
-        group_id: str | None,
+        provider: str,
+        external_id: str,
+        aliases: list[str] | None = None,
+        group_id: str = '',
+    ) -> dict[str, Any]: ...
+
+    def unlink_user_external_identity(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        external_id: str = '',
     ) -> dict[str, Any]: ...
 
     def build_qqma_identity_augmentation(

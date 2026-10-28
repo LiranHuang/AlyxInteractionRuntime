@@ -33,6 +33,15 @@ def test_external_identity_aliases_are_generic_and_non_primary() -> None:
                 provider='game_network', external_id='PLAYER-42',
             )
             assert external and external['user_id'] == '1975618493'
+            profiles.set_user_external_identity(
+                '1975618493', provider='game_network', external_id='PLAYER-43', aliases=['Replacement Alias'],
+            )
+            assert profiles.resolve_user_id_by_external_identity(provider='game_network', external_id='PLAYER-42') is None
+            replacement = profiles.resolve_user_id_by_exact_alias(group_id='111840729', alias='Replacement Alias')
+            assert replacement and replacement['user_id'] == '1975618493'
+            profiles.unlink_user_external_identity('1975618493', provider='game_network')
+            assert profiles.resolve_user_id_by_external_identity(provider='game_network', external_id='PLAYER-43') is None
+            assert profiles.resolve_user_id_by_exact_alias(group_id='111840729', alias='Replacement Alias') is None
         finally:
             profiles.PROFILE_ROOT, profiles.LOG_PATH = original_root, original_log
 

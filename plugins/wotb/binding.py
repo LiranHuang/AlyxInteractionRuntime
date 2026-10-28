@@ -531,11 +531,9 @@ def _finalize_bind_candidate(context: dict[str, Any], user_id: str, chosen: dict
     if cleared:
         _log('wotb_auto_bind_pending_cleared_after_bind', {'group_id': str(context.get('group_id') or ''), 'target_user_id': user_id, 'actor_user_id': str(context.get('user_id') or ''), 'cleared_count': cleared})
     try:
-        update_wotb_binding_projection(
+        sync_wotb_external_identity(
             user_id=str(user_id),
-            bound_nickname=str(bucket[user_id].get('nickname') or ''),
-            server=str(bucket[user_id].get('region') or ''),
-            clan_tag=str(((bundle.get('clan_info') or {}) if isinstance(bundle, dict) else {}).get('clan_tag') or ''),
+            binding=dict(bucket[user_id]),
             group_id=str(context.get('group_id') or ''),
         )
     except Exception:
@@ -735,28 +733,6 @@ def sync_permissions_from_wotb_profile(
             _log('wotb_permission_sync_revocation_candidate', {'user_id': uid, 'account_id': account_id, 'nickname': nickname, 'clan_tag': clan_tag, 'clan_role': role_raw, 'detected_permission': 'none', 'old_permission': old_permission, 'new_permission': old_permission, 'source': source, 'decision': 'revocation_candidate'})
         else:
             _log('wotb_permission_sync_noop', {'user_id': uid, 'account_id': account_id, 'nickname': nickname, 'clan_tag': clan_tag, 'clan_role': role_raw, 'detected_permission': 'none', 'old_permission': old_permission, 'new_permission': old_permission, 'source': source, 'decision': 'noop'})
-        # 画像仍更新识别结果
-        try:
-            from qq_agent_service.app.user_profile_service import load_user_profile, save_user_profile
-            up = load_user_profile(uid)
-            roles = up.get('roles') if isinstance(up.get('roles'), dict) else {}
-            wotb = up.get('wotb') if isinstance(up.get('wotb'), dict) else {}
-            roles['detected_clan_role'] = str(role_raw or detected)
-            roles['detected_clan_tag'] = clan_tag
-            roles['is_leader'] = (old_permission == 'leader')
-            roles['is_deputy'] = (old_permission == 'deputy')
-            roles['last_role_detected_at'] = _utc_now().isoformat()
-            roles['last_permission_sync_source'] = source
-            wotb['clan_tag'] = clan_tag
-            wotb['clan_name'] = str(clan.get('clan_name') or clan.get('name') or '')[:80]
-            wotb['bound_nickname'] = str(nickname or '')[:64]
-            wotb['last_verified_at'] = _utc_now().isoformat()
-            up['roles'] = roles
-            up['wotb'] = wotb
-            save_user_profile(up)
-            _log('wotb_permission_sync_user_profile_updated', {'user_id': uid, 'source': source, 'decision': 'noop'})
-        except Exception:
-            pass
         return ''
 
     try:
@@ -786,30 +762,6 @@ def sync_permissions_from_wotb_profile(
                     _log('wotb_permission_sync_noop', {'user_id': uid, 'account_id': account_id, 'nickname': nickname, 'clan_tag': clan_tag, 'clan_role': role_raw, 'detected_permission': 'deputy', 'old_permission': old_permission, 'new_permission': new_permission, 'source': source, 'decision': 'noop'})
                 old_permission = new_permission
 
-        # 同步画像（身份画像，不写动态战绩缓存）
-        try:
-            from qq_agent_service.app.user_profile_service import load_user_profile, save_user_profile
-            up = load_user_profile(uid)
-            roles = up.get('roles') if isinstance(up.get('roles'), dict) else {}
-            wotb = up.get('wotb') if isinstance(up.get('wotb'), dict) else {}
-            current = str(user_role(uid) or 'normal_member')
-            roles['detected_clan_role'] = str(role_raw or detected)
-            roles['detected_clan_tag'] = clan_tag
-            roles['is_leader'] = (current == 'leader')
-            roles['is_deputy'] = (current == 'deputy')
-            roles['last_role_detected_at'] = _utc_now().isoformat()
-            roles['last_permission_sync_source'] = source
-            wotb['clan_tag'] = clan_tag
-            wotb['clan_name'] = str(clan.get('clan_name') or clan.get('name') or '')[:80]
-            wotb['bound_nickname'] = str(nickname or '')[:64]
-            wotb['last_verified_at'] = _utc_now().isoformat()
-            up['roles'] = roles
-            up['wotb'] = wotb
-            save_user_profile(up)
-            _log('wotb_permission_sync_user_profile_updated', {'user_id': uid, 'source': source, 'decision': 'sync_profile'})
-        except Exception:
-            pass
-
         return note if emit_user_note else ''
     except Exception:
         _log('wotb_permission_sync_failed', {'user_id': uid, 'account_id': account_id, 'nickname': nickname, 'clan_tag': clan_tag, 'clan_role': role_raw, 'detected_permission': detected, 'old_permission': old_permission, 'new_permission': old_permission, 'source': source, 'decision': 'failed'})
@@ -824,6 +776,10 @@ def _unbind_self(context: dict[str, Any]) -> str:
         return '你当前还没绑定 WOTB 账号喵。'
     bucket.pop(user_id, None)
     _save_bindings(bindings)
+    try:
+        remove_wotb_external_identity(user_id=user_id)
+    except Exception:
+        pass
     return '已解除你的 WOTB 账号绑定喵。'
 
 def _unbind_target(context: dict[str, Any], target_user_id: str) -> tuple[bool, bool]:
@@ -836,13 +792,7 @@ def _unbind_target(context: dict[str, Any], target_user_id: str) -> tuple[bool, 
         bucket.pop(uid, None)
         _save_bindings(bindings)
         try:
-            update_wotb_binding_projection(
-                user_id=uid,
-                bound_nickname='',
-                server='',
-                clan_tag='',
-                group_id=str(context.get('group_id') or ''),
-            )
+            remove_wotb_external_identity(user_id=uid)
         except Exception:
             pass
     _clear_user_pending(context, uid)

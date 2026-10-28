@@ -152,22 +152,36 @@ def configure_economy_service(economy_service: Any | None) -> None:
     _ECONOMY_SERVICE = economy_service
 
 
-def update_wotb_binding_projection(
+def sync_wotb_external_identity(
     *,
     user_id: str,
-    bound_nickname: str,
-    server: str,
-    clan_tag: str,
-    group_id: str | None,
+    binding: dict[str, Any],
+    group_id: str = '',
 ) -> dict[str, Any]:
     if _PROFILE_SERVICE is None:
         raise RuntimeError('wotb profile service is not configured')
-    return _PROFILE_SERVICE.update_wotb_binding_projection(
+    account_id = str(binding.get('account_id') or binding.get('player_id') or '').strip()
+    if not account_id:
+        return {}
+    aliases = [
+        str(binding.get('qq_display_name') or '').strip(),
+        str(binding.get('nickname') or '').strip(),
+    ]
+    return _PROFILE_SERVICE.set_user_external_identity(
         user_id=user_id,
-        bound_nickname=bound_nickname,
-        server=server,
-        clan_tag=clan_tag,
-        group_id=group_id,
+        provider='wotb',
+        external_id=account_id,
+        aliases=aliases,
+        group_id=str(group_id or ''),
+    )
+
+
+def remove_wotb_external_identity(*, user_id: str) -> dict[str, Any]:
+    if _PROFILE_SERVICE is None:
+        raise RuntimeError('wotb profile service is not configured')
+    return _PROFILE_SERVICE.unlink_user_external_identity(
+        user_id=user_id,
+        provider='wotb',
     )
 
 

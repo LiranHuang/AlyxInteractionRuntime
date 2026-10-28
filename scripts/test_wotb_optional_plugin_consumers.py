@@ -12,22 +12,26 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def test_profile_projection_adapter_preserves_canonical_mapping() -> None:
+def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from qq_agent_service.app.plugin_service_adapters import ProfileServiceAdapter
 
-    calls: list[tuple[str, dict, str | None]] = []
+    calls: list[tuple[str, tuple, dict]] = []
     module_name = 'qq_agent_service.app.user_profile_service'
     original = sys.modules.get(module_name)
     fake = types.ModuleType(module_name)
-    fake.update_user_wotb_binding = lambda user_id, binding, group_id=None: calls.append((user_id, dict(binding), group_id)) or {'user_id': user_id}
+    fake.set_user_external_identity = lambda user_id, **kwargs: calls.append(('set', (user_id,), dict(kwargs))) or {'user_id': user_id}
+    fake.unlink_user_external_identity = lambda user_id, **kwargs: calls.append(('unlink', (user_id,), dict(kwargs))) or {'user_id': user_id}
     sys.modules[module_name] = fake
     try:
-        result = ProfileServiceAdapter().update_wotb_binding_projection(
+        result = ProfileServiceAdapter().set_user_external_identity(
             user_id='u1',
-            bound_nickname='Alyx_Player',
-            server='asia',
-            clan_tag='HHC-A',
+            provider='game_network',
+            external_id='42',
+            aliases=['Alyx_Player'],
             group_id='g1',
+        )
+        removed = ProfileServiceAdapter().unlink_user_external_identity(
+            user_id='u1', provider='game_network', external_id='42',
         )
     finally:
         if original is None:
@@ -35,7 +39,11 @@ def test_profile_projection_adapter_preserves_canonical_mapping() -> None:
         else:
             sys.modules[module_name] = original
     assert result == {'user_id': 'u1'}
-    assert calls == [('u1', {'bound_nickname': 'Alyx_Player', 'server': 'asia', 'clan_tag': 'HHC-A'}, 'g1')]
+    assert removed == {'user_id': 'u1'}
+    assert calls == [
+        ('set', ('u1',), {'provider': 'game_network', 'external_id': '42', 'aliases': ['Alyx_Player'], 'group_id': 'g1'}),
+        ('unlink', ('u1',), {'provider': 'game_network', 'external_id': '42'}),
+    ]
 
 
 def test_optional_consumer_seams_and_static_closure() -> None:
@@ -48,8 +56,9 @@ def test_optional_consumer_seams_and_static_closure() -> None:
         assert not (retired_root / f'wotb_{module}.py').exists()
     assert 'from plugins.wotb' not in arsenal
     assert 'from plugins.wotb' not in farm
-    assert 'update_user_wotb_binding' not in binding
-    assert binding.count('update_wotb_binding_projection(') == 2
+    assert 'qq_agent_service.app.user_profile_service' not in binding
+    assert binding.count('sync_wotb_external_identity(') == 1
+    assert binding.count('remove_wotb_external_identity(') == 2
     assert 'from plugins.wotb import binding as wotb_binding' in runtime
     assert 'from plugins.wotb import resolver as wotb_resolver' in runtime
     assert 'from plugins.wotb.blitzstars_client import (' in runtime
@@ -136,8 +145,48 @@ def test_optional_services_preserve_consumer_failure_policy() -> None:
                     os.environ[key] = value
 
 
+def test_wotb_binding_runtime_uses_generic_external_identity_contract() -> None:
+    from plugins.wotb import runtime as wotb_runtime
+
+    class ProfileService:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        def set_user_external_identity(self, **kwargs):
+            self.calls.append(('set', dict(kwargs)))
+            return {'updated': True}
+
+        def unlink_user_external_identity(self, **kwargs):
+            self.calls.append(('unlink', dict(kwargs)))
+            return {'removed': True}
+
+    service = ProfileService()
+    wotb_runtime.configure_profile_service(service)
+    try:
+        assert wotb_runtime.sync_wotb_external_identity(
+            user_id='u1',
+            binding={'account_id': '42', 'qq_display_name': 'QQ Name', 'nickname': 'Tank_Player'},
+            group_id='g1',
+        ) == {'updated': True}
+        assert wotb_runtime.sync_wotb_external_identity(
+            user_id='u1', binding={'nickname': 'missing-account-id'}, group_id='g1',
+        ) == {}
+        assert wotb_runtime.remove_wotb_external_identity(user_id='u1') == {'removed': True}
+    finally:
+        wotb_runtime.configure_profile_service(None)
+
+    assert service.calls == [
+        ('set', {
+            'user_id': 'u1', 'provider': 'wotb', 'external_id': '42',
+            'aliases': ['QQ Name', 'Tank_Player'], 'group_id': 'g1',
+        }),
+        ('unlink', {'user_id': 'u1', 'provider': 'wotb'}),
+    ]
+
+
 if __name__ == '__main__':
-    test_profile_projection_adapter_preserves_canonical_mapping()
+    test_external_identity_adapter_preserves_canonical_mapping()
     test_optional_consumer_seams_and_static_closure()
     test_optional_services_preserve_consumer_failure_policy()
+    test_wotb_binding_runtime_uses_generic_external_identity_contract()
     print('OK: optional WoTB consumer and profile projection contracts verified')

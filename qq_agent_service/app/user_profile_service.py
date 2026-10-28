@@ -4126,6 +4126,21 @@ def update_user_seen(user_id: str, group_id: str | None, display_name: str = '',
     return profile
 
 
+def _normalize_external_identity_aliases(aliases: list[str] | None) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw_alias in aliases if isinstance(aliases, list) else []:
+        alias = ' '.join(str(raw_alias or '').split())[:80]
+        norm = _user_alias_norm(alias)
+        if len(norm) < PROFILE_ALIAS_MIN_LEN or norm in seen:
+            continue
+        seen.add(norm)
+        normalized.append(alias)
+        if len(normalized) >= PROFILE_ITEM_ALIAS_LIMIT:
+            break
+    return normalized
+
+
 def link_user_external_identity(
     user_id: str,
     *,
@@ -4151,19 +4166,7 @@ def link_user_external_identity(
         rows.append(row)
     row['last_seen_at'] = now
     if aliases is not None:
-        normalized_aliases: list[str] = []
-        seen_aliases: set[str] = set()
-        raw_aliases = aliases if isinstance(aliases, list) else []
-        for raw_alias in raw_aliases:
-            alias = ' '.join(str(raw_alias or '').split())[:80]
-            norm = _user_alias_norm(alias)
-            if len(norm) < PROFILE_ALIAS_MIN_LEN or norm in seen_aliases:
-                continue
-            seen_aliases.add(norm)
-            normalized_aliases.append(alias)
-            if len(normalized_aliases) >= PROFILE_ITEM_ALIAS_LIMIT:
-                break
-        row['aliases'] = normalized_aliases
+        row['aliases'] = _normalize_external_identity_aliases(aliases)
     if display_name:
         row['display_name'] = str(display_name)[:80]
     gid = str(group_id or '').strip()
@@ -4200,17 +4203,77 @@ def link_user_external_identity(
     return profile
 
 
-def update_user_wotb_binding(user_id: str, binding: dict[str, Any], group_id: str | None = None) -> dict[str, Any]:
+def set_user_external_identity(
+    user_id: str,
+    *,
+    provider: str,
+    external_id: str,
+    aliases: list[str] | None = None,
+    group_id: str = '',
+) -> dict[str, Any]:
+    """Replace one provider-owned identity without mutating transport display data."""
+    uid = str(user_id or '').strip()
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    if not uid or not provider_key or not native_id:
+        return {}
     profile = load_user_profile(user_id)
-    if group_id:
-        update_user_seen(user_id, group_id)
-    wotb = profile.get('wotb') if isinstance(profile.get('wotb'), dict) else {}
-    wotb['bound_nickname'] = str(binding.get('bound_nickname') or binding.get('nickname') or '')[:64]
-    wotb['server'] = str(binding.get('server') or binding.get('region') or '')[:16]
-    wotb['clan_tag'] = str(binding.get('clan_tag') or '')[:32]
-    wotb['last_verified_at'] = _now_iso()
-    profile['wotb'] = wotb
+    external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+    old_rows = external_ids.get(provider_key) if isinstance(external_ids.get(provider_key), list) else []
+    existing = next((row for row in old_rows if isinstance(row, dict) and str(row.get('id') or '') == native_id), {})
+    now = _now_iso()
+    group = str(group_id or '').strip()
+    groups = [str(item or '').strip() for item in list(existing.get('groups') or []) if str(item or '').strip()]
+    if group and group not in groups:
+        groups.append(group)
+    external_ids[provider_key] = [{
+        'id': native_id,
+        'first_seen_at': str(existing.get('first_seen_at') or now),
+        'last_seen_at': now,
+        'groups': groups[-30:],
+        'aliases': _normalize_external_identity_aliases(aliases),
+    }]
+    profile['external_ids'] = external_ids
     save_user_profile(profile)
+    _log('user_external_identity_set', {
+        'user_id': uid,
+        'provider': provider_key,
+        'external_id': native_id,
+        'group_id': group,
+    })
+    return profile
+
+
+def unlink_user_external_identity(
+    user_id: str,
+    *,
+    provider: str,
+    external_id: str = '',
+) -> dict[str, Any]:
+    """Remove a plugin-owned external identity while leaving the user profile intact."""
+    uid = str(user_id or '').strip()
+    provider_key = str(provider or '').strip().lower()
+    native_id = str(external_id or '').strip()
+    if not uid or not provider_key:
+        return {}
+    profile = load_user_profile(uid)
+    external_ids = profile.get('external_ids') if isinstance(profile.get('external_ids'), dict) else {}
+    rows = external_ids.get(provider_key) if isinstance(external_ids.get(provider_key), list) else []
+    if native_id:
+        retained = [row for row in rows if not isinstance(row, dict) or str(row.get('id') or '') != native_id]
+        if retained:
+            external_ids[provider_key] = retained
+        else:
+            external_ids.pop(provider_key, None)
+    else:
+        external_ids.pop(provider_key, None)
+    profile['external_ids'] = external_ids
+    save_user_profile(profile)
+    _log('user_external_identity_unlinked', {
+        'user_id': uid,
+        'provider': provider_key,
+        'external_id': native_id,
+    })
     return profile
 
 
