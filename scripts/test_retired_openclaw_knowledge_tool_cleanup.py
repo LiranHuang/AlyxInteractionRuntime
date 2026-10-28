@@ -52,7 +52,7 @@ def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
     assert read['decision']['result']['error']['code'] == 'empty_relative_path'
     manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_core.py').read_text(encoding='utf-8')
     assert 'plugins.memory.static_knowledge' not in manager_source
-    assert "request_plugin_decision('memory', operation, payload)" in manager_source
+    assert 'def generate_reply(' not in manager_source
 
 
 def test_knowledge_task_classification_is_scoped_to_memory_plugin() -> None:
@@ -77,8 +77,6 @@ def test_knowledge_task_classification_is_scoped_to_memory_plugin() -> None:
 
 def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tmp_path) -> None:
     from plugins.memory import knowledge_index, static_knowledge
-    from qq_agent_service.app import manager_core
-
     kb = tmp_path / 'knowledge'
     index = tmp_path / 'index'
     kb.mkdir()
@@ -138,67 +136,19 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     })['result']
     assert checked['reply'] == 'rules 中有审核规则'
     assert any(event['event_type'] == 'knowledge_answer_validated' for event in checked['events'])
-    monkeypatch.setattr(manager_core, '_log', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_inject'}})
-    monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda _plugin, operation, payload: request(operation, payload))
-    reply, listing_events = manager_core.build_knowledge_base_listing_reply('知识库有哪些内容')
-    assert reply == listing['reply'] and listing_events == listing['events']
-    native_context, native_events, native_status = manager_core._kb_native_search_context('铁血规则')
-    assert native_context == native['context'] and native_status['hit']
-    assert any(event['event_type'] == 'qqma_knowledge_search_hit' for event in native_events)
-    context, _events, _version = manager_core.build_knowledge_context('铁血规则是什么')
-    assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in context)
-    sent = []
-    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda payload, _timeout: sent.append(payload) or {'reply': '可能指动漫', 'backend_used': 'test'})
-    reply, events = manager_core.generate_reply('铁血规则是什么', [], 'u1', '')
-    assert sent[0]['source_facts'] and sent[0]['answer_draft']
-    assert '没有正确引用' in reply
-    assert any(event['event_type'] == 'knowledge_rewrite_rejected' for event in events)
-    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'qqagent_vector_retrieval'}})
-    vector_context, _events, version = manager_core.build_knowledge_context('铁血规则')
-    assert version == 'qqagent-vector' and any(row.get('source') == 'rules.md' for row in vector_context)
-    monkeypatch.setattr(manager_core, 'request_plugin_decision', lambda *_args, **_kwargs: None)
-    assert manager_core.build_knowledge_context('铁血规则') == ([], [], 'unavailable')
-    monkeypatch.setattr(manager_core, 'rebuild_knowledge_manifest', lambda: (_ for _ in ()).throw(AssertionError('disabled plugin must not rebuild')))
-    reply, _events = manager_core.generate_reply('重建知识库索引', [], manager_core.MASTER_USER_ID, '')
-    assert '不可用' in reply
+    legacy_context = request('memory.legacy_context.v1', {'content': '铁血规则是什么', 'config': {'mode': 'qqagent_inject'}})['result']
+    assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in legacy_context['context'])
+    vector = request('memory.legacy_context.v1', {'content': '铁血规则', 'config': {'mode': 'qqagent_vector_retrieval'}})['result']
+    assert vector['version'] == 'qqagent-vector' and any(row.get('source') == 'rules.md' for row in vector['context'])
 
 
-def test_legacy_manager_dialogue_does_not_write_retired_memory(monkeypatch) -> None:
-    from qq_agent_service.app import manager_core
-
-    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'native_tool'}})
-    monkeypatch.setattr(manager_core, '_knowledge_trigger_details', lambda _content: {'triggered': False})
-    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda _payload, _timeout: {'reply': 'ok', 'backend_used': 'test'})
-    monkeypatch.setattr(Path, 'write_text', lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('unexpected memory file write')))
-    reply, events = manager_core.generate_reply('你好', [{'content': '历史对话'}] * 40, 'u1', '')
-    assert reply == 'ok'
-    assert not any(event['event_type'] == 'long_term_memory_periodic_update' for event in events)
-
-
-def test_disabled_memory_scope_does_not_intercept_group_dialogue(monkeypatch) -> None:
-    from qq_agent_service.app import manager_core
-
+def test_memory_scope_availability_is_plugin_owned() -> None:
     plugin = MemoryPlugin(config={'scope': {'default': 'disabled', 'enabled_groups': ['enabled'], 'disabled_groups': ['disabled']}})
-    def dispatch(_plugin, operation, payload):
-        return plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
-        })).to_legacy()['decision']
-    monkeypatch.setattr(manager_core, 'request_plugin_decision', dispatch)
-    monkeypatch.setattr(manager_core, 'load_config', lambda: {'knowledge_base': {'mode': 'native_tool'}})
-    monkeypatch.setattr(manager_core, 'is_feature_enabled', lambda *_args: False)
-    monkeypatch.setattr(manager_core, '_knowledge_trigger_details', lambda _content: {'triggered': True, 'mode': 'test', 'matched_terms': []})
-    calls = []
-    monkeypatch.setattr(manager_core, 'generate_llm_reply', lambda payload, _timeout: calls.append(payload) or {'reply': 'ok', 'backend_used': 'test'})
-    reply, events = manager_core.generate_reply('铁血军团是什么', [], 'u1', 'disabled')
-    assert reply == 'ok' and len(calls) == 1
-    assert not any(event['event_type'] == 'knowledge_feature_denied' for event in events)
-    assert calls[0]['knowledge_context'] == [] and calls[0]['knowledge_memory_miss'] is False
-    reply, _events = manager_core.generate_reply('重建知识库索引', [], 'u1', 'disabled')
-    assert reply == 'ok' and len(calls) == 2 and calls[1]['task_type'] == 'chat'
-    reply, events = manager_core.generate_reply('铁血军团是什么', [], 'u1', 'enabled')
-    assert '未开启知识库' in reply and len(calls) == 2
-    assert any(event['event_type'] == 'knowledge_feature_denied' for event in events)
+    for group_id, expected in [('enabled', True), ('disabled', False), ('other', False)]:
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': 'memory.index_available.v1', '_qqa_internal_payload': {'group_id': group_id},
+        })).to_legacy()
+        assert result['decision']['result']['available'] is expected
 
 
 def test_generic_observation_survives_without_retired_tool_fields() -> None:
