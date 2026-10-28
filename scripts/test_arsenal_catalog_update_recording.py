@@ -18,7 +18,7 @@ from plugins.arsenal import catalog_update_flow as arsenal_catalog_update_flow
 from plugins.arsenal import arsenal_catalog_update_runner as runner
 from plugins.arsenal import qqma_recharge_login_worker, qqma_recharge_dispatcher
 from qq_agent_service.app import openclaw_persistent_backend
-from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+from qq_agent_service.app import alyx_session_cli as session_cli
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -3918,7 +3918,7 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
         'sessionId': 'session-1', 'lifecycleRevision': 'revision-1', 'updatedAt': 1,
         'status': 'idle', 'hasActiveRun': False, 'activeRunIds': [], 'activeWriterRunId': '',
     }
-    with patch.object(openclaw_cli, 'delete_session', side_effect=RuntimeError('Archive exceeds 268435456 bytes')) as delete, patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_memory_session_model', fake_pin), patch.object(runner, 'describe_session_identity', return_value=identity), patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
+    with patch.object(session_cli, 'delete_session', side_effect=RuntimeError('Archive exceeds 268435456 bytes')) as delete, patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_session_model', fake_pin), patch.object(runner, 'describe_session_identity', return_value=identity), patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
@@ -3943,8 +3943,8 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
 def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
     key = 'agent:qqmanageragent:arsenal-catalog-update'
     response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': key}), stderr='')
-    with patch.object(openclaw_cli.subprocess, 'run', return_value=response) as rpc:
-        assert openclaw_cli.reset_session(key, agent_id='qqmanageragent')['key'] == key
+    with patch.object(session_cli.subprocess, 'run', return_value=response) as rpc:
+        assert session_cli.reset_session(key, agent_id='qqmanageragent')['key'] == key
     rpc.assert_called_once()
     args = rpc.call_args.args[0]
     assert args[args.index('--timeout') + 1] == '300000'
@@ -3955,7 +3955,7 @@ def test_catalog_abort_during_reset_prevents_late_model_submission() -> None:
     terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
     with patch.object(runner, '_terminal_result_from_history', side_effect=[None, terminal]), \
             patch.object(runner, 'reset_session') as reset, \
-            patch.object(runner, 'pin_memory_session_model') as pin, \
+            patch.object(runner, 'pin_session_model') as pin, \
             patch('qq_agent_service.app.model_backend.generate_reply') as generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='cancelled-run', email='a', password='b'), {'screenshot_path': ''})
@@ -3985,13 +3985,13 @@ def test_gateway_reset_lost_ack_is_ambiguous_and_never_retried() -> None:
     key = 'agent:qqmanageragent:arsenal-catalog-update'
     failures = [
         SimpleNamespace(returncode=1, stdout='', stderr='gateway timeout after 300000ms'),
-        openclaw_cli.subprocess.TimeoutExpired('openclaw', 330),
+        session_cli.subprocess.TimeoutExpired('openclaw', 330),
     ]
     for failure in failures:
         kwargs = {'side_effect': failure} if isinstance(failure, Exception) else {'return_value': failure}
-        with patch.object(openclaw_cli.subprocess, 'run', **kwargs) as rpc:
+        with patch.object(session_cli.subprocess, 'run', **kwargs) as rpc:
             try:
-                openclaw_cli.reset_session(key, agent_id='qqmanageragent')
+                session_cli.reset_session(key, agent_id='qqmanageragent')
             except RuntimeError as exc:
                 assert 'gateway_sessions_reset_ambiguous_commit' in str(exc)
                 assert 'do not retry reset' in str(exc)
@@ -4002,9 +4002,9 @@ def test_gateway_reset_lost_ack_is_ambiguous_and_never_retried() -> None:
 
 def test_gateway_reset_rejects_wrong_returned_key() -> None:
     response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': 'wrong'}), stderr='')
-    with patch.object(openclaw_cli.subprocess, 'run', return_value=response):
+    with patch.object(session_cli.subprocess, 'run', return_value=response):
         try:
-            openclaw_cli.reset_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')
+            session_cli.reset_session('agent:qqmanageragent:arsenal-catalog-update', agent_id='qqmanageragent')
         except RuntimeError as exc:
             assert str(exc) == 'gateway_sessions_reset_key_mismatch'
         else:
@@ -4021,7 +4021,7 @@ def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_fail
         else:
             raise AssertionError('reset failure must block generate')
     generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_memory_session_model', side_effect=RuntimeError('pin failed')), generate:
+    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_session_model', side_effect=RuntimeError('pin failed')), generate:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='run-pin', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:

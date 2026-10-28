@@ -15,7 +15,7 @@ from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_age
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import user_profile_path, user_profile_root
 from qq_agent_service.app.qqma_memory_v2.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from qq_agent_service.app.qqma_memory_v2.forward_incident_index import is_forward_incident_history_query, recall_forward_incidents
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env, pin_memory_session_model
+from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env, pin_session_model
 from qq_agent_service.app.qqma_memory_v2.recall_l2_memory import recall_l2_memory
 from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
@@ -1377,7 +1377,7 @@ def _call_llm_query_rewrite(prompt: str, *, timeout_seconds: int) -> str:
     except Exception:
         text = ''
     if text:
-        assert_memory_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
+        assert_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
         return text
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or 'l2_query_rewrite_cli_failed')[:300])
@@ -1385,7 +1385,7 @@ def _call_llm_query_rewrite(prompt: str, *, timeout_seconds: int) -> str:
 
 
 def _pin_llm_query_rewrite_session_model() -> bool:
-    pin_memory_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
+    pin_session_model(LLM_QUERY_REWRITE_SESSION_KEY, LLM_QUERY_REWRITE_MODEL)
     return True
 
 

@@ -255,7 +255,7 @@ def delete_session(
     raise RuntimeError(f'gateway_sessions_delete_failed:{detail[:300]}')
 
 
-def pin_memory_session_model(
+def pin_session_model(
     session_key: str,
     model_id: str,
     *,
@@ -263,20 +263,14 @@ def pin_memory_session_model(
     thinking_level: str | None = None,
     timeout_seconds: int = SESSION_PATCH_SUBPROCESS_TIMEOUT_SECONDS,
 ) -> None:
-    """Lock a QQMA L2/L3 session in Gateway before it can execute a turn.
-
-    QQAgent's local pin file is only a status mirror. Gateway's session store
-    is the model-selection authority used by both the runner and Dashboard, so
-    a memory task must patch that store first. Failure is deliberate: L2/L3
-    must stop rather than inherit QQMA's primary (5.5) model.
-    """
+    """Lock one AIR Session Runtime session to its declared Gateway model."""
     key = str(session_key or '').strip()
     model = str(model_id or '').strip()
     owner = str(agent_id or '').strip()
     if not key or not model or not owner:
-        raise RuntimeError('qqma_memory_model_pin_invalid_arguments')
+        raise RuntimeError('alyx_session_model_pin_invalid_arguments')
     if not model.startswith('openai/'):
-        raise RuntimeError(f'qqma_memory_model_pin_invalid_model:{model}')
+        raise RuntimeError(f'alyx_session_model_pin_invalid_model:{model}')
     thinking = str(thinking_level or '').strip() or None
     params: dict[str, object] = {'key': key, 'agentId': owner, 'model': model}
     if thinking is not None:
@@ -305,14 +299,14 @@ def pin_memory_session_model(
         response = {}
     if proc.returncode != 0 or response.get('ok') is not True:
         detail = str((response.get('error') or {}).get('message') or proc.stderr or proc.stdout or 'gateway_sessions_patch_failed')
-        raise RuntimeError(f'qqma_memory_model_pin_failed:{detail[:300]}')
+        raise RuntimeError(f'alyx_session_model_pin_failed:{detail[:300]}')
 
-    # Keep QQAgent's local status/slash-command mirror aligned, but do not use
-    # it as a second selection path.
+    # Keep the AIR status/slash-command mirror aligned, but do not use it as a
+    # second selection path.
     from qq_agent_service.app.config_service import set_session_model_override
     if not set_session_model_override(key, model, source='system'):
-        raise RuntimeError('qqma_memory_model_pin_local_mirror_failed')
-    assert_memory_session_model(
+        raise RuntimeError('alyx_session_model_pin_local_mirror_failed')
+    assert_session_model(
         key,
         model,
         agent_id=owner,
@@ -320,7 +314,7 @@ def pin_memory_session_model(
     )
 
 
-def assert_memory_session_model(
+def assert_session_model(
     session_key: str,
     model_id: str,
     *,
@@ -328,7 +322,7 @@ def assert_memory_session_model(
     thinking_level: str | None = None,
     timeout_seconds: int = 15,
 ) -> None:
-    """Reject a memory turn if Gateway no longer holds its required model."""
+    """Reject a turn if Gateway no longer holds its required model."""
     key = str(session_key or '').strip()
     owner = str(agent_id or '').strip()
     provider, _, model = str(model_id or '').strip().partition('/')
@@ -355,7 +349,7 @@ def assert_memory_session_model(
     entry = next((item for item in response.get('sessions', []) if isinstance(item, dict) and item.get('key') == key), None)
     if proc.returncode != 0 or not isinstance(entry, dict):
         detail = proc.stderr or proc.stdout or 'gateway_session_lookup_failed'
-        raise RuntimeError(f'qqma_memory_model_verify_failed:{str(detail)[:300]}')
+        raise RuntimeError(f'alyx_session_model_verify_failed:{str(detail)[:300]}')
     thinking = str(thinking_level or '').strip() or None
     model_mismatch = entry.get('modelProvider') != provider or entry.get('model') != model
     thinking_mismatch = thinking is not None and entry.get('thinkingLevel') != thinking
@@ -364,4 +358,4 @@ def assert_memory_session_model(
         if thinking is not None:
             actual += f"/thinking={entry.get('thinkingLevel') or '?'}"
         required = f'{model_id}/thinking={thinking}' if thinking is not None else model_id
-        raise RuntimeError(f'qqma_memory_model_mismatch:required={required},actual={actual}')
+        raise RuntimeError(f'alyx_session_model_mismatch:required={required},actual={actual}')

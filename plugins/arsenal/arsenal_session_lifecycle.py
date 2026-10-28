@@ -797,7 +797,7 @@ def reconcile_unbound_bootstrap_once(run_id: str) -> dict[str, Any]:
         if not identity or _bootstrap_process_alive(identity):
             return record
 
-        from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity
+        from qq_agent_service.app.alyx_session_cli import describe_session_identity
 
         try:
             snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
@@ -998,7 +998,7 @@ def reverify_changed_cas_rejection(
     run_id: str, *, operator_user_id: str, reason: str,
 ) -> dict[str, Any]:
     """Explicitly authorize one read-back-only CAS fence refresh for a held run."""
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+    from qq_agent_service.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -1251,7 +1251,7 @@ def _verify_failed_cleanup_receipt(
     *, accept_other_session_drift: bool = False,
 ) -> dict[str, Any]:
     """Recheck a persisted receipt; this path can never issue another delete."""
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity, list_session_identities
+    from qq_agent_service.app.alyx_session_cli import describe_session_identity, list_session_identities
 
     requested = str(record['arsenal_run_id'])
     response = cleanup.get('response') or {}
@@ -1329,7 +1329,7 @@ def cleanup_failed_session(
     held for manual reconciliation, never inferred from an absent session.
     """
     from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+    from qq_agent_service.app.alyx_session_cli import (
         delete_session, describe_session_identity, list_session_identities,
     )
 
@@ -1835,7 +1835,7 @@ def reconcile_database_rotation(
     explicit reconciliation trusts the configured archive root and official
     Gateway absence, never a caller-selected or locally queried active DB.
     """
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity
+    from qq_agent_service.app.alyx_session_cli import describe_session_identity
 
     requested = str(run_id or '').strip()
     operator = str(operator_user_id or '').strip()
@@ -2061,7 +2061,7 @@ def revalidate_successful_cleanup_hold(
     run_id: str, *, operator_user_id: str, reason: str,
 ) -> dict[str, Any]:
     """Reverify one held successful receipt without issuing another delete."""
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+    from qq_agent_service.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -2181,7 +2181,7 @@ def reconcile_authorized_manual_archive_release(
     absence/list observations.  It neither invokes ``sessions.delete`` nor
     manufactures the lost structured delete response.
     """
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+    from qq_agent_service.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -2333,7 +2333,7 @@ def reconcile_authorized_manual_archive_release(
 
 
 def _process_run_once_owned(run_id: str) -> dict[str, Any]:
-    from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
+    from qq_agent_service.app.alyx_session_cli import (
         delete_session,
         describe_session_identity,
         list_session_identities,

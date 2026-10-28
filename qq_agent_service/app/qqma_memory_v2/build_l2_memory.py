@@ -27,7 +27,7 @@ from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
     prepare_machine_session,
     session_key_for_lane,
 )
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env
+from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
 from qq_agent_service.app.qqma_memory_v2.user_recent_context import get_user_recent_context
 from qq_agent_service.app.qqma_memory_v2.user_memory import parse_user_memory, user_memory_path
 
@@ -1542,7 +1542,7 @@ def _call_summarizer(
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l2_summarizer_cli_missing_text')
-    assert_memory_session_model(session_key, SUMMARIZER_MODEL)
+    assert_session_model(session_key, SUMMARIZER_MODEL)
     complete_machine_session_event(lane_name, session_key)
     return text
 

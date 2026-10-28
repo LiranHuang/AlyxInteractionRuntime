@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+from qq_agent_service.app import alyx_session_cli as session_cli
 
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
@@ -218,7 +218,7 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
                     return {'acquired': True, 'idempotent': True, 'record': dict(record)}
                 return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
         try:
-            existing = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            existing = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
             return {'acquired': False, 'reason': f'fixed_recharge_session_preflight_unavailable:{exc.__class__.__name__}'}
         if existing.get('exists'):
@@ -243,8 +243,8 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
         with _lock():
             _write(record)
         try:
-            openclaw_cli.reset_session(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
-            created = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            session_cli.reset_session(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            created = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
             record.update(state='HOLD_RESET_UNCONFIRMED', last_error=f'reset_or_describe:{exc.__class__.__name__}')
             with _lock():
@@ -336,7 +336,7 @@ def bind_submission(
             record.update(state='SUBMITTED_UNVERIFIED', submission_run_id=run_id)
             _write(record)
         try:
-            snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            snapshot = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
             record.update(last_error=f'describe_after_submit:{exc.__class__.__name__}')
             with _lock():
@@ -702,7 +702,7 @@ def sweep_once() -> dict[str, Any]:
             return {'state': record['state'], 'deleted': False}
         if prior_state == 'SUBMITTED_UNVERIFIED':
             try:
-                submitted_snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+                submitted_snapshot = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
             except Exception:
                 return {'state': prior_state, 'deleted': False}
             classification = _submitted_run_classification(submitted_snapshot, record)
@@ -720,7 +720,7 @@ def sweep_once() -> dict[str, Any]:
                 return {'state': 'SUBMITTED_UNVERIFIED', 'deleted': False}
         if prior_state == 'HOLD_IDENTITY_DRIFT':
             try:
-                held_snapshot = openclaw_cli.describe_session_identity(
+                held_snapshot = session_cli.describe_session_identity(
                     RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
                 )
             except Exception:
@@ -761,7 +761,7 @@ def sweep_once() -> dict[str, Any]:
             receipt = _archive_receipt(delete_response, record)
             if receipt.get('empty_unsubmitted_session') is True:
                 try:
-                    deleted_snapshot = openclaw_cli.describe_session_identity(
+                    deleted_snapshot = session_cli.describe_session_identity(
                         RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
                     )
                 except Exception:
@@ -790,7 +790,7 @@ def sweep_once() -> dict[str, Any]:
                 persist()
             return {'state': current_state, 'deleted': False}
         try:
-            snapshot = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            snapshot = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
             # A read outage is an observation gap, not proof of a changed
             # session. Keep the existing state so the bounded coordinator can
@@ -843,7 +843,7 @@ def sweep_once() -> dict[str, Any]:
             }
             record.update(state='DELETE_IN_FLIGHT', delete_request=request, delete_attempts=int(record.get('delete_attempts') or 0) + 1)
             persist()
-            deleted = openclaw_cli.delete_session(
+            deleted = session_cli.delete_session(
                 RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID,
                 expected_session_id=str(snapshot['sessionId']),
                 expected_lifecycle_revision=str(snapshot['lifecycleRevision']),
@@ -858,7 +858,7 @@ def sweep_once() -> dict[str, Any]:
         record.update(archive_receipt=receipt, delete_response=dict(deleted))
         persist()
         try:
-            after_delete = openclaw_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
+            after_delete = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
             error = f'describe_after_delete:{exc.__class__.__name__}'
             if record.get('last_error') != error:

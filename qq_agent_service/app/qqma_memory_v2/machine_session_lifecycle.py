@@ -20,7 +20,7 @@ from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.config_service import active_agent_session_key, get_active_chat_agent_id
-from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+from qq_agent_service.app import alyx_session_cli as session_cli
 
 
 MACHINE_SESSION_TIMEZONE = ZoneInfo('Asia/Shanghai')
@@ -237,7 +237,7 @@ def _delete_without_transcript_archive(
         outcome='archive_limit_fallback_attempted', detail=detail,
     )
     try:
-        openclaw_cli.delete_session(
+        session_cli.delete_session(
             key,
             agent_id=str(fresh.get('agentId') or ''),
             expected_session_id=str(fresh.get('sessionId') or ''),
@@ -247,7 +247,7 @@ def _delete_without_transcript_archive(
         )
     except Exception as exc:
         try:
-            observed = openclaw_cli.describe_session_identity(
+            observed = session_cli.describe_session_identity(
                 key, agent_id=str(fresh.get('agentId') or get_active_chat_agent_id()),
             )
         except Exception as read_exc:
@@ -271,7 +271,7 @@ def _delete_without_transcript_archive(
             outcome='deleted_without_transcript_archive_reconciled', detail=detail,
         )
         return
-    observed = openclaw_cli.describe_session_identity(
+    observed = session_cli.describe_session_identity(
         key, agent_id=str(fresh.get('agentId') or get_active_chat_agent_id()),
     )
     if observed.get('exists'):
@@ -298,7 +298,7 @@ def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: s
         _write_state(state)
         raise RuntimeError(f'machine_session_cleanup_blocked_active_run:{key}')
     try:
-        openclaw_cli.delete_session(
+        session_cli.delete_session(
             key,
             agent_id=str(snapshot.get('agentId') or get_active_chat_agent_id()),
             expected_session_id=str(snapshot.get('sessionId') or ''),
@@ -310,7 +310,7 @@ def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: s
         # A lost delete acknowledgement is reconciled once by identity read.
         # Never retry a mutation whose outcome is unknown.
         try:
-            observed = openclaw_cli.describe_session_identity(
+            observed = session_cli.describe_session_identity(
                 key,
                 agent_id=str(snapshot.get('agentId') or get_active_chat_agent_id()),
             )
@@ -343,7 +343,7 @@ def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: s
             raise RuntimeError(f'machine_session_delete_unresolved:{key}') from exc
         _append_cleanup(state, key=key, lane=lane, reason=reason, outcome='deleted_reconciled')
         return
-    observed = openclaw_cli.describe_session_identity(
+    observed = session_cli.describe_session_identity(
         key,
         agent_id=str(snapshot.get('agentId') or get_active_chat_agent_id()),
     )
@@ -356,12 +356,12 @@ def _delete_snapshot(state: dict[str, Any], snapshot: dict[str, Any], *, lane: s
 
 def _sweep_obsolete(state: dict[str, Any], *, current_keys: set[str]) -> None:
     agent_id = get_active_chat_agent_id()
-    for identity in openclaw_cli.list_session_identities(agent_id=agent_id, limit=5000):
+    for identity in session_cli.list_session_identities(agent_id=agent_id, limit=5000):
         key = str(identity.get('key') or '')
         lane = owned_lane_for_key(key)
         if not lane or key in current_keys:
             continue
-        snapshot = openclaw_cli.describe_session_identity(key, agent_id=agent_id)
+        snapshot = session_cli.describe_session_identity(key, agent_id=agent_id)
         _delete_snapshot(state, snapshot, lane=lane, reason='daily_or_legacy_rotation')
 
 
@@ -377,7 +377,7 @@ def prepare_machine_session(lane_name: str, model_id: str) -> str:
             _sweep_obsolete(state, current_keys=current_keys)
             state['last_sweep_date'] = _date_stamp()
             _write_state(state)
-        snapshot = openclaw_cli.describe_session_identity(key, agent_id=agent_id)
+        snapshot = session_cli.describe_session_identity(key, agent_id=agent_id)
         lane_state = state.setdefault('lanes', {}).setdefault(lane.name, {})
         event_limit = (
             snapshot.get('exists')
@@ -396,12 +396,12 @@ def prepare_machine_session(lane_name: str, model_id: str) -> str:
             and lane_state.get('pinned_model') == model_id
         )
         if not pinned_same_incarnation:
-            openclaw_cli.pin_memory_session_model(
+            session_cli.pin_session_model(
                 key,
                 model_id,
                 agent_id=agent_id,
             )
-            snapshot = openclaw_cli.describe_session_identity(key, agent_id=agent_id)
+            snapshot = session_cli.describe_session_identity(key, agent_id=agent_id)
             if not snapshot.get('exists'):
                 raise RuntimeError(f'machine_session_pin_did_not_create:{key}')
             state['lanes'][lane.name] = {
@@ -425,7 +425,7 @@ def complete_machine_session_event(lane_name: str, session_key: str) -> dict[str
     agent_id = get_active_chat_agent_id()
     with _lock():
         state = _read_state()
-        snapshot = openclaw_cli.describe_session_identity(key, agent_id=agent_id)
+        snapshot = session_cli.describe_session_identity(key, agent_id=agent_id)
         if not snapshot.get('exists'):
             raise RuntimeError(f'machine_session_completion_missing:{key}')
         lane_state = state.setdefault('lanes', {}).setdefault(lane.name, {})

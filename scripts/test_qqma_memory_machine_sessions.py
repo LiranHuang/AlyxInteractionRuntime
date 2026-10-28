@@ -9,7 +9,7 @@ from unittest.mock import patch
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from qq_agent_service.app.qqma_memory_v2 import machine_session_lifecycle as lifecycle
-from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
+from qq_agent_service.app import alyx_session_cli as session_cli
 
 
 AGENT = 'qqmanageragent'
@@ -23,15 +23,15 @@ def test_openclaw_snapshot_exposes_machine_limit_metrics_and_pin_owner() -> None
         'contextBudgetStatus': {'messageCount': 7},
     }}}
     proc = SimpleNamespace(returncode=0, stdout=json.dumps(response), stderr='')
-    with patch.object(openclaw_cli.subprocess, 'run', return_value=proc):
-        snapshot = openclaw_cli.describe_session_identity(key, agent_id=AGENT)
+    with patch.object(session_cli.subprocess, 'run', return_value=proc):
+        snapshot = session_cli.describe_session_identity(key, agent_id=AGENT)
     assert snapshot['totalTokens'] == 1234 and snapshot['messageCount'] == 7
 
     patch_response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True}), stderr='')
-    with patch.object(openclaw_cli.subprocess, 'run', return_value=patch_response) as run, \
+    with patch.object(session_cli.subprocess, 'run', return_value=patch_response) as run, \
          patch('qq_agent_service.app.config_service.set_session_model_override', return_value=True), \
-         patch.object(openclaw_cli, 'assert_memory_session_model') as verify:
-        openclaw_cli.pin_memory_session_model(key, MODEL, agent_id=AGENT)
+         patch.object(session_cli, 'assert_session_model') as verify:
+        session_cli.pin_session_model(key, MODEL, agent_id=AGENT)
     params = json.loads(run.call_args.args[0][5])
     assert params == {'key': key, 'agentId': AGENT, 'model': MODEL}
     verify.assert_called_once_with(key, MODEL, agent_id=AGENT, thinking_level=None)
@@ -114,10 +114,10 @@ def _patch_gateway(fake: FakeGateway, state_path: Path, lock_path: Path):
     return (
         patch.object(lifecycle, 'STATE_PATH', state_path),
         patch.object(lifecycle, 'LOCK_PATH', lock_path),
-        patch.object(lifecycle.openclaw_cli, 'list_session_identities', fake.list),
-        patch.object(lifecycle.openclaw_cli, 'describe_session_identity', fake.describe),
-        patch.object(lifecycle.openclaw_cli, 'delete_session', fake.delete),
-        patch.object(lifecycle.openclaw_cli, 'pin_memory_session_model', fake.pin),
+        patch.object(lifecycle.session_cli, 'list_session_identities', fake.list),
+        patch.object(lifecycle.session_cli, 'describe_session_identity', fake.describe),
+        patch.object(lifecycle.session_cli, 'delete_session', fake.delete),
+        patch.object(lifecycle.session_cli, 'pin_session_model', fake.pin),
     )
 
 
@@ -240,7 +240,7 @@ def test_archive_wording_without_exact_limit_does_not_fallback(tmp_path: Path) -
     state_path = tmp_path / 'state.json'
     with ExitStack() as stack:
         _enter_all(stack, _patch_gateway(fake, state_path, tmp_path / 'state.lock'))
-        with patch.object(lifecycle.openclaw_cli, 'delete_session', side_effect=RuntimeError('gateway_sessions_delete_failed:archive encoding unavailable')):
+        with patch.object(lifecycle.session_cli, 'delete_session', side_effect=RuntimeError('gateway_sessions_delete_failed:archive encoding unavailable')):
             try:
                 lifecycle.prepare_machine_session('l2_summarizer', MODEL)
             except RuntimeError as exc:

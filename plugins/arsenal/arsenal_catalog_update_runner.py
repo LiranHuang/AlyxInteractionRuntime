@@ -22,7 +22,7 @@ from plugins.arsenal.launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity, reset_session, pin_memory_session_model
+from qq_agent_service.app.alyx_session_cli import describe_session_identity, pin_session_model, reset_session
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
@@ -793,7 +793,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     # unnecessarily archives every generation and can exceed Gateway's limit.
     reset_session(session_key, agent_id='qqmanageragent')
     require_unterminated_run()
-    pin_memory_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
+    pin_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
     require_unterminated_run()
     identity = describe_session_identity(session_key, agent_id='qqmanageragent')
     arsenal_session_lifecycle.bind_session_identity(run_id, identity)

@@ -40,7 +40,7 @@ from qq_agent_service.app.qqma_memory_v2.machine_session_lifecycle import (
     complete_machine_session_event,
     prepare_machine_session,
 )
-from qq_agent_service.app.qqma_memory_v2.openclaw_cli import OPENCLAW_BIN, assert_memory_session_model, openclaw_cli_env
+from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
 
 SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 GROUP_SCHEMA_VERSION = 'qqma_memory_v2_group_profile_v1'
@@ -3002,7 +3002,7 @@ def _call_l3_extractor(prompt: str, *, timeout_seconds: int, lane_name: str) -> 
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_user_profile_cli_missing_text')
-    assert_memory_session_model(session_key, SUMMARIZER_MODEL)
+    assert_session_model(session_key, SUMMARIZER_MODEL)
     complete_machine_session_event(lane_name, session_key)
     return text
 
@@ -3044,7 +3044,7 @@ def _call_l3_graph_extractor(prompt: str, *, timeout_seconds: int) -> str:
     text = _extract_openclaw_agent_text(data)
     if not text:
         raise RuntimeError('l3_graph_cli_missing_text')
-    assert_memory_session_model(session_key, SUMMARIZER_MODEL)
+    assert_session_model(session_key, SUMMARIZER_MODEL)
     complete_machine_session_event(L3_GRAPH_LANE, session_key)
     return text
 
