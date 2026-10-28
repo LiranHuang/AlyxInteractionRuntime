@@ -47,6 +47,20 @@ RESET_ALIASES = {
 }
 
 
+def _is_registered_slash_command(content: str) -> bool:
+    """Recognize only native commands that must remain fail-closed.
+
+    Unknown slash-prefixed text is ordinary QQMA input.  Keeping this parser
+    shared with ``_handle_command`` prevents a new spelling from being blocked
+    by the outer session-control boundary without being handled inside it.
+    """
+    text = str(content or '').strip()
+    if not text.startswith('/'):
+        return False
+    command = text.partition(' ')[0].lower().split('@', 1)[0]
+    return command in SLASH_COMMANDS
+
+
 def _available_models() -> list[str]:
     return available_qqma_models()
 
@@ -267,10 +281,9 @@ def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, co
     if not text.startswith('/'):
         handled, reply = _maybe_apply_pending_model(scene, user_id, group_id, text)
         return handled, reply, 'pending_model_selection' if handled else 'not_session_control', None
-    cmd, _, _rest = text.partition(' ')
-    cmd = cmd.lower().split('@', 1)[0]
-    if cmd not in SLASH_COMMANDS:
+    if not _is_registered_slash_command(text):
         return False, '', 'not_session_control', None
+    cmd = text.partition(' ')[0].lower().split('@', 1)[0]
     if not is_system_master(user_id):
         _log('qqma_slash_denied', {'command': cmd, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
         return True, '该指令仅限主人使用喵。', 'master_required', None
@@ -371,6 +384,6 @@ def handle_qqma_session_control(
 
     if handled:
         return {'outcome': 'failed', 'error': 'session_control_unavailable'}
-    if reserved_input or str(content or '').strip().startswith('/'):
+    if reserved_input or _is_registered_slash_command(content):
         return {'outcome': 'failed', 'error': 'session_control_unavailable'}
     return None

@@ -219,8 +219,15 @@ def test_pending_model_selection_updates_agent_default() -> None:
 
 
 def test_unrecognized_ordinary_content_passes() -> None:
-    assert _decision(content='/not-a-session-command') == {'outcome': 'failed', 'error': 'session_control_unavailable'}
+    assert _decision(content='/sl') is None
+    assert _decision(content='/not-a-session-command') is None
+    assert _decision(content='/modelsx') is None
     assert _decision(content='普通问题') is None
+
+
+def test_registered_command_failure_remains_fail_closed() -> None:
+    with patch.object(runtime, '_handle_command', side_effect=RuntimeError('unavailable')):
+        assert _decision(content='/status') == {'outcome': 'failed', 'error': 'session_control_unavailable'}
 
 
 def test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed() -> None:
@@ -233,6 +240,15 @@ def test_router_dispatches_native_session_control_before_normal_agent_route_and_
         reply, events = router.handle_message(scene='private', user_id='534612161', group_id='', content='/reset', message_id='m-reset-fail')
     assert reply == '会话控制暂不可用，请稍后重试喵。'
     assert any(event.get('event_type') == 'qqma_session_control_handled' for event in events)
+
+
+def test_router_unknown_slash_continues_past_native_session_control() -> None:
+    with patch.object(router, 'check_rate_limit', return_value=False):
+        reply, events = router.handle_message(
+            scene='private', user_id='534612161', group_id='', content='/sl', raw_text='/sl', message_id='m-sl',
+        )
+    assert reply == '现在消息有点多，稍后再试。'
+    assert not any(event.get('event_type') == 'qqma_session_control_handled' for event in events)
 
 
 def _reservation_state() -> tuple[tempfile.TemporaryDirectory[str], object]:
@@ -462,14 +478,16 @@ def main() -> None:
     test_status_falls_back_to_local_pin_when_gateway_lookup_fails()
     test_pending_model_selection_updates_agent_default()
     test_unrecognized_ordinary_content_passes()
+    test_registered_command_failure_remains_fail_closed()
     test_router_dispatches_native_session_control_before_normal_agent_route_and_fails_closed()
+    test_router_unknown_slash_continues_past_native_session_control()
     test_pending_selection_reservation_fails_closed_in_the_native_owner()
     test_legacy_plugin_namespace_reservation_remains_fail_closed_until_expiry()
     test_history_ingress_reservation_is_stable_across_the_router_transport_seam()
     test_snowluma_non_mentioned_reserved_selection_fails_closed_when_plugin_is_unavailable()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 21/21 passed')
+    print('qqma native session-control tests: 23/23 passed')
 
 
 if __name__ == '__main__':
