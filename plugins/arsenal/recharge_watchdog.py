@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_orders
+from plugins.arsenal import arsenal_orders
 from qq_agent_service.app.audit_logger import audit
 
 

@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_catalog
+from plugins.arsenal import arsenal_catalog
 from qq_agent_service.app.audit_logger import audit
 from plugins.economy.state.merit_ledger import STATE_DIR
 from qq_agent_service.app.time_service import beijing_iso

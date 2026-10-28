@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qq_agent_service.app import arsenal_catalog_update_runner
+from plugins.arsenal import arsenal_catalog_update_runner
 
 
 def main() -> int:

@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from qq_agent_service.app import arsenal_catalog as catalog
-from qq_agent_service.app import arsenal_catalog_update_recording as recording
+from plugins.arsenal import arsenal_catalog as catalog
+from plugins.arsenal import arsenal_catalog_update_recording as recording
 
 
 @contextmanager

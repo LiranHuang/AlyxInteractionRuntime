@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from plugins.arsenal.plugin import ARSENAL_HANDLER_KEY, ArsenalPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.app import arsenal_orders  # noqa: E402
+from plugins.arsenal import arsenal_orders  # noqa: E402
 from plugins.wotb import binding as wotb_binding  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.wotb import runtime as wotb_stats

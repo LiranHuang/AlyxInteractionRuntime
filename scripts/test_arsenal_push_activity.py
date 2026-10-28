@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import patch
 
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
-from qq_agent_service.app import arsenal_catalog_update_runner as runner
+from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording as recording
+from plugins.arsenal import arsenal_catalog_update_runner as runner
 from qq_agent_service.app.time_service import beijing_now
 
 

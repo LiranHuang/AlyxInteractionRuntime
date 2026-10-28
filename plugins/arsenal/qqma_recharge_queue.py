@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from qq_agent_service.app import (
+from plugins.arsenal import (
     arsenal_orders,
     qqma_recharge_dispatcher,
     qqma_recharge_runner_launcher,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qq_agent_service.app import arsenal_catalog_update_runner
+from plugins.arsenal import arsenal_catalog_update_runner
 
 
 TASK_TYPE = arsenal_catalog_update_runner.TASK_TYPE

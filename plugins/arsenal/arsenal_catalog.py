@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# Arsenal business implementation; loaded only through the Arsenal plugin.
+
 import hashlib
 import json
 import math

@@ -5,14 +5,14 @@ from pathlib import Path
 from typing import Any
 from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES
 
-from qq_agent_service.app.qqma_recharge_order_flow import (
+from plugins.arsenal.qqma_recharge_order_flow import (
     SCREEN_MACROS,
     SHOP_CATEGORY_LABELS,
     UNKNOWN_SCREEN_TOOLS,
     build_autonomous_full_recharge_flow,
     build_qqma_intervention_recharge_flow,
 )
-from qq_agent_service.app.qqma_recharge_main_control_rules import (
+from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_SCROLL_WHEEL_DELTA,
     QQMA_MAIN_CONTROL_TARGET_TYPES,
     canonicalize_shop_scroll_decision,

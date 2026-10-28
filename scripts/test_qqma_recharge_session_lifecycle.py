@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from qq_agent_service.app import arsenal_orders
-from qq_agent_service.app import qqma_recharge_session_lifecycle as lifecycle
-from qq_agent_service.app import qqma_recharge_dispatcher as recharge_dispatcher
-from qq_agent_service.app import qqma_recharge_queue as recharge_queue
+from plugins.arsenal import arsenal_orders
+from plugins.arsenal import qqma_recharge_session_lifecycle as lifecycle
+from plugins.arsenal import qqma_recharge_dispatcher as recharge_dispatcher
+from plugins.arsenal import qqma_recharge_queue as recharge_queue
 
 
 def _dispatch(task_id: str = 'task-1', order_id: str = 'order-1') -> dict[str, str]:

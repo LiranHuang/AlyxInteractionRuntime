@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from plugins.arsenal import runtime as ironblood_arsenal
-from qq_agent_service.app import arsenal_orders, router
+from plugins.arsenal import arsenal_orders
+from qq_agent_service.app import router
 
 
 def test_one_shot_digit_keeps_qqma_chat_and_followup_skips_menu() -> None:

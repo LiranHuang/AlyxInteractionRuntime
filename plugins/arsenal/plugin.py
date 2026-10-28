@@ -12,7 +12,7 @@ from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.arsenal import qqma_output
-from qq_agent_service.app import (
+from plugins.arsenal import (
     arsenal_catalog,
     arsenal_catalog_update_recording,
     arsenal_catalog_update_runner,
@@ -22,7 +22,7 @@ from qq_agent_service.app import (
 )
 from plugins.arsenal import telegram_recharge_bot
 from plugins.arsenal.recharge_action_payload import recharge_action_payload_from_request_body
-from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
+from plugins.arsenal.qqma_recharge_main_control_rules import qqma_main_control_system_prompt
 from plugins.arsenal.launch_notice_gate import (
     handle_message as handle_arsenal_launch_notice_gate,
     start_auto_dispatch_timer as start_arsenal_launch_notice_timer,

@@ -163,7 +163,7 @@ def _dispatch_identity(dispatch: dict[str, Any], operator_user_id: str) -> dict[
 def _terminal_report_path(dispatch: dict[str, Any]) -> str:
     # Reuse the runner's canonical artifact layout; this is a path derivation,
     # not a task restart or an artifact mutation.
-    from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+    from plugins.arsenal.qqma_recharge_login_worker import _artifact_paths
     return str(_artifact_paths(str(dispatch.get('task_id') or ''))['intervention_report'])
 
 
@@ -436,7 +436,7 @@ def _terminal_report_from_record(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _verified_logout_and_payment(paths: dict[str, Path], status: str) -> bool:
-    from qq_agent_service.app.qqma_recharge_login_worker import _logout_completed, _payment_authorization_completed, _payment_authorization_click_skipped
+    from plugins.arsenal.qqma_recharge_login_worker import _logout_completed, _payment_authorization_completed, _payment_authorization_click_skipped
     if not _logout_completed(paths):
         return False
     if status in {
@@ -474,7 +474,7 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
     if not normalized_order_id or not normalized_operator:
         return {'ok': False, 'recorded': False, 'reason': 'missing_order_or_operator'}
     try:
-        from qq_agent_service.app import arsenal_orders
+        from plugins.arsenal import arsenal_orders
 
         order = arsenal_orders.get_order(normalized_order_id) or {}
     except Exception as exc:
@@ -548,7 +548,7 @@ def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
     task_id = str(record.get('task_id') or '')
     order_id = str(record.get('order_id') or '')
     try:
-        from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+        from plugins.arsenal.qqma_recharge_login_worker import _artifact_paths
         paths = _artifact_paths(task_id)
     except Exception:
         return record
@@ -586,7 +586,7 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
     if current_state not in {'RESERVED', 'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
         return record
     try:
-        from qq_agent_service.app import arsenal_orders
+        from plugins.arsenal import arsenal_orders
         order = arsenal_orders.get_order(str(record.get('order_id') or '')) or {}
     except Exception:
         return record
@@ -595,7 +595,7 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
     if not terminal_status:
         return record
     try:
-        from qq_agent_service.app.qqma_recharge_login_worker import _artifact_paths
+        from plugins.arsenal.qqma_recharge_login_worker import _artifact_paths
         paths = _artifact_paths(str(record.get('task_id') or ''))
     except Exception:
         return record

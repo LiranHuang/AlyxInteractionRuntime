@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 
-from qq_agent_service.app import arsenal_catalog, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, qqma_recharge_session_lifecycle, router
+from plugins.arsenal import arsenal_catalog, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, qqma_recharge_session_lifecycle
+from qq_agent_service.app import router
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from plugins.arsenal import runtime as ironblood_arsenal
 

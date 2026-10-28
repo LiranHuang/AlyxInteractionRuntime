@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# Arsenal business implementation; loaded only through the Arsenal plugin.
+
 from copy import deepcopy
 from pathlib import Path
 from typing import Any

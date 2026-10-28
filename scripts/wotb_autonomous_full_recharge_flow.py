@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import qqma_recharge_queue
+from plugins.arsenal import qqma_recharge_queue
 
 
 def parse_args() -> argparse.Namespace:

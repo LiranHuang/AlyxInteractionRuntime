@@ -11,7 +11,7 @@ for path in (ROOT, ROOT / 'qq_agent_service'):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from qq_agent_service.app import arsenal_catalog, arsenal_orders  # noqa: E402
+from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
 from qq_agent_service.app import router as router  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal  # noqa: E402
 

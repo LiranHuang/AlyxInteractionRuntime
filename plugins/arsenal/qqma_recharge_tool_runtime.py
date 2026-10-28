@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 from typing import Any, Iterable
 
-from qq_agent_service.app import arsenal_orders
+from plugins.arsenal import arsenal_orders
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
 from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
 

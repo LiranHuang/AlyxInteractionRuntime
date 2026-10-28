@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from qq_agent_service.app import config_service
 from plugins.economy.state.merit_ledger import STATE_DIR
-from qq_agent_service.app.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id
+from plugins.arsenal.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id
 
 
 SCHEMA_VERSION = 'qqma_arsenal_session_lifecycle_v1'
@@ -1052,7 +1052,7 @@ def build_delete_request(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any
                     or status_payload.get('terminal') is not True
                     or str(status_payload.get('run_id') or '').strip() != requested):
                 raise LifecycleInvariantError('failed_delete_ready_barrier_incomplete')
-            from qq_agent_service.app import arsenal_catalog
+            from plugins.arsenal import arsenal_catalog
             evidence_paths = [
                 status_path,
                 Path(str(record.get('artifact_root') or '')) / 'final_apply.json',
@@ -1328,7 +1328,7 @@ def cleanup_failed_session(
     Keep BUSINESS_FAILED and all business evidence. A lost delete receipt is
     held for manual reconciliation, never inferred from an absent session.
     """
-    from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
+    from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
     from qq_agent_service.app.qqma_memory_v2.openclaw_cli import (
         delete_session, describe_session_identity, list_session_identities,
     )
@@ -1617,7 +1617,7 @@ def _preservation_file_fingerprint(path: Path) -> dict[str, Any]:
 
 def _capture_cleanup_preservation_baseline(record: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Capture the one operator-authorized delete window without rewriting history."""
-    from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
+    from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
 
     business = record.get('business') if isinstance(record.get('business'), dict) else {}
     requested = str(record.get('arsenal_run_id') or '').strip()

@@ -17,19 +17,19 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
+from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
 from plugins.arsenal.launch_notice_gate import prepare_preview
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
-from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
+from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from qq_agent_service.app.qqma_memory_v2.openclaw_cli import describe_session_identity, reset_session, pin_memory_session_model
-from qq_agent_service.app.qqma_recharge_main_control_rules import (
+from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
     qqma_main_control_pre_shop_rulebook_lines,
     qqma_main_control_shop_category_rulebook_lines,
 )
-from qq_agent_service.app.qqma_recharge_login_worker import (
+from plugins.arsenal.qqma_recharge_login_worker import (
     _capture_main_control_first_post_login_frame,
     _observe_current_page,
     _load_store_page_runner,
@@ -38,8 +38,8 @@ from qq_agent_service.app.qqma_recharge_login_worker import (
     _run_windows_store_page_action,
     _visual_grid_for_screenshot,
 )
-from qq_agent_service.app.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id, write_runner_status as _write_runner_status
-from qq_agent_service.app.qqma_recharge_tool_runtime import build_tool_result_bridge, desktop_page_for_model
+from plugins.arsenal.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id, write_runner_status as _write_runner_status
+from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge, desktop_page_for_model
 from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
 from qq_agent_service.app.qqma_desktop_action_runtime import (
     current_capture_grid_path as _shared_current_capture_grid_path,

@@ -15,16 +15,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_orders, qqma_recharge_queue
+from plugins.arsenal import arsenal_orders, qqma_recharge_queue
 from qq_agent_service.app.acl import role_members
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.qqma_desktop_action_runtime import persist_current_capture
-from qq_agent_service.app.qqma_recharge_post_action import (
+from plugins.arsenal.qqma_recharge_post_action import (
     POST_ACTION_STABILIZE_SECONDS,
     wait_post_action_stabilize,
     wait_pre_capture_stabilize,
 )
-from qq_agent_service.app.qqma_recharge_runner import (
+from plugins.arsenal.qqma_recharge_runner import (
     DISPATCH_OVERRIDE_ENV,
     RUNNER_OBSERVED_STORE_COMMANDS,
     SAFE_ACTION_REQUIRED_COMMANDS,

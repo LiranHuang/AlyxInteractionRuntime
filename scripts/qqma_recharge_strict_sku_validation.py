@@ -22,10 +22,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from qq_agent_service.app import arsenal_catalog, arsenal_orders  # noqa: E402
-from qq_agent_service.app import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
-from qq_agent_service.app import qqma_recharge_runner_launcher  # noqa: E402
-from qq_agent_service.app.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
+from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
+from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
+from plugins.arsenal import qqma_recharge_runner_launcher  # noqa: E402
+from plugins.arsenal.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
 
 STORE_RUNNER_PATH = REPO_ROOT / "scripts" / "steam_wotb_store_page_runner.py"
 RUN_ARTIFACT_ROOT = REPO_ROOT / "artifacts"

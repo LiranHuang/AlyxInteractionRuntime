@@ -349,7 +349,7 @@ def test_store_runner_category_rail_grouping_keeps_fragmented_hot_and_premium_ic
 
 
 def test_arsenal_orders_preserve_recorded_ingame_tag_when_frontend_category_differs() -> None:
-    from qq_agent_service.app import arsenal_orders
+    from plugins.arsenal import arsenal_orders
 
     product = {
         "category": "discount",
@@ -13175,7 +13175,7 @@ def test_recharge_dispatcher_initial_screenshot_fact_accepts_unknown_page_type()
     import importlib
 
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    worker = importlib.import_module("qq_agent_service.app.qqma_recharge_login_worker")
+    worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -13251,7 +13251,7 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_path
     import importlib
 
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    worker = importlib.import_module("qq_agent_service.app.qqma_recharge_login_worker")
+    worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -13297,7 +13297,7 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_bare_windows_sla
     import importlib
 
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
-    worker = importlib.import_module("qq_agent_service.app.qqma_recharge_login_worker")
+    worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

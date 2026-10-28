@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_catalog
+from plugins.arsenal import arsenal_catalog
 from plugins.economy.state.merit_ledger import STATE_DIR
 from qq_agent_service.app.time_service import BEIJING_TZ, beijing_iso, beijing_now
 
@@ -394,14 +394,14 @@ def _payload_with_current_page_fact_screenshot(payload: dict[str, Any]) -> dict[
     run_id = str(row.get('run_id') or row.get('task_id') or '').strip()
     if not run_id:
         try:
-            from qq_agent_service.app import arsenal_catalog_update_runner
+            from plugins.arsenal import arsenal_catalog_update_runner
             run_id = arsenal_catalog_update_runner.active_run_id()
         except Exception:
             run_id = ''
     if not run_id:
         return row
     try:
-        from qq_agent_service.app import arsenal_catalog_update_runner
+        from plugins.arsenal import arsenal_catalog_update_runner
         paths = arsenal_catalog_update_runner.artifact_paths(run_id)
         # The product-detail capture is usable only when the current page fact
         # proves it is the same frame. A stale last capture is never a fallback.
@@ -601,7 +601,7 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     if conflict:
         return {'ok': False, 'recorded': False, **conflict}
     try:
-        from qq_agent_service.app import arsenal_catalog_update_runner as _runner
+        from plugins.arsenal import arsenal_catalog_update_runner as _runner
         paths = _runner.artifact_paths(str(record.get('run_id') or ''))
         state = _runner._load_scan_state(paths)
         state.pop('family_traversal', None)

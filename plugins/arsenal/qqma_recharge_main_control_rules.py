@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+# Arsenal business implementation; loaded only through the Arsenal plugin.
+
 from typing import Any
 
 QQMA_MAIN_CONTROL_TOOL_NAMES_LINE = (

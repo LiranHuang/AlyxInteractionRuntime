@@ -8,7 +8,7 @@ BASE = Path(__file__).resolve().parents[1]
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
-from qq_agent_service.app import arsenal_catalog
+from plugins.arsenal import arsenal_catalog
 
 
 def main() -> int:

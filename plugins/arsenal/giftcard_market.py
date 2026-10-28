@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.audit_logger import audit, preview_text
-from qq_agent_service.app.arsenal_orders import ARSENAL_DIR
+from plugins.arsenal.arsenal_orders import ARSENAL_DIR
 from qq_agent_service.app.time_service import beijing_iso
 
 MARKET_PATH = ARSENAL_DIR / 'giftcard_market.json'

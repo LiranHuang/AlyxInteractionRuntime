@@ -16,13 +16,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from qq_agent_service.app import arsenal_orders
-from qq_agent_service.app import qqma_recharge_session_lifecycle
-from qq_agent_service.app import qqma_recharge_login_worker as worker
+from plugins.arsenal import arsenal_orders
+from plugins.arsenal import qqma_recharge_session_lifecycle
+from plugins.arsenal import qqma_recharge_login_worker as worker
 from qq_agent_service.app import qqma_session_routes
 from plugins.arsenal.recharge_action_payload import recharge_action_decision_from_payload
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
-from qq_agent_service.app.qqma_recharge_main_control_rules import (
+from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE,
     QQMA_MAIN_CONTROL_SHOP_SCROLL_CONTRACT_LINE,
@@ -30,14 +30,14 @@ from qq_agent_service.app.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TARGET_TYPE_ENUM_LINE,
     qqma_main_control_store_entry_line,
 )
-from qq_agent_service.app.qqma_recharge_tool_runtime import (
+from plugins.arsenal.qqma_recharge_tool_runtime import (
     build_tool_result_bridge,
     desktop_page_for_model,
     compact_tool_result_text_payload as _runtime_tool_result_text_payload,
 )
 from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, PUBLIC_ACTION_FIELDS, normalize_action, normalize_result, validate_public_action
 from qq_agent_service.app import qqma_desktop_action_runtime as desktop_runtime
-from qq_agent_service.app.qqma_recharge_runner import (
+from plugins.arsenal.qqma_recharge_runner import (
     QQMA_WRITABLE_PAGE_TYPES,
     RECHARGE_FLOW_CATEGORY_LABELS,
     RECHARGE_FLOW_SCREEN_MACROS,
@@ -47,7 +47,7 @@ from qq_agent_service.app.qqma_recharge_runner import (
 )
 
 OPENCLAW_INLINE_IMAGE_MAX_BYTES = 1_900_000
-from qq_agent_service.app.qqma_recharge_login_worker import (
+from plugins.arsenal.qqma_recharge_login_worker import (
     _artifact_paths,
     _autonomous_logout_command,
     _autonomous_select_command,

@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import arsenal_catalog, arsenal_steam_balance
+from plugins.arsenal import arsenal_catalog, arsenal_steam_balance
 from qq_agent_service.app.audit_logger import audit, preview_text
 from plugins.economy.state.merit_economy import EconomyError, fund_refund_user
 from plugins.economy.state.merit_ledger import STATE_DIR
@@ -964,7 +964,7 @@ def build_qqma_recharge_dispatch(
     if ingame_shop_category_hint == 'push':
         store_entry_hint = 'garage_right_promo_panel'
     task_id = f'qqma-recharge-{source_order_id}'
-    from qq_agent_service.app import qqma_recharge_runner
+    from plugins.arsenal import qqma_recharge_runner
 
     final_purchase_execution = {
         'authorized': True,
@@ -1165,7 +1165,7 @@ def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict
         order['master_note'] = (str(order.get('master_note') or '') + '\n' + str(note).strip()).strip()
     saved = update_order(order, 'order_completed', {'operator_user_id': str(operator_user_id or ''), 'note': preview_text(note, 120)})
     try:
-        from qq_agent_service.app import arsenal_steam_balance
+        from plugins.arsenal import arsenal_steam_balance
 
         balance_result = arsenal_steam_balance.record_completed_order_debit(saved, operator_user_id)
     except Exception as exc:

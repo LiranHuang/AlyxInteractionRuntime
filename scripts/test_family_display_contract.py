@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qq_agent_service.app import arsenal_catalog_update_recording as recording
+from plugins.arsenal import arsenal_catalog_update_recording as recording
 
 
 def _ordinary(source_category='hot'):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from qq_agent_service.app import qqma_desktop_action_runtime as runtime
-from qq_agent_service.app import arsenal_catalog_update_runner as arsenal_runner
+from plugins.arsenal import arsenal_catalog_update_runner as arsenal_runner
 
 
 def _paths(root: Path) -> dict[str, Path]:

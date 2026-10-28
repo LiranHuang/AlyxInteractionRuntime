@@ -26,14 +26,14 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from qq_agent_service.app.qqma_recharge_post_action import (
+    from plugins.arsenal.qqma_recharge_post_action import (
         POST_ACTION_STABILIZE_SECONDS,
         wait_post_action_stabilize,
         wait_pre_capture_stabilize,
     )
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from qq_agent_service.app.qqma_recharge_post_action import (
+    from plugins.arsenal.qqma_recharge_post_action import (
         POST_ACTION_STABILIZE_SECONDS,
         wait_post_action_stabilize,
         wait_pre_capture_stabilize,

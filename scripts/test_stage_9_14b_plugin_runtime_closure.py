@@ -2995,7 +2995,8 @@ def test_arsenal_giftcard_market_leaf_is_plugin_owned() -> None:
     assert not legacy_path.exists()
     assert plugin_path.exists()
     assert 'from plugins.arsenal import giftcard_market as arsenal_giftcard_market' in runtime_source
-    assert 'arsenal_giftcard_market' not in runtime_source.split('from qq_agent_service.app import', 1)[1].split('\n', 1)[0]
+    assert 'qq_agent_service.app.arsenal_giftcard_market' not in runtime_source
+    assert 'from plugins.arsenal.giftcard_market import' not in runtime_source
 
 
 def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:

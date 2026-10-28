@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal.recharge_action_payload import recharge_action_tool_payload_from_action_output
-from qq_agent_service.app.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _submit_to_recharge_session
-from qq_agent_service.app.qqma_recharge_tool_runtime import load_recharge_tool_module
+from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _submit_to_recharge_session
+from plugins.arsenal.qqma_recharge_tool_runtime import load_recharge_tool_module
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'

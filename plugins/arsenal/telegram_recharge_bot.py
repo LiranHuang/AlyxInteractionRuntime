@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from qq_agent_service.app import arsenal_catalog
+from plugins.arsenal import arsenal_catalog
 from qq_agent_service.app.audit_logger import audit
 
 TELEGRAM_RECHARGE_ENV_PATH = Path('/home/leon/.config/qqagent-telegram-recharge.env')

@@ -12,11 +12,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording as recording
+from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording as recording
 from plugins.arsenal import launch_notice_gate as gate
 from plugins.arsenal import catalog_update_flow as arsenal_catalog_update_flow
-from qq_agent_service.app import arsenal_catalog_update_runner as runner
-from qq_agent_service.app import qqma_recharge_login_worker, qqma_recharge_dispatcher
+from plugins.arsenal import arsenal_catalog_update_runner as runner
+from plugins.arsenal import qqma_recharge_login_worker, qqma_recharge_dispatcher
 from qq_agent_service.app import openclaw_persistent_backend
 from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 from plugins.arsenal import runtime as ironblood_arsenal

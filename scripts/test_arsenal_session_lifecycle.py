@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from qq_agent_service.app import arsenal_session_lifecycle as lifecycle
+from plugins.arsenal import arsenal_session_lifecycle as lifecycle
 
 
 def _snapshot(*, session_id: str = 'session-1', revision: str = 'revision-1', updated_at: int = 123) -> dict:
@@ -554,7 +554,7 @@ def test_late_real_final_preserves_the_prior_gateway_terminal_audit() -> None:
 @pytest.mark.parametrize('failure', ['', 'active', 'identity', 'writer', 'timeout', 'verify_timeout', 'archive', 'catalog_changed', 'other_changed', 'replacement', 'repair_then_retry', 'changed_retry', 'cas_changed_retry'])
 @pytest.mark.parametrize('terminal_status', ['killed', 'done'])
 def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, monkeypatch, failure, terminal_status):
-    from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
+    from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     state = tmp_path / 'lifecycle'
@@ -1458,7 +1458,7 @@ def test_operator_cas_reverify_rejects_preexisting_immutable_business_tamper(tmp
 
 
 def _authorized_cas_preservation_window(tmp_path: Path, monkeypatch):
-    from qq_agent_service.app import arsenal_catalog, arsenal_catalog_update_recording
+    from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     state = tmp_path / 'lifecycle'
@@ -1558,7 +1558,7 @@ def test_authorized_cas_window_holds_when_any_preserved_fact_changes(tmp_path, m
 
 @pytest.mark.parametrize('terminal_status,writer', [('idle', ''), ('done', ''), ('done', 'turn-1')])
 def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_status, writer) -> None:
-    from qq_agent_service.app import arsenal_catalog_update_runner as runner
+    from plugins.arsenal import arsenal_catalog_update_runner as runner
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     # Check the real module relationship before substituting isolated paths.
@@ -1787,7 +1787,7 @@ def test_failed_notice_snapshot_accepts_safe_preview_retry_progress(tmp_path) ->
 
 
 def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import arsenal_catalog
+    from plugins.arsenal import arsenal_catalog
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     state = tmp_path / 'lifecycle'
@@ -1852,7 +1852,7 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
 
 
 def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import arsenal_catalog
+    from plugins.arsenal import arsenal_catalog
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     state = tmp_path / 'lifecycle'
@@ -1917,7 +1917,7 @@ def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_pa
 
 
 def test_coordinator_detects_outputless_gateway_failure_and_uses_existing_cleanup_path(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import arsenal_catalog
+    from plugins.arsenal import arsenal_catalog
     from qq_agent_service.app.qqma_memory_v2 import openclaw_cli
 
     state = tmp_path / 'lifecycle'

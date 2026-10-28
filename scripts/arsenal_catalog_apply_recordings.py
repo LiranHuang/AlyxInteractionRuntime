@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 
-from qq_agent_service.app import arsenal_catalog_update_recording
+from plugins.arsenal import arsenal_catalog_update_recording
 
 
 def main() -> int:

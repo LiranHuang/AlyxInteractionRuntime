@@ -5,11 +5,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import qqma_recharge_session_lifecycle
+from plugins.arsenal import qqma_recharge_session_lifecycle
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
 from qq_agent_service.app.qqma_memory_v2.prompt_injection_consumption import mark_front_prompt_packet_injected
 
-from qq_agent_service.app.qqma_recharge_main_control_rules import (
+from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_TOOL_NAMES_LINE,
     qqma_main_control_dispatch_header,
     qqma_main_control_dispatch_rulebook_text,
@@ -149,7 +149,7 @@ def _main_control_capture_ready_for_injection(metadata_path: Path | None) -> boo
 
 
 def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> dict[str, Any]:
-    from qq_agent_service.app.qqma_recharge_login_worker import (
+    from plugins.arsenal.qqma_recharge_login_worker import (
         QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE,
         _artifact_paths,
         _local_artifact_path,

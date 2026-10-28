@@ -7,12 +7,12 @@ from unittest.mock import patch
 
 import pytest
 
-from qq_agent_service.app import qqma_recharge_tool_runtime as runtime
-from qq_agent_service.app import qqma_recharge_login_worker as worker
+from plugins.arsenal import qqma_recharge_tool_runtime as runtime
+from plugins.arsenal import qqma_recharge_login_worker as worker
 from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES, validate_public_action
 from plugins.arsenal.recharge_action_payload import recharge_action_payload_from_request_body
-from qq_agent_service.app.qqma_recharge_main_control_rules import qqma_main_control_dispatch_rulebook_text
-from qq_agent_service.app.qqma_recharge_runner import validate_runner_command
+from plugins.arsenal.qqma_recharge_main_control_rules import qqma_main_control_dispatch_rulebook_text
+from plugins.arsenal.qqma_recharge_runner import validate_runner_command
 from scripts import qqma_recharge_tool as tool
 
 

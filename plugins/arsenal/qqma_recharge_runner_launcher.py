@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.qqma_recharge_runner import DISPATCH_OVERRIDE_ENV, QQAGENT_ROOT, artifact_paths
+from plugins.arsenal.qqma_recharge_runner import DISPATCH_OVERRIDE_ENV, QQAGENT_ROOT, artifact_paths
 
 
 def _volatile_artifact_paths(paths: dict[str, Path]) -> list[Path]:

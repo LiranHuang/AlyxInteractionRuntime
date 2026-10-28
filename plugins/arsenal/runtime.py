@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_orders, qqma_recharge_queue, qqma_recharge_session_lifecycle
+from plugins.arsenal import arsenal_catalog, arsenal_orders, qqma_recharge_queue, qqma_recharge_session_lifecycle
 from plugins.economy.state import asset_service
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user
