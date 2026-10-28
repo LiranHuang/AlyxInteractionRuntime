@@ -52,7 +52,7 @@ def main() -> None:
     try:
         quoted, _attachments, _audit = router._resolve_quoted_message([{'type': 'reply', 'data': {'id': '123'}}], 'current')
         assert quoted and quoted['text'] == 'quoted' and quoted['nickname'] == 'sender'
-        assert router._selected_adapter_file_to_host_path('file-id', 'example.txt', 'current', 0) == source.resolve()
+        assert Path(runtime.perform_action('resolve_inbound_file', file_id='file-id')['source']).resolve() == source.resolve()
         identity = router._read_group_member_identity_for_prompt(scene='group', group_id='7', user_id='9', transport='snowluma')
         assert identity['card'] == 'card'
     finally:
@@ -83,22 +83,24 @@ def test_snowluma_file_copy_uses_only_explicit_instance_container(tmp_path, monk
     calls = []
     def copy(args, **kwargs):
         calls.append(args)
-        Path(args[-1]).write_text('fixture', encoding='utf-8')
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout=b'fixture')
     monkeypatch.setattr(snowluma_adapter.subprocess, 'run', copy)
     for container in ('snow-one', 'snow-two'):
         dst = tmp_path / container / 'file.txt'
         result = build_snowluma_action_dispatcher(Client(), container_name=container)(
             'resolve_inbound_file', {'file_id': 'id', 'destination': str(dst)}
         )
-        assert result['ok'] and dst.read_text(encoding='utf-8') == 'fixture'
-        assert calls[-1][2] == f'{container}:/unshared/file.txt'
+        assert result['ok'] and result['source_kind'] == 'inline'
+        assert calls[-1][1:3] == ['exec', container] and calls[-1][-1] == '/unshared/file.txt'
     for invalid in ('', '-other', 'other:payload'):
         result = build_snowluma_action_dispatcher(Client(), container_name=invalid)(
             'resolve_inbound_file', {'file_id': 'id', 'destination': str(tmp_path / 'denied.txt')}
         )
         assert result == {'ok': False, 'error': 'snowluma_container_unconfigured'}
     assert len(calls) == 2
+    monkeypatch.setattr(snowluma_adapter.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b'x' * (256 * 1024 + 1)))
+    result = build_snowluma_action_dispatcher(Client(), container_name='snow-one')('resolve_inbound_file', {'file_id': 'id'})
+    assert result == {'ok': False, 'error': 'text_file_too_large'}
 
 
 def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
@@ -117,8 +119,7 @@ def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
     calls = []
     def copy(args, **kwargs):
         calls.append(args)
-        Path(args[-1]).write_text('fixture', encoding='utf-8')
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout=b'fixture')
     monkeypatch.setattr(snowluma_adapter.subprocess, 'run', copy)
     runtimes = []
     for container in ('snow-one', 'snow-two'):
@@ -126,7 +127,7 @@ def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
         runtimes.append(adapter_runtime.build_qq_adapter_runtime(public_asset_url_resolver=lambda *_args: None, adapter_id='snowluma'))
     for runtime, container in zip(runtimes, ('snow-one', 'snow-two')):
         result = runtime.perform_action('resolve_inbound_file', file_id='id', destination=str(tmp_path / (container + '.txt')))
-        assert result['ok'] and calls[-1][2] == f'{container}:/unshared/file.txt'
+        assert result['ok'] and calls[-1][1:3] == ['exec', container] and calls[-1][-1] == '/unshared/file.txt'
 
 
 if __name__ == '__main__':

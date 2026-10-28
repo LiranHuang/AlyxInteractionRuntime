@@ -3456,7 +3456,7 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'def active_newcomer_followup(' not in source
     assert 'def submit_newcomer_non_at_message(' not in source
-    projection = source[source.index('def _configured_direct_turn_directive'):source.index('\n\nQQ_DOWNLOAD_DIR')]
+    projection = source[source.index('def _configured_direct_turn_directive'):source.index('def _canonical_group_id')]
     assert '_resolve_router_capability(' in projection
     assert 'newcomer-followup-active' in projection
     assert 'join_workflows.newcomer_followup_active.v1' not in projection

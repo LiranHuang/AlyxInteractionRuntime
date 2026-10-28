@@ -112,6 +112,7 @@ class FrameworkBridge:
     send_group_text: Callable[..., dict[str, Any]]
     mark_group_essence: Callable[[str], dict[str, Any]]
     inbound_image_source_preparer: InboundImageSourcePreparer | None = None
+    inbound_file_resolver: Callable[[str], dict[str, Any]] | None = None
     public_asset_url_resolver: PublicAssetUrlResolver | None = None
     runtime_config_loader: Callable[[], dict[str, Any]] | None = None
     self_user_ids_lookup: Callable[[], set[str]] | None = None
@@ -163,6 +164,11 @@ class FrameworkBridge:
         if self.inbound_image_source_preparer is None:
             raise RuntimeError('inbound image source preparer is not configured')
         return self.inbound_image_source_preparer(media, message_segments, message_id, image_context=image_context)
+
+    def resolve_inbound_file(self, file_id: str) -> dict[str, Any]:
+        if self.inbound_file_resolver is None:
+            raise RuntimeError('inbound file resolver is not configured')
+        return self.inbound_file_resolver(str(file_id or ''))
 
     def public_asset_url(self, path: str) -> str:
         """Return a URL only for a manifest-declared local plugin asset."""

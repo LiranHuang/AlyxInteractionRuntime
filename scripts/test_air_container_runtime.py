@@ -190,6 +190,21 @@ def _assert_adapter_self_filter(name: str, self_id: str) -> None:
     assert result['memory_ids'] == [self_id]
 
 
+def _assert_text_attachment_plugin(name: str) -> None:
+    code = (
+        'import json,base64; from types import SimpleNamespace; '
+        'from qqa_plugin_sdk import PluginContext,PluginServices; '
+        'from plugins.text_attachments.plugin import TextAttachmentsPlugin,OPERATION; '
+        'bridge=SimpleNamespace(resolve_inbound_file=lambda _: {"ok":True,"source_kind":"inline","content_base64":base64.b64encode(b"container text").decode()}); '
+        'plugin=TextAttachmentsPlugin(services=PluginServices(framework=bridge)); '
+        'payload={"group_id":"987123","message_id":"1","media":{"files":[{"file_id":"1","name":"file.txt"}]}}; '
+        'result=plugin.on_message(PluginContext(content="",extras={"_qqa_internal_operation":OPERATION,"_qqa_internal_payload":payload})).payload["decision"]; '
+        'print(json.dumps({"facts":len(result["source_facts"]),"text":result["fragments"][0]["lines"][-1]}))'
+    )
+    result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
+    assert result == {'facts': 1, 'text': 'container text'}
+
+
 def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
     event = {
         'post_type': 'message', 'message_type': 'private', 'self_id': int(self_id),
@@ -283,6 +298,8 @@ def main() -> None:
             _set_account_state(names[1], '10002')
             _assert_adapter_self_filter(names[0], '10001')
             _assert_adapter_self_filter(names[1], '10002')
+            for name in names:
+                _assert_text_attachment_plugin(name)
             assert _post_group_message(ports[0], '10001', 2, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[1], '10002', 3, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'

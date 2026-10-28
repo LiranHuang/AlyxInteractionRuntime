@@ -1,0 +1,3 @@
+name: text_attachments
+module: plugins.text_attachments.plugin
+factory: create_plugin

@@ -1099,3 +1099,14 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
+
+- name: text_attachments
+  module: plugins.text_attachments.plugin
+  factory: create_plugin
+  priority: 48
+  enabled: true
+  qqma_prompt_injection:
+    operation: text_attachments.qqma_prompt_fragments.v1
+  permissions: [attachment.read]
+  config:
+    scope: {default: enabled, enabled_groups: [], disabled_groups: [], private_enabled: true}

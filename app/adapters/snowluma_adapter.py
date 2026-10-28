@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 import asyncio
+import base64
 import os
 import re
 import subprocess
@@ -54,18 +55,19 @@ def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '') -
             source_path = Path(source)
             if source_path.exists() and source_path.is_file():
                 return {'ok': True, 'source_kind': 'host_file', 'source': str(source_path.resolve()), 'file_name': file_name}
-            destination_text = str(payload.get('destination') or '').strip()
-            if not destination_text:
-                return {'ok': False, 'error': 'snowluma_file_destination_required'}
             container = str(container_name or '').strip()
             if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', container) is None:
                 return {'ok': False, 'error': 'snowluma_container_unconfigured'}
-            destination = Path(destination_text).resolve()
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            copied = subprocess.run(['docker', 'cp', f'{container}:{source}', str(destination)], capture_output=True, text=True, timeout=15)
-            if copied.returncode != 0 or not destination.exists() or not destination.is_file():
+            limit = 256 * 1024
+            try:
+                copied = subprocess.run(['docker', 'exec', container, 'head', '-c', str(limit + 1), '--', source], capture_output=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
                 return {'ok': False, 'error': 'snowluma_file_materialization_failed'}
-            return {'ok': True, 'source_kind': 'host_file', 'source': str(destination.resolve()), 'file_name': file_name}
+            if copied.returncode != 0:
+                return {'ok': False, 'error': 'snowluma_file_materialization_failed'}
+            if len(copied.stdout) > limit:
+                return {'ok': False, 'error': 'text_file_too_large'}
+            return {'ok': True, 'source_kind': 'inline', 'content_base64': base64.b64encode(copied.stdout).decode('ascii'), 'file_name': file_name}
         if action == 'typing': return client.set_input_status(target, event_type=int(payload.get('event_type') or 1))
         if action == 'poke': return client.send_poke(target, group_id=payload.get('group_id'))
         if action == 'delete_message': return client.delete_msg(str(payload.get('message_id') or ''))

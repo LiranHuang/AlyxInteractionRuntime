@@ -2,12 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import html
-import mimetypes
 import time
 import json
 import re
-import urllib.request
-import urllib.error
 import uuid
 import hashlib
 import yaml
@@ -302,13 +299,9 @@ def _configured_direct_turn_directive(scene: str | None, group_id: str | None, u
     return directive
 
 
-QQ_DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')
-MAX_INBOUND_TEXT_FILE_BYTES = 256 * 1024
 # One backend-owned cap governs every regular QQ image-tool source sent to
 # QQMA.  The separate direct-model attachment limit remains in that owner.
 FORWARD_RECORD_IMAGE_SOURCE_LIMIT = QQMA_IMAGE_TOOL_SOURCE_LIMIT
-TEXT_FILE_EXTENSIONS = {'.txt', '.md', '.csv', '.tsv', '.json', '.yaml', '.yml', '.log'}
-TEXT_FILE_MIME_TYPES = {'application/json', 'application/x-yaml', 'application/yaml', 'text/yaml'}
 def _canonical_group_id(group_id: str | int | None) -> str:
     value = str(group_id or '').strip()
     return '' if value.lower() == 'private' else value
@@ -567,6 +560,8 @@ def _build_qqma_prompt_payload(
     quoted_context_obj: dict[str, Any] | None = None,
     quoted_context: str = '',
     message_segments: list[dict] | None = None,
+    media: dict | None = None,
+    message_id: str = '',
     bot_self_id: str = '',
     debug_backend: str = '',
     debug_force_persistent_fail: bool = False,
@@ -598,7 +593,9 @@ def _build_qqma_prompt_payload(
         'current_text': current_text,
         'task_type': effective_task_type,
         'scene': 'group' if group_id else 'private',
-        'message_id': str(payload.get('message_id') or ''),
+        'message_id': str(message_id or payload.get('message_id') or ''),
+        'media': dict(media or {}),
+        'message_segments': list(message_segments or []),
         'quoted_text': quoted_context,
         'recent': recent_list,
         'display_name': str(display_name or ''),
@@ -734,25 +731,6 @@ def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, i
         'quoted': bool(quoted_image_sources),
         'forward_record': bool(forward_record_image_sources),
     }
-    return payload
-
-
-def _attach_text_file_sources_to_payload(payload: dict, *, current_text: str, text_file_sources: list[dict]) -> dict:
-    if not text_file_sources:
-        return payload
-    source_facts = payload.get('source_facts') if isinstance(payload.get('source_facts'), list) else []
-    source_facts.extend(text_file_sources)
-    payload['source_facts'] = source_facts
-    file_lines = ['本轮用户发送了文本文件附件；以下是已读取的文件内容，请直接基于这些内容回答，不要说无法处理附件：']
-    for item in text_file_sources:
-        name = str(item.get('name') or f"file-{int(item.get('index', 0) or 0)}").strip()
-        text = str(item.get('text') or '').strip()
-        file_lines.append(f"\n[附件:{name}]\n{text[:12000]}")
-    base_text = str(payload.get('current_user_message') or current_text or '').strip()
-    payload['current_user_message'] = f"{base_text}\n\n" + '\n'.join(file_lines)
-    payload['content'] = str(payload.get('current_user_message') or current_text)
-    payload['raw_content'] = str(payload.get('current_user_message') or current_text)
-    payload['text_file_context_available'] = True
     return payload
 
 
@@ -1036,27 +1014,6 @@ def _is_help_command(content: str, message_segments: list[dict] | None) -> bool:
     return bool(isinstance(decision, dict) and decision.get('is_help') is True)
 
 
-def _iter_file_candidates(media: dict | None, message_segments: list[dict] | None) -> list[dict]:
-    candidates: list[dict] = []
-    seen: set[str] = set()
-    for item in list((media or {}).get('files', []) or []):
-        if not isinstance(item, dict):
-            continue
-        key = str(sorted(item.items()))
-        if key not in seen:
-            seen.add(key)
-            candidates.append(dict(item))
-    for seg in message_segments or []:
-        if not isinstance(seg, dict) or seg.get('type') != 'file':
-            continue
-        data = seg.get('data', {}) if isinstance(seg.get('data'), dict) else {}
-        key = str(sorted(data.items()))
-        if key not in seen:
-            seen.add(key)
-            candidates.append(dict(data))
-    return candidates
-
-
 def _parse_cq_message_segments(raw_message: str) -> list[dict]:
     text = str(raw_message or '')
     if not text:
@@ -1097,39 +1054,6 @@ def _normalize_snowluma_message_segments(raw_message: Any) -> list[dict]:
     return [{'type': 'text', 'data': {'text': str(raw_message or '')}}] if raw_message else []
 
 
-
-
-def _file_name_from_candidate(item: dict | None) -> str:
-    if not isinstance(item, dict):
-        return ''
-    for key in ('name', 'file_name', 'filename', 'fileName'):
-        value = str(item.get(key) or '').strip()
-        if value:
-            return Path(value).name
-    for key in ('path', 'file', 'url'):
-        value = str(item.get(key) or '').strip()
-        if value:
-            return Path(value.split('?', 1)[0]).name
-    return ''
-
-
-def _file_mime_from_candidate(item: dict | None) -> str:
-    if not isinstance(item, dict):
-        return ''
-    for key in ('mime_type', 'mimeType', 'mime', 'content_type', 'contentType'):
-        value = str(item.get(key) or '').strip().lower()
-        if value:
-            return value.split(';', 1)[0].strip()
-    name = _file_name_from_candidate(item)
-    guessed, _ = mimetypes.guess_type(name)
-    return str(guessed or '').lower()
-
-
-def _is_text_file_candidate(item: dict | None) -> bool:
-    name = _file_name_from_candidate(item)
-    mime = _file_mime_from_candidate(item)
-    suffix = Path(name).suffix.lower()
-    return bool(mime.startswith('text/') or mime in TEXT_FILE_MIME_TYPES or suffix in TEXT_FILE_EXTENSIONS)
 
 
 def _segments_to_text(segments: list[dict] | None) -> str:
@@ -1278,103 +1202,6 @@ def _build_quoted_context_views(quoted: dict[str, Any] | None) -> tuple[str, dic
         prompt_lines.append(f'images={image_count}')
     payload = {'present': bool(text or image_count), 'author': author[:80], 'sender': author[:80], 'text': text[:1200], 'image_count': image_count, 'quoted_message_id': quoted_message_id, 'user_id': sender_user_id}
     return '\n'.join(prompt_lines), payload
-
-
-
-
-def _safe_downloaded_text_file_name(name: str, message_id: str, index: int) -> str:
-    suffix = Path(str(name or '')).suffix.lower()
-    if suffix not in TEXT_FILE_EXTENSIONS:
-        suffix = '.txt'
-    stem_source = Path(str(name or '')).stem or str(message_id or '') or f'file-{uuid.uuid4().hex[:8]}'
-    stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', stem_source)[:80].strip('.-') or f'file-{uuid.uuid4().hex[:8]}'
-    return f'qqagent-{stem}---file-{index}{suffix}'
-
-
-def _read_limited_text_file(path: Path) -> tuple[str, int]:
-    if not path.exists() or not path.is_file():
-        raise FileNotFoundError(str(path))
-    size = path.stat().st_size
-    if size > MAX_INBOUND_TEXT_FILE_BYTES:
-        raise ValueError('text_file_too_large')
-    data = path.read_bytes()
-    if len(data) > MAX_INBOUND_TEXT_FILE_BYTES:
-        raise ValueError('text_file_too_large')
-    return data.decode('utf-8-sig', errors='replace'), len(data)
-
-
-def _download_inbound_text_file(url: str, name: str, message_id: str, index: int) -> tuple[Path, int]:
-    QQ_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(name or url, message_id, index)
-    req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent/1.0'})
-    total = 0
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        with out_path.open('wb') as f:
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_INBOUND_TEXT_FILE_BYTES:
-                    raise ValueError('text_file_too_large')
-                f.write(chunk)
-    return out_path.resolve(), total
-
-
-def _selected_adapter_file_to_host_path(file_id: str, name: str, message_id: str, index: int) -> Path:
-    destination = QQ_DOWNLOAD_DIR / _safe_downloaded_text_file_name(name, message_id, index)
-    receipt = active_qq_adapter_runtime().perform_action('resolve_inbound_file', file_id=str(file_id or ''), name=str(name or ''), message_id=str(message_id or ''), index=int(index), destination=str(destination))
-    if not bool(receipt.get('ok')):
-        raise ValueError(str(receipt.get('error') or 'adapter_get_file_failed'))
-    source_kind = str(receipt.get('source_kind') or '')
-    source = str(receipt.get('source') or '').strip()
-    file_name = str(receipt.get('file_name') or name or Path(source).name or f'file-{index}.txt').strip()
-    if source_kind == 'url' and source.startswith(('http://', 'https://')):
-        path, _ = _download_inbound_text_file(source, file_name, message_id, index)
-        return path
-    local_source = Path(source).resolve()
-    if source_kind == 'host_file' and local_source.exists() and local_source.is_file():
-        return local_source.resolve()
-    raise ValueError('adapter_file_not_host_readable')
-
-
-def _prepare_text_file_sources(media: dict | None, message_segments: list[dict] | None, message_id: str) -> tuple[list[dict], list[dict]]:
-    sources: list[dict] = []
-    audit: list[dict] = []
-    for idx, item in enumerate(_iter_file_candidates(media, message_segments)):
-        if not _is_text_file_candidate(item):
-            audit.append({'source': 'skipped', 'name': _file_name_from_candidate(item)[:120], 'mime_type': _file_mime_from_candidate(item), 'note': 'non_text_file'})
-            continue
-        name = _file_name_from_candidate(item) or f'file-{idx}.txt'
-        mime_type = _file_mime_from_candidate(item) or 'text/plain'
-        raw_path = str(item.get('path', '') or item.get('file', '') or '').strip()
-        raw_url = str(item.get('url', '') or '').strip()
-        raw_file_id = str(item.get('file_id', '') or item.get('fileId', '') or '').strip()
-        try:
-            source_path = Path(raw_path).resolve() if raw_path and Path(raw_path).exists() else None
-            if source_path is None and raw_url.startswith(('http://', 'https://')):
-                source_path, _ = _download_inbound_text_file(raw_url, name, message_id, idx)
-            if source_path is None and raw_file_id:
-                source_path = _selected_adapter_file_to_host_path(raw_file_id, name, message_id, idx)
-            if source_path is None:
-                raise FileNotFoundError('no_readable_text_file_source')
-            text, byte_count = _read_limited_text_file(source_path)
-        except Exception as exc:
-            audit.append({'source': 'unresolved', 'name': name[:120], 'mime_type': mime_type, 'file_id_present': bool(raw_file_id), 'note': str(exc)[:120]})
-            continue
-        sources.append({
-            'type': 'qq_chat_text_file',
-            'index': idx,
-            'name': name,
-            'path': str(source_path),
-            'mimeType': mime_type,
-            'mime_type': mime_type,
-            'text': text[:12000],
-            'bytes': byte_count,
-        })
-        audit.append({'source': 'text_file', 'name': name[:120], 'mime_type': mime_type, 'bytes': byte_count, 'file_id_present': bool(raw_file_id)})
-    return sources[:4], audit
-
 
 
 
@@ -1846,6 +1673,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             quoted_context_obj=quoted_context_obj,
             quoted_context=quoted_context,
             message_segments=message_segments,
+            media=media,
+            message_id=str(message_id or raw_message_id or ''),
             bot_self_id=bot_self_id,
             debug_backend=debug_backend,
             debug_force_persistent_fail=debug_force_persistent_fail,
@@ -1868,11 +1697,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
         inbound_attachments, attachment_audit = inbound_image_sources.prepare_inbound_image_sources(media, message_segments, message_id, image_context='current_user_message')
         forward_attachments, forward_attachment_audit = inbound_image_sources.prepare_inbound_image_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
-        text_file_sources, text_file_audit = _prepare_text_file_sources(media, message_segments, message_id)
         if attachment_audit or forward_attachment_audit:
             audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(forward_attachments), 'items': (attachment_audit + forward_attachment_audit)[:4]}})
-        if text_file_audit:
-            audit_events.append({'event_type': 'text_file_source_collected', 'payload': {'text_file_source_count': len(text_file_sources), 'items': text_file_audit[:4]}})
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_resolved', 'payload': {
                 'quoted_message_id': quoted_message.get('quoted_message_id', ''),
@@ -1898,8 +1724,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 return str(extra_reply or ''), audit_events
             payload['turn_prompt_context'] = qqma_delivery_state.get('prompt_context', {})
             payload['delivery_effect'] = qqma_delivery_state.get('delivery_effect')
-        payload = _attach_text_file_sources_to_payload(payload, current_text=current_text, text_file_sources=text_file_sources)
-        _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources), text_file_source_count=len(text_file_sources))
+        _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources))
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events

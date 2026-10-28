@@ -171,6 +171,7 @@ def build_framework_bridge() -> FrameworkBridge:
         send_group_text=send_group_text,
         mark_group_essence=_mark_group_essence,
         inbound_image_source_preparer=prepare_inbound_image_sources,
+        inbound_file_resolver=lambda file_id: active_qq_adapter_runtime().perform_action('resolve_inbound_file', file_id=file_id),
         public_asset_url_resolver=_public_asset_url,
         runtime_config_loader=load_runtime_config,
         self_user_ids_lookup=lambda: active_qq_adapter_runtime().self_user_ids(),
