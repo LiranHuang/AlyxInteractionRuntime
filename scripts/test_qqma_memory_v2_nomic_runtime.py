@@ -19,7 +19,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     reembed_l2_nomic_vectors,
 )
 from plugins.memory.recall_l2_memory import recall_l2_memory
-from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_user_profile
+from plugins.memory.recall_l3_user_profile import recall_l3_user_profile
 
 
 def _insert(path: Path, item_id: str, user_id: str, group_id: str, scope: str, content: str) -> None:

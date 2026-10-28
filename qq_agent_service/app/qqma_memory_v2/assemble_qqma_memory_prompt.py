@@ -17,7 +17,7 @@ from plugins.memory.build_l1_packet import build_l1_packet, resolve_user_qq_nick
 from plugins.memory.forward_incident_index import is_forward_incident_history_query, recall_forward_incidents
 from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env, pin_session_model
 from plugins.memory.recall_l2_memory import recall_l2_memory
-from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
+from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 MAX_RECALL_QUERY_CHARS = 600
 SYSTEM_MASTER_USER_ID = '534612161'

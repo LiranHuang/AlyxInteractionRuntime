@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
 from qq_agent_service.app.qqma_memory_v2 import build_l3_user_profile as l3
 from qq_agent_service.app.qqma_memory_v2 import build_l2_memory as l2
-from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as recall_l3
-from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_user_profile
+from plugins.memory import recall_l3_user_profile as recall_l3
+from plugins.memory.recall_l3_user_profile import recall_l3_user_profile
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     L2Item,
     VECTOR_DIMENSIONS,

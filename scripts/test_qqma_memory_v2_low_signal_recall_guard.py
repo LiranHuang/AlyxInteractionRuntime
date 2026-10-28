@@ -16,7 +16,7 @@ def test_short_questions_entities_owner_refs_and_facts_are_kept() -> None:
 
 
 def test_l3_guard_precedes_embedding(monkeypatch, tmp_path) -> None:
-    from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as recall_module
+    from plugins.memory import recall_l3_user_profile as recall_module
 
     def fail_if_embedded(_query: str):
         raise AssertionError('low-signal query must be stopped before embedding')

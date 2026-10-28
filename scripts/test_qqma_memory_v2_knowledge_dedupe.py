@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 
-from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as recall_module
+from plugins.memory import recall_l3_user_profile as recall_module
 from qq_agent_service.app.qqma_memory_v2.build_l2_memory import VECTOR_DIMENSIONS
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
 

@@ -19,7 +19,7 @@ from qq_agent_service.app.qqma_memory_v2.build_l2_memory import (
     reembed_l2_nomic_vectors,
 )
 from plugins.memory import recall_l2_memory as l2
-from qq_agent_service.app.qqma_memory_v2 import recall_l3_user_profile as l3
+from plugins.memory import recall_l3_user_profile as l3
 
 
 def vector(text: str) -> list[float]:

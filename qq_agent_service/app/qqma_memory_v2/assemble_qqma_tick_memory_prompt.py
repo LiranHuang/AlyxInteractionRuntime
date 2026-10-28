@@ -9,7 +9,7 @@ from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import _fai
 from plugins.memory.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from plugins.memory.group_recent_context import get_group_recent_context
 from qq_agent_service.app.message_ids import prompt_message_id
-from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
+from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 DEFAULT_GROUP_RECENT_LIMIT = 16
 DEFAULT_CANDIDATE_LIMIT = 3

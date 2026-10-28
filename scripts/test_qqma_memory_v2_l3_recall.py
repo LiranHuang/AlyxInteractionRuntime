@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 from qq_agent_service.app.qqma_memory_v2 import assemble_qqma_memory_prompt as assembler
 from qq_agent_service.app.qqma_memory_v2.assemble_qqma_memory_prompt import build_memory_recall_query
 from qq_agent_service.app.qqma_memory_v2.build_l3_user_profile import connect_l3_kg, rebuild_l3_kg
-from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
+from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 
 def _write_profile(root: Path, user_id: str) -> None:
@@ -99,11 +99,11 @@ def test_cross_user_l3_recall_keeps_owner_binding(tmp_path: Path, monkeypatch) -
     recalled_user_id = '534612161'
     current_user_id = '11111'
     monkeypatch.setattr(
-        'qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile.embed_text',
+        'plugins.memory.recall_l3_user_profile.embed_text',
         lambda _value: [1.0],
     )
     monkeypatch.setattr(
-        'qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile.embed_texts',
+        'plugins.memory.recall_l3_user_profile.embed_texts',
         lambda values: [[1.0] for _value in values],
     )
     _write_profile(tmp_path, recalled_user_id)

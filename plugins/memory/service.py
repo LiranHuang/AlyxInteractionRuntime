@@ -83,7 +83,7 @@ class MemoryPluginService:
         return debug_recall_l2_memory(user_id=user_id, group_id=group_id, query=query, top_k=top_k, min_score=min_score)
 
     def recall_l3(self, *, user_id: str = '', group_id: str = '', query: str = '', top_k: int = 5) -> dict[str, Any]:
-        from qq_agent_service.app.qqma_memory_v2.recall_l3_user_profile import debug_recall_l3_profile
+        from plugins.memory.recall_l3_user_profile import debug_recall_l3_profile
         return debug_recall_l3_profile(user_id=user_id, group_id=group_id, query=query, top_k=top_k)
 
     def get_possible_scenes(self, *, user_id: str = '', group_id: str = '') -> list[dict[str, Any]]:
