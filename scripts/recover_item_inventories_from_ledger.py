@@ -216,7 +216,7 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
 
-    from qq_agent_service.app.user_warehouse import item_category, item_label
+    from plugins.economy.state.user_warehouse import item_category, item_label
 
     assets = load_json(args.assets)
     ledger_rows = load_jsonl(args.ledger)

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.wotb import runtime as wotb_stats
-from qq_agent_service.app import asset_service, merit_economy
+from plugins.economy.state import asset_service, merit_economy
 
 
 def _patch_paths(td: str):

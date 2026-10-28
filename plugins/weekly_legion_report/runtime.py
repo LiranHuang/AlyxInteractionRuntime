@@ -28,7 +28,7 @@ from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, rol
 from qq_agent_service.app.audit_logger import safe_user_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
+from plugins.economy.state.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 

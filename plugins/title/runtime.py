@@ -13,8 +13,8 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_feature_config
-from qq_agent_service.app.merit_ledger import STATE_DIR
-from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
+from plugins.economy.state.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_economy import EconomyError, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id

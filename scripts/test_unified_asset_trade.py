@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_service, merit_economy
+from plugins.economy.state import asset_service, merit_economy
 from plugins.economy import runtime_merit as merit_system
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.pocket_palou import runtime as pocket_palou
@@ -52,6 +52,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as td:
         old = _patch_state(Path(td))
         try:
+            asset_service.initialize_store()
             asset_service.change_merit('u-trade', available_delta=20, lifetime_earned_delta=20, reason='seed', tx_type='seed')
             ctx = {'user_id': 'u-trade', 'group_id': 'g1', 'scene': 'group'}
 

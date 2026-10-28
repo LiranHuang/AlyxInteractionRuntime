@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, append_ledger, new_tx_id
+from plugins.economy.state.merit_ledger import STATE_DIR, append_audit, append_ledger, new_tx_id
 from qq_agent_service.app.time_service import beijing_iso
 
 ASSETS_PATH = STATE_DIR / 'assets.json'

@@ -4,7 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from qq_agent_service.app import asset_service, router
+from plugins.economy.state import asset_service
+from qq_agent_service.app import router
 from plugins.economy import qqma_quota_overage as quota_overage
 from plugins.economy.plugin import EconomyPlugin
 from qqa_plugin_sdk import PluginServices

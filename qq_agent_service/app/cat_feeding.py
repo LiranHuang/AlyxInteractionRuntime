@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_economy import fund_receive_user
+from plugins.economy.state import asset_service
+from plugins.economy.state.merit_economy import fund_receive_user
 
 CAT_FEEDING_CATEGORY = '猫娘道具'
 CAT_STORE_NAME = '猫猫士多店'

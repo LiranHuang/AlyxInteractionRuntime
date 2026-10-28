@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import merit_economy as economy
+from plugins.economy.state import merit_economy as economy
 
 
 def _patch_paths(td: str):

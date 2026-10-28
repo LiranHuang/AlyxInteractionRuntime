@@ -4,7 +4,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_service, cat_feeding, merit_economy
+from plugins.economy.state import asset_service, merit_economy
+from qq_agent_service.app import cat_feeding
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.economy import runtime_merit as merit_system
 
@@ -45,6 +46,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as td:
         old = _patch_state(Path(td))
         try:
+            asset_service.initialize_store()
             asset_service.change_merit('u-cat', available_delta=10, lifetime_earned_delta=10, reason='seed', tx_type='seed')
             captured = {}
             old_render_cat_store = merit_system.render_farm_inventory_template

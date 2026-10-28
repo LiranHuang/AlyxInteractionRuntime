@@ -8,8 +8,11 @@ from typing import Any
 
 from qq_agent_service.app.time_service import beijing_iso
 
-SERVICE_ROOT = Path(__file__).resolve().parents[1]
-STATE_DIR = SERVICE_ROOT / 'state' / 'merit'
+# The default is the exact pre-migration state location.  Deployments may bind
+# one private volume per AIR instance through ALYX_ECONOMY_STATE_DIR without
+# coupling this plugin-owned store to the framework configuration loader.
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+STATE_DIR = Path(os.getenv('ALYX_ECONOMY_STATE_DIR') or (_PROJECT_ROOT / 'qq_agent_service' / 'state' / 'merit')).expanduser().resolve()
 LEDGER_PATH = STATE_DIR / 'ledger.jsonl'
 AUDIT_PATH = STATE_DIR / 'audit.jsonl'
 

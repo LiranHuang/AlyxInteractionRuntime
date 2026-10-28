@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.app import user_warehouse
+from plugins.economy.state import user_warehouse
 from plugins.farm import runtime as ironblood_farm
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.non_at_business import runtime as non_at_group_commands

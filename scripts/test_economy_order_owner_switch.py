@@ -35,7 +35,7 @@ def _manual_product() -> dict[str, object]:
 
 def test_plugin_owned_manual_order_persists_and_cancel_is_balance_idempotent() -> None:
     from plugins.economy import merit_orders, merit_products
-    from qq_agent_service.app import asset_service, merit_ledger
+    from plugins.economy.state import asset_service, merit_ledger
 
     with tempfile.TemporaryDirectory(prefix='alyx-economy-order-') as temporary:
         state_dir = Path(temporary)

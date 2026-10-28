@@ -3722,6 +3722,25 @@ def test_persona_wardrobe_state_is_plugin_owned() -> None:
         assert 'get_wardrobe_state(' not in source
 
 
+def test_economy_state_is_plugin_owned() -> None:
+    legacy_root = ROOT / 'qq_agent_service/app'
+    plugin_root = ROOT / 'plugins/economy/state'
+    names = ('asset_service.py', 'merit_ledger.py', 'merit_economy.py', 'merit_wallet.py', 'user_warehouse.py')
+    for name in names:
+        assert not (legacy_root / name).exists()
+        assert (plugin_root / name).exists()
+    retired_imports = (
+        'qq_agent_service.app.asset_service',
+        'qq_agent_service.app.merit_ledger',
+        'qq_agent_service.app.merit_economy',
+        'qq_agent_service.app.merit_wallet',
+        'qq_agent_service.app.user_warehouse',
+    )
+    for source in [*(ROOT / 'plugins').rglob('*.py'), *(ROOT / 'qq_agent_service/app').rglob('*.py')]:
+        text = source.read_text(encoding='utf-8')
+        assert not any(retired in text for retired in retired_imports), source
+
+
 if __name__ == '__main__':
     test_target_load_then_full_load_is_once_and_priority_ordered()
     test_main_uses_only_manifest_declared_admitted_ingress_routing()
@@ -3809,4 +3828,5 @@ if __name__ == '__main__':
     test_router_uses_generic_plugin_prompt_context_enrichment()
     test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables()
     test_persona_wardrobe_state_is_plugin_owned()
+    test_economy_state_is_plugin_owned()
     print('OK: Stage 9.14b PluginRuntime closure passed')

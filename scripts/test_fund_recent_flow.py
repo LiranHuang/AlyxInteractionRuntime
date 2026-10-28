@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.app import asset_service, merit_economy
-from qq_agent_service.app.merit_wallet import deduct_merit, freeze_merit, grant_merit
+from plugins.economy.state import asset_service, merit_economy
+from plugins.economy.state.merit_wallet import deduct_merit, freeze_merit, grant_merit
 
 
 def test_recent_fund_flow_filters_direction(tmp_path: Path) -> None:
@@ -45,6 +45,7 @@ def test_deduct_merit_routes_user_spend_to_legion_fund(tmp_path: Path) -> None:
         asset_service.LOCK_PATH = tmp_path / 'assets.lock'
         merit_economy.ECONOMY_PATH = tmp_path / 'economy_accounts.json'
         merit_economy.LOCK_PATH = tmp_path / 'economy_accounts.lock'
+        asset_service.initialize_store()
         grant_merit('u1', 10, 'seed', 'test')
         wallet, tx = deduct_merit('u1', 3, '消费测试', 'u1', tx_type='test_spend')
         economy = merit_economy.load_economy_unlocked()
@@ -71,6 +72,7 @@ def test_frozen_order_spend_routes_to_legion_fund(tmp_path: Path) -> None:
         asset_service.LOCK_PATH = tmp_path / 'assets.lock'
         merit_economy.ECONOMY_PATH = tmp_path / 'economy_accounts.json'
         merit_economy.LOCK_PATH = tmp_path / 'economy_accounts.lock'
+        asset_service.initialize_store()
         grant_merit('u1', 10, 'seed', 'test')
         freeze_merit('u1', 4, '冻结测试', 'order1')
         wallet, tx = merit_economy.fund_receive_frozen_user('u1', 4, '完成订单测试', 'op', tx_type='order_completed', order_id='order1')
@@ -98,6 +100,7 @@ def test_weekly_user_asset_tax_silently_routes_to_legion_fund(tmp_path: Path) ->
         asset_service.LOCK_PATH = tmp_path / 'assets.lock'
         merit_economy.ECONOMY_PATH = tmp_path / 'economy_accounts.json'
         merit_economy.LOCK_PATH = tmp_path / 'economy_accounts.lock'
+        asset_service.initialize_store()
         grant_merit('u-rich', 100, 'seed', 'test')
         grant_merit('u-below', 99, 'seed', 'test')
         result = merit_economy.settle_weekly_user_asset_tax('2026-W28')

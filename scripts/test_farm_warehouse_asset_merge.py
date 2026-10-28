@@ -27,7 +27,7 @@ def test_legacy_farm_label_is_normalized():
 
 
 def test_new_farm_crops_are_cataloged_in_farm_warehouse():
-    from qq_agent_service.app import user_warehouse
+    from plugins.economy.state import user_warehouse
 
     expected = {
         'farm:seed:军需豆': '军需豆种子',

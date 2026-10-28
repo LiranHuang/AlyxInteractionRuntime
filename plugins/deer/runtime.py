@@ -19,10 +19,10 @@ from qqa_plugin_sdk import FrameworkBridge
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state import asset_service
+from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.merit_wallet import MeritError
+from plugins.economy.state.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_now
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'

@@ -8,9 +8,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
-from qq_agent_service.app.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
+from plugins.economy.state import asset_service
+from plugins.economy.state.merit_economy import EconomyError, fund_receive_user
+from plugins.economy.state.merit_ledger import STATE_DIR as MERIT_STATE_DIR, append_audit
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso
 

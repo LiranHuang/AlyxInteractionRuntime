@@ -7,7 +7,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from qq_agent_service.app import merit_economy
+from plugins.economy.state import merit_economy
 
 
 def main() -> int:

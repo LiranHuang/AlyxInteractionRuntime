@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qq_agent_service.app import asset_service
+from plugins.economy.state import asset_service
 
 STATE_DIR = asset_service.STATE_DIR
 WALLETS_PATH = asset_service.LEGACY_WALLETS_PATH
@@ -78,7 +78,7 @@ def deduct_merit(user_id: str, amount: int, reason: str, operator_user_id: str |
     if amt <= 0:
         raise MeritError('amount must be positive')
     try:
-        from qq_agent_service.app.merit_economy import EconomyError, fund_receive_user
+        from plugins.economy.state.merit_economy import EconomyError, fund_receive_user
         return fund_receive_user(user_id, amt, reason, operator_user_id, tx_type=tx_type)
     except EconomyError as exc:
         raise MeritError(str(exc))

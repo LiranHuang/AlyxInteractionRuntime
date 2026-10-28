@@ -9,9 +9,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit
-from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_wallet import grant_merit
+from plugins.economy.state.merit_ledger import STATE_DIR, append_audit
+from plugins.economy.state import asset_service
+from plugins.economy.state.merit_wallet import grant_merit
 from qq_agent_service.app.time_service import beijing_iso, beijing_now
 
 ECONOMY_PATH = STATE_DIR / 'economy_accounts.json'

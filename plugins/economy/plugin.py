@@ -94,7 +94,7 @@ class EconomyPlugin:
     # provider-composition transition; the framework no longer owns this
     # adapter or imports those modules.
     def wallet(self, user_id: str) -> dict[str, Any]:
-        from qq_agent_service.app.merit_wallet import get_wallet
+        from plugins.economy.state.merit_wallet import get_wallet
         return get_wallet(user_id)
 
     def grant_merit(
@@ -106,7 +106,7 @@ class EconomyPlugin:
         *,
         tx_type: str = 'grant',
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        from qq_agent_service.app.merit_wallet import grant_merit
+        from plugins.economy.state.merit_wallet import grant_merit
         return grant_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
 
     def deduct_merit(
@@ -118,7 +118,7 @@ class EconomyPlugin:
         *,
         tx_type: str = 'deduct',
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        from qq_agent_service.app.merit_wallet import MeritError, deduct_merit
+        from plugins.economy.state.merit_wallet import MeritError, deduct_merit
         try:
             return deduct_merit(user_id, amount, reason, operator_user_id, tx_type=tx_type)
         except MeritError as exc:
@@ -134,8 +134,8 @@ class EconomyPlugin:
         reason: str = '',
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from qq_agent_service.app import asset_service
-        from qq_agent_service.app.user_warehouse import item_category, item_label
+        from plugins.economy.state import asset_service
+        from plugins.economy.state.user_warehouse import item_category, item_label
         return asset_service.apply_item_changes(
             user_id,
             adds=adds,
@@ -160,8 +160,8 @@ class EconomyPlugin:
         tx_type: str = 'asset_transaction',
         operator_user_id: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        from qq_agent_service.app import asset_service
-        from qq_agent_service.app.user_warehouse import item_category, item_label
+        from plugins.economy.state import asset_service
+        from plugins.economy.state.user_warehouse import item_category, item_label
         return asset_service.merit_item_transaction(
             user_id,
             merit_delta=merit_delta,
@@ -196,7 +196,7 @@ class EconomyPlugin:
             raise ValueError('economy_transaction_limit_invalid') from exc
         if not 1 <= bounded_limit <= 80:
             raise ValueError('economy_transaction_limit_invalid')
-        from qq_agent_service.app.merit_ledger import read_ledger_for_user
+        from plugins.economy.state.merit_ledger import read_ledger_for_user
         return any(
             isinstance(row, dict)
             and str(row.get('type') or '') == kind
@@ -206,7 +206,7 @@ class EconomyPlugin:
 
     def run_weekly_user_asset_tax(self) -> dict[str, Any]:
         """Run Economy's idempotent weekly asset-tax settlement at most once per process week."""
-        from qq_agent_service.app import merit_economy
+        from plugins.economy.state import merit_economy
         week_id = merit_economy.current_user_asset_tax_week_id()
         if self._weekly_user_asset_tax_week_id == week_id:
             return {'ok': True, 'week_id': week_id, 'skipped': True, 'reason': 'already_processed_this_runtime'}

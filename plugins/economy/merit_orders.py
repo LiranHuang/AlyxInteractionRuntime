@@ -5,13 +5,13 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app import asset_service
-from qq_agent_service.app.merit_ledger import STATE_DIR, append_audit, append_jsonl
+from plugins.economy.state import asset_service
+from plugins.economy.state.merit_ledger import STATE_DIR, append_audit, append_jsonl
 from plugins.economy.merit_products import get_product
-from qq_agent_service.app.merit_economy import EconomyError, fund_receive_frozen_user, fund_receive_user
-from qq_agent_service.app.merit_wallet import MeritError
+from plugins.economy.state.merit_economy import EconomyError, fund_receive_frozen_user, fund_receive_user
+from plugins.economy.state.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_iso
-from qq_agent_service.app.user_warehouse import item_category, item_label
+from plugins.economy.state.user_warehouse import item_category, item_label
 
 ORDERS_PATH = asset_service.LEGACY_ORDERS_PATH
 ORDER_HISTORY_PATH = STATE_DIR / 'order_history.jsonl'
@@ -208,5 +208,5 @@ def cancel_order(order_id: str, user_id: str, operator_user_id: str | None = Non
 
 
 def get_items(user_id: str) -> dict[str, Any]:
-    from qq_agent_service.app.user_warehouse import get_warehouse
+    from plugins.economy.state.user_warehouse import get_warehouse
     return get_warehouse(str(user_id))

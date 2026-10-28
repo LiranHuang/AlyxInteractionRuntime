@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_ledger import STATE_DIR
 
 PRODUCTS_PATH = STATE_DIR / 'products.json'
 

@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_service
+from plugins.economy.state import asset_service
 
 
 def _patch_paths(root: Path):

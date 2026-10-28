@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
-from qq_agent_service.app import arsenal_catalog, arsenal_orders, asset_service, qqma_recharge_queue, qqma_recharge_session_lifecycle
+from qq_agent_service.app import arsenal_catalog, arsenal_orders, qqma_recharge_queue, qqma_recharge_session_lifecycle
+from plugins.economy.state import asset_service
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
-from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user
+from plugins.economy.state.merit_economy import EconomyError, fund_grant_user
 from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
 from qq_agent_service.app.time_service import beijing_iso, berlin_now
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply

@@ -210,7 +210,7 @@ def test_cancel_order_refunds_deducted_merit_once():
 
 
 def test_fund_refund_reverses_spend_without_counting_new_earnings():
-    from qq_agent_service.app import asset_service, merit_economy
+    from plugins.economy.state import asset_service, merit_economy
 
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)

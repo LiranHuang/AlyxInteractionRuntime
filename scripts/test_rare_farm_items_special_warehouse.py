@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qq_agent_service.app import user_warehouse
+from plugins.economy.state import user_warehouse
 
 
 def test_fish_kings_and_rare_fish_are_special_warehouse_items():

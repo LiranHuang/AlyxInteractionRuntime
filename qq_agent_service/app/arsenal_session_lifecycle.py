@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from qq_agent_service.app import config_service
-from qq_agent_service.app.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_ledger import STATE_DIR
 from qq_agent_service.app.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id
 
 

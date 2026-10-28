@@ -10,7 +10,7 @@ from typing import Any
 
 from qq_agent_service.app import arsenal_catalog
 from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_ledger import STATE_DIR
 from qq_agent_service.app.time_service import beijing_iso
 
 ARSENAL_DIR = STATE_DIR / 'arsenal'

@@ -5,7 +5,8 @@ import json
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import asset_service, cat_feeding, merit_economy, qqma_session_mirror
+from plugins.economy.state import asset_service, merit_economy
+from qq_agent_service.app import cat_feeding, qqma_session_mirror
 from qq_agent_service.app import user_profile_service as ups
 
 
@@ -86,6 +87,7 @@ def main() -> None:
         root = Path(td)
         old = _patch_state(root)
         try:
+            asset_service.initialize_store()
             user_id = 'u-cat-mirror'
             asset_service.apply_item_changes(
                 user_id,

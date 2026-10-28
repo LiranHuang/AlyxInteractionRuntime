@@ -18,12 +18,12 @@ from qqa_plugin_sdk import FrameworkBridge
 from plugins.economy.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.time_service import beijing_now
 from qq_agent_service.app.user_profile_service import load_user_profile
-from qq_agent_service.app.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, item_count as warehouse_item_count
+from plugins.economy.state.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, item_count as warehouse_item_count
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.farm.render import _download_avatar as download_avatar_icon, _font as load_farm_cjk_font, render_farm_inventory_template
 

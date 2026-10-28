@@ -16,12 +16,12 @@ from typing import Any
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.economy.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
-from qq_agent_service.app.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from qq_agent_service.app.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet
+from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get_warehouse, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
+from plugins.economy.state.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get_warehouse, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
 from qq_agent_service.app.time_service import beijing_now
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().

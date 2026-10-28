@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app import arsenal_catalog
-from qq_agent_service.app.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_ledger import STATE_DIR
 from qq_agent_service.app.time_service import BEIJING_TZ, beijing_iso, beijing_now
 
 

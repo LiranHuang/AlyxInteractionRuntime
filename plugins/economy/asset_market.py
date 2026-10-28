@@ -3,9 +3,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app import asset_service, cat_feeding
-from qq_agent_service.app.merit_economy import fund_receive_user
-from qq_agent_service.app.user_warehouse import item_category, item_label
+from plugins.economy.state import asset_service
+from qq_agent_service.app import cat_feeding
+from plugins.economy.state.merit_economy import fund_receive_user
+from plugins.economy.state.user_warehouse import item_category, item_label
 
 NIUNIU_ITEM_PRICES: dict[str, int] = {
     'viagra': 3,

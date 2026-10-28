@@ -16,9 +16,9 @@ from typing import Any
 
 from qq_agent_service.app import arsenal_catalog, arsenal_steam_balance
 from qq_agent_service.app.audit_logger import audit, preview_text
-from qq_agent_service.app.merit_economy import EconomyError, fund_refund_user
-from qq_agent_service.app.merit_ledger import STATE_DIR
-from qq_agent_service.app.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit
+from plugins.economy.state.merit_economy import EconomyError, fund_refund_user
+from plugins.economy.state.merit_ledger import STATE_DIR
+from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit
 from qq_agent_service.app.time_service import beijing_iso
 
 ARSENAL_DIR = STATE_DIR / 'arsenal'
