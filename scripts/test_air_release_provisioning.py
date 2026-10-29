@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / 'release' / 'alyx-runtime' / 'alyx_release.py'
@@ -40,6 +42,11 @@ def main() -> None:
             assert (target / directory).is_dir()
         for name in ('alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
             assert (target / 'runtime' / name).is_file()
+        runtime_config = yaml.safe_load((target / 'runtime' / 'alyx-runtime.runtime-config.yaml').read_text(encoding='utf-8'))
+        assert runtime_config['agent_runtime']['active_agent_id'] == 'alpha_1'
+        assert runtime_config['model_backend'] == {'mode': 'air_mcp'}
+        assert set(runtime_config['external_dependencies']) == {'alpha_1'}
+        assert all(key not in runtime_config for key in ('persistent_backend', 'qqma_session_mirror', 'openclaw_fallback', 'direct_model', 'generic_api'))
         env = (target / 'compose.env').read_text(encoding='utf-8')
         assert 'ALYX_INSTANCE=alpha_1' in env
         assert 'ALYX_INGRESS_HOST_PORT=18910' in env and 'ALYX_MCP_HOST_PORT=18911' in env
@@ -104,7 +111,8 @@ def main() -> None:
         target = base / 'ready'
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='ready_1', instance_root=target, ingress_port=18920, mcp_port=18921)
         runtime = target / 'runtime'
-        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\n', encoding='utf-8')
+        valid_runtime_config = 'acl:\n  allowed_groups: ["1"]\nagent_runtime: {active_agent_id: ready_1}\nmodel_backend: {mode: air_mcp}\nexternal_dependencies: {}\n'
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text(valid_runtime_config, encoding='utf-8')
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "1"\n', encoding='utf-8')
         (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "1"\n      token: ""\n  onebot_base: http://snowluma\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
@@ -121,6 +129,13 @@ def main() -> None:
             (runtime / name).write_text(text, encoding='utf-8')
             expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
             (runtime / name).write_text(originals[name], encoding='utf-8')
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\nagent_runtime: {active_agent_id: ready_1}\nmodel_backend: {mode: persistent}\nexternal_dependencies: {}\n', encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_model_backend_not_air_mcp')
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text(valid_runtime_config.replace('ready_1', 'foreign_instance'), encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_agent_identity_mismatch')
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text(valid_runtime_config + 'persistent_backend: {}\n', encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_retired_backend_configuration')
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text(valid_runtime_config, encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         environment = (target / 'compose.env').read_text(encoding='utf-8')
@@ -186,7 +201,7 @@ def main() -> None:
         target = base / 'napcat-ready'
         release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='napcat_ready', instance_root=target, ingress_port=18921, mcp_port=18922)
         runtime = target / 'runtime'
-        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\n', encoding='utf-8')
+        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\nagent_runtime: {active_agent_id: napcat_ready}\nmodel_backend: {mode: air_mcp}\nexternal_dependencies: {}\n', encoding='utf-8')
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "30001"\n', encoding='utf-8')
         (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: outbound\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
@@ -210,12 +225,12 @@ def main() -> None:
         alpha, beta = base / 'alpha', base / 'beta'
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='alpha_1', instance_root=alpha, ingress_port=18930, mcp_port=18931)
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='beta_2', instance_root=beta, ingress_port=18932, mcp_port=18933)
-        for root, self_id in (
-            (alpha, '10001'),
-            (beta, '10002'),
+        for root, instance_name, self_id in (
+            (alpha, 'alpha_1', '10001'),
+            (beta, 'beta_2', '10002'),
         ):
             runtime = root / 'runtime'
-            (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\n', encoding='utf-8')
+            (runtime / 'alyx-runtime.runtime-config.yaml').write_text(f'acl:\n  allowed_groups: ["1"]\nagent_runtime: {{active_agent_id: {instance_name}}}\nmodel_backend: {{mode: air_mcp}}\nexternal_dependencies: {{}}\n', encoding='utf-8')
             (runtime / 'alyx-runtime.bridge.yaml').write_text(f'trigger:\n  self_id: "{self_id}"\n', encoding='utf-8')
             (runtime / 'snowluma.yaml').write_text(f'snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "{self_id}"\n      token: ""\n  onebot_base: http://snowluma-{self_id}\n', encoding='utf-8')
             (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')

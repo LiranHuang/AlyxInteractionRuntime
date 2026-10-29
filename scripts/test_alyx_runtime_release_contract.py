@@ -118,8 +118,11 @@ def main() -> None:
         assert 'TOKEN=' not in environment
         assert 'systemctl' not in environment.lower()
         assert isinstance(runtime_config, dict)
-        assert runtime_config['model_backend']['mode'] == 'persistent'
-        assert runtime_config['generic_api']['enabled'] is False
+        assert runtime_config['agent_runtime']['active_agent_id'] == 'alyx'
+        assert runtime_config['model_backend']['mode'] == 'air_mcp'
+        assert set(runtime_config['external_dependencies']) == {'alyx'}
+        for retired in ('persistent_backend', 'qqma_session_mirror', 'openclaw_fallback', 'direct_model', 'generic_api'):
+            assert retired not in runtime_config
         assert runtime_config['acl']['allowed_groups'] == []
         for forbidden in ('/home/', 'C:\\Users\\', 'password:', 'bearer ', 'token:'):
             assert forbidden not in runtime_config_text.lower()

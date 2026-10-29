@@ -158,6 +158,7 @@ def build_release_plan(
         'selection': {'inbound': inbound_id, 'llm': llm_id},
         'maturity': {'inbound': inbound['maturity'], 'llm': llm['maturity']},
         'production_deployable': deployable,
+        'runtime_identity': {'agent_id': 'alyx'},
         'persona': persona,
         'external_runtime_root': {
             'artifacts': [RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, inbound_config_filename, PLUGIN_CONFIG_FILENAME],
@@ -191,6 +192,10 @@ def _render_environment(plan: dict[str, Any]) -> str:
 
 
 def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Path]:
+    runtime_identity = _mapping(plan.get('runtime_identity'))
+    active_agent_id = str(runtime_identity.get('agent_id') or '').strip().lower()
+    if not _INSTANCE_NAME_RE.fullmatch(active_agent_id):
+        raise ReleaseContractError('invalid_runtime_agent_id')
     target = output_root.resolve()
     target.mkdir(parents=True, exist_ok=True)
     plan_path = target / PLAN_FILENAME
@@ -206,7 +211,10 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
     plugin_config_path = target / PLUGIN_CONFIG_FILENAME
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     environment_path.write_text(_render_environment(plan), encoding='utf-8')
-    runtime_config_path.write_text(RUNTIME_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
+    runtime_config_path.write_text(
+        RUNTIME_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8').replace('{{ active_agent_id }}', active_agent_id),
+        encoding='utf-8',
+    )
     bridge_config_path.write_text(BRIDGE_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
     inbound_config_path.write_text(inbound_template_path.read_text(encoding='utf-8'), encoding='utf-8')
     plugin_config_path.write_text(PLUGIN_CONFIG_TEMPLATE_PATH.read_text(encoding='utf-8'), encoding='utf-8')
@@ -228,6 +236,7 @@ def provision_instance(
     plan = build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
     if not _INSTANCE_NAME_RE.fullmatch(instance_name):
         raise ReleaseContractError('invalid_instance_name')
+    plan['runtime_identity'] = {'agent_id': instance_name}
     ports = (int(ingress_port), int(mcp_port))
     if any(port < 1 or port > 65535 for port in ports) or len(set(ports)) != 2:
         raise ReleaseContractError('invalid_instance_ports')
@@ -389,6 +398,23 @@ def _validated_deploy_instance(
     if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(inbound_config, dict) or not isinstance(plugins, dict):
         raise ReleaseContractError('runtime_configuration_invalid')
     acl = _mapping(runtime_config.get('acl'))
+    agent_runtime = _mapping(runtime_config.get('agent_runtime'))
+    active_agent_id = str(agent_runtime.get('active_agent_id') or '').strip().lower()
+    if not _INSTANCE_NAME_RE.fullmatch(active_agent_id):
+        raise ReleaseContractError('runtime_agent_identity_invalid')
+    if active_agent_id != instance:
+        raise ReleaseContractError('runtime_agent_identity_mismatch')
+    model_backend = _mapping(runtime_config.get('model_backend'))
+    if str(model_backend.get('mode') or '').strip().lower() != 'air_mcp':
+        raise ReleaseContractError('runtime_model_backend_not_air_mcp')
+    retired_backend_keys = {
+        'persistent_backend', 'qqma_session_mirror', 'openclaw_fallback', 'direct_model',
+    }
+    if retired_backend_keys.intersection(runtime_config):
+        raise ReleaseContractError('runtime_retired_backend_configuration')
+    external_dependencies = runtime_config.get('external_dependencies', {})
+    if not isinstance(external_dependencies, dict) or any(str(key).strip().lower() != active_agent_id for key in external_dependencies):
+        raise ReleaseContractError('runtime_cross_instance_dependency')
     trigger = _mapping(bridge.get('trigger'))
     if not isinstance(acl.get('allowed_groups'), list) or not acl['allowed_groups']:
         raise ReleaseContractError('runtime_acl_incomplete')

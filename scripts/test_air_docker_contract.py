@@ -21,7 +21,7 @@ def _prepare_openclaw_env(monkeypatch, tmp_path) -> Path:
     runtime_root = tmp_path / "runtime"
     runtime_root.mkdir(exist_ok=True)
     (runtime_root / "alyx-runtime.runtime-config.yaml").write_text(
-        "agent_runtime: {active_agent_id: qqmanageragent}\n",
+        "agent_runtime: {active_agent_id: qqmanageragent}\nmodel_backend: {mode: air_mcp}\n",
         encoding="utf-8",
     )
     (runtime_root / "alyx-runtime.bridge.yaml").write_text("trigger: {self_id: '10001'}\n", encoding="utf-8")
@@ -101,14 +101,17 @@ def test_release_memory_paths_are_persistent_and_instance_scoped(monkeypatch, tm
     from qq_agent_service.app import config_service
 
     template = ROOT / "release/alyx-runtime/templates/alyx-runtime.runtime-config.yaml.template"
-    cfg = yaml.safe_load(template.read_text(encoding="utf-8"))
+    template_text = template.read_text(encoding="utf-8")
     state_prefix = "/opt/alyx/qq_agent_service/state/"
-    for agent in ("qqmanageragent", "leon"):
-        paths = cfg["external_dependencies"][agent]
-        assert all(paths[key].startswith(state_prefix) for key in ("memory_root", "knowledge_root", "memory_knowledge_root"))
-    monkeypatch.setattr(config_service, "get_active_chat_agent_id", lambda: "qqmanageragent")
     for instance in ("alpha", "beta"):
-        instance_cfg = yaml.safe_load(template.read_text(encoding="utf-8").replace(state_prefix, str(tmp_path / instance) + "/"))
+        instance_cfg = yaml.safe_load(
+            template_text.replace("{{ active_agent_id }}", instance).replace(state_prefix, str(tmp_path / instance) + "/")
+        )
+        assert instance_cfg["model_backend"] == {"mode": "air_mcp"}
+        assert set(instance_cfg["external_dependencies"]) == {instance}
+        paths = instance_cfg["external_dependencies"][instance]
+        assert all(paths[key].startswith(str(tmp_path / instance)) for key in ("memory_root", "knowledge_root", "memory_knowledge_root"))
+        monkeypatch.setattr(config_service, "get_active_chat_agent_id", lambda agent=instance: agent)
         monkeypatch.setattr(config_service, "load_runtime_config", lambda cfg=instance_cfg: cfg)
         assert group_recent_context.record_group_recent_context("987123", "12345", role="user", text=instance, message_id=instance)
     alpha = (tmp_path / "alpha/plugins/memory/data/group_recent_context/987123.md").read_text(encoding="utf-8")

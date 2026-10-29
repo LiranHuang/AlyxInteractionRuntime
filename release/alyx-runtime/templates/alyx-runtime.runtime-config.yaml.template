@@ -24,27 +24,14 @@ security: {}
 manager:
   timeout_seconds: 45
 agent_runtime:
-  # OpenClaw integration input. A later provider installer owns its setup.
-  active_agent_id: qqmanageragent
+  # Instance-local AIR identity. External model clients bind their own
+  # workspace, preset and model through AIR MCP instead of owning this value.
+  active_agent_id: '{{ active_agent_id }}'
 model_backend:
-  mode: persistent
-generic_api:
-  # Generic API is deliberately disabled until a provider installer supplies
-  # endpoint, model, environment-key name, and an injected persona document.
-  enabled: false
-  endpoint: ''
-  model: ''
-  api_key_env: ''
-  timeout_seconds: 45
-  persona_path: state/persona/persona.md
-persistent_backend: {}
+  mode: air_mcp
 # These paths are inside this instance's AIR state volume, not the image layer.
 external_dependencies:
-  qqmanageragent:
-    memory_root: /opt/alyx/qq_agent_service/state/plugins/memory/data
-    knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
-    memory_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
-  leon:
+  '{{ active_agent_id }}':
     memory_root: /opt/alyx/qq_agent_service/state/plugins/memory/data
     knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
     memory_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
