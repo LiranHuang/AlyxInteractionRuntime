@@ -17,8 +17,6 @@ def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dic
     """Convert the already-assembled AIR prompt and direct attachments to DSH blocks."""
     if not isinstance(request, dict):
         raise ValueError('invalid AIR worker request')
-    if str(request.get('extra_system_prompt') or '').strip():
-        raise ValueError('DSH system prompt injection is not configured')
     message = request.get('message')
     if not isinstance(message, str) or not message.strip():
         raise ValueError('AIR worker message is empty')
@@ -87,11 +85,15 @@ class DshClient:
         identity = request.get('idempotency_key') or request.get('trace_id')
         if account != self._account or not all(isinstance(value, str) and value.strip() for value in (account, session_key, identity)):
             raise ValueError('AIR account, session and stable request identity are required')
+        extra = request.get('extra_system_prompt', '')
+        if not isinstance(extra, str) or len(extra) > 200_000:
+            raise ValueError('invalid AIR system prompt')
         value = self.call('air.session.submit', {
             'account': account,
             'sessionId': session_key,
             'requestId': identity,
             'content': worker_request_to_content(request, prepare_images=prepare_images),
+            'extraSystemPrompt': extra,
         })
         if value.get('accepted') is not True:
             raise DshProtocolError('DSH did not accept the AIR request')

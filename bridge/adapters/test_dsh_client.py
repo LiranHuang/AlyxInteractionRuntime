@@ -84,7 +84,7 @@ class ClientTest(unittest.TestCase):
                 DshClient.from_config(cfg)
 
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
-        request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好'}
+        request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好', 'extra_system_prompt': 'business instructions'}
         receipt = self.client.submit_worker_request('alyx', request)
         self.assertEqual(receipt['run_id'], 'trace-1')
         self.assertTrue(receipt['reply_suppressed'])
@@ -92,6 +92,7 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(payload['requestId'], 'trace-1')
         self.assertEqual(payload['sessionId'], request['session_key'])
         self.assertEqual(payload['content'][0]['text'], request['message'])
+        self.assertEqual(payload['extraSystemPrompt'], 'business instructions')
 
     def test_worker_submission_rejects_unsupported_or_unidentified_requests(self):
         for request in [{'session_key': 's', 'message': 'hi', 'submit_only': True}, {'session_key': 's', 'trace_id': 't', 'message': 'hi', 'submit_only': False}]:
@@ -121,7 +122,7 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(blocks[1], {'type': 'image', 'mediaType': 'image/png', 'data': 'aGVsbG8=', 'name': 'image.png'})
 
     def test_unconverted_context_and_images_fail_closed(self):
-        for value in [{'extra_system_prompt': 'instruction'}, {'image_tool_sources': [{'path': 'image'}]}, {'attachments': [{'type': 'image', 'mimeType': 'image/png', 'content': '?'}]}]:
+        for value in [{'image_tool_sources': [{'path': 'image'}]}, {'attachments': [{'type': 'image', 'mimeType': 'image/png', 'content': '?'}]}]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 worker_request_to_content({'message': 'hello', **value})
 

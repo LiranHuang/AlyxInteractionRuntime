@@ -1,6 +1,20 @@
 import { win32 } from 'node:path';
 
 const admissions = new WeakMap();
+const systemSections = new WeakMap();
+
+function bindSystemPrompt(agent, prompt) {
+  const previous = systemSections.get(agent);
+  if ((previous?.text ?? '') === prompt) return;
+  if (agent.status !== 'idle' || agent.inbox?.hasPending !== false) throw new Error('DSH session busy with different system instructions');
+  const registry = agent.ctx?.systemPrompt;
+  if (typeof registry?.section !== 'function') throw new Error('DSH scoped system prompt is unavailable');
+  if (previous) { previous.dispose(); systemSections.delete(agent); }
+  if (!prompt) return;
+  const dispose = registry.section({ name: 'air:business-instructions', order: 1_000_000, text: prompt, interpolate: false });
+  if (typeof dispose !== 'function') throw new Error('DSH system section disposer unavailable');
+  systemSections.set(agent, { text: prompt, dispose });
+}
 
 function assertProfile(header, events, cwd, preset) {
   const selected = [...events].reverse().find(e => e.type === 'agent-preset/selected');
@@ -24,8 +38,10 @@ export async function submitBoundSession(controller, request, signal = AbortSign
 
 async function admit(controller, request, signal, llm) {
   const { sessionId, cwd, preset, requestId, content } = request;
+  const extraSystemPrompt = request.extraSystemPrompt ?? '';
   if (![sessionId, cwd, preset, requestId].every(x => typeof x === 'string' && x.trim()) ||
-      !win32.isAbsolute(cwd) || !Array.isArray(content) || !content.length) {
+      !win32.isAbsolute(cwd) || !Array.isArray(content) || !content.length ||
+      typeof extraSystemPrompt !== 'string' || extraSystemPrompt.length > 200_000) {
     throw new TypeError('invalid DSH session request');
   }
   const sessions = controller.agents;
@@ -43,6 +59,7 @@ async function admit(controller, request, signal, llm) {
   if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
+  bindSystemPrompt(agent, extraSystemPrompt);
   if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
     throw new Error('DSH session model selection is unavailable');
   }

@@ -51,11 +51,11 @@ export function apply(ctx, config) {
       }
       const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const { method, payload, rpcId } = envelope ?? {};
-      const allowed = method === 'air.session.submit' ? ['account', 'sessionId', 'requestId', 'content'] : method === 'air.session.outputs' ? ['account', 'sessionId', 'afterSeq', 'activeRequestIds'] : [];
+      const allowed = method === 'air.session.submit' ? ['account', 'sessionId', 'requestId', 'content', 'extraSystemPrompt'] : method === 'air.session.outputs' ? ['account', 'sessionId', 'afterSeq', 'activeRequestIds'] : [];
       if (envelope.type !== 'client-request' || typeof rpcId !== 'string' || !rpcId || !allowed.length || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.account !== account || !Object.keys(payload).every(key => allowed.includes(key))) return reply(res, 400, { ok: false });
       const sessionId = sessionIdForAccount(account, payload.sessionId);
       const result = method === 'air.session.submit'
-        ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, cwd: profile.cwd, preset: profile.preset }, abort.signal, ctx.llm)
+        ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, extraSystemPrompt: payload.extraSystemPrompt, cwd: profile.cwd, preset: profile.preset }, abort.signal, ctx.llm)
         : await readBoundOutputs(ctx.sessionController, { sessionId, afterSeq: payload.afterSeq, activeRequestIds: payload.activeRequestIds, cwd: profile.cwd, preset: profile.preset }, abort.signal);
       return reply(res, 200, { type: 'server-response', rpcId, result: { ok: true, value: result } });
     } catch {

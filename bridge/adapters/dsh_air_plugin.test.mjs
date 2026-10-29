@@ -13,7 +13,8 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const calls = [];
-  const agent = { id: sessionIdForAccount('alyx', 's'), session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
+  const sections = [];
+  const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false }, ctx: { systemPrompt: { section(value) { sections.push(value); return () => {}; } } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
   const ctx = {
     effect(fn) { return fn(); },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
@@ -25,7 +26,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
       alyx: { cwd: 'D:\\AlyxWorkspaces', preset: 'alyx', tokenEnv: 'AIR_TEST_ALYX_TOKEN' },
       leon: { cwd: 'D:\\LeonYellowWorkspaces', preset: 'leon', tokenEnv: 'AIR_TEST_LEON_TOKEN' },
     } });
-    const payload = { account: 'alyx', sessionId: 's', requestId: 'r', content: [{ type: 'text', text: 'hi' }] };
+    const payload = { account: 'alyx', sessionId: 's', requestId: 'r', content: [{ type: 'text', text: 'hi' }], extraSystemPrompt: 'business' };
     const envelope = { type: 'client-request', rpcId: 'rpc', method: 'air.session.submit', payload };
     const send = (account, token, body = envelope, headers = {}) => fetch(origin + '/air/v1/session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Air-Account': account, Authorization: 'Bearer ' + token, ...headers }, body: JSON.stringify(body) });
     assert.equal((await send('alyx', 'b'.repeat(32))).status, 401);
@@ -37,6 +38,8 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).result, { ok: true, value: { accepted: true } });
     assert.equal(calls[1].mode, 'queue');
+    assert.equal(sections[0].text, 'business');
+    assert.equal(calls[1].content[0].text, 'hi');
     ctx.sessionController.inspect = async () => ({ meta: agent.session.header, events: [
       { seq: 1, type: 'turn/start', data: { turn: 1 } },
       { seq: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r' } } },

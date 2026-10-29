@@ -36,6 +36,30 @@ test('fails closed when session-only model selection is unavailable', async () =
   assert.deepEqual(c.calls, ['resolve']);
 });
 
+test('business instructions are scoped to one idle session and cannot change while busy', async () => {
+  const c = controller();
+  const resolved = await c.agents.resolveAgent();
+  const agent = resolved.agent;
+  const sections = new Map();
+  agent.status = 'idle';
+  agent.inbox = { hasPending: false };
+  agent.ctx = { systemPrompt: { section(value) {
+    if (sections.has(value.name)) throw new Error('duplicate section');
+    sections.set(value.name, value);
+    return () => sections.delete(value.name);
+  } } };
+  await submitBoundSession(c, { ...request, extraSystemPrompt: 'trusted {{literal}}' });
+  assert.deepEqual(sections.get('air:business-instructions'), { name: 'air:business-instructions', order: 1000000, text: 'trusted {{literal}}', interpolate: false });
+  agent.status = 'running';
+  await submitBoundSession(c, { ...request, requestId: 'same', extraSystemPrompt: 'trusted {{literal}}' });
+  await assert.rejects(submitBoundSession(c, { ...request, requestId: 'changed', extraSystemPrompt: 'other' }), /session busy/);
+  await assert.rejects(submitBoundSession(c, { ...request, requestId: 'empty' }), /session busy/);
+  assert.equal(sections.get('air:business-instructions').text, 'trusted {{literal}}');
+  agent.status = 'idle';
+  await submitBoundSession(c, { ...request, requestId: 'clear' });
+  assert.equal(sections.size, 0);
+});
+
 test('rejects a silently substituted session identity', async () => {
   const c = controller();
   c.agents.resolveAgent = async () => ({ error: { code: 'session/not-found' } });
