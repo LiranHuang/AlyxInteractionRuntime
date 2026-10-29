@@ -31,7 +31,21 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
     "required": ["contract", "reply", "safety", "reason", "metadata"],
     "properties": {
         "contract": {"const": MODEL_RESPONSE_CONTRACT},
-        "reply": {"type": "string", "minLength": 1, "maxLength": 100_000},
+        "reply": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100_000,
+            "description": (
+                "Only user-visible reply text or one exact control token such as "
+                "NO_REPLY or POKE. Never serialize metadata fields inside this string."
+            ),
+            "not": {
+                "pattern": (
+                    r"^\s*(?:话题动作\s*[：:]\s*)?user_id\s*=\s*[^；;\r\n]*[；;]"
+                    r"\s*message_id\s*=\s*[^；;\r\n]*[；;]\s*reply\s*="
+                ),
+            },
+        },
         "safety": {"type": "string", "enum": ["ok", "refused"]},
         "reason": {"type": "string", "maxLength": 2_000},
         "metadata": {
@@ -414,7 +428,9 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
     return (
         "【AIR 模型回复契约】\n"
         "本轮最终回复必须只包含一个 JSON 对象，不得添加 Markdown 代码围栏、解释或前后文字。"
-        "对象必须严格匹配以下 JSON Schema；即使拒绝回答也必须返回合法对象。\n"
+        "对象必须严格匹配以下 JSON Schema；即使拒绝回答也必须返回合法对象。"
+        "reply 只能放最终展示给用户的正文或精确控制词；任何结构化字段都必须放入 metadata，"
+        "禁止把 user_id、message_id、reply 等键再次拼成字符串塞回 reply。\n"
         f"{schema}"
     )
 

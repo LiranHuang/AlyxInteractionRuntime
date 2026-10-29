@@ -1064,11 +1064,20 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: interaction_trigger.qqma_prompt_fragments.v1
+  qqma_model_output_schema:
+    user_id:
+      type: string
+      pattern: '^([0-9]{5,20})?$'
+      description: '话题回复或 POKE 的目标 QQ user_id；开新话题或无目标动作时为空字符串。'
+    message_id:
+      type: string
+      pattern: '^(-?[0-9]{1,20})?$'
+      description: '话题回复实际回答的源 QQ message_id；开新话题、POKE 或无目标动作时为空字符串。'
   qqma_output_postprocessors:
   - name: interaction_trigger_output_action
     operation: interaction_trigger.qqma_output_action.v1
     order: 90
-    metadata_keys: [user_id]
+    metadata_keys: [user_id, message_id]
   permissions:
   - interaction_trigger.schedule
   state_dir: qq_agent_service/state

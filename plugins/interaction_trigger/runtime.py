@@ -246,8 +246,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     message = (
         'QQA 主动找话题 tick：仅基于本次已封存 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文。'
         '一级三选一：话题动作 / POKE / NO_REPLY。'
-        '若选话题动作，再二选一：接旧话题时 user_id 必须填对应 QQ user_id，message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题 user_id 和 message_id 留空。'
-        '若选 POKE，user_id 必须来自 poke_candidates，reply 必须精确写 POKE。'
+        '结构化动作字段必须写入最终 AIR JSON 对象的 metadata：metadata.user_id 与 metadata.message_id；reply 只能写最终展示给用户的正文或精确控制词，严禁把字段拼成“话题动作：user_id=...；message_id=...；reply=...”之类的字符串。'
+        '若选话题动作，再二选一：接旧话题时 metadata.user_id 必须填对应 QQ user_id，metadata.message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题时这两个字段留空。'
+        '若选 POKE，metadata.user_id 必须来自 poke_candidates，metadata.message_id 留空，reply 必须精确写 POKE。'
         'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
         '每次只能选择一个动作。topic_reply_roll 已由系统按本次封存 batch 计算，不得自行重抽。'
         f'本轮 topic_reply_roll={topic_reply_roll:.6f}，阈值={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f}。{topic_reply_rule}'

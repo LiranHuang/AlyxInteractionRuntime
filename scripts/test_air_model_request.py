@@ -124,6 +124,13 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
         {key: value for key, value in valid.items() if key != "metadata"},
         {**valid, "unexpected": True},
         {**valid, "safety": "unknown"},
+        {
+            **valid,
+            "reply": (
+                "话题动作：user_id=534612161；message_id=-772505911；"
+                "reply=好，等你拿到功勋商店名单，我们再一起挑喵"
+            ),
+        },
     ):
         try:
             validate_model_response(invalid)
@@ -131,6 +138,12 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
             assert "AIR model response schema mismatch" in str(exc)
         else:
             raise AssertionError("invalid AIR model response was accepted")
+
+    ordinary_text = {
+        **valid,
+        "reply": "不要把 user_id=1；message_id=2；reply=3 这种调试文本当作真正字段。",
+    }
+    assert validate_model_response(ordinary_text) is ordinary_text
 
 
 def test_plugin_declarations_extend_the_same_strict_response_contract() -> None:
@@ -263,10 +276,24 @@ def test_configured_plugins_compile_one_owned_model_output_contract() -> None:
         "metadata.item_changes": "economy",
         "metadata.meme_learning": "meme_learning",
         "metadata.memory_build_evidence": "memory",
+        "metadata.user_id": "interaction_trigger",
+        "metadata.message_id": "interaction_trigger",
         "metadata.affinity": "persona_progression",
         "metadata.scene": "persona_progression",
         "metadata.moderation_actions": "moderation",
     }
+
+    response = {
+        "contract": MODEL_RESPONSE_CONTRACT,
+        "reply": "好，等你拿到功勋商店名单，我们再一起挑喵",
+        "safety": "ok",
+        "reason": "",
+        "metadata": {
+            "user_id": "534612161",
+            "message_id": "-772505911",
+        },
+    }
+    assert validate_model_response(response, contract) is response
 
 
 def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_path: Path) -> None:
