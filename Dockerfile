@@ -21,7 +21,7 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages -r requirement
 COPY . ./
 RUN chmod 0755 /opt/alyx/deploy/docker/entrypoint.sh \
     && useradd --create-home --uid 10001 air \
-    && mkdir -p /opt/alyx/qq_agent_service/state /opt/alyx/qq_agent_service/logs /var/lib/alyx/openclaw \
+    && mkdir -p /opt/alyx/qq_agent_service/state /opt/alyx/qq_agent_service/logs /opt/alyx/logs /var/lib/alyx/openclaw \
     && chown -R air:air /opt/alyx /var/lib/alyx
 
 USER air

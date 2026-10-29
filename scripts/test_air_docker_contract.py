@@ -6,6 +6,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_container_persists_the_canonical_audit_log_per_instance() -> None:
+    import yaml
+    from qq_agent_service.app.audit_logger import AUDIT_PATH
+
+    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text(encoding='utf-8'))
+    mounts = compose['services']['air']['volumes']
+    assert 'alyx-audit-logs:/opt/alyx/logs' in mounts
+    assert 'alyx-audit-logs' in compose['volumes']
+    assert 'name' not in compose['volumes']['alyx-audit-logs']
+    assert AUDIT_PATH.relative_to(ROOT).as_posix() == 'logs/audit.jsonl'
+    dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
+    assert '/opt/alyx/logs' in dockerfile.split('chown -R air:air', 1)[0]
+
+
 def test_release_memory_paths_are_persistent_and_instance_scoped(monkeypatch, tmp_path) -> None:
     import yaml
     from qq_agent_service.app import config_service

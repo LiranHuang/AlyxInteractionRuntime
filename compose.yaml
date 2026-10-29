@@ -20,6 +20,7 @@ services:
       - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:rw
       - alyx-state:/opt/alyx/qq_agent_service/state
       - alyx-logs:/opt/alyx/qq_agent_service/logs
+      - alyx-audit-logs:/opt/alyx/logs
       - alyx-openclaw-media:/var/lib/alyx/openclaw/media
     ports:
       - "${ALYX_AIR_PORT:-18910}:18910"
@@ -85,4 +86,5 @@ networks:
 volumes:
   alyx-state: {}
   alyx-logs: {}
+  alyx-audit-logs: {}
   alyx-openclaw-media: {}
