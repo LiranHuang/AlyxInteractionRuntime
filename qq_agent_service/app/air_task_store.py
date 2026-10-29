@@ -35,14 +35,24 @@ class AirTaskStore:
             raise ValueError('account and owner required')
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            row = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND state='pending' ORDER BY rowid LIMIT 1", (account,)).fetchone()
-            if row:
-                self.db.execute("UPDATE air_tasks SET state='claimed',owner=? WHERE task_id=? AND state='pending'", (owner, row[0]))
+            # A retry by the same stable adapter must recover its prior claim,
+            # not silently take a second task after a lost response or restart.
+            row = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND owner=? AND state='claimed' ORDER BY rowid LIMIT 1", (account, owner)).fetchone()
+            if row is None:
+                row = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND state='pending' ORDER BY rowid LIMIT 1", (account,)).fetchone()
+                if row:
+                    self.db.execute("UPDATE air_tasks SET state='claimed',owner=? WHERE task_id=? AND state='pending'", (owner, row[0]))
             self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
         return {'task_id': row[0], 'session_id': row[1], 'payload': json.loads(row[2])} if row else None
+
+    def result(self, task_id: str, account: str) -> dict[str, Any] | None:
+        if not task_id or not account:
+            raise ValueError('task and account required')
+        row = self.db.execute("SELECT reply FROM air_tasks WHERE task_id=? AND account=? AND state='completed'", (task_id, account)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> None:
         if not isinstance(reply, dict):

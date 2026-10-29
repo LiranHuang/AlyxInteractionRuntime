@@ -13,10 +13,15 @@ def test_task_identity_account_isolation_and_reply_idempotency():
         store.submit('t', 'leon', 'group:1', {'text': 'hello'})
     assert store.claim('leon', 'adapter') is None
     assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}
+    store = AirTaskStore(store.db)
+    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}
     assert store.claim('alyx', 'other') is None
+    assert store.result('t', 'alyx') is None
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'other', {'text': 'answer'})
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
+    assert store.result('t', 'alyx') == {'text': 'answer'}
+    assert store.result('t', 'leon') is None
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'adapter', {'text': 'different'})
