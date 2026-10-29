@@ -42,10 +42,7 @@ def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> 
             continue
         event_type = event.get('event_type')
         payload = event.get('payload', {}) if isinstance(event.get('payload'), dict) else {}
-        if event_type == 'weekly_report_rate_limit_bypassed':
-            runtime['route_type'] = 'skill'
-            runtime['skill'] = 'weekly_legion_report'
-        elif event_type == 'defer_decision':
+        if event_type == 'defer_decision':
             runtime['cache_hit'] = None
             runtime['cache'] = 'disabled'
             runtime['route_type'] = str(payload.get('defer_task_type', runtime['route_type']) or runtime['route_type'])

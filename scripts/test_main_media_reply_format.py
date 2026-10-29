@@ -97,6 +97,8 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
     root = Path(__file__).resolve().parents[1]
     main_source = (root / 'app' / 'main.py').read_text(encoding='utf-8')
     projection_source = (root / 'app' / 'qqma_delivery_projection.py').read_text(encoding='utf-8')
+    assert 'weekly_report_rate_limit_bypassed' not in projection_source
+    assert 'weekly_legion_report' not in projection_source
     retired_main_implementations = (
         '_runtime_from_events',
         '_qqma_direct_reply_payload',
