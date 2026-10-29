@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import urllib.error
 import uuid
 from pathlib import Path
 
@@ -94,19 +95,26 @@ def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *
         '--mount', f'type=volume,source={name}-logs,target=/opt/alyx/qq_agent_service/logs',
         '-e', 'ALYX_RUNTIME_ROOT=/run/alyx/runtime',
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
+        '-e', f'ALYX_INSTANCE={name}',
+        '-e', 'ALYX_MCP_TOKEN=container-smoke-token-0123456789',
+        '-e', 'ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS=1',
         '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
         '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
         '-p', '127.0.0.1::18910',
+        '-p', '127.0.0.1::18911',
         IMAGE, 'air',
     )
     assert result.stdout.strip(), result.stderr
 
 
-def _published_port(name: str) -> int:
+def _published_ports(name: str) -> tuple[int, int]:
     inspect = json.loads(_docker('inspect', name).stdout)[0]
-    bindings = inspect['NetworkSettings']['Ports']['18910/tcp']
-    assert isinstance(bindings, list) and len(bindings) == 1
-    return int(bindings[0]['HostPort'])
+    values: list[int] = []
+    for container_port in ('18910/tcp', '18911/tcp'):
+        bindings = inspect['NetworkSettings']['Ports'][container_port]
+        assert isinstance(bindings, list) and len(bindings) == 1
+        values.append(int(bindings[0]['HostPort']))
+    return values[0], values[1]
 
 
 def _health(port: int) -> dict:
@@ -145,10 +153,25 @@ def _container_logs(name: str) -> str:
     return (result.stdout + result.stderr + internal.stdout).strip()[-5000:]
 
 
-def _set_account_state(name: str, self_id: str) -> None:
-    state = json.dumps({'active_self_id': self_id, 'generation': 1, 'api_ready': True})
-    code = 'from pathlib import Path; Path("/opt/alyx/qq_agent_service/state/snowluma_active_account.json").write_text(' + repr(state) + ', encoding="utf-8")'
-    _docker('exec', name, 'python3', '-c', code)
+def _assert_mcp(name: str, host_port: int) -> None:
+    try:
+        urllib.request.urlopen(f'http://127.0.0.1:{host_port}/mcp', timeout=2)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 401
+    else:
+        raise AssertionError('AIR MCP accepted an unauthenticated request')
+    code = '''import anyio,json,httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+async def check():
+ async with httpx2.AsyncClient(headers={"Authorization":"Bearer container-smoke-token-0123456789"}, timeout=httpx2.Timeout(10, read=30)) as http:
+  async with Client(streamable_http_client("http://127.0.0.1:18911/mcp", http_client=http)) as client:
+   tools = await client.list_tools()
+   print(json.dumps(sorted(tool.name for tool in tools.tools)))
+anyio.run(check)
+'''
+    result = _docker('exec', name, 'python3', '-c', code)
+    assert 'air.runtime_status' in json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False, text: str | None = None) -> dict:
@@ -226,6 +249,10 @@ events = []
 class Handler(BaseHTTPRequestHandler):
  def do_POST(self):
   body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))) or b'{}')
+  if self.path == '/get_login_info':
+   raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': {'user_id': int(account), 'nickname': 'mock-' + account}}).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
+  if self.path == '/get_status':
+   raw = json.dumps({'status': 'ok', 'retcode': 0, 'data': {'online': True, 'good': True}}).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
   if self.path == '/generate':
    session = body['session_key']; run = 'mock-run-' + account
    print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only'), 'strategy_present': '【本轮回复策略】' in str(body.get('message') or '')}), flush=True)
@@ -287,15 +314,21 @@ def main() -> None:
             beta = _write_instance(root / 'beta', self_id='10002', mock_host=mocks[1])
             _launch(names[0], *alpha, network=network)
             _launch(names[1], *beta, network=network)
-            alpha_health = _health(_published_port(names[0]))
-            beta_health = _health(_published_port(names[1]))
+            published = [_published_ports(name) for name in names]
+            alpha_health = _health(published[0][0])
+            beta_health = _health(published[1][0])
             assert alpha_health['service'] == beta_health['service'] == 'qqagent-unified'
             assert _adapter_account_id(names[0]) == '10001'
             assert _adapter_account_id(names[1]) == '10002'
-            ports = [_published_port(name) for name in names]
-            assert _post_group_message(ports[0], '10001', 1)['reason'] == 'snowluma_account_not_ready'
-            _set_account_state(names[0], '10001')
-            _set_account_state(names[1], '10002')
+            ports = [pair[0] for pair in published]
+            for name, mcp_port in zip(names, (published[0][1], published[1][1])):
+                _assert_mcp(name, mcp_port)
+            for _ in range(20):
+                if all(_post_group_message(port, self_id, 1)['reason'] != 'snowluma_account_not_ready' for port, self_id in zip(ports, ('10001', '10002'))):
+                    break
+                time.sleep(0.5)
+            else:
+                raise AssertionError('in-process SnowLuma account lifecycle did not become ready')
             _assert_adapter_self_filter(names[0], '10001')
             _assert_adapter_self_filter(names[1], '10002')
             for name in names:
@@ -341,7 +374,7 @@ def main() -> None:
         for mock in mocks:
             _docker('rm', '-f', mock, check=False)
         _docker('network', 'rm', network, check=False)
-    print('OK: two AIR containers isolate account admission, plugin replies, model submissions and mirror delivery through mock transports')
+    print('OK: two one-runtime AIR containers isolate SnowLuma ingress, authenticated MCP, account state, plugins and outbound delivery')
 
 
 if __name__ == '__main__':

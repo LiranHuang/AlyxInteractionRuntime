@@ -1,127 +1,69 @@
-# AIR Docker baseline
+# AIR Docker runtime
 
-This is the supported container topology for **Alyx Interaction Runtime**:
-one selected inbound adapter (SnowLuma or NapCat) with an independently
-operated external OpenClaw Gateway for each AIR instance.
+The supported topology is **one SnowLuma account per AIR container**. Each
+container has one AIR runtime, one plugin/config/state domain, and exactly two
+listener ports:
 
-It starts three containers from one pinned image:
+- `18910`: SnowLuma webhook ingress and AIR health only.
+- `18911`: authenticated AIR MCP (`/mcp`) for DSH, Codex, and OpenClaw clients.
 
-- `air` exposes port `18910` and hosts the Alyx QQ Adapter, Alyx Session Runtime,
-  and Alyx Plugin Runtime.
-- `worker` is private to the Compose network on port `18916` and connects to the
-  external OpenClaw Gateway.
-- `account_reconciler` probes the selected SnowLuma OneBot endpoint and writes
-  its current login and readiness to this instance's state volume. It exits
-  without a probe when NapCat is selected.
-
-The three long-running processes use Docker's `restart: always` policy, matching
-the `Restart=always` supervision contract of the corresponding WSL systemd
-services. `docker compose down` remains the explicit operator stop boundary.
-AIR binds to `127.0.0.1` on the host by default; set `ALYX_AIR_BIND_HOST` only
-when an intentionally external MCP or health client must reach the instance.
-
-The package does not deploy or configure OpenClaw Gateway, NapCat, Codex,
-DeepSeek harness, WorkBuddy, or a generic API provider. Those selections remain
-governed by `release/alyx-runtime/capabilities.yaml`.
+There is no Worker or account-reconciler sidecar. The AIR process owns both
+listeners and the SnowLuma account lifecycle. Model clients never call
+SnowLuma directly: they claim work and return results through AIR MCP; AIR then
+runs the plugin output chain and its QQ Adapter actively calls the configured
+SnowLuma send API. A model result is not delivered until SnowLuma returns a
+successful send receipt.
 
 ## Instance isolation
 
-One AIR deployment handles one selected inbound account configuration. Its Compose
-project name, host port, runtime-config root, OpenClaw config mount, Gateway
-URL/token, AIR state, logs, and media must be exclusive to that instance.
-Compose derives its container, network, and named-volume names from the
-required `ALYX_INSTANCE` project name, so two instances may share an image tag
-but must use different instance names and host ports.
+Use a distinct Compose project name, environment file, host ports, runtime
+configuration root, OpenClaw compatibility configuration, state volume, logs,
+media, MCP token, SnowLuma endpoint, account identity, and ACL for every
+account. Two instances may share the immutable image only.
 
-The release runtime template puts memory and its knowledge index beneath
-`/opt/alyx/qq_agent_service/state/plugins/memory/data`, inside that instance's
-state volume. If supplying a custom runtime configuration, set the active
-agent's `external_dependencies` memory paths to a writable, persistent,
-instance-exclusive location; an unset path falls back outside the state volume.
+The checked-in Compose file publishes both listeners on `127.0.0.1` by
+default. Keep that default unless an authenticated client must connect through
+an explicitly allowlisted hostname. `ALYX_MCP_ALLOWED_HOSTS` and
+`ALYX_MCP_ALLOWED_ORIGINS` are exact MCP DNS-rebinding allowlists, not CORS
+wildcards.
 
-AIR currently does **not** support several instances sharing one external
-OpenClaw Gateway/session-state domain: their active-agent session namespaces
-can collide. Give every instance its own Gateway configuration and state domain
-until a separately validated session-namespace migration exists.
+`OPENCLAW_CONFIG_PATH` remains mounted during the MCP migration because the
+current Session Runtime still reads existing model/session compatibility
+configuration. It is not a second task or reply interface and will be removed
+with the old mirror/Worker implementation.
 
-`ALYX_WORKER_SESSION_KEY` is deliberately a supported agent main key rather
-than an instance-qualified key. The release validator requires it to match the
-instance's configured active agent; the independent Gateway/state domain is
-what prevents session collision between instances.
+## Configure and start
 
-## Configure
+Copy `air.env.example` to one untracked file per account and replace every
+`replace-with` value. The mounted runtime root must contain:
 
-Copy `air.env.example` to a separately named environment file such as
-`.env.air-alpha`, then replace every `replace-with` value. Supply a real
-external runtime-config root containing `alyx-runtime.runtime-config.yaml`,
-`alyx-runtime.bridge.yaml`, the selected adapter file (`snowluma.yaml` or
-`napcat.yaml`), and `plugins.yaml`; mount the instance's writable
-OpenClaw configuration directory containing `openclaw.json`; and inject that
-instance's Gateway token through a secret manager or deployment environment.
-Do not commit any environment file, runtime state, media, or OpenClaw
-configuration.
+- `alyx-runtime.runtime-config.yaml`
+- `alyx-runtime.bridge.yaml`
+- `snowluma.yaml`
+- `plugins.yaml`
 
-Set `ALYX_INBOUND_ADAPTER` to `snowluma` or `napcat`; it must agree with the
-single selected adapter file. The runtime configuration must set
-`persistent_backend.worker_url` and the mirror worker URL to
-`http://worker:18916`. It must contain an explicit ACL and selected-adapter
-account configuration. The checked-in release templates are deliberately
-incomplete and are suitable only for `docker compose config`, not for production.
-The release-local provisioning wrappers only create external operator templates;
-they never invoke Docker, log in, contact a provider, or start a service.
-
-## Validate and run
+The OpenClaw compatibility mount must currently contain `openclaw.json`.
+Never commit instance environment files, credentials, runtime state, media, or
+provider configuration.
 
 ```bash
-set -a
-. ./.env.air-alpha
-set +a
 docker compose --env-file .env.air-alpha config
 docker compose --env-file .env.air-alpha build
 docker compose --env-file .env.air-alpha up -d
 docker compose --env-file .env.air-alpha ps
-curl "http://127.0.0.1:${ALYX_AIR_PORT}/health"
+curl "http://127.0.0.1:${ALYX_INGRESS_HOST_PORT}/health"
 ```
 
-The worker fails closed when its OpenClaw config mount, gateway URL, gateway
-token, or pinned OpenClaw distribution is absent. AIR fails closed when its
-external runtime, bridge, selected adapter, or OpenClaw config file is absent.
-For SnowLuma, the configured OneBot endpoint must be reachable from the Compose
-network; an address such as `127.0.0.1` refers to the reconciler container, not
-the host or another container. Inbound SnowLuma events are rejected until the
-account probe reports ready.
+An MCP client connects to
+`http://127.0.0.1:${ALYX_MCP_HOST_PORT}/mcp` with
+`Authorization: Bearer ${ALYX_MCP_TOKEN}`. Missing or invalid credentials fail
+closed with HTTP 401. The MCP listener does not expose the ingress health or
+webhook routes, and the ingress listener does not expose MCP.
 
-For a second SnowLuma or NapCat account, use a different environment file with a
-different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
-`ALYX_OPENCLAW_CONFIG_HOST`, `ALYX_GATEWAY_URL`, gateway token, and Gateway
-state domain. Keep `ALYX_AIR_BIND_HOST=127.0.0.1` unless that instance has a
-separately secured external listener. Start it with the same commands and its
-own environment file.
+## SnowLuma attachments
 
-### SnowLuma file attachments
-
-When SnowLuma returns a local file path, share the corresponding directory with
-only the matching AIR instance. Mount the same host directory in SnowLuma and
-set `ALYX_SNOWLUMA_FILES_HOST` in that AIR instance's environment file. In its
-external `snowluma.yaml`, configure `snowluma.file_mount.source_root` as the
-absolute path of that directory inside SnowLuma and `local_root` as
-`/run/alyx/snowluma-files`. The source root must match the paths returned by
-SnowLuma; do not assume the example in the template is the actual download
-directory. AIR rejects files outside that root, missing files, and symlinks
-escaping the mounted directory.
-
-For this instance, include the optional overlay in every Compose command:
-
-```bash
-docker compose --env-file .env.air-alpha -f compose.yaml -f compose.snowluma-files.yaml config
-docker compose --env-file .env.air-alpha -f compose.yaml -f compose.snowluma-files.yaml up -d
-```
-
-The overlay mounts that host directory read-only into AIR. Use a separate host
-directory and configuration for each SnowLuma account. This overlay is not
-automatically selected by the release wrapper; use these Compose commands when
-the shared file mount is needed. URL-based attachments do not need the mount.
-
-For an instance created through `release/alyx-runtime`, the release wrapper can
-run this same validated Compose sequence after operator configuration is
-complete: `--inbound <snowluma|napcat> --llm openclaw --apply-instance-root <root>`.
+When SnowLuma reports local file paths, use
+`compose.snowluma-files.yaml` and an account-exclusive host directory. Configure
+`snowluma.file_mount.source_root` to the absolute SnowLuma-side directory and
+`local_root` to `/run/alyx/snowluma-files`. AIR rejects files outside that
+mapping, missing files, and escaping symlinks.

@@ -25,6 +25,6 @@ RUN chmod 0755 /opt/alyx/deploy/docker/entrypoint.sh \
     && chown -R air:air /opt/alyx /var/lib/alyx
 
 USER air
-EXPOSE 18910
+EXPOSE 18910 18911
 ENTRYPOINT ["/opt/alyx/deploy/docker/entrypoint.sh"]
 CMD ["air"]

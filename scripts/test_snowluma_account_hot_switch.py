@@ -7,11 +7,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-import yaml
-
-from qq_agent_service.app import snowluma_account_runtime
+from qq_agent_service.app import snowluma_account_lifecycle, snowluma_account_runtime
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
-from scripts import reconcile_snowluma_account
 
 
 class FakeResponse:
@@ -100,44 +97,23 @@ def main() -> int:
                 assert all(url.rstrip('/').endswith('/send_group_msg') for url, _ in packet_sender_calls)
                 assert all(call[1]['json']['group_id'] == 1149589927 for call in packet_sender_calls)
 
-    with tempfile.TemporaryDirectory() as raw_tmp:
-        config_path = Path(raw_tmp) / 'snowluma.yaml'
-        config_path.write_text(
-            yaml.safe_dump(
-                {
-                    'snowluma': {
-                        'runtime': 'snowluma',
-                        'snowluma': {
-                            'onebot_base': 'http://127.0.0.1:3001',
-                            'access_token': '',
-                        },
-                        'auth': {'token': ''},
-                    }
-                },
-                sort_keys=False,
-            ),
-            encoding='utf-8',
-        )
-        with patch.object(reconcile_snowluma_account, 'SNOWLUMA_CONFIG', config_path):
-            canonical = reconcile_snowluma_account._canonical_onebot_config()
-            local_calls: list[tuple[str, dict]] = []
+    local_calls: list[tuple[str, dict]] = []
 
-            def fake_local_post(url, **kwargs):
-                local_calls.append((str(url), dict(kwargs)))
-                return FakeResponse()
+    def fake_local_post(url, **kwargs):
+        local_calls.append((str(url), dict(kwargs)))
+        return FakeResponse()
 
-            with patch.object(reconcile_snowluma_account.httpx, 'post', side_effect=fake_local_post):
-                reconcile_snowluma_account._snowluma_action('get_status', {}, timeout=5)
-            assert local_calls and local_calls[0][1].get('trust_env') is False
-
-    network = canonical['network']
-    assert len(network['httpServers']) == 1
-    assert len(network['httpClients']) == 1
-    assert network['httpServers'][0]['name'] == 'qqagent-canonical'
-    assert network['httpClients'][0]['name'] == 'qqagent-webhook'
-    assert ':18910/api/v1/webhooks/snowluma' in network['httpClients'][0]['url']
-    assert ':18912/api/v1/webhooks/snowluma' not in network['httpClients'][0]['url']
-    assert network['httpServers'][0]['token'] == ''
+    connection = {
+        'webui_base': 'http://127.0.0.1:6099/api',
+        'onebot_base': 'http://127.0.0.1:3001',
+        'configured_account_id': '534612161',
+        'access_token': '',
+    }
+    with patch.object(snowluma_account_lifecycle, 'snowluma_connection', return_value=connection), \
+         patch.object(snowluma_account_lifecycle.httpx, 'post', side_effect=fake_local_post):
+        snowluma_account_lifecycle._action('get_status', {}, timeout=5)
+    assert local_calls and local_calls[0][1].get('trust_env') is False
+    assert local_calls[0][0] == 'http://127.0.0.1:3001/get_status'
     print('snowluma account hot-switch tests passed')
     return 0
 
