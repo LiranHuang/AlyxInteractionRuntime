@@ -56,10 +56,23 @@ def _require_account(account_id: str) -> str:
 
 
 @mcp.tool(name='air.task.submit')
-def task_submit(task_id: str, account_id: str, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Idempotently submit one claimable task to this AIR instance."""
+def task_submit(
+    account_id: str,
+    session_id: str,
+    scene: str,
+    user_id: str,
+    message_id: str,
+    payload: dict[str, Any],
+    group_id: str = '',
+) -> dict[str, Any]:
+    """Idempotently submit one fully routed model task to this AIR instance."""
     account = _require_account(account_id)
-    return get_air_task_runtime().submit(task_id, account, session_id, payload, activate=True)
+    from qq_agent_service.app.framework_bridge import submit_air_model_task
+
+    return submit_air_model_task(
+        payload, scene, user_id, group_id, message_id, session_id,
+        account_id=account,
+    )
 
 
 @mcp.tool(name='air.task.claim')

@@ -64,7 +64,7 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
         try:
             with patch.object(framework_bridge, 'active_snowluma_account_id', lambda: '10001'), \
                  patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: runtime):
-                submitted = framework_bridge._submit_air_model_task(
+                submitted = framework_bridge.submit_air_model_task(
                     payload, 'group', '20002', '30003', 'notice-1', '',
                 )
             assert submitted['session_id'] == 'g:30003:u:20002'

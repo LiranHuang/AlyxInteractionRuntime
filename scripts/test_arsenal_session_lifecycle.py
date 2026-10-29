@@ -2408,7 +2408,7 @@ def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> 
             )
 
 
-def test_dsh_catalog_session_is_retained_after_business_completion(tmp_path, monkeypatch) -> None:
+def test_air_mcp_catalog_session_is_retained_after_business_completion(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
     final_apply = artifacts / 'final_apply.json'
@@ -2421,15 +2421,14 @@ def test_dsh_catalog_session_is_retained_after_business_completion(tmp_path, mon
         'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
     }.items():
         monkeypatch.setattr(lifecycle, name, path)
-    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: True)
     _write(final_apply, {'ok': True})
     _write(ledger, {'products': []})
     _write(status, {'terminal': True})
 
     record = lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
-    assert record['session_backend'] == 'dsh'
-    lifecycle.bind_session_identity('run-1', {'backend': 'dsh'})
-    lifecycle.mark_turn_submitted('run-1', 'dsh-turn-1')
+    assert record['session_backend'] == 'air_mcp'
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
     assert lifecycle.process_run_once('run-1')['state'] == 'TURN_RUNNING'
 
     complete = lifecycle.mark_business_durable(

@@ -18,6 +18,7 @@ from plugins.arsenal import (
     arsenal_catalog_update_runner,
     maintenance as arsenal_maintenance,
     arsenal_session_lifecycle,
+    qqma_recharge_dispatcher,
     qqma_recharge_tool_runtime,
     qqma_recharge_session_lifecycle,
 )
@@ -592,12 +593,21 @@ class ArsenalPlugin:
         self.services = services or PluginServices()
         maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
         self.service = ArsenalRouteService(self.services, maintenance)
+        self._configure_framework_bridge()
         self._configure_optional_wotb_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         self.service.setup(services)
+        self._configure_framework_bridge()
         self._configure_optional_wotb_service()
+
+    def _configure_framework_bridge(self) -> None:
+        try:
+            framework = self.services.framework_bridge()
+        except Exception:
+            framework = None
+        qqma_recharge_dispatcher.configure_framework_bridge(framework)
 
     def _configure_optional_wotb_service(self) -> None:
         try:

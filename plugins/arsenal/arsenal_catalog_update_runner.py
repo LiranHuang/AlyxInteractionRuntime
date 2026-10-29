@@ -19,10 +19,11 @@ from zoneinfo import ZoneInfo
 
 from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
 from plugins.arsenal.launch_notice_gate import prepare_preview
+from qq_agent_service.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
 from qq_agent_service.app.audit_logger import audit
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
-from qq_agent_service.app.alyx_session_cli import describe_session_identity, pin_session_model, reset_session
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
@@ -73,11 +74,6 @@ DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
 # Stable business lane. DSH retains its session and owns context compaction.
 CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update-v2'
-CATALOG_MODEL_ID = 'openai/gpt-5.6-terra'
-CATALOG_THINKING_LEVEL = 'medium'
-CATALOG_SESSION_SUBMIT_TIMEOUT_SECONDS = 12
-CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
-CATALOG_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
 GRID_JSON_VISIBILITY_RETRY_COUNT = 4
 GRID_JSON_VISIBILITY_RETRY_DELAY_SECONDS = 0.15
 # The canonical shop layout is a 16x24 QQMA grid.  The fixed left rail occupies
@@ -778,8 +774,6 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
 
 
 def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *, timeout_seconds: int = 12) -> dict[str, Any]:
-    from qq_agent_service.app import model_backend
-
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
     session_key = CATALOG_SESSION_KEY_PREFIX
@@ -789,53 +783,42 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
             raise RuntimeError('catalog_session_bootstrap_cancelled')
 
     require_unterminated_run()
-    if arsenal_session_lifecycle.dsh_session_backend_enabled():
-        # AIR derives the fixed DSH session identity; DSH keeps its own history
-        # and applies native compaction between catalog tasks.
-        arsenal_session_lifecycle.bind_session_identity(run_id, {'backend': 'dsh'})
-    else:
-        # Reset establishes the new scan boundary on the legacy fixed key.
-        reset_session(session_key, agent_id='qqmanageragent')
-        require_unterminated_run()
-        pin_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
-        require_unterminated_run()
-        identity = describe_session_identity(session_key, agent_id='qqmanageragent')
-        arsenal_session_lifecycle.bind_session_identity(run_id, identity)
+    arsenal_session_lifecycle.bind_session_identity(run_id, {'backend': 'air_mcp'})
     require_unterminated_run()
+    idempotency_key = f'arsenal-catalog:{run_id}'
+    operator_user_id = str(dispatch.get('operator_user_id') or DEFAULT_OPERATOR_USER_ID)
     payload = {
         'task_type': TASK_TYPE,
         'run_id': run_id,
-        # A lost submit acknowledgement must remain queryable as the same turn.
-        'idempotency_key': f'arsenal-catalog:{run_id}',
+        'idempotency_key': idempotency_key,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
-        'model': CATALOG_MODEL_ID,
         'content': content,
         'raw_content': content,
         'current_user_message': content,
-        'persistent_submit_only': True,
-        'persistent_session_key': session_key,
-        # AIR MCP returns this lifecycle-only result to the Arsenal output
-        # processor, which suppresses user-visible text and closes the turn.
-        'disable_route_polling': False,
         'source_facts': facts,
-        'user': {'user_id': str(dispatch.get('operator_user_id') or '')},
-        'current_speaker': {'user_id': str(dispatch.get('operator_user_id') or '')},
+        'user': {'user_id': operator_user_id},
+        'current_speaker': {'user_id': operator_user_id},
     }
-    result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-    reason = str(result.get('reason') or '')
-    run_id_for_turn = str(result.get('run_id') or '')
+    result = submit_air_model_task_via_mcp(
+        payload,
+        account_id=active_snowluma_account_id(),
+        session_id=session_key,
+        scene='private',
+        user_id=operator_user_id,
+        message_id=idempotency_key,
+        timeout_seconds=timeout_seconds,
+    )
+    run_id_for_turn = str(result.get('task_id') or '')
     submitted = bool(run_id_for_turn)
     if submitted:
         arsenal_session_lifecycle.mark_turn_submitted(run_id, run_id_for_turn)
     return {
         'submitted': submitted,
         'submission_state': 'confirmed' if submitted else 'unconfirmed',
-        # This is the worker's deterministic idempotency handle, not proof that
-        # Gateway accepted it. Query/abort it before releasing an uncertain run.
-        'candidate_run_id': 'qqagent-' + hashlib.sha256(payload['idempotency_key'].encode()).hexdigest()[:32],
-        'session_key': str(result.get('session_key') or session_key),
-        'run_id': str(result.get('run_id') or ''),
-        'reason': str(result.get('reason') or ''),
+        'candidate_run_id': run_id_for_turn,
+        'session_key': session_key,
+        'run_id': run_id_for_turn,
+        'reason': 'submitted_to_air_mcp' if submitted else 'air_task_submission_unconfirmed',
     }
 
 
@@ -1039,7 +1022,8 @@ def _start_catalog_update_unclaimed(
     env['PYTHONPATH'] = str(QQAGENT_ROOT)
     cmd = [
         sys.executable,
-        'qq_agent_service/app/arsenal_catalog_update_runner.py',
+        '-m',
+        'plugins.arsenal.arsenal_catalog_update_runner',
         '--dispatch',
         str(paths['dispatch']),
         '--wait-launch-seconds',

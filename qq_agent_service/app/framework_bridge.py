@@ -91,15 +91,17 @@ def _delete_message(message_id: str, group_id: str, user_id: str) -> dict[str, A
     return dict(value) if isinstance(value, dict) else {}
 
 
-def _submit_air_model_task(
+def submit_air_model_task(
     payload: dict[str, Any],
     scene: str,
     user_id: str,
     group_id: str,
     message_id: str,
     session_id: str,
+    *,
+    account_id: str = '',
 ) -> dict[str, Any]:
-    """Queue a plugin-owned turn without creating a second model transport."""
+    """Create one fully routed AIR model task for any admitted producer."""
     from qq_agent_service.app.air_task_runtime import get_air_task_runtime
     from qq_agent_service.app.router import _model_task_delivery_context
 
@@ -113,8 +115,12 @@ def _submit_air_model_task(
         raise ValueError('AIR group model task has no group identity')
     if clean_scene == 'private' and gid:
         raise ValueError('AIR private model task cannot carry a group identity')
-    account_id = active_snowluma_account_id()
-    if not account_id:
+    active_account_id = active_snowluma_account_id()
+    requested_account_id = str(account_id or '').strip()
+    if requested_account_id and active_account_id and requested_account_id != active_account_id:
+        raise ValueError('AIR account identity mismatch')
+    resolved_account_id = requested_account_id or active_account_id
+    if not resolved_account_id:
         raise RuntimeError('AIR account identity is not ready')
     prepared = dict(payload)
     current_text = str(prepared.get('current_user_message') or prepared.get('content') or '').strip()
@@ -127,7 +133,7 @@ def _submit_air_model_task(
     prepared['_openclaw_ingress'] = {
         'user_trigger': False,
         'transport': 'plugin',
-        'account_id': account_id,
+        'account_id': resolved_account_id,
         'user_id': uid,
         'group_id': gid,
     }
@@ -138,7 +144,7 @@ def _submit_air_model_task(
     delivery_context = _model_task_delivery_context(
         scene=clean_scene, user_id=uid, group_id=gid, content=current_text,
         current_text=current_text, message_id=mid, raw_message_id=mid,
-        timestamp=beijing_iso(), transport='plugin', account_id=account_id,
+        timestamp=beijing_iso(), transport='plugin', account_id=resolved_account_id,
         trusted_identity=True, display_name=str(speaker.get('display_name') or uid),
         sender_card=str(speaker.get('card') or ''), nickname=str(speaker.get('nickname') or ''),
         sender_title=str(speaker.get('title') or speaker.get('special_title') or ''),
@@ -221,7 +227,7 @@ def build_framework_bridge() -> FrameworkBridge:
         friend_request_setter=_set_friend_add_request,
         doubt_friend_request_setter=_set_doubt_friends_add_request,
         group_add_request_reviewer=_review_group_add_request,
-        air_model_task_submitter=_submit_air_model_task,
+        air_model_task_submitter=submit_air_model_task,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
         qqma_request_builder=build_manager_payload,

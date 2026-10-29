@@ -58,7 +58,6 @@ def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(lifecycle, 'LOCK_PATH', tmp_path / 'state' / 'fixed_lane.lock')
     monkeypatch.setattr(lifecycle, 'EXECUTION_LOCK_PATH', tmp_path / 'state' / 'fixed_lane.execution.lock')
     monkeypatch.setattr(lifecycle, '_terminal_report_path', lambda dispatch: str(tmp_path / f"{dispatch['task_id']}_terminal.json"))
-    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: False)
     monkeypatch.setattr(lifecycle.openclaw_cli, 'reset_session', lambda *_args, **_kwargs: {'ok': True, 'key': lifecycle.RECHARGE_SESSION_KEY})
     lifecycle.stop_coordinator()
     yield
@@ -123,11 +122,10 @@ def test_running_or_identity_drift_never_deletes(monkeypatch: pytest.MonkeyPatch
     assert not calls
 
 
-def test_dsh_recharge_session_is_retained_after_terminal_business_result(
+def test_air_mcp_recharge_session_is_retained_after_terminal_business_result(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     dispatch = _dispatch()
-    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: True)
     reset_calls: list[object] = []
     describe_calls: list[object] = []
     delete_calls: list[object] = []
@@ -138,7 +136,7 @@ def test_dsh_recharge_session_is_retained_after_terminal_business_result(
     assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
     with lifecycle.submission_execution(dispatch) as claim:
         assert claim['ok'] is True
-        assert lifecycle.bind_submission(dispatch, {'submitted': True, 'run_id': 'dsh-turn-1'}, execution_owned=True)['ok'] is True
+        assert lifecycle.bind_submission(dispatch, {'submitted': True, 'run_id': 'air-task-1'}, execution_owned=True)['ok'] is True
     monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
     report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
     assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})['ok'] is True

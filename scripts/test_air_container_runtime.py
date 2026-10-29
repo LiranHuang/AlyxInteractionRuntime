@@ -181,13 +181,14 @@ async def check():
    names = sorted(tool.name for tool in tools.tools)
    expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.result", "air.task.status", "air.task.submit"]
    assert names == expected, names
-   submitted = value(await client.call_tool("air.task.submit", {{"task_id":"mcp-contract-probe","account_id":"{self_id}","session_id":"group:987123","payload":{{"text":"hello"}}}}))
-   assert submitted["state"] == "pending"
+   submitted = value(await client.call_tool("air.task.submit", {{"account_id":"{self_id}","session_id":"private:987654","scene":"private","user_id":"987654","message_id":"mcp-contract-probe","payload":{{"task_type":"chat","content":"hello","current_user_message":"hello","current_speaker":{{"user_id":"987654"}}}}}}))
+   assert submitted["status"]["state"] == "pending"
+   task_id = submitted["task_id"]
    claim = value(await client.call_tool("air.task.claim", {{"account_id":"{self_id}","adapter_id":"contract-probe"}}))["task"]
-   assert claim["task_id"] == "mcp-contract-probe" and claim["backend_session_id"] == ""
-   binding = value(await client.call_tool("air.session.bind", {{"task_id":"mcp-contract-probe","account_id":"{self_id}","adapter_id":"contract-probe","backend_session_id":"probe-session-1"}}))
+   assert claim["task_id"] == task_id and claim["backend_session_id"] == ""
+   binding = value(await client.call_tool("air.session.bind", {{"task_id":task_id,"account_id":"{self_id}","adapter_id":"contract-probe","backend_session_id":"probe-session-1"}}))
    assert binding["backend_session_id"] == "probe-session-1"
-   status = value(await client.call_tool("air.task.status", {{"task_id":"mcp-contract-probe","account_id":"{self_id}"}}))["task"]
+   status = value(await client.call_tool("air.task.status", {{"task_id":task_id,"account_id":"{self_id}"}}))["task"]
    assert status["state"] == "claimed" and status["owner"] == "contract-probe"
    mismatch = await client.call_tool("air.task.claim", {{"account_id":"{other_id}","adapter_id":"dsh"}})
    assert mismatch.is_error
@@ -197,6 +198,13 @@ anyio.run(check)
     result = _docker('exec', name, 'python3', '-c', code, check=False)
     assert result.returncode == 0, result.stderr or result.stdout
     assert 'air.task.claim' in json.loads(result.stdout.strip().splitlines()[-1])
+    direct_client = _docker(
+        'exec', name, 'python3', '-c',
+        'from qq_agent_service.app.air_mcp_client import call_tool; '
+        f'assert call_tool("air.runtime_status", {{}})["account_id"] == "{self_id}"',
+        check=False,
+    )
+    assert direct_client.returncode == 0, direct_client.stderr or direct_client.stdout
 
 
 def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False, text: str | None = None) -> dict:
@@ -330,6 +338,7 @@ async def connected():
  headers={'Authorization':'Bearer container-smoke-token-0123456789'}
  async with httpx2.AsyncClient(headers=headers,timeout=httpx2.Timeout(10,read=30)) as http:
   async with Client(streamable_http_client(url,http_client=http)) as client:
+   print(json.dumps({'ready':True}),flush=True)
    while True:
     task=value(await client.call_tool('air.task.claim',{'account_id':account,'adapter_id':adapter}))['task']
     if task is None:
@@ -358,6 +367,22 @@ def _launch_mock_adapter(name: str, air_name: str, account: str, network: str) -
         '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_MCP_ADAPTER,
     )
     assert result.stdout.strip(), result.stderr
+
+
+def _wait_mock_adapter_ready(name: str) -> None:
+    for _ in range(30):
+        result = _docker('logs', name, check=False)
+        for line in result.stdout.splitlines():
+            try:
+                if json.loads(line).get('ready') is True:
+                    return
+            except (json.JSONDecodeError, AttributeError):
+                continue
+        inspect = json.loads(_docker('inspect', name).stdout)[0]
+        if (inspect.get('State') or {}).get('Status') == 'exited':
+            raise AssertionError(f'mock_adapter_exited:{name}:{result.stderr or result.stdout}')
+        time.sleep(1)
+    raise AssertionError(f'mock_adapter_not_ready:{name}')
 
 
 def _mock_delivery_events(name: str, path: str, *, contains: str = '') -> list[dict]:
@@ -435,6 +460,8 @@ def main() -> None:
             _assert_mcp(names[1], published[1][1], '10002', '10001')
             for adapter, air_name, account in zip(adapters, names, ('10001', '10002')):
                 _launch_mock_adapter(adapter, air_name, account, network)
+            for adapter in adapters:
+                _wait_mock_adapter_ready(adapter)
             _assert_adapter_self_filter(names[0], '10001')
             _assert_adapter_self_filter(names[1], '10002')
             for name in names:

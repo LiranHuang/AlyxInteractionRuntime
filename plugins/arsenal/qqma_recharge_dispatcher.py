@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from qqa_plugin_sdk import FrameworkBridge
 from plugins.arsenal import qqma_recharge_session_lifecycle
 
 from plugins.arsenal.qqma_recharge_main_control_rules import (
@@ -18,9 +19,6 @@ from plugins.arsenal.qqma_recharge_main_control_rules import (
 # dispatch/state/artifact records and prompts, never in the session key.
 RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:qqma-recharge'
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS = 8
-RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT = 2
-RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS = 1.0
 RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS = 120.0
 AUTONOMOUS_PROMPT_MODE = 'minimal_runner_tool_v1'
 MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_vision_v1'
@@ -29,6 +27,18 @@ RECHARGE_TOOL_COMMAND_TEMPLATE = (
     '&& PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent '
     'python3 scripts/qqma_recharge_tool.py --tool <tool_name>'
 )
+_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+
+
+def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
+    global _FRAMEWORK_BRIDGE
+    _FRAMEWORK_BRIDGE = bridge
+
+
+def _framework_bridge() -> FrameworkBridge:
+    if _FRAMEWORK_BRIDGE is None:
+        raise RuntimeError('arsenal framework bridge is not configured')
+    return _FRAMEWORK_BRIDGE
 
 
 def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, Any]:
@@ -56,47 +66,41 @@ def _submit_to_recharge_session(
     operator_user_id: str,
     source_order_id: str,
     recharge_prompt_mode: str = AUTONOMOUS_PROMPT_MODE,
-    timeout_seconds: int = RECHARGE_SESSION_SUBMIT_TIMEOUT_SECONDS,
+    timeout_seconds: int = 8,
     source_facts: list[dict[str, Any]] | None = None,
     task_type: str = 'qqma_recharge_dispatch',
 ) -> dict[str, Any]:
-    from qq_agent_service.app import model_backend
-
     session_key = _recharge_session_key_for_order(source_order_id)
+    idempotency_key = f'arsenal-recharge:{uuid.uuid4().hex}'
     payload = {
         'task_type': str(task_type or 'qqma_recharge_dispatch'),
-        # One identity per submission, retained across the bounded retry loop.
-        'idempotency_key': f'arsenal-recharge:{uuid.uuid4().hex}',
+        'idempotency_key': idempotency_key,
         'recharge_prompt_mode': str(recharge_prompt_mode or AUTONOMOUS_PROMPT_MODE),
         'content': content,
         'raw_content': content,
         'current_user_message': content,
-        'persistent_submit_only': True,
-        'persistent_session_key': session_key,
         'user': {'user_id': str(operator_user_id or '')},
         'current_speaker': {'user_id': str(operator_user_id or '')},
     }
     if source_facts:
         payload['source_facts'] = source_facts
-    result: dict[str, Any] = {}
-    attempts_remaining = max(0, int(RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_COUNT))
-    while True:
-        result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
-        reason = str(result.get('reason') or '')
-        run_id = str(result.get('run_id') or '')
-        submitted = reason != 'dsh_submission_unconfirmed' and bool(run_id or result.get('reply_suppressed') or reason == 'submitted_to_qqma_session')
-        if reason != 'persistent_unavailable' or submitted or attempts_remaining <= 0:
-            break
-        attempts_remaining -= 1
-        time.sleep(RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS)
-    if str(result.get('reason') or '') in {'persistent_unavailable'}:
-        submitted = False
+    # timeout_seconds remains part of the plugin contract; AIR owns backend
+    # timing after the durable task has been accepted.
+    _ = timeout_seconds
+    result = _framework_bridge().submit_air_model_task(
+        payload,
+        scene='private',
+        user_id=str(operator_user_id or ''),
+        message_id=idempotency_key,
+        session_id=session_key,
+    )
+    task_id = str(result.get('task_id') or '').strip()
     return {
-        'submitted': submitted,
-        'session_key': str(result.get('session_key') or session_key),
-        'run_id': str(result.get('run_id') or ''),
-        'candidate_run_id': str(result.get('candidate_run_id') or ''),
-        'reason': str(result.get('reason') or ''),
+        'submitted': bool(task_id),
+        'session_key': session_key,
+        'run_id': task_id,
+        'candidate_run_id': task_id,
+        'reason': 'submitted_to_air_mcp' if task_id else 'air_task_submission_unconfirmed',
     }
 
 

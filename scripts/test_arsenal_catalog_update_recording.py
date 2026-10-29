@@ -3897,67 +3897,33 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
 
 
-def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
-    assert not hasattr(runner, 'delete_session')
-    events = []
-    calls = []
+def test_catalog_submit_uses_air_mcp_and_retains_backend_session() -> None:
+    bound: list[dict[str, str]] = []
+    submitted: list[dict] = []
 
-    def fake_reset(key, *, agent_id):
-        events.append(('reset', key, agent_id))
+    def submit(payload: dict, **route) -> dict:
+        submitted.append({'payload': dict(payload), **route})
+        return {'task_id': 'air-task-catalog-1', 'status': {'state': 'pending'}}
 
-    def fake_pin(key, model, *, thinking_level):
-        events.append(('pin', key, model, thinking_level))
-
-    def fake_generate_reply(payload, *, timeout_seconds):
-        events.append(('generate', payload['model']))
-        calls.append((payload, timeout_seconds))
-        return {'reason': 'persistent_unavailable', 'reply_suppressed': True}
-
-    identity = {
-        'exists': True, 'key': runner.CATALOG_SESSION_KEY_PREFIX, 'agentId': 'qqmanageragent',
-        'sessionId': 'session-1', 'lifecycleRevision': 'revision-1', 'updatedAt': 1,
-        'status': 'idle', 'hasActiveRun': False, 'activeRunIds': [], 'activeWriterRunId': '',
-    }
-    with patch.object(session_cli, 'delete_session', side_effect=RuntimeError('Archive exceeds 268435456 bytes')) as delete, patch.object(runner, 'reset_session', fake_reset), patch.object(runner, 'pin_session_model', fake_pin), patch.object(runner, 'describe_session_identity', return_value=identity), patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), patch('qq_agent_service.app.model_backend.generate_reply', fake_generate_reply):
+    with (
+        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda _run, identity: bound.append(identity)),
+        patch.object(runner.arsenal_session_lifecycle, 'mark_turn_submitted'),
+        patch.object(runner, 'dispatch_message', return_value=('scan catalog', [])),
+        patch.object(runner, '_terminal_result_from_history', return_value={}),
+        patch.object(runner, 'active_snowluma_account_id', return_value='10001'),
+        patch.object(runner, 'submit_air_model_task_via_mcp', side_effect=submit),
+    ):
         result = runner.submit_catalog_session(
             runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
             {'screenshot_path': ''},
         )
-        delete.assert_not_called()
-
-    key = runner.CATALOG_SESSION_KEY_PREFIX
-    assert events == [('reset', key, 'qqmanageragent'), ('pin', key, runner.CATALOG_MODEL_ID, 'medium'), ('generate', runner.CATALOG_MODEL_ID)]
-    assert result['submitted'] is False
-    assert result['reason'] == 'persistent_unavailable'
-    assert result['submission_state'] == 'unconfirmed'
-    assert calls[0][0]['idempotency_key'] == 'arsenal-catalog:run-1'
-    assert result['candidate_run_id'] == 'qqagent-' + runner.hashlib.sha256(b'arsenal-catalog:run-1').hexdigest()[:32]
-    assert result['run_id'] == ''  # Do not claim acceptance from a candidate handle.
-    assert calls[0][0]['disable_route_polling'] is False
-    assert calls[0][0]['persistent_session_key'] == key
-    assert calls[0][0]['persistent_submit_only'] is True
-    assert calls[0][0]['model'] == 'openai/gpt-5.6-terra'
-    assert result['session_key'] == key
-
-
-def test_dsh_catalog_submit_retains_session_and_skips_openclaw_reset() -> None:
-    bound: list[dict] = []
-    with (
-        patch.object(runner.arsenal_session_lifecycle, 'dsh_session_backend_enabled', return_value=True),
-        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda _run, identity: bound.append(identity)),
-        patch.object(runner.arsenal_session_lifecycle, 'mark_turn_submitted'),
-        patch.object(runner, 'reset_session', side_effect=AssertionError('DSH must retain the session')),
-        patch.object(runner, 'pin_session_model', side_effect=AssertionError('DSH selects its own bound model')),
-        patch.object(runner, 'describe_session_identity', side_effect=AssertionError('DSH must not query an OpenClaw session')),
-        patch('qq_agent_service.app.model_backend.generate_reply', return_value={'run_id': 'dsh-turn-1'}),
-    ):
-        result = runner.submit_catalog_session(
-            runner.build_dispatch(run_id='dsh-run', email='test@example.com', password='dummy-password'),
-            {'screenshot_path': ''},
-        )
-    assert bound == [{'backend': 'dsh'}]
+    assert bound == [{'backend': 'air_mcp'}]
     assert result['submitted'] is True
-    assert result['run_id'] == 'dsh-turn-1'
+    assert result['run_id'] == 'air-task-catalog-1'
+    assert submitted[0]['session_id'] == runner.CATALOG_SESSION_KEY_PREFIX
+    assert submitted[0]['message_id'] == 'arsenal-catalog:run-1'
+    assert 'persistent_session_key' not in submitted[0]['payload']
+    assert 'model' not in submitted[0]['payload']
 
 
 def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
@@ -3971,21 +3937,19 @@ def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
     assert rpc.call_args.kwargs['timeout'] == 330
 
 
-def test_catalog_abort_during_reset_prevents_late_model_submission() -> None:
+def test_catalog_abort_before_air_mcp_submit_prevents_late_model_submission() -> None:
     terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
     with patch.object(runner, '_terminal_result_from_history', side_effect=[None, terminal]), \
-            patch.object(runner, 'reset_session') as reset, \
-            patch.object(runner, 'pin_session_model') as pin, \
-            patch('qq_agent_service.app.model_backend.generate_reply') as generate:
+            patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity') as bind, \
+            patch.object(runner, 'submit_air_model_task_via_mcp') as submit:
         try:
             runner.submit_catalog_session(runner.build_dispatch(run_id='cancelled-run', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
             assert str(exc) == 'catalog_session_bootstrap_cancelled'
         else:
             raise AssertionError('aborted bootstrap must not submit a new model turn')
-    reset.assert_called_once()
-    pin.assert_not_called()
-    generate.assert_not_called()
+    bind.assert_called_once_with('cancelled-run', {'backend': 'air_mcp'})
+    submit.assert_not_called()
 
 
 def test_catalog_bootstrap_exception_preserves_existing_abort_without_logout() -> None:
@@ -4031,23 +3995,17 @@ def test_gateway_reset_rejects_wrong_returned_key() -> None:
             raise AssertionError('wrong reset key must fail closed')
 
 
-def test_catalog_update_submit_fails_closed_before_generate_on_reset_or_pin_failure() -> None:
-    generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'reset_session', side_effect=RuntimeError('reset failed')), generate:
+def test_catalog_update_submit_fails_closed_on_air_mcp_failure() -> None:
+    with patch.object(runner, '_terminal_result_from_history', return_value={}), \
+            patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), \
+            patch.object(runner, 'active_snowluma_account_id', return_value='10001'), \
+            patch.object(runner, 'submit_air_model_task_via_mcp', side_effect=RuntimeError('mcp failed')):
         try:
-            runner.submit_catalog_session(runner.build_dispatch(run_id='run-reset', email='a', password='b'), {'screenshot_path': ''})
+            runner.submit_catalog_session(runner.build_dispatch(run_id='run-mcp', email='a', password='b'), {'screenshot_path': ''})
         except RuntimeError as exc:
-            assert str(exc) == 'reset failed'
+            assert str(exc) == 'mcp failed'
         else:
-            raise AssertionError('reset failure must block generate')
-    generate = patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not generate'))
-    with patch.object(runner, 'reset_session'), patch.object(runner, 'pin_session_model', side_effect=RuntimeError('pin failed')), generate:
-        try:
-            runner.submit_catalog_session(runner.build_dispatch(run_id='run-pin', email='a', password='b'), {'screenshot_path': ''})
-        except RuntimeError as exc:
-            assert str(exc) == 'pin failed'
-        else:
-            raise AssertionError('pin failure must block generate')
+            raise AssertionError('AIR MCP failure must block catalog continuation')
 
 
 def test_catalog_update_flow_delegates_to_independent_runner() -> None:

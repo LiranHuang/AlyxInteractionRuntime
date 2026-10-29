@@ -57,11 +57,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def dsh_session_backend_enabled() -> bool:
-    """Read the single runtime backend choice when reserving a new lane."""
-    from qq_agent_service.app.config_service import load_runtime_config
-    config = load_runtime_config()
-    return str(config.get('worker_mode') or '').strip().lower() == 'dsh'
+def _retained_session_backend(record: dict[str, Any]) -> bool:
+    """Return whether AIR's MCP client retains the backend session history."""
+    # ``dsh`` remains read-only compatibility for records admitted before the
+    # backend-neutral AIR MCP cutover.
+    return str(record.get('session_backend') or '') in {'air_mcp', 'dsh'}
 
 
 @contextlib.contextmanager
@@ -225,20 +225,20 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
                 if same and str(record.get('state') or '') == 'RESERVED':
                     return {'acquired': True, 'idempotent': True, 'record': dict(record)}
                 return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
-        backend = 'dsh' if dsh_session_backend_enabled() else 'openclaw'
+        backend = 'air_mcp'
         record = {
             **identity,
-            'state': 'RESERVED' if backend == 'dsh' else 'RESET_IN_FLIGHT',
+            'state': 'RESERVED',
             'session_backend': backend,
             'created_at': _now(),
             'submission_run_id': '',
-            'session_identity': {'backend': 'dsh', 'session_key': RECHARGE_SESSION_KEY} if backend == 'dsh' else {},
+            'session_identity': {'backend': backend, 'session_key': RECHARGE_SESSION_KEY},
             'terminal_evidence': {},
             'terminal_report_path': _terminal_report_path(dispatch),
             'delete_attempts': 0,
             'last_error': '',
         }
-        if backend == 'dsh':
+        if backend == 'air_mcp':
             with _lock():
                 _write(record)
             audit('qqma_recharge_session_lease_reserved', task_id=identity['task_id'], order_id=identity['order_id'])
@@ -350,7 +350,7 @@ def bind_submission(
             # is recoverable observation work, never grounds for erasing it.
             record.update(state='SUBMITTED_UNVERIFIED', submission_run_id=run_id)
             _write(record)
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             record.update(state='RUNNING', submission_run_id=run_id)
             with _lock():
                 _write(record)
@@ -412,7 +412,7 @@ def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[s
 
 
 def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
-    """Persist terminal business evidence; DSH retains its fixed session."""
+    """Persist terminal business evidence; the AIR adapter retains its session."""
     evidence = _terminal_evidence(paths, result)
     with _lock():
         record = _read()
@@ -435,9 +435,9 @@ def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict
             record.update(state='HOLD_TERMINAL_EVIDENCE', terminal_evidence=evidence, last_error=f'unsafe_terminal_status:{status}')
             _write(record)
             return {'ok': False, 'reason': 'terminal_evidence_not_safe', 'record': record}
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             record.update(state='COMPLETE', terminal_evidence=evidence, cleanup={
-                'confirmed_by': 'business_terminal_dsh_session_retained', 'at': _now(),
+                'confirmed_by': 'business_terminal_air_mcp_session_retained', 'at': _now(),
             })
         else:
             record.update(state='TERMINAL_PENDING_DELETE', terminal_evidence=evidence)
@@ -711,7 +711,7 @@ def sweep_once() -> dict[str, Any]:
         if not record:
             return {'state': 'IDLE'}
 
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             if str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT':
                 record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
                 with _lock():

@@ -61,11 +61,11 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def dsh_session_backend_enabled() -> bool:
-    """Use DSH's durable session and native compaction when configured."""
-    from qq_agent_service.app.config_service import load_runtime_config
-    config = load_runtime_config()
-    return str(config.get('worker_mode') or '').strip().lower() == 'dsh'
+def _retained_session_backend(record: dict[str, Any]) -> bool:
+    """Return whether AIR delegates durable session history to its MCP client."""
+    # ``dsh`` is read-only compatibility for records admitted before the AIR
+    # MCP cutover. New records are always backend-neutral ``air_mcp`` records.
+    return str(record.get('session_backend') or '') in {'air_mcp', 'dsh'}
 
 
 def _record_path(run_id: str) -> Path:
@@ -245,7 +245,7 @@ def acquire_run(
             'openclaw_run_id': '',
             'agent_id': AGENT_ID,
             'session_key': SESSION_KEY,
-            'session_backend': 'dsh' if dsh_session_backend_enabled() else 'openclaw',
+            'session_backend': 'air_mcp',
             'expected_session_id': '',
             'expected_lifecycle_revision': '',
             'expected_session_updated_at': None,
@@ -369,11 +369,12 @@ def bind_session_identity(run_id: str, snapshot: dict[str, Any]) -> dict[str, An
         record = _owned_record(requested)
         if record.get('state') != 'LEASED':
             raise LifecycleInvariantError(f'identity_bind_requires_leased:{record.get("state")}')
-        if str(record.get('session_backend') or '') == 'dsh':
-            if snapshot.get('backend') != 'dsh':
-                raise LifecycleInvariantError('dsh_session_identity_missing')
-            record['expected_session_id'] = 'dsh-retained'
-            record['expected_lifecycle_revision'] = 'dsh-native'
+        if _retained_session_backend(record):
+            backend = str(record.get('session_backend') or '')
+            if snapshot.get('backend') != backend:
+                raise LifecycleInvariantError('air_mcp_session_identity_missing')
+            record['expected_session_id'] = f'{backend}-retained'
+            record['expected_lifecycle_revision'] = f'{backend}-native'
             record['updated_at'] = now_iso()
             _write_json(_record_path(requested), record)
             return record
@@ -505,7 +506,7 @@ def mark_business_durable(
             record['turn'] = turn
             record['late_submission_recovered_at'] = now_iso()
             record.pop('failure_reason', None)
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             record['state'] = 'COMPLETE'
             _release_verified_lease(record)
             return record
@@ -2407,7 +2408,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
 
     requested = str(run_id or '').strip()
     record = load_record(requested)
-    if str(record.get('session_backend') or '') == 'dsh':
+    if _retained_session_backend(record):
         return record
     state = str(record.get('state') or '')
     snapshot: dict[str, Any] | None = None
@@ -2607,7 +2608,7 @@ def process_all_once() -> list[dict[str, Any]]:
     for path in sorted((LIFECYCLE_ROOT / 'runs').glob('*.json')):
         record = _read_json(path)
         state = str(record.get('state') or '')
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             continue
         if state == 'LEASED':
             before_updated_at = str(record.get('updated_at') or '')
@@ -2676,7 +2677,7 @@ def restore_lifecycle_watches() -> int:
     restored = 0
     for path in sorted((LIFECYCLE_ROOT / 'runs').glob('*.json')):
         record = _read_json(path)
-        if str(record.get('session_backend') or '') == 'dsh':
+        if _retained_session_backend(record):
             continue
         if record.get('state') not in {'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT'}:
             continue
