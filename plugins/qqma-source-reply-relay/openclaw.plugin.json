@@ -16,6 +16,10 @@
         "type": "string",
         "default": "qqmanageragent"
       },
+      "agentRoutes": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      },
       "timeoutMs": {
         "type": "number",
         "minimum": 1,

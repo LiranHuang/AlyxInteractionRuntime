@@ -10,6 +10,7 @@ const configSchema = buildJsonPluginConfigSchema({
     properties: {
         workerUrl: { type: "string", default: DEFAULT_WORKER_URL },
         agentId: { type: "string", default: DEFAULT_AGENT_ID },
+        agentRoutes: { type: "object", additionalProperties: { type: "string" } },
         timeoutMs: { type: "number", minimum: 1, maximum: 5000, default: DEFAULT_TIMEOUT_MS },
     },
     additionalProperties: false,
@@ -32,11 +33,22 @@ function agentIdFromSessionKey(sessionKey) {
     const parts = sessionKey.split(":");
     return parts[0] === "agent" ? text(parts[1]) : "";
 }
-function readConfig(value) {
+export function readConfig(value) {
     const timeout = Number(value?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const agentRoutes = Object.create(null);
+    if (value && Object.prototype.hasOwnProperty.call(value, "agentRoutes")) {
+        for (const [agentId, url] of Object.entries(record(value.agentRoutes) ?? {})) {
+            if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId) && text(url))
+                agentRoutes[agentId] = text(url);
+        }
+    }
+    else {
+        const agentId = text(value?.agentId) || DEFAULT_AGENT_ID;
+        if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId))
+            agentRoutes[agentId] = text(value?.workerUrl) || DEFAULT_WORKER_URL;
+    }
     return {
-        workerUrl: text(value?.workerUrl) || DEFAULT_WORKER_URL,
-        agentId: text(value?.agentId) || DEFAULT_AGENT_ID,
+        agentRoutes,
         timeoutMs: Number.isFinite(timeout) ? Math.max(1, Math.min(5000, Math.floor(timeout))) : DEFAULT_TIMEOUT_MS,
     };
 }
@@ -87,10 +99,28 @@ const plugin = definePluginEntry({
     register(api) {
         const config = readConfig(api.pluginConfig);
         const pendingFinals = new Map();
+        const ambiguousRuns = new Set();
         api.on("before_agent_finalize", async (event, context) => {
-            const payload = extractFinalReplyRelayPayload(event, context, config.agentId);
+            const eventRecord = event;
+            const contextRecord = context;
+            const sessionKey = firstText(contextRecord.sessionKey, contextRecord.session_key, eventRecord.sessionKey, eventRecord.session_key);
+            const agentId = agentIdFromSessionKey(sessionKey);
+            if (!config.agentRoutes[agentId])
+                return;
+            const payload = extractFinalReplyRelayPayload(eventRecord, contextRecord, agentId);
             if (!payload)
                 return;
+            if (ambiguousRuns.has(payload.run_id))
+                return;
+            const previous = pendingFinals.get(payload.run_id);
+            if (previous && previous.session_key !== payload.session_key) {
+                pendingFinals.delete(payload.run_id);
+                ambiguousRuns.add(payload.run_id);
+                while (ambiguousRuns.size > MAX_PENDING_FINALS)
+                    ambiguousRuns.delete(ambiguousRuns.values().next().value);
+                api.logger.error(`qqma_final_reply_ambiguous_run run=${payload.run_id}`);
+                return;
+            }
             pendingFinals.set(payload.run_id, payload);
             while (pendingFinals.size > MAX_PENDING_FINALS)
                 pendingFinals.delete(pendingFinals.keys().next().value);
@@ -101,7 +131,7 @@ const plugin = definePluginEntry({
             if (!payload)
                 return;
             try {
-                await postSourceReply(config.workerUrl, payload, config.timeoutMs);
+                await postSourceReply(config.agentRoutes[agentIdFromSessionKey(payload.session_key)], payload, config.timeoutMs);
                 api.logger.info(`qqma_final_reply_relayed session=${payload.session_key} run=${payload.run_id}`);
             }
             catch (error) {
