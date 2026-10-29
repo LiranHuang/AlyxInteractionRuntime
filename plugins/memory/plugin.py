@@ -340,13 +340,10 @@ class MemoryPlugin:
                     group_id=group_id,
                     injected_refs={'group_recent_context': injected_refs},
                 )
-            prompt_text = str(packet.get('prompt_text') or '').strip()
+            prompt_text = str(packet.get('recall_prompt_text') or '').strip()
             result: dict[str, Any] = {'outcome': 'available', 'fragments': []}
             if prompt_text:
                 result['fragments'].append({'slot': 'memory_tick', 'priority': 30, 'lines': prompt_text.splitlines()})
-            source_facts = packet.get('l1_image_source_facts')
-            if isinstance(source_facts, list):
-                result['source_facts'] = [dict(item) for item in source_facts if isinstance(item, dict)]
             return result
         speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
         user_id = str(speaker.get('user_id') or '').strip()

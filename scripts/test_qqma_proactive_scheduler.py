@@ -517,39 +517,23 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     }]
 
     payload = scheduler._topic_payload('1072756612', recent)
-    assert 'source_facts' not in payload
+    assert payload['source_facts'][0]['media_ref'] == 'qq_image:9001:0'
     assert 'image_tool_required' not in payload
     assert 'image_content_review_scope' not in payload
     assert 'recent_image_tool_available' not in payload['group_proactive_topic']
     assert 'available_recent_images' not in payload['current_user_message']
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
-    from qqa_plugin_sdk import PluginServices
-    from plugins.memory.plugin import MemoryPlugin
-    packet = {
-            'prompt_text': '【临时记忆】\n- source=group_recent_context: [图片 media_ref=qq_image:9001:0 source_message_id=9001]\n【稳定记忆】\n- 无\n【长期记忆】\n- 无',
-            'l1_injected_message_ids': ['9001'],
-            'l1_injected_message_refs': [{
-                'message_id': '9001',
-                'ts': '1970-01-01T02:44:40+00:00',
-                'role': 'user',
-                'user_id': '1001',
-                'group_id': '1072756612',
-                'text': '[图片 media_ref=qq_image:9001:0 source_message_id=9001]',
-            }],
-            'l1_image_source_facts': [{
-                'type': 'qq_chat_image_path',
-                'index': 0,
-                'path': '/tmp/qqma-proactive-image.jpg',
-                'source_message_id': '9001',
-                'media_ref': 'qq_image:9001:0',
-            }],
-        }
-    service = SimpleNamespace(assemble_tick_prompt=lambda **_kwargs: packet, mark_l1_prompt_injected=lambda **_kwargs: None)
-    with Patch(memory_runtime, '_IDENTITY_PROVIDER', memory_runtime._IDENTITY_PROVIDER):
-        contribution = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
-    payload['plugin_prompt_fragments'] = [{**item, 'owner': 'memory', 'manifest_position': 0} for item in contribution['fragments']]
-    payload['source_facts'] = contribution['source_facts']
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    contribution = InteractionTriggerPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': payload,
+    })).to_legacy()['payload']['decision']
+    payload['plugin_prompt_fragments'] = [
+        {**item, 'owner': 'interaction_trigger', 'manifest_position': 0}
+        for item in contribution['fragments']
+    ]
     req = openclaw_persistent_backend._build_worker_request(
         payload, 45, 'agent:qqmanageragent:proactive-image-test', False, 'test', {'timeout_seconds': 45},
     )
@@ -558,7 +542,7 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert req['image_tool_sources'][0]['media_ref'] == 'qq_image:9001:0'
     assert '/tmp/qqma-proactive-image.jpg' not in req['message']
     assert '图片:[media_ref=' not in req['message']
-    assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
+    assert '图片:[media_ref=qq_image:9001:0]' in req['message']
 
 
 
@@ -584,11 +568,18 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     with Patch(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', lambda payload: collect_qqma_prompt_fragments(payload, runtime=Runtime())):
         payload = scheduler._topic_payload('1072756612', recent)
     fragments = payload['plugin_prompt_fragments']
-    assert [(f['owner'], f['slot']) for f in fragments] == [('interaction_trigger', 'tick_contract'), ('interaction_trigger', 'reply_strategy')]
+    assert [(f['owner'], f['slot']) for f in fragments] == [
+        ('interaction_trigger', 'tick_contract'),
+        ('interaction_trigger', 'tick_batch_context'),
+        ('interaction_trigger', 'reply_strategy'),
+    ]
     rendered = openclaw_persistent_backend._message_text_for_payload(payload)
     assert rendered.count('【QQA主动协作任务】') == 1
+    assert rendered.count('【本轮封存消息】') == 1
+    assert 'message_id=9001; user_id=1001; text=这车今天又被秒了' in rendered
+    assert 'message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}' in rendered
     assert [b['block_id'] for b in payload['_prompt_plan']['blocks']].count('plugin:reply_strategy') == 1
-    assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
+    assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮封存消息】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
 
 
 

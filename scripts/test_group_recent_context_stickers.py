@@ -206,7 +206,7 @@ def test_memory_scope_controls_observation_turns_and_prompt(monkeypatch) -> None
     class MemoryService:
         def assemble_tick_prompt(self, **kwargs):
             calls.append(('tick', kwargs['group_id']))
-            return {'prompt_text': 'tick evidence'}
+            return {'prompt_text': 'tick evidence', 'recall_prompt_text': 'stable tick evidence'}
         def assemble_front_prompt(self, **kwargs):
             calls.append(('front', kwargs['group_id']))
             return {'prompt_text': 'front evidence'}

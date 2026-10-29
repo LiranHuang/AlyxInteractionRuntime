@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
+from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -253,6 +254,25 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         f'\npoke_candidates: {poke_candidate_text}'
         f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
     )
+    source_facts: list[dict[str, Any]] = []
+    seen_source_facts: set[tuple[str, str]] = set()
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for raw_fact in entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else []:
+            if not isinstance(raw_fact, dict):
+                continue
+            path = str(raw_fact.get('path') or '').strip()
+            media_ref = str(raw_fact.get('media_ref') or '').strip()
+            if not path or (path, media_ref) in seen_source_facts:
+                continue
+            seen_source_facts.add((path, media_ref))
+            source_facts.append(dict(raw_fact))
+            if len(source_facts) >= IMAGE_TOOL_SOURCE_LIMIT:
+                break
+        if len(source_facts) >= IMAGE_TOOL_SOURCE_LIMIT:
+            break
     payload = {
         'task_type': _TOPIC_TASK,
         'content': message,
@@ -265,6 +285,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'batch_id': batch_id,
         'batch_message_ids': batch_message_ids,
         'batch_seal': dict(recent_ctx.get('batch_seal') or {}),
+        'source_facts': source_facts,
         **({'idempotency_key': f'qqma-group-tick:{batch_id}'} if batch_id else {}),
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},

@@ -167,7 +167,7 @@ def test_memory_query_addressee_tracks_active_adapter_without_local_fallback(tmp
         assert plan['addressed_agent_identity_packet']['agent_id'] == expected
 
 
-def test_memory_plugin_owns_required_tick_prompt_contribution() -> None:
+def test_memory_plugin_adds_optional_tick_recall_without_owning_batch_context() -> None:
     class TickMemoryService:
         def assemble_tick_prompt(self, **kwargs):
             assert kwargs['group_id'] == '314'
@@ -175,6 +175,7 @@ def test_memory_plugin_owns_required_tick_prompt_contribution() -> None:
             assert kwargs['batch_message_ids'] == ['100']
             return {
                 'prompt_text': '【临时记忆】\n- tick context',
+                'recall_prompt_text': '【稳定记忆】\n- recalled context\n【长期记忆】\n- 无',
                 'l1_injected_message_refs': ['100'],
                 'l1_image_source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/tick.jpg'}],
             }
@@ -197,9 +198,9 @@ def test_memory_plugin_owns_required_tick_prompt_contribution() -> None:
     })).to_legacy()['decision']
     assert decision['fragments'] == [{
         'slot': 'memory_tick', 'priority': 30,
-        'lines': ['【临时记忆】', '- tick context'],
+        'lines': ['【稳定记忆】', '- recalled context', '【长期记忆】', '- 无'],
     }]
-    assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/tick.jpg'}]
+    assert 'source_facts' not in decision
 
 
 if __name__ == '__main__':
@@ -210,5 +211,5 @@ if __name__ == '__main__':
     test_memory_admin_schema()
     test_memory_plugin_owns_delivered_output_context()
     test_memory_plugin_owns_qqma_prompt_contribution()
-    test_memory_plugin_owns_required_tick_prompt_contribution()
+    test_memory_plugin_adds_optional_tick_recall_without_owning_batch_context()
     print('OK: memory plugin verified')

@@ -146,6 +146,35 @@ def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
     ]
 
 
+def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
+    """Render the sealed interaction batch without depending on Memory."""
+    if str(payload.get('task_type') or '').strip() != 'group_proactive_topic':
+        return []
+    recent = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
+    entries = recent.get('entries') if isinstance(recent.get('entries'), list) else []
+    rows: list[str] = []
+    for raw in entries[:10]:
+        if not isinstance(raw, dict):
+            continue
+        message_id = str(raw.get('message_id') or '').strip()
+        user_id = str(raw.get('user_id') or '').strip()
+        text = ' '.join(str(raw.get('text') or '').split())[:420]
+        if not message_id or not user_id or not text:
+            continue
+        rows.append(f'- message_id={message_id}; user_id={user_id}; text={text}')
+    if not rows:
+        return []
+    batch_id = str(payload.get('batch_id') or recent.get('batch_id') or '').strip()
+    group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    group_id = str(group.get('group_id') or recent.get('group_id') or '').strip()
+    return [
+        '【本轮封存消息】',
+        '这是 interaction_trigger 封存的本轮完整有序消息；据此选择 tick 动作。',
+        f'batch_id={batch_id}; group_id={group_id}; message_count={len(rows)}',
+        *rows,
+    ]
+
+
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
     if str((turn or {}).get('task_type') or '').strip() != 'group_proactive_topic':
         return {'requested': False, 'user_id': '', 'reason': 'not_proactive_topic'}
@@ -263,6 +292,9 @@ class InteractionTriggerPlugin:
                 fragments.append({'slot': 'tick_contract', 'priority': 10, 'lines': [
                     '【QQA主动协作任务】', f'task_type: {task_type}',
                 ]})
+            batch_lines = _tick_batch_prompt_lines(payload)
+            if batch_lines:
+                fragments.append({'slot': 'tick_batch_context', 'priority': 12, 'lines': batch_lines})
             lines = _reply_strategy_prompt_lines(payload)
             if lines:
                 fragments.append({'slot': 'reply_strategy', 'priority': 15, 'lines': lines})
