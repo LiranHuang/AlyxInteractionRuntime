@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-import yaml
-
 from qqa_plugin_sdk import FrameworkBridge
 from qq_agent_service.app.audit_logger import audit, safe_group_id
 from qq_agent_service.app.config_service import active_agent_session_key, get_persistent_backend_config
@@ -20,7 +18,6 @@ from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_met
 
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-PLUGIN_CONFIG_PATH = SERVICE_ROOT / 'config' / 'plugins.yaml'
 DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'alyx_daily_welfare'
 ALLOWED_MEDIA_ROOT = (SERVICE_ROOT / 'assets' / 'nfsw_image').resolve()
 DEFAULT_SCHEDULE = {'morning': '08:30', 'evening': '20:30'}
@@ -101,24 +98,8 @@ def _wai_service() -> Any:
     return service
 
 
-def _load_config_from_manifest() -> dict[str, Any]:
-    try:
-        raw = yaml.safe_load(PLUGIN_CONFIG_PATH.read_text(encoding='utf-8')) or {}
-    except Exception:
-        return {}
-    entries = raw.get('plugins') if isinstance(raw, dict) else []
-    for item in entries if isinstance(entries, list) else []:
-        if isinstance(item, dict) and str(item.get('name') or '') == 'alyx_daily_welfare':
-            cfg = item.get('config')
-            return dict(cfg) if isinstance(cfg, dict) else {}
-    return {}
-
-
 def _config() -> dict[str, Any]:
-    global _CONFIG
     with _LOCK:
-        if not _CONFIG:
-            _CONFIG = _load_config_from_manifest()
         return dict(_CONFIG)
 
 

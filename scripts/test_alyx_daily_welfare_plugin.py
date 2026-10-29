@@ -70,6 +70,15 @@ def test_whitelist_and_morning_evening_slots_claim_once() -> None:
     assert [item['slot'] for item in evening] == ['evening', 'evening', 'evening']
 
 
+def test_empty_instance_configuration_does_not_inherit_another_group_scope(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(runtime, '_CONFIG', {})
+    monkeypatch.setattr(runtime, '_STATE_DIR', tmp_path)
+    assert runtime._config() == {}
+    result = runtime.process_due(now=datetime(2026, 10, 4, 0, 30, tzinfo=timezone.utc).timestamp(), run_async=False)
+    assert result['enabled_groups'] == []
+    assert result['claimed'] == 0 and result['started'] == []
+
+
 def test_admin_schema_exposes_only_morning_and_evening_schedule() -> None:
     schema = AlyxDailyWelfarePlugin(config=_cfg()).admin_schema()
     keys = [item['key'] for item in schema['settings']]
