@@ -9,11 +9,10 @@ from qqa_plugin_sdk import FrameworkBridge
 from app.adapter_runtime import active_qq_adapter_runtime
 from qq_agent_service.app.acl import grant, is_leader_or_above, is_system_master, revoke_role, role_members
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id
-from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_feature_config, load_runtime_config
+from qq_agent_service.app.config_service import PROJECT_ROOT, SERVICE_ROOT, active_agent_session_key, get_active_agent_sessions_path, get_feature_config, load_runtime_config
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.manager_client import build_manager_payload
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
-from qq_agent_service.app.openclaw_persistent_backend import OPENCLAW_QQMA_SESSIONS_PATH, _probe_worker_health, generate_reply_via_persistent_session
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text, send_private_reply
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
@@ -92,8 +91,9 @@ def _delete_message(message_id: str, group_id: str, user_id: str) -> dict[str, A
 
 
 def _pin_existing_persistent_session_model(session_key: str, model: str, provider: str) -> dict[str, Any]:
+    sessions_path = get_active_agent_sessions_path()
     try:
-        sessions = json.loads(OPENCLAW_QQMA_SESSIONS_PATH.read_text(encoding='utf-8'))
+        sessions = json.loads(sessions_path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return {'ok': False, 'reason': 'session_store_missing'}
     except Exception as exc:
@@ -108,10 +108,22 @@ def _pin_existing_persistent_session_model(session_key: str, model: str, provide
     after = {key: entry.get(key) for key in ('model', 'modelProvider', 'modelOverride')}
     if before != after:
         try:
-            OPENCLAW_QQMA_SESSIONS_PATH.write_text(json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            sessions_path.write_text(json.dumps(sessions, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
         except Exception as exc:
             return {'ok': False, 'reason': f'session_pin_error:{exc.__class__.__name__}'}
     return {'ok': True, 'session_key': str(session_key), 'changed': before != after, **after}
+
+
+def _legacy_persistent_qqma_submit(payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+    from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
+
+    return generate_reply_via_persistent_session(payload, timeout_seconds)
+
+
+def _legacy_persistent_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str, Any]:
+    from qq_agent_service.app.openclaw_persistent_backend import _probe_worker_health
+
+    return _probe_worker_health(worker_url, timeout_seconds=timeout_seconds)
 
 
 def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -185,7 +197,7 @@ def build_framework_bridge() -> FrameworkBridge:
         friend_request_setter=_set_friend_add_request,
         doubt_friend_request_setter=_set_doubt_friends_add_request,
         group_add_request_reviewer=_review_group_add_request,
-        persistent_qqma_submitter=generate_reply_via_persistent_session,
+        persistent_qqma_submitter=_legacy_persistent_qqma_submit,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
         private_reply_sender=send_private_reply,
@@ -193,7 +205,7 @@ def build_framework_bridge() -> FrameworkBridge:
         qqma_turn_context_builder=_prepare_qqma_turn_context,
         qqma_reply_generator=generate_model_reply,
         outbound_text_normalizer=final_outbound_text_guard,
-        persistent_worker_health_probe=_probe_worker_health,
+        persistent_worker_health_probe=_legacy_persistent_worker_health,
         existing_persistent_session_model_pinner=_pin_existing_persistent_session_model,
         group_image_sender=send_group_image,
         group_segments_sender=send_group_segments,

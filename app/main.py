@@ -43,13 +43,11 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
-from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
-from qq_agent_service.app.qqma_session_mirror import ensure_listener as ensure_qqma_mirror_listener, listener_status as qqma_mirror_listener_status, notify_route_polling_activated as notify_qqma_route_polling_activated, start_listener as start_qqma_mirror_listener, stop_listener as stop_qqma_mirror_listener  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
-from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event  # type: ignore
+from qq_agent_service.app.model_backend import configured_backend_mode
 from app.qqma_delivery_projection import (
     direct_reply_payload,
     direct_reply_user_id,
@@ -72,6 +70,7 @@ ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
 _ASYNC_TURNS = AsyncTurnTracker()
+_LEGACY_REPLY_TRANSPORT_ENABLED = configured_backend_mode() == 'persistent'
 
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
@@ -83,38 +82,42 @@ QQ_ADAPTER_RUNTIME = register_active_qq_adapter_runtime(build_qq_adapter_runtime
     public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
 ))
 
-@app.post('/internal/qqma-source-reply-event')
-async def internal_qqma_source_reply_event(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail='invalid_json')
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail='invalid_json')
-    persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-    worker_url = str(persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916')
-    try:
-        result = forward_source_reply_event(body, worker_url)
-        notify_qqma_route_polling_activated()
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
+if _LEGACY_REPLY_TRANSPORT_ENABLED:
+    @app.post('/internal/qqma-source-reply-event')
+    async def internal_qqma_source_reply_event(request: Request):
+        from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated
+        from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event
+
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail='invalid_json')
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail='invalid_json')
+        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
+        worker_url = str(persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916')
+        try:
+            result = forward_source_reply_event(body, worker_url)
+            notify_route_polling_activated()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            unified_audit(
+                'internal_qqma_source_reply_relay_failed',
+                exception_type=exc.__class__.__name__,
+                error_preview=str(exc)[:300],
+                run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
+                tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+            )
+            raise HTTPException(status_code=502, detail='worker_source_reply_relay_failed')
         unified_audit(
-            'internal_qqma_source_reply_relay_failed',
-            exception_type=exc.__class__.__name__,
-            error_preview=str(exc)[:300],
+            'internal_qqma_source_reply_relayed',
+            duplicate=bool(result.get('duplicate')),
             run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
             tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
+            text_chars=len(str(body.get('text') or body.get('message') or '')),
         )
-        raise HTTPException(status_code=502, detail='worker_source_reply_relay_failed')
-    unified_audit(
-        'internal_qqma_source_reply_relayed',
-        duplicate=bool(result.get('duplicate')),
-        run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
-        tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
-        text_chars=len(str(body.get('text') or body.get('message') or '')),
-    )
-    return result
+        return result
 
 
 def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
@@ -192,18 +195,23 @@ async def internal_plugin_capability(capability: str, request: Request):
 @app.on_event('startup')
 async def _startup_plugin_lifecycle_coordinator() -> None:
     await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.pre_mirror')
-    mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
-    persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-    if bool(mirror_cfg.get('enabled', True)):
-        start_qqma_mirror_listener(
-            worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
-            interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
-            dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
-            max_workers=int(mirror_cfg.get('max_workers') or 1),
-        )
+    if _LEGACY_REPLY_TRANSPORT_ENABLED:
+        from qq_agent_service.app.qqma_session_mirror import start_listener
+
+        mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
+        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
+        if bool(mirror_cfg.get('enabled', True)):
+            start_listener(
+                worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
+                interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
+                dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
+                max_workers=int(mirror_cfg.get('max_workers') or 1),
+            )
     await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_mirror')
     history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
-    if bool(history_cfg.get('enabled', True)):
+    if _LEGACY_REPLY_TRANSPORT_ENABLED and bool(history_cfg.get('enabled', True)):
+        from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler
+
         acl_cfg = (CFG.get('acl') or {}) if isinstance(CFG, dict) else {}
         start_private_history_reconciler(
             client=QQ_ADAPTER_RUNTIME.client,
@@ -221,9 +229,14 @@ async def _shutdown_plugin_lifecycle_coordinator() -> None:
     if not drained:
         audit('adapter_turn_shutdown_drain_timed_out', {})
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop')
-    stop_private_history_reconciler()
+    if _LEGACY_REPLY_TRANSPORT_ENABLED:
+        from qq_agent_service.app.private_history_reconciler import stop_private_history_reconciler
+        from qq_agent_service.app.qqma_session_mirror import stop_listener
+
+        stop_private_history_reconciler()
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop')
-    stop_qqma_mirror_listener()
+    if _LEGACY_REPLY_TRANSPORT_ENABLED:
+        stop_listener()
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')
     audit('plugin_lifecycle_shutdown_complete', {})
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
@@ -540,23 +553,27 @@ def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:
 
 @app.get('/health')
 async def health():
-    mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
-    persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-    mirror_status = qqma_mirror_listener_status()
-    if bool(mirror_cfg.get('enabled', True)) and not bool(mirror_status.get('alive')):
-        mirror_status = ensure_qqma_mirror_listener(
-            worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
-            interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
-            dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
-            max_workers=int(mirror_cfg.get('max_workers') or 1),
-        ).get('after', mirror_status)
     plugin_health = plugin_runtime().collect_configured_health_projections()
-    return {
+    response = {
         'status': 'ok',
         'service': 'qqagent-unified',
-        'qqma_mirror_listener': mirror_status,
         **plugin_health,
     }
+    if _LEGACY_REPLY_TRANSPORT_ENABLED:
+        from qq_agent_service.app.qqma_session_mirror import ensure_listener, listener_status
+
+        mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
+        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
+        mirror_status = listener_status()
+        if bool(mirror_cfg.get('enabled', True)) and not bool(mirror_status.get('alive')):
+            mirror_status = ensure_listener(
+                worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
+                interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
+                dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
+                max_workers=int(mirror_cfg.get('max_workers') or 1),
+            ).get('after', mirror_status)
+        response['qqma_mirror_listener'] = mirror_status
+    return response
 
 
 @app.get('/static/{asset_root}/{file_path:path}')

@@ -12,31 +12,22 @@ from typing import Any
 from qqa_core import control_reservations
 
 from qq_agent_service.app.acl import is_system_master
+from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.config_service import (
     active_agent_session_key,
     available_qqma_models,
     current_qqma_primary_model,
+    get_active_agent_sessions_path,
     get_openclaw_cli_path,
     set_qqma_primary_model,
     set_session_model_override,
-)
-from qq_agent_service.app.openclaw_persistent_backend import (
-    OPENCLAW_QQMA_SESSIONS_PATH,
-    _cfg,
-    _log,
-    _probe_worker_health,
-    _read_json,
-    _reset_current_conversation,
-    _session_key_for_conversation,
-    _write_json,
-    build_conversation_id,
-    rotate_conversation_session,
 )
 
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 QQAGENT_ROOT = SERVICE_ROOT.parent
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
+OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
 OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
@@ -48,6 +39,61 @@ RESET_ALIASES = {
     '重置本群上下文': 'group',
     '重置我的私聊上下文': 'private',
 }
+
+
+def _log(event_type: str, payload: dict[str, Any]) -> None:
+    audit(str(event_type), **dict(payload))
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    temporary.replace(path)
+
+
+def build_conversation_id(group_id: str | None, user_id: str | None, lane: str = '') -> str:
+    group = str(group_id or '').strip()
+    user = str(user_id or '').strip()
+    clean_lane = str(lane or '').strip().replace(':', '_')
+    suffix = f':{clean_lane}' if clean_lane else ''
+    return f'group:{group}{suffix}' if group else f'private:{user or "unknown"}{suffix}'
+
+
+def _legacy_session_function(name: str):
+    from qq_agent_service.app import openclaw_persistent_backend
+
+    return getattr(openclaw_persistent_backend, name)
+
+
+def _cfg() -> dict[str, Any]:
+    return dict(_legacy_session_function('_cfg')())
+
+
+def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str, Any]:
+    return dict(_legacy_session_function('_probe_worker_health')(worker_url, timeout_seconds=timeout_seconds))
+
+
+def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
+    return str(_legacy_session_function('_session_key_for_conversation')(conversation_id, group_id, user_id, lane))
+
+
+def _reset_current_conversation(conversation_id: str, group_id: str | None, user_id: str | None) -> dict[str, Any]:
+    return dict(_legacy_session_function('_reset_current_conversation')(conversation_id, group_id, user_id))
+
+
+def rotate_conversation_session(scene: str, user_id: str | None, group_id: str | None, lane: str = '', *, reset_reason: str) -> tuple[str, str]:
+    return tuple(_legacy_session_function('rotate_conversation_session')(
+        scene, user_id, group_id, lane, reset_reason=reset_reason,
+    ))
 
 
 def _normalized_slash_command(content: str) -> str:

@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .openclaw_persistent_backend import generate_reply_via_persistent_session
 from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
 from .config_service import load_runtime_config
 from .air_task_runtime import get_air_task_runtime
@@ -167,6 +166,8 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
     if mode != 'persistent':
         return _generic_api_fallback('unsupported_model_backend_mode')
     try:
+        from .openclaw_persistent_backend import generate_reply_via_persistent_session
+
         reply = generate_reply_via_persistent_session(payload, timeout_seconds)
         if not isinstance(reply, dict):
             return dict(FALLBACK_REPLY)
