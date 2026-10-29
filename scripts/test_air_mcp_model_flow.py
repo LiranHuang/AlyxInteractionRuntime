@@ -24,7 +24,7 @@ os.environ.update({
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
 
-from qq_agent_service.app import model_backend, router
+from qq_agent_service.app import framework_bridge, model_backend, router
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
 
@@ -49,6 +49,34 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             assert '_air_session_id' not in claimed['payload']
             assert '_air_delivery_context' not in claimed['payload']
             assert claimed['payload']['content'] == 'hello'
+        finally:
+            runtime.close()
+
+
+def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        payload = {
+            'task_type': 'newcomer_joined', 'content': 'welcome',
+            'current_user_message': 'welcome',
+            'current_speaker': {'display_name': 'new user'},
+        }
+        try:
+            with patch.object(framework_bridge, 'active_snowluma_account_id', lambda: '10001'), \
+                 patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: runtime):
+                submitted = framework_bridge._submit_air_model_task(
+                    payload, 'group', '20002', '30003', 'notice-1', '',
+                )
+            assert submitted['session_id'] == 'g:30003:u:20002'
+            claimed = runtime.claim('10001', 'dsh')
+            assert claimed is not None and claimed['task_id'] == submitted['task_id']
+            assert claimed['payload']['_openclaw_ingress']['transport'] == 'plugin'
+            runtime.bind_session(claimed['task_id'], '10001', 'dsh', 'backend-session')
+            runtime.complete(claimed['task_id'], '10001', 'dsh', {'reply': 'hello'})
+            delivery = runtime.claim_delivery('10001', 'air-outbound')
+            assert delivery is not None
+            assert delivery['delivery_context']['request']['scene'] == 'group'
+            assert delivery['delivery_context']['router']['message_id'] == 'notice-1'
         finally:
             runtime.close()
 

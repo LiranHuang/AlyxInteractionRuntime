@@ -7,7 +7,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from qq_agent_service.app import router
-from qq_agent_service.app.openclaw_persistent_backend import _conversation_lane_for_payload, build_conversation_id
 from plugins.join_workflows import newcomer_followup as nf
 from plugins.join_workflows import welcome as join_welcome
 from qqa_plugin_sdk import FrameworkBridge, PluginServices
@@ -25,7 +24,10 @@ def _framework_bridge(submitter, *, runtime_config_loader=None, feature_enabled_
         worker_post_json=lambda *_args: {},
         send_group_text=group_text_sender or (lambda *_args, **_kwargs: {'success': True}),
         mark_group_essence=lambda _message_id: {},
-        persistent_qqma_submitter=submitter,
+        air_model_task_submitter=lambda payload, scene, user_id, group_id, message_id, session_id: submitter(payload, {
+            'scene': scene, 'user_id': user_id, 'group_id': group_id,
+            'message_id': message_id, 'session_id': session_id,
+        }),
         qqma_prompt_payload_builder=router._build_qqma_prompt_payload,
         runtime_config_loader=runtime_config_loader,
         feature_enabled_lookup=feature_enabled_lookup,
@@ -63,7 +65,7 @@ def run() -> dict:
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
+            with _followup_bridge(lambda payload, context: captured.append(payload) or {'task_id': 'task-1', 'session_id': 'g:111840729:u:2598066179'}):
                 nf.activate('111840729', '2598066179')
                 result = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='我是新人，刚进群', message_id='m1', recent=[])
                 assert result.get('submitted') is True, result
@@ -74,14 +76,13 @@ def run() -> dict:
                 assert payload['user_profile']['user_id'] == '2598066179', payload
                 assert payload['conversation_context'] == {'recent': [], 'summary': ''}, payload
                 assert payload.get('user_input_with_ids'), 'newcomer route must use canonical QQMA payload builder identity block'
-                assert _conversation_lane_for_payload(payload) == ''
-                assert build_conversation_id(payload['group']['group_id'], payload['user']['user_id'], _conversation_lane_for_payload(payload)) == 'group:111840729'
+                assert result['session_key'] == 'g:111840729:u:2598066179'
 
     def t_newcomer_low_signal_stays_silent_before_qqma():
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply': 'should-not-run'}):
+            with _followup_bridge(lambda payload, context: captured.append(payload) or {'reply': 'should-not-run'}):
                 nf.activate('111840729', '2598066179')
                 result = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='哈哈哈', message_id='m-low', recent=[])
                 assert result.get('submitted') is False, result
@@ -94,7 +95,7 @@ def run() -> dict:
         with tempfile.TemporaryDirectory() as td:
             nf.STATE_PATH = Path(td) / 'newcomer_followups.json'
             captured: list[dict] = []
-            with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True}):
+            with _followup_bridge(lambda payload, context: captured.append(payload) or {'task_id': 'task-1', 'session_id': 'g:111840729:u:2598066179'}):
                 nf.activate('111840729', '2598066179')
                 first = nf.submit_newcomer_non_at_message(group_id='111840729', user_id='2598066179', text='请问怎么改群名片？', message_id='m-q1', recent=[])
                 assert first.get('submitted') is True and first.get('reason') == 'active_newcomer_followup', first
@@ -139,6 +140,7 @@ def run() -> dict:
                 assert result.get('status') == 'sent', result
                 assert sent and sent[0][0] == '111840729'
                 assert submitted and submitted[0]['group_id'] == '111840729' and submitted[0]['user_id'] == '2598066179'
+                assert submitted[0]['event_id'], submitted
                 assert any(e == 'join_welcome_qqma_followup_submitted' for e, _ in audits), audits
             finally:
                 join_welcome._enabled = orig_enabled
@@ -235,10 +237,11 @@ def run() -> dict:
 
     def t_submit_join_notice_includes_join_request_comment_in_payload():
         captured: list[dict] = []
-        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
+        with _followup_bridge(lambda payload, context: captured.append(payload) or {'task_id': 'task-notice', 'session_id': 'g:111840729:u:2598066179'}):
             result = nf.submit_join_notice(
                 group_id='111840729',
                 user_id='2598066179',
+                event_id='notice-comment',
                 join_request_comment='问题：所在分团+游戏昵称\n答案：V团 RemarkPlayer',
             )
             assert result.get('submitted') is True, result
@@ -248,8 +251,8 @@ def run() -> dict:
 
     def t_external_join_notice_prompt_is_cute_and_mentions_recharge_dm():
         captured: list[dict] = []
-        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
-            result = nf.submit_join_notice(group_id='894271601', user_id='HondaDreamWing')
+        with _followup_bridge(lambda payload, context: captured.append(payload) or {'task_id': 'task-external', 'session_id': 'g:894271601:u:HondaDreamWing'}):
+            result = nf.submit_join_notice(group_id='894271601', user_id='HondaDreamWing', event_id='notice-external')
             assert result.get('submitted') is True, result
             assert captured, captured
             message = captured[-1]['current_user_message']
@@ -263,8 +266,8 @@ def run() -> dict:
 
     def t_main_group_join_notice_mentions_recharge_dm_once():
         captured: list[dict] = []
-        with _followup_bridge(lambda payload, timeout_seconds: captured.append(payload) or {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:conv:test'}):
-            result = nf.submit_join_notice(group_id='111840729', user_id='NewMainMember')
+        with _followup_bridge(lambda payload, context: captured.append(payload) or {'task_id': 'task-main', 'session_id': 'g:111840729:u:NewMainMember'}):
+            result = nf.submit_join_notice(group_id='111840729', user_id='NewMainMember', event_id='notice-main')
             assert result.get('submitted') is True, result
             assert captured, captured
             message = captured[-1]['current_user_message']

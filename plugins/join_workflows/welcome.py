@@ -224,7 +224,7 @@ def handle_group_increase(event: dict[str, Any], *, rename_result: dict[str, Any
         audit('join_welcome_sent', {'group_id': group_id, 'user_id': user_id})
         if bool(_cfg().get('qqma_proactive_welcome', True)):
             try:
-                notify = submit_join_notice(group_id=group_id, user_id=user_id, welcome_text=str(msg if 'msg' in locals() else ''), join_request_comment=join_request_comment)
+                notify = submit_join_notice(group_id=group_id, user_id=user_id, event_id=notice_id or dk, welcome_text=str(msg if 'msg' in locals() else ''), join_request_comment=join_request_comment)
                 audit('join_welcome_qqma_followup_submitted', {'group_id': group_id, 'user_id': user_id, 'submitted': bool(notify.get('submitted')), 'session_key': str(notify.get('session_key') or ''), 'has_join_request_comment': bool(join_request_comment)})
             except Exception as exc:
                 audit('join_welcome_qqma_followup_failed', {'group_id': group_id, 'user_id': user_id, 'error': str(exc)[:200]})

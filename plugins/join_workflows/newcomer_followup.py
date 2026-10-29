@@ -157,11 +157,12 @@ def _payload_base(*, task_type: str, group_id: str, user_id: str, content: str, 
     return payload
 
 
-def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', join_request_comment: str = '', recent: list[dict] | None = None, timeout_seconds: int = 20) -> dict[str, Any]:
+def submit_join_notice(*, group_id: str, user_id: str, event_id: str, welcome_text: str = '', join_request_comment: str = '', recent: list[dict] | None = None) -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
-    if not gid or not uid:
-        return {'submitted': False, 'reason': 'missing_group_or_user'}
+    mid = str(event_id or '').strip()
+    if not gid or not uid or not mid:
+        return {'submitted': False, 'reason': 'missing_group_user_or_event'}
     activate(gid, uid)
     if gid == '894271601':
         card_hint = '军团+游戏昵称'
@@ -180,12 +181,14 @@ def submit_join_notice(*, group_id: str, user_id: str, welcome_text: str = '', j
     remark = re.sub(r'\s+', ' ', str(join_request_comment or '').strip())
     if remark:
         content += f'\n入群申请备注（仅供理解新人来意，不要原文复述或泄露不必要隐私）：{remark[:300]}'
-    payload = _payload_base(task_type='newcomer_joined', group_id=gid, user_id=uid, content=content, recent=recent or [])
-    result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)
-    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else ''}
+    payload = _payload_base(task_type='newcomer_joined', group_id=gid, user_id=uid, content=content, message_id=mid, recent=recent or [])
+    result = _framework_bridge().submit_air_model_task(
+        payload, scene='group', user_id=uid, group_id=gid, message_id=mid,
+    )
+    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_id') or '') if isinstance(result, dict) else ''}
 
 
-def submit_newcomer_non_at_message(*, group_id: str, user_id: str, text: str, message_id: str = '', recent: list[dict] | None = None, current_speaker: dict[str, Any] | None = None, timeout_seconds: int = 20) -> dict[str, Any]:
+def submit_newcomer_non_at_message(*, group_id: str, user_id: str, text: str, message_id: str = '', recent: list[dict] | None = None, current_speaker: dict[str, Any] | None = None) -> dict[str, Any]:
     gid = str(group_id or '').strip()
     uid = str(user_id or '').strip()
     clean = str(text or '').strip()
@@ -195,11 +198,15 @@ def submit_newcomer_non_at_message(*, group_id: str, user_id: str, text: str, me
     should_submit, reason = _should_submit_newcomer_non_at(clean, item)
     if not should_submit:
         return {'submitted': False, 'reason': reason}
-    payload = _payload_base(task_type='newcomer_group_chat', group_id=gid, user_id=uid, content=clean, message_id=message_id, recent=recent or [], current_speaker=current_speaker)
-    seed = str(message_id or f'{gid}:{uid}:{int(time.time() * 1000)}')
+    seed = str(message_id or hashlib.sha256(
+        f'{gid}\0{uid}\0{float(item.get("created_at") or 0)}\0{int(item.get("submitted_count") or 0)}\0{clean}'.encode('utf-8'),
+    ).hexdigest())
+    payload = _payload_base(task_type='newcomer_group_chat', group_id=gid, user_id=uid, content=clean, message_id=seed, recent=recent or [], current_speaker=current_speaker)
     payload['observed_subsession_lane'] = 'observed_newcomer_' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:8]
     payload['newcomer_followup']['route'] = 'short_lived_observed_subsession'
     payload['newcomer_followup']['short_lifecycle'] = {'enabled': True, 'ttl_seconds': 180, 'writeback': 'group_memory_and_turn_correlation_only'}
-    result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)
+    result = _framework_bridge().submit_air_model_task(
+        payload, scene='group', user_id=uid, group_id=gid, message_id=seed,
+    )
     _mark_newcomer_non_at_submitted(gid, uid)
-    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_key') or '') if isinstance(result, dict) else '', 'expires_at': item.get('expires_at'), 'reason': reason}
+    return {'submitted': True, 'result': result, 'session_key': str((result or {}).get('session_id') or '') if isinstance(result, dict) else '', 'expires_at': item.get('expires_at'), 'reason': reason}

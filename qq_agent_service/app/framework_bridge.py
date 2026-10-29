@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.request
 from typing import Any
 
@@ -16,6 +17,8 @@ from qq_agent_service.app.model_backend import generate_reply as generate_model_
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text, send_private_reply
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.reply_normalizer import final_outbound_text_guard
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
+from qq_agent_service.app.state import conversation_key
 from qq_agent_service.app.time_service import beijing_iso
 
 
@@ -126,6 +129,65 @@ def _legacy_persistent_worker_health(worker_url: str, timeout_seconds: int = 5) 
     return _probe_worker_health(worker_url, timeout_seconds=timeout_seconds)
 
 
+def _submit_air_model_task(
+    payload: dict[str, Any],
+    scene: str,
+    user_id: str,
+    group_id: str,
+    message_id: str,
+    session_id: str,
+) -> dict[str, Any]:
+    """Queue a plugin-owned turn without creating a second model transport."""
+    from qq_agent_service.app.air_task_runtime import get_air_task_runtime
+    from qq_agent_service.app.router import _model_task_delivery_context
+
+    clean_scene = str(scene or '').strip().lower()
+    uid = str(user_id or '').strip()
+    gid = str(group_id or '').strip()
+    mid = str(message_id or '').strip()
+    if clean_scene not in {'group', 'private'} or not uid or not mid:
+        raise ValueError('AIR plugin model task identity is incomplete')
+    if clean_scene == 'group' and not gid:
+        raise ValueError('AIR group model task has no group identity')
+    if clean_scene == 'private' and gid:
+        raise ValueError('AIR private model task cannot carry a group identity')
+    account_id = active_snowluma_account_id()
+    if not account_id:
+        raise RuntimeError('AIR account identity is not ready')
+    prepared = dict(payload)
+    current_text = str(prepared.get('current_user_message') or prepared.get('content') or '').strip()
+    if not current_text:
+        raise ValueError('AIR plugin model task has no content')
+    speaker = prepared.get('current_speaker') if isinstance(prepared.get('current_speaker'), dict) else {}
+    resolved_session_id = str(session_id or '').strip() or conversation_key(uid, gid)
+    prepared['message_id'] = mid
+    prepared['_air_session_id'] = resolved_session_id
+    prepared['_openclaw_ingress'] = {
+        'user_trigger': False,
+        'transport': 'plugin',
+        'account_id': account_id,
+        'user_id': uid,
+        'group_id': gid,
+    }
+    delivery_state = {
+        'prompt_context': dict(prepared.get('turn_prompt_context') or {}) if isinstance(prepared.get('turn_prompt_context'), dict) else {},
+        'delivery_effect': prepared.get('delivery_effect') if isinstance(prepared.get('delivery_effect'), dict) else None,
+    }
+    delivery_context = _model_task_delivery_context(
+        scene=clean_scene, user_id=uid, group_id=gid, content=current_text,
+        current_text=current_text, message_id=mid, raw_message_id=mid,
+        timestamp=beijing_iso(), transport='plugin', account_id=account_id,
+        trusted_identity=True, display_name=str(speaker.get('display_name') or uid),
+        sender_card=str(speaker.get('card') or ''), nickname=str(speaker.get('nickname') or ''),
+        sender_title=str(speaker.get('title') or speaker.get('special_title') or ''),
+        sender_role=str(speaker.get('group_role') or 'user'), raw_text=current_text,
+        message_segments=[], ingress_started_at=float(prepared.get('_ingress_started_at') or time.time()),
+        reply_to_bot_mention=False, delivery_state=delivery_state,
+        task_type=str(prepared.get('task_type') or 'chat'),
+    )
+    return get_air_task_runtime().submit_model_task(prepared, delivery_context)
+
+
 def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """Late-bind the generic assembler to avoid a framework-bridge/router import cycle."""
     from qq_agent_service.app.router import _build_qqma_prompt_payload as build_payload
@@ -198,6 +260,7 @@ def build_framework_bridge() -> FrameworkBridge:
         doubt_friend_request_setter=_set_doubt_friends_add_request,
         group_add_request_reviewer=_review_group_add_request,
         persistent_qqma_submitter=_legacy_persistent_qqma_submit,
+        air_model_task_submitter=_submit_air_model_task,
         qqma_prompt_payload_builder=_build_qqma_prompt_payload,
         group_reply_sender=send_group_reply,
         private_reply_sender=send_private_reply,

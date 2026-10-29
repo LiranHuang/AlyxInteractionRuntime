@@ -57,6 +57,18 @@ class PersistentQQMASubmitter(Protocol):
     def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
 
 
+class AirModelTaskSubmitter(Protocol):
+    def __call__(
+        self,
+        payload: dict[str, Any],
+        scene: str,
+        user_id: str,
+        group_id: str,
+        message_id: str,
+        session_id: str,
+    ) -> dict[str, Any]: ...
+
+
 class GroupReplySender(Protocol):
     def __call__(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]: ...
 
@@ -124,6 +136,7 @@ class FrameworkBridge:
     doubt_friend_request_setter: DoubtFriendRequestSetter | None = None
     group_add_request_reviewer: GroupAddRequestReviewer | None = None
     persistent_qqma_submitter: PersistentQQMASubmitter | None = None
+    air_model_task_submitter: AirModelTaskSubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
     private_reply_sender: PrivateReplySender | None = None
@@ -253,6 +266,25 @@ class FrameworkBridge:
         if self.persistent_qqma_submitter is None:
             raise RuntimeError('persistent QQMA submitter is not configured')
         value = self.persistent_qqma_submitter(dict(payload), int(timeout_seconds))
+        return dict(value) if isinstance(value, dict) else {}
+
+    def submit_air_model_task(
+        self,
+        payload: dict[str, Any],
+        *,
+        scene: str,
+        user_id: str,
+        group_id: str = '',
+        message_id: str,
+        session_id: str = '',
+    ) -> dict[str, Any]:
+        """Queue one plugin-initiated turn through AIR's canonical MCP task owner."""
+        if self.air_model_task_submitter is None:
+            raise RuntimeError('AIR model task submitter is not configured')
+        value = self.air_model_task_submitter(
+            dict(payload), str(scene), str(user_id), str(group_id),
+            str(message_id), str(session_id),
+        )
         return dict(value) if isinstance(value, dict) else {}
 
     def build_qqma_prompt_payload(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
