@@ -261,10 +261,14 @@ def _assert_legacy_reply_paths_absent(name: str) -> None:
         'print(json.dumps({"loaded":[item for item in legacy if item in sys.modules],'
         '"relay_route":any(getattr(route,"path","")=="/internal/qqma-source-reply-event" for route in app.routes),'
         '"relay_module":Path("/opt/alyx/qq_agent_service/app/qqma_source_reply_relay.py").exists(),'
-        '"relay_plugin":Path("/opt/alyx/plugins/qqma-source-reply-relay").exists()}))'
+        '"relay_plugin":Path("/opt/alyx/plugins/qqma-source-reply-relay").exists(),'
+        '"history_module":Path("/opt/alyx/qq_agent_service/app/private_history_reconciler.py").exists()}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
-    assert result == {'loaded': [], 'relay_route': False, 'relay_module': False, 'relay_plugin': False}
+    assert result == {
+        'loaded': [], 'relay_route': False, 'relay_module': False,
+        'relay_plugin': False, 'history_module': False,
+    }
 
 
 def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
