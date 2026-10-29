@@ -12,6 +12,45 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
+def test_deer_uses_wotb_service_for_binding_and_suggestion():
+    from plugins.deer import runtime as deer
+
+    class Service:
+        def binding_for_user(self, user_id):
+            return {'nickname': 'Bound'} if user_id == '12345' else None
+
+        def suggest_auto_bind_for_unbound(self, context, content):
+            assert context['user_id'] == '99999'
+            assert content == '🦌'
+            return 'binding suggestion'
+
+    previous = deer._WOTB_SERVICE
+    try:
+        deer.configure_wotb_service(Service())
+        assert deer._load_wotb_binding('12345') == {'nickname': 'Bound'}
+        assert deer._require_wotb_binding('group', '12345', context={}, content='🦌') is None
+        assert deer._require_wotb_binding('group', '99999', context={'user_id': '99999'}, content='🦌')['reply'] == 'binding suggestion'
+        deer.configure_wotb_service(None)
+        assert '暂不可用' in deer._require_wotb_binding('group', '99999', context={}, content='🦌')['reply']
+    finally:
+        deer.configure_wotb_service(previous)
+
+
+def test_deer_command_resolves_enabled_wotb_service(monkeypatch):
+    from plugins.deer import plugin as deer_plugin
+    from qqa_plugin_sdk import PluginContext, PluginServices
+
+    service = object()
+    captured = []
+    monkeypatch.setattr(deer_plugin, '_looks_like_deer', lambda *_: True)
+    monkeypatch.setattr(deer_plugin.deer_checkin, 'configure_wotb_service', captured.append)
+    monkeypatch.setattr(deer_plugin.deer_checkin, 'try_handle', lambda *_: {'handled': True, 'reply': 'ok'})
+    plugin = deer_plugin.DeerPlugin(services=PluginServices(service_lookup=lambda name: service if name == 'wotb' else None))
+    result = plugin.on_message(PluginContext.from_legacy('🦌', {'user_id': '12345', 'group_id': '23456'}))
+    assert result.reply == 'ok'
+    assert captured == [service]
+
+
 def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 

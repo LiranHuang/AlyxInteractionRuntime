@@ -32,6 +32,11 @@ class DeerPlugin:
         text = str(context.content or '').strip()
         if not _looks_like_deer(text, legacy_context):
             return PluginResult.pass_(plugin=self.name, reason='not_deer')
+        try:
+            wotb_service = self.services.plugin_service('wotb')
+        except Exception:
+            wotb_service = None
+        deer_checkin.configure_wotb_service(wotb_service)
         self.services.audit(
             'deer_plugin_claimed',
             message_id=context.message_id,

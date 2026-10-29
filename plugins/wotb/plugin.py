@@ -44,6 +44,9 @@ class WotbRouteService:
         item = bucket.get(uid) if isinstance(bucket, dict) else None
         return item if isinstance(item, dict) else None
 
+    def suggest_auto_bind_for_unbound(self, context: dict[str, Any], content: str = '') -> str:
+        return wotb_runtime.suggest_auto_bind_for_unbound(context, content)
+
     def clan_member_role(
         self,
         server: str,

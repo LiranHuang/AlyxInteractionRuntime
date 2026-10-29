@@ -17,7 +17,6 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from plugins.economy.state import asset_service
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
@@ -27,6 +26,12 @@ from qq_agent_service.app.time_service import beijing_now
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_WOTB_SERVICE: Any | None = None
+
+
+def configure_wotb_service(service: Any | None) -> None:
+    global _WOTB_SERVICE
+    _WOTB_SERVICE = service
 
 
 def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
@@ -519,10 +524,9 @@ def _load_wotb_binding(user_id: str) -> dict[str, Any] | None:
     if not uid:
         return None
     try:
-        path = get_wotb_bindings_path()
-        data = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-        bucket = data.get('global') if isinstance(data, dict) and isinstance(data.get('global'), dict) else {}
-        item = bucket.get(uid) if isinstance(bucket, dict) else None
+        if _WOTB_SERVICE is None:
+            return None
+        item = _WOTB_SERVICE.binding_for_user(uid)
         if isinstance(item, dict) and str(item.get('nickname') or '').strip():
             return item
     except Exception as exc:
@@ -538,8 +542,13 @@ def _require_wotb_binding(group_id: str, user_id: str, *, context: dict[str, Any
     audit('deer_wotb_binding_gate_denied', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id))
     if target_label == '对方':
         return {'handled': True, 'reply': '这个用户还没有绑定 WOTB 账号喵，请让 TA 发送 @Alyx 绑定WOTB账号 游戏昵称。'}
-    from plugins.wotb import runtime as wotb_stats
-    reply = wotb_stats.suggest_auto_bind_for_unbound(dict(context or {}), content)
+    if _WOTB_SERVICE is None:
+        return {'handled': True, 'reply': 'WOTB 绑定服务暂不可用，请稍后再试喵。'}
+    try:
+        reply = _WOTB_SERVICE.suggest_auto_bind_for_unbound(dict(context or {}), content)
+    except Exception as exc:
+        audit('deer_wotb_binding_suggestion_failed', error_type=exc.__class__.__name__)
+        return {'handled': True, 'reply': 'WOTB 绑定服务暂不可用，请稍后再试喵。'}
     return {'handled': True, 'reply': str(reply or '')}
 
 
