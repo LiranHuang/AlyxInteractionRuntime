@@ -49,7 +49,6 @@ _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 _INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
 _ENV_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
-_ACTIVE_AGENT_ID_RE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 
 
 class ReleaseContractError(ValueError):
@@ -222,14 +221,15 @@ def render_release_plan(plan: dict[str, Any], output_root: Path) -> dict[str, Pa
 
 def provision_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str,
-    instance_name: str, instance_root: Path, air_port: int,
+    instance_name: str, instance_root: Path, ingress_port: int, mcp_port: int,
 ) -> dict[str, Any]:
-    """Create an external, operator-completed AIR instance skeleton only."""
+    """Create one external AIR instance with exactly two public listeners."""
     plan = build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
     if not _INSTANCE_NAME_RE.fullmatch(instance_name):
         raise ReleaseContractError('invalid_instance_name')
-    if not 1 <= int(air_port) <= 65535:
-        raise ReleaseContractError('invalid_air_port')
+    ports = (int(ingress_port), int(mcp_port))
+    if any(port < 1 or port > 65535 for port in ports) or len(set(ports)) != 2:
+        raise ReleaseContractError('invalid_instance_ports')
     raw_root = str(instance_root)
     if any(char in raw_root for char in ('\r', '\n', '$', '"', "'", '#', '=', ' ', '\t')):
         raise ReleaseContractError('invalid_instance_root')
@@ -250,15 +250,15 @@ def provision_instance(
         runtime_root.mkdir()
         (target / 'openclaw').mkdir()
         rendered = render_release_plan(plan, runtime_root)
+        (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {}}\n', encoding='utf-8')
         environment = '\n'.join((
             f'ALYX_INSTANCE={instance_name}',
-            f'ALYX_AIR_PORT={int(air_port)}',
             f'ALYX_INBOUND_ADAPTER={inbound_id}',
             f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
             f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
-            'ALYX_GATEWAY_URL=replace-with-instance-gateway-url',
-            'OPENCLAW_GATEWAY_TOKEN=replace-with-secret-store-value',
-            'ALYX_WORKER_SESSION_KEY=agent:qqmanageragent:main',
+            f'ALYX_INGRESS_HOST_PORT={ports[0]}',
+            f'ALYX_MCP_HOST_PORT={ports[1]}',
+            'ALYX_MCP_TOKEN=replace-with-at-least-24-character-secret',
             'ALYX_IMAGE_TAG=local',
             'ALYX_OPENCLAW_VERSION=2026.10.5',
             '',
@@ -268,8 +268,8 @@ def provision_instance(
         (target / 'NEXT_STEPS.txt').write_text(
             'This is provisioned external instance input, not a deployed service.\n'
             f'Fill runtime/{_inbound_config_filename(inbound_id)}, runtime/alyx-runtime.runtime-config.yaml,\n'
-            'runtime/plugins.yaml, openclaw/openclaw.json and compose.env outside Git.\n'
-            'Then follow deploy/docker/README.md manually.\n', encoding='utf-8')
+            'runtime/plugins.yaml and the AIR MCP token in compose.env outside Git.\n'
+            'Port A receives inbound events; port B is the sole model-platform MCP interface.\n', encoding='utf-8')
     except Exception:
         if created and target.exists():
             shutil.rmtree(target)
@@ -335,11 +335,15 @@ def _validated_deploy_instance(
     if not _INSTANCE_NAME_RE.fullmatch(instance):
         raise ReleaseContractError('compose_environment_invalid_instance_name')
     try:
-        port = int(_require_real_environment_value(values, 'ALYX_AIR_PORT'))
+        ingress_port = int(_require_real_environment_value(values, 'ALYX_INGRESS_HOST_PORT'))
+        mcp_port = int(_require_real_environment_value(values, 'ALYX_MCP_HOST_PORT'))
     except ValueError as exc:
         raise ReleaseContractError('compose_environment_invalid_port') from exc
-    if not 1 <= port <= 65535:
+    if any(port < 1 or port > 65535 for port in (ingress_port, mcp_port)) or ingress_port == mcp_port:
         raise ReleaseContractError('compose_environment_invalid_port')
+    mcp_token = _require_real_environment_value(values, 'ALYX_MCP_TOKEN')
+    if len(mcp_token) < 24:
+        raise ReleaseContractError('compose_environment_mcp_token_too_short')
     expected_paths = {
         'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
         'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',
@@ -348,8 +352,6 @@ def _validated_deploy_instance(
         configured = Path(_require_real_environment_value(values, key)).expanduser().resolve()
         if configured != expected.resolve():
             raise ReleaseContractError(f'compose_environment_cross_instance_path:{key}')
-    for key in ('ALYX_GATEWAY_URL', 'OPENCLAW_GATEWAY_TOKEN', 'ALYX_WORKER_SESSION_KEY'):
-        _require_real_environment_value(values, key)
     runtime = root / 'runtime'
     inbound_config_filename = _inbound_config_filename(inbound_id)
     for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, inbound_config_filename, PLUGIN_CONFIG_FILENAME):
@@ -365,21 +367,12 @@ def _validated_deploy_instance(
     if not isinstance(runtime_config, dict) or not isinstance(bridge, dict) or not isinstance(inbound_config, dict) or not isinstance(plugins, dict):
         raise ReleaseContractError('runtime_configuration_invalid')
     acl = _mapping(runtime_config.get('acl'))
-    persistent_backend = _mapping(runtime_config.get('persistent_backend'))
-    agent_runtime = _mapping(runtime_config.get('agent_runtime') or {})
     trigger = _mapping(bridge.get('trigger'))
     if not isinstance(acl.get('allowed_groups'), list) or not acl['allowed_groups']:
         raise ReleaseContractError('runtime_acl_incomplete')
-    if str(persistent_backend.get('worker_url') or '').strip() != 'http://worker:18916':
-        raise ReleaseContractError('runtime_worker_url_invalid')
     bridge_self_id = str(trigger.get('self_id') or '').strip()
     if not bridge_self_id:
         raise ReleaseContractError('runtime_bridge_incomplete')
-    active_agent_id = str(agent_runtime.get('active_agent_id') or 'qqmanageragent').strip().lower()
-    if not _ACTIVE_AGENT_ID_RE.fullmatch(active_agent_id):
-        raise ReleaseContractError('runtime_agent_invalid')
-    if values['ALYX_WORKER_SESSION_KEY'] != f'agent:{active_agent_id}:main':
-        raise ReleaseContractError('compose_environment_worker_session_mismatch')
     if inbound_id == 'snowluma':
         adapter = _mapping(inbound_config.get('snowluma'))
         auth = _mapping(adapter.get('auth'))
@@ -467,7 +460,8 @@ def main() -> int:
     parser.add_argument('--provision-instance-root', type=Path)
     parser.add_argument('--apply-instance-root', type=Path)
     parser.add_argument('--instance-name')
-    parser.add_argument('--air-port', type=int)
+    parser.add_argument('--ingress-port', type=int)
+    parser.add_argument('--mcp-port', type=int)
     args = parser.parse_args()
     try:
         capabilities = load_capabilities()
@@ -478,11 +472,12 @@ def main() -> int:
             print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
             return 0
         if args.provision_instance_root is not None:
-            if not args.instance_name or args.air_port is None:
-                raise ReleaseContractError('instance_name_and_air_port_required')
+            if not args.instance_name or args.ingress_port is None or args.mcp_port is None:
+                raise ReleaseContractError('instance_name_and_two_ports_required')
             receipt = provision_instance(
                 capabilities, inbound_id=str(args.inbound), llm_id=str(args.llm),
-                instance_name=str(args.instance_name), instance_root=args.provision_instance_root, air_port=int(args.air_port),
+                instance_name=str(args.instance_name), instance_root=args.provision_instance_root,
+                ingress_port=int(args.ingress_port), mcp_port=int(args.mcp_port),
             )
             print(json.dumps({'ok': True, **receipt}, ensure_ascii=False))
             return 0

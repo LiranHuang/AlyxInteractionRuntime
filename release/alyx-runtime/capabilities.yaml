@@ -39,12 +39,12 @@ llm:
       - Codex app-server is experimental and is not a supported production transport.
       - Do not generate a production deployment plan for this option.
   deepseek_harness:
-    maturity: planned
-    production_deployable: false
-    persona_mode: generic_persona_injection_required
+    maturity: implemented
+    production_deployable: true
+    persona_mode: native_persona
     requirements:
-      - Implement the harness request, health, session, and output contract.
-      - Add secret-store integration and end-to-end provider tests.
+      - Install the AIR DSH adapter in the selected DeepSeek Harness profile.
+      - Configure the AIR MCP URL, account identity, workspace, preset, and token environment variable.
   workbuddy:
     maturity: planned
     production_deployable: false

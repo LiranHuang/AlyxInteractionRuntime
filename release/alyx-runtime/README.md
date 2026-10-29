@@ -70,34 +70,36 @@ capabilities have real adapters and acceptance evidence.
 
 ## Provision one external instance
 
-The implemented `snowluma + openclaw` and `napcat + openclaw` pairs can be
+The implemented SnowLuma, AIR MCP, OpenClaw and DeepSeek Harness paths can be
 provisioned. The
 PowerShell and Bash wrappers call the same Python owner and create a **new**
 external directory containing operator templates; they do not start Docker,
 log in, contact a provider, or write credentials.
 
 ```powershell
-./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --air-port 18910
+./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm deepseek_harness --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --ingress-port 18912 --mcp-port 18911
 ```
 
-Complete the generated `runtime/` files, OpenClaw configuration, and
-`compose.env` outside Git before following the Docker guide manually.
+Complete the generated `runtime/` files and replace the MCP token placeholder
+in `compose.env` outside Git before following the Docker guide manually. Port A
+accepts the selected account's SnowLuma events. Port B is the sole model-client
+interface. Reply delivery is not a third listener: the AIR container owns a
+durable outbound pump that calls the configured SnowLuma API.
 
 ## Start a completed instance
 
-After the operator has completed the selected inbound adapter and OpenClaw
-Gateway configuration, one command validates that instance and runs Compose preflight,
+After the operator has completed the selected inbound adapter and AIR MCP
+token, one command validates that instance and runs Compose preflight,
 build/start, and status checks:
 
 ```powershell
-./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm openclaw --apply-instance-root D:\alyx-alpha
+./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm deepseek_harness --apply-instance-root D:\alyx-alpha
 ```
 
 The Bash wrapper accepts the same arguments. This command never logs in to a
-provider, obtains credentials, changes a Gateway, or stops an existing AIR
+provider, obtains credentials, changes a model platform, or stops an existing AIR
 instance. It rejects placeholders, missing configuration, cross-instance
 mounts, a bridge identity that differs from the selected adapter account, and
-every unimplemented inbound or LLM selection before Docker runs. Its worker
-session key must remain the configured supported agent's `main` key; per-instance
-isolation is provided by the separately operated Gateway/state domain, not by
-inventing an incompatible session-key format.
+every unimplemented inbound or LLM selection before Docker runs. Each instance
+has its own configuration and state volumes; external model platforms only
+claim tasks, bind sessions, and complete tasks through that instance's MCP.
