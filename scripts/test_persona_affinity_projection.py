@@ -111,6 +111,37 @@ def test_qqma_identity_augmentation_uses_bound_profile_projection() -> None:
         assert retired_reader not in method
 
 
+def test_persona_scope_excludes_disabled_groups_and_preserves_enabled_private() -> None:
+    calls = []
+    identity = lambda **kwargs: calls.append(kwargs) or {'user_id': kwargs['user_id'], 'augmentation': {}}
+    plugin = _identity_plugin(identity)
+    plugin.config = {'scope': {'default': 'disabled', 'enabled_groups': ['12345'], 'disabled_groups': ['99999'], 'private_enabled': True}}
+    def invoke(operation, payload):
+        return plugin.on_message(PluginContext.from_legacy('', {
+            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+        }))
+    assert invoke(persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION, {'user_id': '1001', 'group_id': '99999', 'task_type': 'chat'}).payload['decision'] == {'outcome': 'not_applicable'}
+    assert invoke(persona_progression.QQMA_PROMPT_FRAGMENTS_OPERATION, {'user_id': '1001', 'group_id': '99999'}).payload['decision'] == {'outcome': 'available', 'fragments': []}
+    assert invoke(persona_progression.RECORD_USER_SEEN_OPERATION, {'user_id': '1001', 'group_id': '99999'}).payload['decision'] == {'outcome': 'success', 'wrote': False}
+    affinity = invoke(persona_progression.QQMA_AFFINITY_METADATA_OPERATION, {'user_id': '1001', 'group_id': '99999', 'affinity': {'delta': 1}}).payload['decision']
+    assert affinity['outcome'] == 'applied' and affinity['result'] == {'updated': False, 'reason': 'out_of_scope'}
+    for operation in (persona_progression.QQMA_WARDROBE_METADATA_OPERATION, persona_progression.QQMA_POSSIBLE_SCENE_METADATA_OPERATION):
+        assert invoke(operation, {'user_id': '1001', 'group_id': '99999'}).payload['decision']['result']['updated'] is False
+    state = {'reply': 'unchanged', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []}
+    for operation in (persona_progression.QQMA_OUTPUT_AFFINITY_OPERATION, persona_progression.QQMA_OUTPUT_SCENE_WARDROBE_OPERATION):
+        decision = invoke(operation, {'state': state, 'context': {'group_id': '99999'}}).payload['decision']
+        assert decision == {'outcome': 'available', 'state': state}
+    assert not calls
+    assert invoke(persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION, {'user_id': '1001', 'scene': 'group', 'task_type': 'chat'}).payload['decision'] == {'outcome': 'not_applicable'}
+    conflict = invoke(persona_progression.QQMA_OUTPUT_AFFINITY_OPERATION, {'group_id': '99999', 'state': state, 'context': {'group_id': '12345'}}).payload['decision']
+    assert conflict == {'outcome': 'available', 'state': state}
+    for group in ('12345', ''):
+        assert invoke(persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION, {'user_id': '1001', 'group_id': group, 'task_type': 'chat'}).payload['decision']['outcome'] == 'available'
+    assert len(calls) == 2
+    plugin.config['scope']['private_enabled'] = False
+    assert invoke(persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION, {'user_id': '1001', 'group_id': '', 'task_type': 'chat'}).payload['decision'] == {'outcome': 'not_applicable'}
+
+
 def test_plugin_applies_router_and_mirror_sources_with_legacy_equivalent_arguments() -> None:
     calls: list[dict] = []
     plugin = _plugin(lambda **kwargs: calls.append(kwargs) or {'updated': True, 'new_score': 52})

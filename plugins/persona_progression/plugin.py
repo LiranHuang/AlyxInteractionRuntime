@@ -177,6 +177,16 @@ class PersonaProgressionPlugin:
         """Use a supplied test double, otherwise the persona-owned provider."""
         return self.services.profile if self.services.profile is not None else self.service
 
+    def _scope_enabled(self, group_id: str) -> bool:
+        scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
+        group_id = str(group_id or '').strip()
+        if group_id.lower() == 'private':
+            group_id = ''
+        enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
+        disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
+        default = str(scope.get('default') or 'enabled').strip().lower() == 'enabled'
+        return (group_id not in disabled and (group_id in enabled or default)) if group_id else bool(scope.get('private_enabled', default))
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
         if operation not in {
@@ -199,6 +209,35 @@ class PersonaProgressionPlugin:
 
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+        scoped = 'group_id' in payload or 'group_id' in output_context or 'scene' in payload or 'scene' in output_context
+        outer_group = str(payload.get('group_id') or '').strip()
+        inner_group = str(output_context.get('group_id') or '').strip()
+        group_id = inner_group or outer_group
+        scene = str(output_context.get('scene') or payload.get('scene') or '').strip().lower()
+        ambiguous = bool(outer_group and inner_group and outer_group != inner_group) or (scene == 'group' and not group_id)
+        if scoped and (ambiguous or not self._scope_enabled(group_id)):
+            if operation == QQMA_IDENTITY_AUGMENTATION_OPERATION:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'not_applicable'}})
+            if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': []}})
+            if operation in {QQMA_OUTPUT_SCENE_WARDROBE_OPERATION, QQMA_OUTPUT_AFFINITY_OPERATION}:
+                parsed = self._qqma_output_input(payload)
+                return self._qqma_output_reply(parsed[0]) if parsed is not None else PluginResult.pass_(plugin=self.name, reason='invalid_output_state')
+            if operation == RECORD_USER_SEEN_OPERATION:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
+            if operation == QQMA_AFFINITY_METADATA_OPERATION:
+                affinity = payload.get('affinity') if isinstance(payload.get('affinity'), dict) else {}
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {
+                    'outcome': 'applied', 'result': {'updated': False, 'reason': 'out_of_scope'},
+                    'effective_affinity': dict(affinity), 'received_chapter_progress_delta': None,
+                    'suppression': {'suppressed': False, 'reason': 'out_of_scope', 'targets': [], 'current_chapter': None, 'current_progress': None},
+                }})
+            if operation in {QQMA_WARDROBE_METADATA_OPERATION, QQMA_POSSIBLE_SCENE_METADATA_OPERATION}:
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'applied', 'result': {'updated': False, 'reason': 'out_of_scope'}}})
+            if operation == QQMA_CUTSCENE_OPERATION:
+                return self._cutscene_decision('pass')
+            return PluginResult.pass_(plugin=self.name, reason='out_of_scope')
         if operation == IDENTITY_PROFILE_OPERATION:
             return self._identity_profile(payload)
         if operation == QQMA_POSSIBLE_SCENE_METADATA_OPERATION:
