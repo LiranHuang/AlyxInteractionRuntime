@@ -146,7 +146,7 @@ def test_successful_group_segments_text_emits_plugin_owned_memory_event():
     result, calls = _with_patches(fake, lambda: outbound.send_group_segments(
         '111840729',
         segments,
-        source='qqma_session_mirror',
+        source='air_task:test',
         context={'session_id': 's1', 'output_id': 'o1'},
     ))
     assert result['success'] is True

@@ -664,9 +664,9 @@ def test_unknown_private_media_send_preserves_claim_and_suppresses_retry():
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.get_snowluma_client = lambda: first
-            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='air_task:test', dedupe_ttl_seconds=3600)
             outbound.get_snowluma_client = lambda: second
-            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='air_task:test', dedupe_ttl_seconds=3600)
         finally:
             outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
@@ -689,9 +689,9 @@ def test_snowluma_sendmsg_timeout_private_media_preserves_claim_and_suppresses_r
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.get_snowluma_client = lambda: first
-            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            result1 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='air_task:test', dedupe_ttl_seconds=3600)
             outbound.get_snowluma_client = lambda: second
-            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            result2 = outbound.send_private_reply('534612161', f'图来了\nMEDIA:{image}', source='air_task:test', dedupe_ttl_seconds=3600)
         finally:
             outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
@@ -729,8 +729,8 @@ def test_private_duplicate_text_is_claimed_before_send_and_suppressed():
         try:
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound.get_snowluma_client = lambda: fake
-            first = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
-            second = outbound.send_private_text('534612161', '重复喵', source='qqma_session_mirror', dedupe_ttl_seconds=3600)
+            first = outbound.send_private_text('534612161', '重复喵', source='air_task:test', dedupe_ttl_seconds=3600)
+            second = outbound.send_private_text('534612161', '重复喵', source='air_task:test', dedupe_ttl_seconds=3600)
         finally:
             outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
@@ -753,7 +753,7 @@ def test_duplicate_recall_uses_snowluma_delete_msg_api():
     old_client = outbound.get_snowluma_client
     try:
         outbound.get_snowluma_client = lambda: fake
-        assert outbound._recall_duplicate_message('12345', source='qqma_session_mirror', target_id='534612161', is_group=False) is True
+        assert outbound._recall_duplicate_message('12345', source='air_task:test', target_id='534612161', is_group=False) is True
     finally:
         outbound.get_snowluma_client = old_client
     assert fake.deleted == ['12345']
@@ -776,9 +776,9 @@ def test_post_send_duplicate_detection_recalls_newer_message_id():
         try:
             outbound.get_snowluma_client = lambda: fake
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
-            key = outbound._dedupe_key('534612161', 'qqma_session_mirror', '撞车喵')
+            key = outbound._dedupe_key('534612161', 'air_task:test', '撞车喵')
             outbound._save_json(outbound.OUTBOUND_DEDUPE_PATH, {key: {'ts': 9999999999, 'status': 'sent', 'message_id': '111'}})
-            outbound._dedupe_mark_sent('534612161', 'qqma_session_mirror', '撞车喵', ttl_seconds=3600, message_id='222', is_group=False)
+            outbound._dedupe_mark_sent('534612161', 'air_task:test', '撞车喵', ttl_seconds=3600, message_id='222', is_group=False)
         finally:
             outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
@@ -796,13 +796,13 @@ def test_group_sticker_reply_claims_dedupe_before_send_completes():
             first = outbound.send_group_reply(
                 '111840729',
                 '早上好主人！什么任务喵～宝宝已经准备好啦，尽管吩咐！[sticker:alyx_bestfriend_osakaka_shy_attention]',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
             second = outbound.send_group_reply(
                 '111840729',
                 '早上好主人！什么任务喵～宝宝已经准备好啦，尽管吩咐！[sticker:alyx_bestfriend_osakaka_shy_attention]',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
         finally:
@@ -827,13 +827,13 @@ def test_group_media_reply_releases_dedupe_claim_on_send_failure():
             first = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
             second = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
         finally:
@@ -858,14 +858,14 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
             result1 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
             outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
         finally:
@@ -934,14 +934,14 @@ def test_group_sendmsg_timeout_preserves_claim_and_suppresses_retry():
             result1 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
             outbound.get_snowluma_client = lambda: second
             result2 = outbound.send_group_reply(
                 '111840729',
                 f'MEDIA:{image}',
-                source='qqma_session_mirror',
+                source='air_task:test',
                 dedupe_ttl_seconds=3600,
             )
         finally:
@@ -983,7 +983,7 @@ def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
         result = outbound.send_group_reply(
             '111840729',
             '收到 @3234387608 喵',
-            source='qqma_session_mirror',
+            source='air_task:test',
             context={'qqma_reply': True, 'speaker_user_id': '3234387608'},
             mention_user_ids=[],
             mention_sender=False,
@@ -999,14 +999,20 @@ def test_group_plain_qqma_reply_at_digits_becomes_at_segment():
     assert '收到 ' in text
     assert ' 喵' in text
 
-def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
+def test_air_tasks_partition_same_text_and_retry_is_idempotent():
     with tempfile.TemporaryDirectory() as td:
-        old_client = outbound.get_snowluma_client
         old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
         class OutputAwareFake(FakeSnowluma):
             def __init__(self):
                 super().__init__()
                 self.group_text_calls = []
+
+            def perform_action(self, action, *, target_id, message=None, **_kwargs):
+                if action == 'send_private_text':
+                    return self.send_private_msg(target_id, message)
+                if action == 'send_group_text':
+                    return self.send_group_msg(target_id, message)
+                raise AssertionError(f'unexpected action: {action}')
 
             def send_private_msg(self, user_id, message, **_kwargs):
                 return super().send_private_msg(user_id, message)
@@ -1021,40 +1027,39 @@ def test_qqma_same_text_different_outputs_deliver_and_retry_suppresses():
             outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
             outbound._outbound_message_transport = lambda *_args, **_kwargs: ('snowluma', fake)
             first = outbound.send_private_text(
-                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'output-1'}, dedupe_ttl_seconds=3600,
+                '534612161', '收到，测试消息正常。',
+                source='air_task:output-1', dedupe_ttl_seconds=3600,
             )
             second_output = outbound.send_private_text(
-                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'output-2'}, dedupe_ttl_seconds=3600,
+                '534612161', '收到，测试消息正常。',
+                source='air_task:output-2', dedupe_ttl_seconds=3600,
             )
             retry = outbound.send_private_text(
-                '534612161', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'output-2'}, dedupe_ttl_seconds=3600,
+                '534612161', '收到，测试消息正常。',
+                source='air_task:output-2', dedupe_ttl_seconds=3600,
             )
             group_first = outbound.send_group_text(
-                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'group-output-1'}, dedupe_ttl_seconds=3600,
+                '1072756612', '收到，测试消息正常。',
+                source='air_task:group-output-1', dedupe_ttl_seconds=3600,
             )
             group_second = outbound.send_group_text(
-                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'group-output-2'}, dedupe_ttl_seconds=3600,
+                '1072756612', '收到，测试消息正常。',
+                source='air_task:group-output-2', dedupe_ttl_seconds=3600,
             )
             group_retry = outbound.send_group_text(
-                '1072756612', '收到，测试消息正常。', source='qqma_session_mirror',
-                context={'session_id': 'session-1', 'output_id': 'group-output-2'}, dedupe_ttl_seconds=3600,
+                '1072756612', '收到，测试消息正常。',
+                source='air_task:group-output-2', dedupe_ttl_seconds=3600,
             )
         finally:
             outbound._outbound_message_transport = old_transport
-            outbound.get_snowluma_client = old_client
             outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
     assert first['success'] is True
     assert second_output['success'] is True
-    assert retry['success'] is False
+    assert retry['success'] is True
     assert retry['skipped'] is True and retry['reason'] == 'duplicate_suppressed'
     assert group_first['success'] is True
     assert group_second['success'] is True
-    assert group_retry['success'] is False
+    assert group_retry['success'] is True
     assert group_retry['skipped'] is True and group_retry['reason'] == 'duplicate_suppressed'
     assert fake.private_text_calls == [
         ('534612161', '收到，测试消息正常。'),

@@ -50,12 +50,12 @@ def test_group_outbound_reply_is_written_to_recent_context() -> None:
         stack.enter_context(Patch(memory_plugin, 'record_group_recent_context', fake_recent))
         stack.enter_context(Patch(outbound_service, 'emit_plugin_event', emit))
         stack.enter_context(Patch(outbound_service, 'get_bot_identity', lambda: {'self_id': '2267236706', 'name': 'Alyx'}))
-        outbound_service._write_group_outbound_memory(
+        outbound_service._emit_group_outbound_delivery(
             '111840729',
             '好的，我接上刚才这个话题。',
             body={'message_id': 12345},
-            source='qqma_session_mirror',
-            context={'session_id': 's1', 'output_id': 'o1'},
+            source='air_task:test',
+            context={},
         )
 
     assert memory_calls
