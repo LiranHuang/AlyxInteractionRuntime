@@ -85,6 +85,16 @@ class ClientTest(unittest.TestCase):
                 self.client.submit_worker_request('alyx', request)
         self.assertEqual(Handler.auth_count, 0)
 
+    def test_completed_turns_correlate_only_active_runs_without_advancing_cursor(self):
+        outputs = [{'id': 'turn-1', 'seq': 5, 'timestampMs': 123, 'requestIds': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}]
+        self.client.call = lambda method, payload: {'outputs': outputs}
+        self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['a', 'b']), [
+            {'id': 'turn-1', 'seq': 5, 'timestamp_ms': 123, 'run_ids': ['a', 'b'], 'status': 'completed', 'text': 'reply'}])
+        self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['other']), [])
+        outputs[0]['seq'] = 0
+        with self.assertRaises(DshProtocolError):
+            self.client.completed_turns('alyx', 's', 0, ['a'])
+
     def test_worker_prompt_and_ten_images_are_preserved(self):
         image = {'type': 'image', 'mimeType': 'image/png', 'fileName': 'image.png', 'content': 'aGVsbG8='}
         blocks = worker_request_to_content({'message': '【插件板块】\nhello', 'attachments': [image] * 10})

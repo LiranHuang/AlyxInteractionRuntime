@@ -81,6 +81,37 @@ class DshClient:
             raise DshProtocolError('DSH did not accept the AIR request')
         return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh', 'session_key': session_key}
 
+    def completed_turns(self, account: str, session_key: str, after_seq: int, active_run_ids: list[str]) -> list[dict]:
+        """Read completed DSH turns without advancing AIR's delivery cursor."""
+        if account != self._account or not isinstance(session_key, str) or not session_key.strip():
+            raise ValueError('invalid AIR session binding')
+        if type(after_seq) is not int or not 0 <= after_seq <= 2**53 - 1:
+            raise ValueError('invalid DSH event cursor')
+        if not isinstance(active_run_ids, list) or any(not isinstance(value, str) or not value for value in active_run_ids):
+            raise ValueError('invalid AIR active runs')
+        if not active_run_ids:
+            return []
+        value = self.call('air.session.outputs', {'account': account, 'sessionId': session_key, 'afterSeq': after_seq})
+        raw = value.get('outputs')
+        if not isinstance(raw, list):
+            raise DshProtocolError('invalid DSH turn outputs')
+        active = set(active_run_ids)
+        result = []
+        previous = after_seq
+        for item in raw:
+            if not isinstance(item, dict):
+                raise DshProtocolError('invalid DSH turn output')
+            seq, timestamp, ids = item.get('seq'), item.get('timestampMs'), item.get('requestIds')
+            if type(seq) is not int or seq <= previous or type(timestamp) is not int or timestamp <= 0 or not isinstance(ids, list) or any(not isinstance(x, str) or not x for x in ids):
+                raise DshProtocolError('invalid DSH turn metadata')
+            if not isinstance(item.get('id'), str) or not item['id'] or not isinstance(item.get('status'), str) or not isinstance(item.get('text'), str):
+                raise DshProtocolError('invalid DSH turn data')
+            previous = seq
+            matching = list(dict.fromkeys(x for x in ids if x in active))
+            if matching:
+                result.append({'id': item['id'], 'seq': seq, 'timestamp_ms': timestamp, 'run_ids': matching, 'status': item['status'], 'text': item['text']})
+        return result
+
     def call(self, method: str, payload: dict) -> dict:
         if method not in {'air.session.submit', 'air.session.outputs'} or not isinstance(payload, dict) or payload.get('account') != self._account:
             raise ValueError('unsupported DSH RPC')
