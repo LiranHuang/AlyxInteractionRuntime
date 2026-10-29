@@ -49,7 +49,7 @@ _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 _INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
 _ENV_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
-_SUPPORTED_ACTIVE_AGENT_IDS = frozenset({'qqmanageragent', 'leon'})
+_ACTIVE_AGENT_ID_RE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 
 
 class ReleaseContractError(ValueError):
@@ -375,8 +375,8 @@ def _validated_deploy_instance(
     bridge_self_id = str(trigger.get('self_id') or '').strip()
     if not bridge_self_id:
         raise ReleaseContractError('runtime_bridge_incomplete')
-    active_agent_id = str(agent_runtime.get('active_agent_id') or 'qqmanageragent').strip()
-    if active_agent_id not in _SUPPORTED_ACTIVE_AGENT_IDS:
+    active_agent_id = str(agent_runtime.get('active_agent_id') or 'qqmanageragent').strip().lower()
+    if not _ACTIVE_AGENT_ID_RE.fullmatch(active_agent_id):
         raise ReleaseContractError('runtime_agent_invalid')
     if values['ALYX_WORKER_SESSION_KEY'] != f'agent:{active_agent_id}:main':
         raise ReleaseContractError('compose_environment_worker_session_mismatch')

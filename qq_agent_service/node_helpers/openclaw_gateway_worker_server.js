@@ -7,7 +7,7 @@ import { airEnvironmentValue } from './air_environment.js';
 const HOST = airEnvironmentValue('ALYX_WORKER_HOST', 'QQAGENT_WORKER_HOST', '127.0.0.1');
 const PORT = Number(airEnvironmentValue('ALYX_WORKER_PORT', 'QQAGENT_WORKER_PORT', '18916'));
 const DEFAULT_SESSION_KEY = airEnvironmentValue('ALYX_WORKER_SESSION_KEY', 'QQAGENT_WORKER_SESSION_KEY');
-if (!/^agent:(qqmanageragent|leon):main$/.test(DEFAULT_SESSION_KEY)) {
+if (!/^agent:[a-z0-9][a-z0-9_-]{0,63}:main$/.test(DEFAULT_SESSION_KEY)) {
   throw new Error(`invalid worker session key: ${DEFAULT_SESSION_KEY}`);
 }
 

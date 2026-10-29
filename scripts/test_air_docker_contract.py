@@ -28,6 +28,62 @@ def test_release_memory_paths_are_persistent_and_instance_scoped(monkeypatch, tm
     assert 'beta' in beta and 'alpha' not in beta
 
 
+def test_selected_agent_owns_its_session_keys_and_model_policy(monkeypatch, tmp_path) -> None:
+    import json
+    import pytest
+    from qq_agent_service.app import config_service, qqma_session_routes
+
+    path = tmp_path / 'openclaw.json'
+    path.write_text(json.dumps({'agents': {'entries': {
+        'qqmanageragent': {'modelPolicy': {'allow': ['first/model']}, 'model': {'primary': 'first/model'}},
+        'leonyellow': {'modelPolicy': {'allow': ['second/model', 'second/new']}, 'model': {'primary': 'second/model'}},
+    }}}), encoding='utf-8')
+    monkeypatch.setattr(config_service, 'OPENCLAW_CONFIG_PATH', path)
+    agent = {'active_agent_id': 'LeonYellow'}
+    monkeypatch.setattr(config_service, 'get_feature_config', lambda name: agent if name == 'agent_runtime' else {})
+    assert config_service.get_active_chat_agent_id() == 'leonyellow'
+    monkeypatch.setattr(config_service, 'load_runtime_config', lambda: {})
+    monkeypatch.setattr(config_service, 'SERVICE_ROOT', tmp_path / 'service')
+    assert config_service.get_external_dependency_roots()['memory_root'] == tmp_path / 'service/state/plugins/memory/agents/leonyellow/memory'
+    assert config_service.available_qqma_models() == ['second/model', 'second/new']
+    assert config_service.set_qqma_primary_model('second/new')
+    entries = json.loads(path.read_text(encoding='utf-8'))['agents']['entries']
+    assert entries['leonyellow']['model']['primary'] == 'second/new'
+    assert entries['qqmanageragent']['model']['primary'] == 'first/model'
+    second = qqma_session_routes.session_key_for_route('group:12345')
+    agent['active_agent_id'] = 'qqmanageragent'
+    first = qqma_session_routes.session_key_for_route('group:12345')
+    assert second == 'agent:leonyellow:qqbot:group:12345'
+    assert first == 'agent:qqmanageragent:qqbot:group:12345'
+    agent['active_agent_id'] = '../escape'
+    with pytest.raises(ValueError):
+        config_service.get_active_chat_agent_id()
+
+
+def test_worker_accepts_selected_agent_and_rejects_invalid_session() -> None:
+    import os
+    import subprocess
+
+    script = ROOT / 'qq_agent_service/node_helpers/openclaw_gateway_worker_server.js'
+    env = dict(os.environ, ALYX_WORKER_SESSION_KEY='agent:leonyellow:main', ALYX_WORKER_HOST='127.0.0.1',
+               ALYX_WORKER_PORT='0', ALYX_GATEWAY_URL='ws://127.0.0.1:1', OPENCLAW_GATEWAY_TOKEN='test-only')
+    proc = subprocess.Popen(['node', str(script)], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        try:
+            stdout, stderr = proc.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            stdout, stderr = proc.communicate(timeout=5)
+        assert 'worker_server_started' in stdout, stderr
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    env['ALYX_WORKER_SESSION_KEY'] = 'agent:../escape:main'
+    bad = subprocess.run(['node', str(script)], cwd=ROOT, env=env, capture_output=True, text=True, timeout=5)
+    assert bad.returncode != 0 and 'invalid worker session key' in bad.stderr
+
+
 def main() -> None:
     dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
     compose = (ROOT / 'compose.yaml').read_text(encoding='utf-8')

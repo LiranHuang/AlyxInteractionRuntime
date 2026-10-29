@@ -157,6 +157,15 @@ def main() -> None:
             ),
             'compose_environment_worker_session_mismatch',
         )
+        runtime_path = runtime / 'alyx-runtime.runtime-config.yaml'
+        original_runtime = runtime_path.read_text(encoding='utf-8')
+        runtime_path.write_text(original_runtime + '\nagent_runtime:\n  active_agent_id: LeonYellow\n', encoding='utf-8')
+        (target / 'compose.env').write_text(environment.replace('agent:qqmanageragent:main', 'agent:leonyellow:main'), encoding='utf-8')
+        validated_root, _ = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target)
+        assert validated_root == target.resolve()
+        runtime_path.write_text(original_runtime + '\nagent_runtime:\n  active_agent_id: ../escape\n', encoding='utf-8')
+        expect_error(lambda: release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target), 'runtime_agent_invalid')
+        runtime_path.write_text(original_runtime, encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         class Failed:
             returncode = 1

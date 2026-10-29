@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ BRIDGE_CONFIG_FILENAME = 'alyx-runtime.bridge.yaml'
 SNOWLUMA_CONFIG_FILENAME = 'snowluma.yaml'
 NAPCAT_CONFIG_FILENAME = 'napcat.yaml'
 PLUGIN_CONFIG_FILENAME = 'plugins.yaml'
-SUPPORTED_CHAT_AGENT_IDS = {'qqmanageragent', 'leon'}
+_AGENT_ID_PATTERN = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 QQMA_MEMORY_MODEL_ID = 'openai/gpt-5.6-luna'
 _RUNTIME_CONFIG_CACHE_LOCK = threading.RLock()
 _RUNTIME_CONFIG_CACHE_KEY: tuple[str, int, int] | None = None
@@ -224,7 +225,7 @@ def get_active_chat_agent_id() -> str:
     """Return the single OpenClaw agent selected for every QQA model lane."""
     runtime = get_feature_config('agent_runtime')
     agent_id = str(runtime.get('active_agent_id') or '').strip().lower()
-    if agent_id not in SUPPORTED_CHAT_AGENT_IDS:
+    if not _AGENT_ID_PATTERN.fullmatch(agent_id):
         raise ValueError(f'invalid active_agent_id: {agent_id}')
     return agent_id
 
@@ -289,14 +290,15 @@ def session_model_override(session_key: str) -> str:
 
 
 def _qqma_agent_config() -> tuple[dict[str, Any], dict[str, Any]]:
-    """Read OpenClaw config and return the qqmanageragent entry."""
+    """Read the selected agent's OpenClaw model configuration."""
     try:
         cfg = json.loads(OPENCLAW_CONFIG_PATH.read_text(encoding='utf-8'))
     except Exception:
         return {}, {}
     agents = cfg.get('agents') if isinstance(cfg.get('agents'), dict) else {}
     entries = agents.get('entries') if isinstance(agents.get('entries'), dict) else {}
-    qqma = entries.get('qqmanageragent') if isinstance(entries.get('qqmanageragent'), dict) else {}
+    selected = entries.get(get_active_chat_agent_id())
+    qqma = selected if isinstance(selected, dict) else {}
     return cfg if isinstance(cfg, dict) else {}, qqma
 
 
@@ -332,7 +334,7 @@ def set_qqma_primary_model(model_id: str) -> bool:
     entries = agents.setdefault('entries', {})
     if not isinstance(entries, dict):
         return False
-    qqma = entries.setdefault('qqmanageragent', {})
+    qqma = entries.setdefault(get_active_chat_agent_id(), {})
     if not isinstance(qqma, dict):
         return False
     model_cfg = qqma.setdefault('model', {})
@@ -417,8 +419,11 @@ def get_external_dependency_roots() -> dict[str, Path]:
     agent_cfg = external_cfg.get(agent_id, {}) if isinstance(external_cfg, dict) else {}
     if not isinstance(agent_cfg, dict):
         agent_cfg = {}
-    workspace_name = 'QQManagerAgent' if agent_id == 'qqmanageragent' else 'Leon'
-    project_fallback = PROJECT_ROOT.parent / workspace_name
+    if agent_id in {'qqmanageragent', 'leon'}:
+        workspace_name = 'QQManagerAgent' if agent_id == 'qqmanageragent' else 'Leon'
+        project_fallback = PROJECT_ROOT.parent / workspace_name
+    else:
+        project_fallback = SERVICE_ROOT / 'state' / 'plugins' / 'memory' / 'agents' / agent_id
     memory_fallback = project_fallback / 'memory'
     project_root = _resolve_configured_path(str(agent_cfg.get('project_root', '') or ''), project_fallback)
     memory_root = _resolve_configured_path(str(agent_cfg.get('memory_root', '') or ''), memory_fallback)
