@@ -22,7 +22,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 QQ_SERVICE_BASE = BASE / 'qq_agent_service'
 
-from qq_agent_service.app.router import handle_message  # type: ignore
+from qq_agent_service.app.router import finalize_model_result, handle_message  # type: ignore
+from qq_agent_service.app.air_task_runtime import get_air_task_runtime  # type: ignore
 from qq_agent_service.app.plugin_dispatch import emit_plugin_event  # type: ignore
 from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
 from qq_agent_service.app.admin_console import (
@@ -465,8 +466,8 @@ def _observed_quote_reply_context(
     return context
 
 
-def _run_adapter_turn_guarded(request: AdapterTurnRequest) -> None:
-    dependencies = AirTurnDependencies(
+def _air_turn_dependencies() -> AirTurnDependencies:
+    return AirTurnDependencies(
         handle_message=handle_message, normalize_reply=normalize_outbound_reply,
         runtime_from_events=runtime_from_events, direct_reply_marked=events_mark_direct_reply,
         direct_reply_user_id=direct_reply_user_id, skill_reply_delivery=skill_reply_delivery_payload,
@@ -476,7 +477,52 @@ def _run_adapter_turn_guarded(request: AdapterTurnRequest) -> None:
         send_private_reply=send_private_reply, dry_run=staging_outbound_dry_run,
         audit=audit, adapter_runtime=QQ_ADAPTER_RUNTIME,
     )
-    AirTurnRuntime(dependencies).guarded(request)
+
+
+def _run_adapter_turn_guarded(request: AdapterTurnRequest) -> None:
+    AirTurnRuntime(_air_turn_dependencies()).guarded(request)
+
+
+def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Finalize and deliver one MCP result through AIR's canonical outbound path."""
+    task_id = str(task.get('task_id') or '').strip()
+    account_id = str(task.get('account_id') or '').strip()
+    owner = str(task.get('delivery_owner') or 'air-outbound').strip()
+    context = task.get('delivery_context') if isinstance(task.get('delivery_context'), dict) else {}
+    request_data = context.get('request') if isinstance(context.get('request'), dict) else {}
+    router_data = context.get('router') if isinstance(context.get('router'), dict) else {}
+    payload = task.get('payload') if isinstance(task.get('payload'), dict) else {}
+    result = task.get('reply') if isinstance(task.get('reply'), dict) else {}
+    if not task_id or not account_id or not request_data or not router_data:
+        raise ValueError('AIR delivery continuation is incomplete')
+    prepared = task.get('prepared_delivery') if isinstance(task.get('prepared_delivery'), dict) else None
+    if prepared is None:
+        reply, audit_events = finalize_model_result(
+            payload=payload, result=result,
+            scene=str(router_data.get('scene') or ''),
+            user_id=str(router_data.get('user_id') or ''),
+            group_id=str(router_data.get('group_id') or ''),
+            content=str(router_data.get('content') or ''),
+            message_id=str(router_data.get('message_id') or ''),
+            current_text=str(router_data.get('current_text') or ''),
+            delivery_state=(
+                dict(router_data.get('delivery_state'))
+                if isinstance(router_data.get('delivery_state'), dict) else None
+            ),
+            audit_events=[],
+        )
+        prepared = get_air_task_runtime().prepare_delivery(
+            task_id, account_id, owner,
+            {'reply': reply, 'audit_events': audit_events},
+        )
+    request = AdapterTurnRequest(**request_data)
+    return AirTurnRuntime(_air_turn_dependencies()).deliver(
+        request,
+        str(prepared.get('reply') or ''),
+        list(prepared.get('audit_events') or []),
+        delivery_source=f'air_task:{task_id}',
+        dedupe_ttl_seconds=7 * 24 * 60 * 60,
+    )
 
 
 def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:

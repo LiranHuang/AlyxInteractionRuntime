@@ -131,6 +131,9 @@ class AirTurnRuntime:
         request: AdapterTurnRequest,
         reply: str,
         audit_events: list[dict[str, Any]],
+        *,
+        delivery_source: str = 'router_reply',
+        dedupe_ttl_seconds: int | None = None,
     ) -> dict[str, Any]:
         """Run the one AIR-owned outbound path for a completed local or MCP turn."""
         deps = self._deps
@@ -221,11 +224,20 @@ class AirTurnRuntime:
                 reply_context['qqma_reply_user_id'] = direct_user_id
         if bool(skill_delivery.get('suppress_quote')):
             reply_context['suppress_quote'] = True
+        send_kwargs: dict[str, Any] = {
+            'source': str(delivery_source or 'router_reply'),
+            'context': reply_context,
+        }
+        if dedupe_ttl_seconds is not None:
+            send_kwargs['dedupe_ttl_seconds'] = max(1, int(dedupe_ttl_seconds))
         try:
             if request.scene == 'group':
-                result = deps.send_group_reply(outbound_target_id, final_reply, source='router_reply', context=reply_context, mention_user_ids=None, mention_sender=False)
+                result = deps.send_group_reply(
+                    outbound_target_id, final_reply,
+                    **send_kwargs, mention_user_ids=None, mention_sender=False,
+                )
             else:
-                result = deps.send_private_reply(outbound_target_id, final_reply, source='router_reply', context=reply_context)
+                result = deps.send_private_reply(outbound_target_id, final_reply, **send_kwargs)
         except Exception:
             release(False)
             raise
@@ -242,15 +254,17 @@ class AirTurnRuntime:
                     if request.scene == 'group':
                         effect_result = deps.send_group_reply(
                             outbound_target_id, effect['text'],
-                            source=f"qqma_output_delivery_effect:{effect['delivery_key']}",
-                            context=effect_context, dedupe_ttl_seconds=3600,
+                            source=f"{delivery_source}:effect:{effect['delivery_key']}",
+                            context=effect_context,
+                            dedupe_ttl_seconds=max(3600, int(dedupe_ttl_seconds or 0)),
                             mention_user_ids=None, mention_sender=False,
                         )
                     else:
                         effect_result = deps.send_private_reply(
                             outbound_target_id, effect['text'],
-                            source=f"qqma_output_delivery_effect:{effect['delivery_key']}",
-                            context=effect_context, dedupe_ttl_seconds=3600,
+                            source=f"{delivery_source}:effect:{effect['delivery_key']}",
+                            context=effect_context,
+                            dedupe_ttl_seconds=max(3600, int(dedupe_ttl_seconds or 0)),
                         )
                 except Exception as exc:
                     deps.audit('qqma_output_delivery_effect_send_failed', {

@@ -96,6 +96,16 @@ class AirTaskRuntime:
         with self._lock:
             self._store.release_delivery(task_id, account, owner, error)
 
+    def prepare_delivery(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+        delivery: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._store.prepare_delivery(task_id, account, owner, delivery)
+
     def mark_delivered(
         self,
         task_id: str,

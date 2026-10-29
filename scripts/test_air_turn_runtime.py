@@ -253,10 +253,15 @@ def test_group_turn_uses_router_delivery_context_and_releases_after_delivery() -
 
 def test_completed_mcp_turn_reuses_the_same_outbound_path() -> None:
     runtime, calls = _runtime()
-    outcome = runtime.deliver(_request(), 'from-mcp', _delivery_events())
+    outcome = runtime.deliver(
+        _request(), 'from-mcp', _delivery_events(),
+        delivery_source='air_task:task-1', dedupe_ttl_seconds=604800,
+    )
 
     assert calls['router'] == []
     assert calls['group_sends'][0][0] == ('group-2', 'formatted:from-mcp')
+    assert calls['group_sends'][0][1]['source'] == 'air_task:task-1'
+    assert calls['group_sends'][0][1]['dedupe_ttl_seconds'] == 604800
     assert outcome['terminal'] is True and outcome['delivered'] is True
 
 

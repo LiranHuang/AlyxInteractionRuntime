@@ -21,7 +21,8 @@ class AirTaskStore:
             updated_at_ms INTEGER NOT NULL DEFAULT 0,
             delivery_context TEXT NOT NULL DEFAULT '{}',
             delivery_state TEXT NOT NULL DEFAULT 'waiting_result',
-            delivery_owner TEXT, delivery_receipt TEXT, delivery_error TEXT,
+            delivery_owner TEXT, delivery_payload TEXT,
+            delivery_receipt TEXT, delivery_error TEXT,
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
             delivery_updated_at_ms INTEGER NOT NULL DEFAULT 0
         )''')
@@ -33,6 +34,7 @@ class AirTaskStore:
             ('delivery_context', "TEXT NOT NULL DEFAULT '{}'"),
             ('delivery_state', "TEXT NOT NULL DEFAULT 'waiting_result'"),
             ('delivery_owner', 'TEXT'),
+            ('delivery_payload', 'TEXT'),
             ('delivery_receipt', 'TEXT'),
             ('delivery_error', 'TEXT'),
             ('delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'),
@@ -247,7 +249,7 @@ class AirTaskStore:
         self.db.execute('BEGIN IMMEDIATE')
         try:
             row = self.db.execute(
-                """SELECT task_id,session_id,payload,reply,delivery_context,delivery_attempts
+                """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                      FROM air_tasks
                     WHERE account=? AND state='completed' AND delivery_state='claimed'
                       AND delivery_owner=? ORDER BY rowid LIMIT 1""",
@@ -255,7 +257,7 @@ class AirTaskStore:
             ).fetchone()
             if row is None:
                 row = self.db.execute(
-                    """SELECT task_id,session_id,payload,reply,delivery_context,delivery_attempts
+                    """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                          FROM air_tasks
                         WHERE account=? AND state='completed' AND delivery_state='pending'
                         ORDER BY rowid LIMIT 1""",
@@ -270,7 +272,7 @@ class AirTaskStore:
                             WHERE task_id=? AND delivery_state='pending'""",
                         (owner, now_ms, row[0]),
                     )
-                    row = (*row[:5], int(row[5] or 0) + 1)
+                    row = (*row[:6], int(row[6] or 0) + 1)
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -283,8 +285,44 @@ class AirTaskStore:
             'payload': json.loads(row[2]),
             'reply': json.loads(row[3]),
             'delivery_context': json.loads(row[4]),
-            'delivery_attempt': int(row[5] or 0),
+            'prepared_delivery': json.loads(row[5]) if row[5] else None,
+            'delivery_attempt': int(row[6] or 0),
         }
+
+    def prepare_delivery(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+        delivery: dict[str, Any],
+    ) -> dict[str, Any]:
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'delivery owner')
+        if not isinstance(delivery, dict):
+            raise ValueError('invalid prepared delivery')
+        encoded = json.dumps(delivery, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                '''SELECT delivery_state,delivery_owner,delivery_payload
+                     FROM air_tasks WHERE task_id=? AND account=? AND state='completed' ''',
+                (task_id, account),
+            ).fetchone()
+            if not row or row[0] != 'claimed' or row[1] != owner:
+                raise TaskConflict('delivery ownership mismatch')
+            if row[2] not in (None, '', encoded):
+                raise TaskConflict('prepared delivery mismatch')
+            if not row[2]:
+                self.db.execute(
+                    'UPDATE air_tasks SET delivery_payload=?,delivery_updated_at_ms=? WHERE task_id=?',
+                    (encoded, self._now_ms(), task_id),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return json.loads(encoded)
 
     def release_delivery(self, task_id: str, account: str, owner: str, error: str) -> None:
         task_id = self._identifier(task_id, 'task')

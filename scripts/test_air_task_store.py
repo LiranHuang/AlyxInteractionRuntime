@@ -47,9 +47,15 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     assert claimed_delivery == {
         'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'},
         'reply': {'text': 'answer'},
-        'delivery_context': delivery, 'delivery_attempt': 1,
+        'delivery_context': delivery, 'prepared_delivery': None, 'delivery_attempt': 1,
     }
+    prepared = {'reply': 'final answer', 'audit_events': []}
+    assert store.prepare_delivery('t', 'alyx', 'air-outbound', prepared) == prepared
+    assert store.prepare_delivery('t', 'alyx', 'air-outbound', prepared) == prepared
+    with pytest.raises(TaskConflict):
+        store.prepare_delivery('t', 'alyx', 'air-outbound', {'reply': 'different'})
     store = AirTaskStore(store.db)
+    claimed_delivery['prepared_delivery'] = prepared
     assert store.claim_delivery('alyx', 'air-outbound') == claimed_delivery
     assert store.claim_delivery('alyx', 'other-outbound') is None
     store.mark_delivered('t', 'alyx', 'air-outbound', {'message_id': 'qq-1'})

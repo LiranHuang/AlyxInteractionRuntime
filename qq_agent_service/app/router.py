@@ -1836,6 +1836,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
         if uses_air_task_runtime():
+            payload['message_id'] = str(payload.get('message_id') or message_id or raw_message_id or trace_id)
             payload['_air_session_id'] = conversation_id
             payload['_air_delivery_context'] = _model_task_delivery_context(
                 scene=scene, user_id=user_id, group_id=group_id, content=content,

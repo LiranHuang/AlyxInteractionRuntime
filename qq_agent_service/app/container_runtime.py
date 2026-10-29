@@ -11,8 +11,9 @@ from typing import Any
 import uvicorn
 from starlette.applications import Starlette
 
-from app.main import app as ingress_app
+from app.main import app as ingress_app, deliver_completed_air_task
 from qq_agent_service.app.air_mcp import build_mcp_app, mcp
+from qq_agent_service.app.air_outbound_runtime import run_air_outbound_delivery
 from qq_agent_service.app.snowluma_account_lifecycle import run_account_lifecycle
 
 
@@ -38,10 +39,15 @@ mcp_app = build_mcp_app()
 async def _runtime_lifespan(_: Starlette):
     stop = asyncio.Event()
     account_task: asyncio.Task[None] | None = None
+    outbound_task: asyncio.Task[None] | None = None
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(ingress_app.router.lifespan_context(ingress_app))
         await stack.enter_async_context(mcp.session_manager.run())
         account_task = asyncio.create_task(run_account_lifecycle(stop), name="snowluma-account-lifecycle")
+        outbound_task = asyncio.create_task(
+            run_air_outbound_delivery(stop, deliver_completed_air_task),
+            name="air-outbound-delivery",
+        )
         try:
             yield
         finally:
@@ -50,6 +56,10 @@ async def _runtime_lifespan(_: Starlette):
                 account_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await account_task
+            if outbound_task is not None:
+                outbound_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await outbound_task
 
 
 _lifespan_app = Starlette(lifespan=_runtime_lifespan)
