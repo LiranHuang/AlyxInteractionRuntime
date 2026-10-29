@@ -154,7 +154,7 @@ def reconcile_snowluma_once() -> dict[str, Any]:
     cfg = _snowluma_cfg()
     login = _snowluma_action('get_login_info', {}, 5)
     login_data = login.get('data') if isinstance(login.get('data'), dict) else {}
-    account_id = str(login_data.get('user_id') or cfg['account_id'] or '').strip()
+    account_id = str(login_data.get('user_id') or '').strip()
     nickname = str(login_data.get('nickname') or login_data.get('nick') or '').strip()
     status = _snowluma_action('get_status', {}, 5)
     status_data = status.get('data') if isinstance(status.get('data'), dict) else {}

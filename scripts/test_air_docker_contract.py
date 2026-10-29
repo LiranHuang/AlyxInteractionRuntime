@@ -102,6 +102,12 @@ def test_container_reconciler_uses_onebot_probe_and_instance_state(monkeypatch, 
     assert reconciler.reconcile_snowluma_once()['generation'] == result['generation'] + 1
     assert snowluma_account_runtime.validate_snowluma_inbound_account('10002')[0]
     assert not snowluma_account_runtime.validate_snowluma_inbound_account('10001')[0]
+    monkeypatch.setattr(reconciler, '_snowluma_action', lambda action, _payload, _timeout: {'status': 'ok', 'data': {}} if action == 'get_login_info' else {'status': 'ok', 'data': {'online': True, 'good': True}})
+    unresolved = reconciler.reconcile_snowluma_once()
+    assert unresolved['api_ready'] is False
+    assert unresolved['reconcile_status'] == 'snowluma_login_account_unresolved'
+    assert not snowluma_account_runtime.validate_snowluma_inbound_account('10001')[0]
+    assert not snowluma_account_runtime.validate_snowluma_inbound_account('10002')[0]
 
 
 if __name__ == '__main__':
