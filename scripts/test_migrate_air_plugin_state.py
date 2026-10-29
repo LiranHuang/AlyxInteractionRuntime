@@ -32,6 +32,15 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             json.dumps({'version': 2, 'users': {'user': {'streak': 3}}}),
             encoding='utf-8',
         )
+        (source / 'pocket_palou.json').write_text(
+            json.dumps({
+                'version': 1,
+                'groups': {'group': {'enabled': True}},
+                'users': {'user': {'coins': 8}},
+                'recovery_log': [],
+            }),
+            encoding='utf-8',
+        )
         (source / 'merit').mkdir(parents=True, exist_ok=True)
         (source / 'merit/assets.json').write_text(
             json.dumps({'version': 1, 'users': {'old-user': {'merit': 7}}, 'transactions': []}),
@@ -113,6 +122,11 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         (target / 'join_request').mkdir(parents=True, exist_ok=True)
         (target / 'join_request/current.json').write_text('{}', encoding='utf-8')
         (target / 'join_request/processed_requests.json').write_text('{}', encoding='utf-8')
+        (target / 'plugins/pocket_palou').mkdir(parents=True, exist_ok=True)
+        (target / 'plugins/pocket_palou/pocket_palou.json').write_text(
+            json.dumps({'version': 1, 'groups': {}, 'users': {}}),
+            encoding='utf-8',
+        )
         (target / 'plugins/alyx_daily_welfare').mkdir(parents=True, exist_ok=True)
         (target / 'plugins/alyx_daily_welfare/scheduler.json').write_text(
             json.dumps({'jobs': {'new-job': {'status': 'pending'}}, 'updated_at': 20}),
@@ -146,6 +160,7 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             external_source_roots=external_roots,
         )}
         assert before[('deer', 'plugins/deer/deer_checkin.json')] == 'copy'
+        assert before[('pocket_palou', 'plugins/pocket_palou/pocket_palou.json')] == 'replace_empty'
         assert before[('farm', 'plugins/farm/ironblood_farm.json')] == 'source_missing'
         assert before[('wotb', 'plugins/wotb/bindings.json')] == 'copy'
         assert before[('wotb', 'plugins/wotb/auto_bind_suggestions.json')] == 'merge'
@@ -166,6 +181,7 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             external_source_roots=external_roots,
         )}
         assert migrated[('deer', 'plugins/deer/deer_checkin.json')] == 'identical'
+        assert migrated[('pocket_palou', 'plugins/pocket_palou/pocket_palou.json')] == 'identical'
         assert migrated[('wotb', 'plugins/wotb/bindings.json')] == 'identical'
         assert migrated[('wotb', 'plugins/wotb/auto_bind_suggestions.json')] == 'identical'
         assert migrated[('economy', 'merit/assets.json')] == 'identical'
@@ -178,6 +194,9 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         assert migrated[('memory', 'plugins/memory/data/group_recent_context')] == 'target_preserved'
         assert migrated[('memory', 'plugins/memory/data/user_profile_v2')] == 'identical'
         assert json.loads((target / 'plugins/deer/deer_checkin.json').read_text(encoding='utf-8'))['users']['user']['streak'] == 3
+        assert json.loads(
+            (target / 'plugins/pocket_palou/pocket_palou.json').read_text(encoding='utf-8')
+        )['users']['user']['coins'] == 8
         suggestions = json.loads((target / 'plugins/wotb/auto_bind_suggestions.json').read_text(encoding='utf-8'))
         assert set(suggestions) == {'old-group:old-user', 'new-group:new-user'}
         economy = json.loads((target / 'merit/economy_accounts.json').read_text(encoding='utf-8'))

@@ -32,7 +32,13 @@ DATASETS = (
     Dataset('deer', 'deer_checkin.json', 'plugins/deer/deer_checkin.json'),
     Dataset('farm', 'ironblood_farm.json', 'plugins/farm/ironblood_farm.json'),
     Dataset('niuniu', 'niuniu_duel.json', 'plugins/niuniu/niuniu_duel.json'),
-    Dataset('pocket_palou', 'pocket_palou.json', 'plugins/pocket_palou/pocket_palou.json'),
+    Dataset(
+        'pocket_palou',
+        'pocket_palou.json',
+        'plugins/pocket_palou/pocket_palou.json',
+        strategy='replace_empty',
+        empty_kind='pocket_palou',
+    ),
     Dataset('zombie', 'zombie_base.json', 'plugins/zombie/zombie_base.json'),
     Dataset('wotb', 'bindings.json', 'plugins/wotb/bindings.json', 'wotb', required=True),
     Dataset('wotb', 'auto_bind_suggestions.json', 'plugins/wotb/auto_bind_suggestions.json', 'wotb', 'merge_mapping'),
@@ -457,6 +463,8 @@ def _target_is_empty(path: Path, kind: str) -> bool:
         return not value.get('active') and not value.get('pending')
     if kind == 'arsenal_sessions':
         return not value.get('sessions')
+    if kind == 'pocket_palou':
+        return not value.get('groups') and not value.get('users') and not value.get('recovery_log')
     return False
 
 
