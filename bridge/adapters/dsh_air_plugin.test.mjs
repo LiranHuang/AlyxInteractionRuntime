@@ -70,7 +70,9 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     const send = (account, token, body = envelope, headers = {}) => fetch(origin + '/air/v1/session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Air-Account': account, Authorization: 'Bearer ' + token, ...headers }, body: JSON.stringify(body) });
     assert.equal((await send('alyx', 'b'.repeat(32))).status, 401);
     assert.equal((await send('leon', 'b'.repeat(32))).status, 400);
-    assert.equal((await send('alyx', 'a'.repeat(32), { ...envelope, payload: { ...payload, preset: 'leon' } })).status, 400);
+    const malformed = await send('alyx', 'a'.repeat(32), { ...envelope, payload: { ...payload, preset: 'leon' } });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { ok: false, error: 'invalid-air-request' });
     assert.equal((await send('alyx', 'a'.repeat(32), envelope, { Origin: 'https://other.invalid' })).status, 403);
     assert.equal(calls.length, 0);
     const response = await send('alyx', 'a'.repeat(32));

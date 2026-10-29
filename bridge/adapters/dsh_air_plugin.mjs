@@ -188,7 +188,9 @@ export function apply(ctx, config) {
       const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const { method, payload, rpcId } = envelope ?? {};
       const allowed = method === 'air.session.submit' ? ['account', 'sessionId', 'requestId', 'content', 'extraSystemPrompt', 'taskType'] : method === 'air.session.outputs' ? ['account', 'sessionId', 'afterSeq', 'activeRequestIds'] : ['air.session.requestStatus', 'air.session.cancelRequest'].includes(method) ? ['account', 'sessionId', 'requestId'] : [];
-      if (envelope.type !== 'client-request' || typeof rpcId !== 'string' || !rpcId || !allowed.length || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.account !== account || !Object.keys(payload).every(key => allowed.includes(key))) return reply(res, 400, { ok: false });
+      if (envelope.type !== 'client-request' || typeof rpcId !== 'string' || !rpcId || !allowed.length || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.account !== account || !Object.keys(payload).every(key => allowed.includes(key))) {
+        return reply(res, 400, { ok: false, error: 'invalid-air-request' });
+      }
       const sessionId = sessionIdForAccount(account, payload.sessionId);
       const result = method === 'air.session.submit'
         ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, extraSystemPrompt: payload.extraSystemPrompt, cwd: profile.cwd, preset: profile.preset }, abort.signal, ctx.llm,
@@ -203,7 +205,7 @@ export function apply(ctx, config) {
       // Keep the authenticated transport's client response opaque, while
       // retaining enough local evidence to diagnose a rejected DSH contract.
       console.error('[air-session-adapter] request rejected:', error instanceof Error ? error.message : 'unknown error');
-      return reply(res, 400, { ok: false });
+      return reply(res, 400, { ok: false, error: 'air-request-rejected' });
     }
     } });
     return () => {
