@@ -24,6 +24,27 @@ def test_plugin_owns_private_mentions_and_replies() -> None:
     assert reply['source'] == 'reply_to_bot' and not other['triggered']
 
 
+def test_private_auto_reply_policy_is_owned_by_trigger_plugin() -> None:
+    from qq_agent_service.app import router
+
+    for text in ('[自动回复] 暂时离开', '【自动 回复】 暂时离开'):
+        decision = classify_conversation_trigger({'scene': 'private', 'content': text})
+        assert decision['triggered'] and decision['suppress_auto_reply'] is True
+        with patch.object(router, '_bot_self_id', return_value='10001'), \
+                patch.object(router, '_resolve_router_capability', side_effect=lambda _name, payload: classify_conversation_trigger(payload)), \
+                patch.object(router, 'handle_qqma_session_control', side_effect=AssertionError('auto reply entered session control')):
+            reply, events = router.handle_message('private', '123', '', text, message_id='auto-reply-test')
+        assert reply == '' and any(event['event_type'] == 'private_qq_auto_reply_suppressed' for event in events)
+    assert classify_conversation_trigger({'scene': 'private', 'content': '正常私聊'})['suppress_auto_reply'] is False
+    assert classify_conversation_trigger({'scene': 'private', 'content': '正常私聊', 'raw_text': '[自动回复] 离开'})['suppress_auto_reply'] is True
+    assert classify_conversation_trigger({'scene': 'private', 'content': '[自动回复] 离开', 'raw_text': '正常私聊'})['suppress_auto_reply'] is False
+    assert classify_conversation_trigger({'scene': 'group', 'content': '[自动回复] 测试'})['suppress_auto_reply'] is False
+    with patch.object(router, '_bot_self_id', return_value='10001'), \
+            patch.object(router, '_resolve_router_capability', return_value={'triggered': True}):
+        reply, events = router.handle_message('private', '123', '', '正常私聊', message_id='missing-policy-test')
+    assert reply == '__NO_REPLY__' and any(event['event_type'] == 'conversation_trigger_unavailable' for event in events)
+
+
 def test_trigger_plugin_loads_without_business_plugins(monkeypatch) -> None:
     from plugins.interaction_trigger import plugin as trigger_plugin
     from qqa_plugin_sdk import PluginServices
@@ -295,6 +316,9 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
 
 
 if __name__ == '__main__':
+    test_plugin_owns_private_mentions_and_replies()
+    test_private_auto_reply_policy_is_owned_by_trigger_plugin()
+    test_trigger_projection_excludes_image_data_without_losing_mentions()
     main_test()
     test_non_bot_reply_stays_tick_owned()
     test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route()

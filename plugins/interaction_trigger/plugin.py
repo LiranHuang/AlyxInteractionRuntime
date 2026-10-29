@@ -69,7 +69,7 @@ def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
 
 def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
     """Decide whether normalized inbound facts initiate a model conversation."""
-    scene = str(payload.get('scene') or '')
+    scene = str(payload.get('scene') or '').strip()
     text = str(payload.get('content') or '').strip()
     raw_text = str(payload.get('raw_text') or '').strip()
     segments = payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else []
@@ -86,12 +86,14 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
             clean = raw_clean
             text_origin = 'raw_text'
     reply_hit = scene == 'group' and payload.get('reply_to_bot') is True
+    auto_reply_text = re.sub(r'\s+', '', raw_text or text)
+    suppress_auto_reply = scene == 'private' and auto_reply_text.startswith(('[自动回复]', '【自动回复】'))
     triggered = bool(at_hit or textual_hit or reply_hit)
     source = 'qq_at_segment' if at_hit else (textual_source if textual_hit else ('reply_to_bot' if reply_hit else 'none'))
     return {
         'triggered': triggered, 'at_segment': bool(at_hit), 'textual': bool(textual_hit),
         'source': source, 'matched_prefix': prefix, 'text_origin': text_origin,
-        'reply_to_bot': bool(reply_hit),
+        'reply_to_bot': bool(reply_hit), 'suppress_auto_reply': suppress_auto_reply,
         'needs_reply_lookup': bool(scene == 'group' and not triggered and any(isinstance(seg, dict) and seg.get('type') == 'reply' for seg in segments)),
     }
 

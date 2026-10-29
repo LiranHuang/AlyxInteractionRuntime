@@ -785,16 +785,6 @@ def _configured_qqma_turn_policy(
     return neutral
 
 
-def _is_private_qq_auto_reply(scene: str | None, content: str, raw_text: str = '') -> bool:
-    if str(scene or '').strip() != 'private':
-        return False
-    text = str(raw_text or content or '').strip()
-    if not text:
-        return False
-    normalized = re.sub(r'\s+', '', text)
-    return normalized.startswith('[自动回复]') or normalized.startswith('【自动回复】')
-
-
 def load_config() -> dict:
     from qq_agent_service.app.config_service import load_runtime_config
     return load_runtime_config()
@@ -1216,7 +1206,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         'message_segments': trigger_message_segments(message_segments), 'bot_self_id': bot_self_id,
         'reply_to_bot': bool(reply_to_bot_mention),
     })
-    if not isinstance(trigger, dict) or type(trigger.get('triggered')) is not bool:
+    if (not isinstance(trigger, dict) or type(trigger.get('triggered')) is not bool
+            or (scene == 'private' and type(trigger.get('suppress_auto_reply')) is not bool)):
         audit_events.append({'event_type': 'conversation_trigger_unavailable', 'payload': {'scene': str(scene or ''), 'message_id': str(message_id or '')}})
         return '__NO_REPLY__', audit_events
     has_bot_mention = trigger['triggered']
@@ -1250,7 +1241,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     audit_events.append({'event_type': 'router_entry', 'payload': {'trace_id': trace_id, 'content_received_by_router': str(content or '')[:200], 'task_type_initial': '', 'route_candidate': 'precheck', 'has_image': bool(((media or {}).get('images') or [])), 'is_at_bot': has_bot_mention, 'mention_source': mention_source, 'reply_to_bot_mention': bool(reply_to_bot_mention), 'message_id': str(message_id or ''), 'transport': inbound_transport}})
     _append_ingress_perf(audit_events, stage='router_entry', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, mention_source=mention_source)
 
-    if _is_private_qq_auto_reply(scene, content, raw_text):
+    if scene == 'private' and trigger.get('suppress_auto_reply') is True:
         audit_events.append({'event_type': 'private_qq_auto_reply_suppressed', 'payload': {'user_id': str(user_id or ''), 'message_id': str(message_id or ''), 'content_preview': str(content or raw_text or '')[:120]}})
         return '', audit_events
 
