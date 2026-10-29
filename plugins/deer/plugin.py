@@ -37,6 +37,12 @@ class DeerPlugin:
         except Exception:
             wotb_service = None
         deer_checkin.configure_wotb_service(wotb_service)
+        try:
+            economy = self.services.service_lookup('economy') if self.services.service_lookup else None
+            economy_enabled = bool(economy.group_enabled(context.group_id)) if economy is not None and context.scene == 'group' else economy is not None and context.scene == 'private'
+        except Exception:
+            economy_enabled = None
+        legacy_context['_deer_economy_enabled'] = economy_enabled
         self.services.audit(
             'deer_plugin_claimed',
             message_id=context.message_id,

@@ -931,7 +931,7 @@ def _build_duplicate_deer_niuniu_text(
         return '【牛牛锻炼】暂时失败，已记录待查。'
 
 
-def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, *, is_help: bool) -> str:
+def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_name: str, *, is_help: bool, economy_enabled: bool = True) -> str:
     today = _now().day
     month_key = _month_key()
     day_key = str(today)
@@ -997,6 +997,11 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
             return niuniu_text
         return duplicate_prefix
     audit('deer_checkin_success', group_id=safe_group_id(group_id), actor_id=safe_user_id(actor_id), target_id=safe_user_id(target_id), is_help=bool(is_help))
+    if not economy_enabled:
+        tips = '发送[看鹿][鹿榜]查看签到日历和排行'
+        if is_help:
+            return f'{_mention(target_id, target_name)} 今日第{checkin_order}个鹿管签到喵。已帮你鹿了一下。连续 {streak} 天。\n{tips}'
+        return f'{_mention(actor_id, actor_name)} 今日第{checkin_order}个鹿管签到喵。连续 {streak} 天。\n{tips}'
     monthly_full_attendance_asset_granted = _asset_has_deer_monthly_full_attendance_grant(target_id, month_key) if monthly_full_attendance_due else False
     monthly_full_attendance_pending = monthly_full_attendance_due and not monthly_full_attendance_asset_granted
     if merit_already_granted or _asset_has_deer_merit_grant(target_id, merit_date_key):
@@ -1035,7 +1040,7 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
     return base
 
 
-def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
+def _makeup(group_id: str, user_id: str, name: str, day: int, *, economy_enabled: bool = True) -> str:
     now = _now()
     if day < 1 or day > calendar.monthrange(now.year, now.month)[1]:
         return '日期不对喵，请输入本月 1 到月底之间的数字。'
@@ -1050,15 +1055,18 @@ def _makeup(group_id: str, user_id: str, name: str, day: int) -> str:
         key = str(day)
         if key in days:
             return f'{day} 号已经鹿过了，不用补喵。'
-        try:
-            fund_receive_user(user_id, MAKEUP_MERIT_COST, f'鹿管补签：{month_key}-{day:02d}', operator_user_id=user_id, tx_type='deer_makeup')
-        except EconomyError as exc:
-            audit('deer_makeup_merit_deduct_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), reason=preview_text(str(exc), 120))
-            return append_merit_balance_hint(f'补鹿需要 {MAKEUP_MERIT_COST} 功勋，余额不足或扣除失败喵。')
+        if economy_enabled:
+            try:
+                fund_receive_user(user_id, MAKEUP_MERIT_COST, f'鹿管补签：{month_key}-{day:02d}', operator_user_id=user_id, tx_type='deer_makeup')
+            except EconomyError as exc:
+                audit('deer_makeup_merit_deduct_failed', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), reason=preview_text(str(exc), 120))
+                return append_merit_balance_hint(f'补鹿需要 {MAKEUP_MERIT_COST} 功勋，余额不足或扣除失败喵。')
         days[key] = {'count': 1, 'by': [user_id], 'updated_at': _iso()}
         _recount_user(user)
         _save_unlocked(data)
-    audit('deer_makeup_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), merit_cost=MAKEUP_MERIT_COST)
+    audit('deer_makeup_success', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), day=int(day), merit_cost=MAKEUP_MERIT_COST if economy_enabled else 0)
+    if not economy_enabled:
+        return f'补鹿成功：已补 {month_key}-{day:02d}喵。'
     return f'补鹿成功：已补 {month_key}-{day:02d}，消耗 {MAKEUP_MERIT_COST} 功勋喵。'
 
 
@@ -1215,6 +1223,9 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     audit('deer_checkin_requested', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), kind=str(parsed.get('kind') or ''), content=preview_text(text, 120))
 
     kind = parsed['kind']
+    if '_deer_economy_enabled' in ctx and ctx['_deer_economy_enabled'] is None and kind in {'sign', 'help_sign', 'makeup'}:
+        return {'handled': True, 'reply': '经济服务暂不可用，请稍后再试喵。'}
+    economy_enabled = ctx.get('_deer_economy_enabled') is True
     if kind in {'help_sign', 'calendar'}:
         if len(mentions) > 1:
             return {'handled': True, 'reply': '一次只能指定一个人喵。'}
@@ -1228,20 +1239,20 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
             return {'handled': True, 'reply': '要帮谁鹿？请 @一个成员喵。'}
         target = mentions[0]
         if target['user_id'] == user_id:
-            return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False)}
+            return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False, economy_enabled=economy_enabled)}
         target_gate = _require_wotb_binding(group_id, target['user_id'], context=ctx, content=text, target_label='对方')
         if target_gate:
             return target_gate
         return {
             'handled': True,
-            'reply': _sign(group_id, user_id, actor_name, target['user_id'], target.get('name') or target['user_id'], is_help=True),
+            'reply': _sign(group_id, user_id, actor_name, target['user_id'], target.get('name') or target['user_id'], is_help=True, economy_enabled=economy_enabled),
             'reply_delivery': {'suppress_quote': True},
         }
     if kind == 'sign':
         gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
         if gate:
             return gate
-        return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False)}
+        return {'handled': True, 'reply': _sign(group_id, user_id, actor_name, user_id, actor_name, is_help=False, economy_enabled=economy_enabled)}
     if kind == 'calendar':
         target_id = user_id
         target_name = actor_name
@@ -1259,7 +1270,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
             return gate
         if mentions:
             return {'handled': True, 'reply': '第一版只允许给自己补鹿，不支持帮别人补签喵。'}
-        return {'handled': True, 'reply': _makeup(group_id, user_id, actor_name, int(parsed.get('day') or 0))}
+        return {'handled': True, 'reply': _makeup(group_id, user_id, actor_name, int(parsed.get('day') or 0), economy_enabled=economy_enabled)}
     if kind == 'cancel':
         gate = _require_wotb_binding(group_id, user_id, context=ctx, content=text)
         if gate:
