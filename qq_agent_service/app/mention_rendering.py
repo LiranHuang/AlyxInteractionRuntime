@@ -78,3 +78,43 @@ def render_text_preserving_context_mentions(
     if sid:
         rendered = rendered.replace(f'@{sid}', f'@{labels[sid]}')
     return re.sub(r'\s+', ' ', rendered).strip()
+
+
+def render_group_observation_text(
+    text: str,
+    message_segments: list[dict],
+    self_id: str,
+    image_sources: list[dict],
+    *,
+    include_stickers: bool,
+    message_id: str,
+) -> str:
+    """Render one normalized observation shared by memory and interaction plugins."""
+    clean = render_text_preserving_context_mentions(text, message_segments, self_id)
+    if clean in {'[图片]', '[CQ:image]', '【图片】', '图片'}:
+        clean = ''
+    if include_stickers and any(
+        isinstance(segment, dict)
+        and str(segment.get('type') or '').strip().lower() in {'face', 'mface', 'marketface', 'market_face'}
+        for segment in message_segments
+    ):
+        clean = (clean + ' {sticker}').strip()
+    facts = [
+        item
+        for item in image_sources
+        if isinstance(item, dict) and str(item.get('path') or '').strip()
+    ]
+    for index, item in enumerate(facts, start=1):
+        label = '图片' if len(facts) == 1 else f'图片{index}'
+        image_index = int(item.get('index') or (index - 1) or 0)
+        ref = f'qq_image:{message_id}:{image_index}' if message_id else f'qq_image:{image_index}'
+        clean = (clean + f' {label}:[media_ref={ref}]').strip()
+    return re.sub(r'\s+', ' ', clean).strip()
+
+
+def group_observation_contains_sensitive_text(text: str) -> bool:
+    value = str(text or '').lower()
+    return any(
+        word in value
+        for word in ('token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥')
+    ) or bool(re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')))

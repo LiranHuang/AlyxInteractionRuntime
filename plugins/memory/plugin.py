@@ -8,7 +8,10 @@ from plugins.memory import runtime as memory_runtime
 from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_knowledge_manifest_snapshot, read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
-from plugins.interaction_trigger.plugin import group_observation_text, group_observation_sensitive
+from qq_agent_service.app.mention_rendering import (
+    group_observation_contains_sensitive_text,
+    render_group_observation_text,
+)
 from plugins.memory.forward_incident_index import record_forward_incident
 from plugins.memory.group_memory import append_group_memory
 from plugins.memory.group_recent_context import record_group_recent_context
@@ -501,11 +504,18 @@ class MemoryPlugin:
 
     @staticmethod
     def _context_text(text: str, segments: list[dict], self_id: str, image_sources: list[dict], *, stickers: bool, message_id: str) -> str:
-        return group_observation_text(text, segments, self_id, image_sources, stickers=stickers, message_id=message_id)
+        return render_group_observation_text(
+            text,
+            segments,
+            self_id,
+            image_sources,
+            include_stickers=stickers,
+            message_id=message_id,
+        )
 
     @staticmethod
     def _sensitive(text: str) -> bool:
-        return group_observation_sensitive(text)
+        return group_observation_contains_sensitive_text(text)
 
     def capture_group_message(self, payload: dict[str, Any]) -> bool:
         group_id = str(payload.get('group_id') or '')

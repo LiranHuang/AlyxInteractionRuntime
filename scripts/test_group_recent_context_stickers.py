@@ -222,9 +222,12 @@ def test_memory_scope_controls_observation_turns_and_prompt(monkeypatch) -> None
 
 def test_main_uses_declared_admitted_message_action_for_group_capture() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
+    memory_source = (ROOT / 'plugins' / 'memory' / 'plugin.py').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
     assert 'memory.group_capture.v1' not in source
     assert source.count("dispatch_configured_admitted_message_observers('observed-group-message'") == 1
+    assert 'from plugins.interaction_trigger' not in memory_source
+    assert 'render_group_observation_text' in memory_source
 
 
 if __name__ == '__main__':
