@@ -583,7 +583,6 @@ def _build_qqma_prompt_payload(
 
     effective_task_type = str(payload.get('task_type', '') or task_type or 'chat')
     uid = str(user_id or '').strip()
-    recent_user_memory_count = 0
     mentioned_users = _mentioned_user_context(message_segments, bot_self_id)
     referenced_users = _merge_reference_user_context(mentioned_users, [], current_user_id=str(user_id or ''))
     plugin_context_request = {
@@ -686,7 +685,6 @@ def _build_qqma_prompt_payload(
         },
     })
     return payload, {
-        'recent_user_memory_count': recent_user_memory_count,
         'identity_augmentation': identity_augmentation,
         'mentioned_users': referenced_users,
         'recent': recent_list,
@@ -744,14 +742,10 @@ def _audit_main_qqma_payload_context(
     *,
     group_id: str | None,
     user_id: str | None,
-    current_speaker: dict[str, Any],
     quoted_context_obj: dict[str, Any],
     current_text: str,
-    recent_user_memory_count: int,
     identity_augmentation: dict[str, Any],
 ) -> None:
-    audit_events.append({'event_type': 'user_memory_direct_prompt_injection_disabled', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'memory_source': 'profile_only'}})
-    audit_events.append({'event_type': 'identity_augmentation_attached_without_raw_memory', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'available': bool(identity_augmentation), 'recent_user_memory_count': recent_user_memory_count}})
     audit_events.append({'event_type': 'current_speaker_identity_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'decision': 'llm'}})
     audit_events.append({'event_type': 'persistent_payload_current_speaker_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or '')}})
     audit_events.append({'event_type': 'persistent_payload_identity_augmentation_attached', 'payload': {'group_id': str(group_id or ''), 'sender_user_id': str(user_id or ''), 'available': bool(identity_augmentation)}})
@@ -1669,16 +1663,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             audit_events=audit_events,
         )
         _append_ingress_perf(audit_events, stage='qqma_payload_built', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type)
-        recent_user_memory_count = int(payload_context.get('recent_user_memory_count') or 0)
         identity_augmentation = payload_context.get('identity_augmentation') if isinstance(payload_context.get('identity_augmentation'), dict) else {}
         _audit_main_qqma_payload_context(
             audit_events,
             group_id=group_id,
             user_id=user_id,
-            current_speaker=current_speaker,
             quoted_context_obj=quoted_context_obj,
             current_text=current_text,
-            recent_user_memory_count=recent_user_memory_count,
             identity_augmentation=identity_augmentation,
         )
         if quoted_message:
