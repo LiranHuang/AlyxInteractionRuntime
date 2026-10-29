@@ -553,6 +553,7 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
 def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> None:
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    from qq_agent_service.app.air_model_request import message_text_for_payload
     from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
     instance = InteractionTriggerPlugin()
     class Runtime:
@@ -568,17 +569,19 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
         payload = scheduler._topic_payload('1072756612', recent)
     fragments = payload['plugin_prompt_fragments']
     assert [(f['owner'], f['slot']) for f in fragments] == [
-        ('interaction_trigger', 'tick_contract'),
-        ('interaction_trigger', 'tick_batch_context'),
         ('interaction_trigger', 'reply_strategy'),
+        ('interaction_trigger', 'tick_batch_context'),
     ]
-    rendered = openclaw_persistent_backend._message_text_for_payload(payload)
-    assert rendered.count('【QQA主动协作任务】') == 1
-    assert rendered.count('【本轮封存消息】') == 1
+    rendered = message_text_for_payload(payload)
+    assert '【QQA主动协作任务】' not in rendered
+    assert 'task_type: group_proactive_topic' not in rendered
+    assert '【本轮封存消息】' not in rendered
+    assert rendered.count('【近期未读上下文】') == 1
     assert 'message_id=9001; user_id=1001; text=这车今天又被秒了' in rendered
     assert 'message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}' in rendered
     assert [b['block_id'] for b in payload['_prompt_plan']['blocks']].count('plugin:reply_strategy') == 1
-    assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮封存消息】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
+    assert rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】') < rendered.index('【近期未读上下文】')
+    assert rendered.rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
 
 
 

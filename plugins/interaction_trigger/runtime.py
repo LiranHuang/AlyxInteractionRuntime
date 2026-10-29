@@ -236,25 +236,32 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     topic_reply_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
     active_topic_reply = topic_reply_roll > PROACTIVE_TOPIC_REPLY_THRESHOLD
     topic_reply_mode = 'active_topic_reply' if active_topic_reply else 'observe'
-    topic_reply_rule = (
-        '本轮随机数大于 0.5：必须选择话题动作并实际回复；有可接续的有效旧话题时优先接旧话题，否则开新话题。'
-        '实际回复采用文本还是语音，遵循独立的【本轮回复策略】通用回复方式随机数。'
+    decision_rule = (
+        '必须实际回复：优先接续有效旧话题，否则发起新话题；回复模态遵循【本轮回复策略】。'
         if active_topic_reply else
-        '本轮随机数小于或等于 0.5：观察群动态，不因随机机制主动发起或接续话题；'
-        '只有确有必要时才回复或 POKE，否则 reply 必须精确写 NO_REPLY。'
+        '仅观察：只有上下文确有必要时才回复或 POKE，否则选择 NO_REPLY。'
     )
-    message = (
-        'QQA 主动找话题 tick：仅基于本次已封存 durable batch 的完整有序消息选择一个动作；不要等待或补充其他上下文。'
-        '一级三选一：话题动作 / POKE / NO_REPLY。'
-        '结构化动作字段必须写入最终 AIR JSON 对象的 metadata：metadata.user_id 与 metadata.message_id；reply 只能写最终展示给用户的正文或精确控制词，严禁把字段拼成“话题动作：user_id=...；message_id=...；reply=...”之类的字符串。'
-        '若选话题动作，再二选一：接旧话题时 metadata.user_id 必须填对应 QQ user_id，metadata.message_id 必须填回复内容实际回答的那条源群消息 message_id，不要默认填最近一条附和/补充消息；开新话题时这两个字段留空。'
-        '若选 POKE，metadata.user_id 必须来自 poke_candidates，metadata.message_id 留空，reply 必须精确写 POKE。'
-        'preferred_poke_user_id 仅为已选 POKE 后的建议，不限制其他候选。'
-        '每次只能选择一个动作。topic_reply_roll 已由系统按本次封存 batch 计算，不得自行重抽。'
-        f'本轮 topic_reply_roll={topic_reply_roll:.6f}，阈值={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f}。{topic_reply_rule}'
-        f'\npoke_candidates: {poke_candidate_text}'
-        f'\npreferred_poke_user_id: {preferred_poke_user_id or "none"}'
-    )
+    message = '\n'.join([
+        '【目标】',
+        '只读末尾上下文，勿等待其他信息；只选一个动作：接续话题 / 新话题 / POKE / NO_REPLY。',
+        '',
+        '【决策门】',
+        f'topic_reply_roll={topic_reply_roll:.6f} | threshold={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f} | mode={topic_reply_mode}',
+        decision_rule,
+        '',
+        '【输出字段】',
+        '- 接续话题：reply=正文；metadata.user_id=对应 QQ 用户；metadata.message_id=实际回答的源消息，不能用附和或补充消息代替。',
+        '- 新话题：reply=正文；metadata.user_id 与 metadata.message_id 留空。',
+        '- POKE：reply=POKE；metadata.user_id 从 poke_candidates 选择；metadata.message_id 留空。',
+        '- NO_REPLY：reply=NO_REPLY；动作字段留空。',
+        '- reply 只放正文或控制词，禁止把 user_id/message_id/reply 拼成描述文本。',
+        '',
+        '【POKE 候选】',
+        f'candidates={poke_candidate_text}',
+        f'preferred={preferred_poke_user_id or "none"}（仅为选择 POKE 后的建议）',
+        '',
+        'topic_reply_roll 已按本批次固定，不得重抽。',
+    ])
     source_facts: list[dict[str, Any]] = []
     seen_source_facts: set[tuple[str, str]] = set()
     entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []

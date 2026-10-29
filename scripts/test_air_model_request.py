@@ -65,10 +65,45 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
     assert text.index("【记忆】") < text.index("【被引用内容】") < text.index("【当前发言人】") < text.index("【当前用户消息】")
+    assert "【当前发言人】\nuid=42;gid=100;qq=tester;role=member" in text
+    assert "【当前发言人】uid=" not in text
     assert "蓝色的猫" in text and "被引用文本" in text and "回答当前问题" in text
     assert [block["block_id"] for block in request["prompt_plan"]["blocks"]] == [
         "plugin:memory", "quoted_context", "speaker_identity", "current_message",
     ]
+
+
+def test_task_tail_fragment_follows_current_task_while_user_message_remains_terminal() -> None:
+    tail = {
+        "slot": "recent_unread_context",
+        "priority": 99,
+        "lines": ["【近期未读上下文】", "- message_id=1; user_id=2; text=未读消息"],
+        "owner": "interaction_trigger",
+        "manifest_position": 1,
+    }
+    task_payload = {
+        "task_type": "group_proactive_topic",
+        "current_user_message": "压缩后的任务说明",
+        "current_speaker": {},
+        "plugin_prompt_fragments": [tail],
+        "_air_execution_profile": {},
+    }
+    task_request = build_model_request(task_payload)
+    task_text = task_request["content"][0]["text"]
+    assert task_text.index("【当前任务消息】") < task_text.index("【近期未读上下文】")
+    assert task_request["prompt_plan"]["blocks"][-1]["block_id"] == "plugin:recent_unread_context"
+
+    chat_payload = {
+        "task_type": "chat",
+        "current_user_message": "当前问题",
+        "current_speaker": {"user_id": "2", "group_id": "1"},
+        "plugin_prompt_fragments": [tail],
+        "_air_execution_profile": {},
+    }
+    chat_request = build_model_request(chat_payload)
+    chat_text = chat_request["content"][0]["text"]
+    assert chat_text.index("【近期未读上下文】") < chat_text.index("【当前用户消息】")
+    assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
 
 
 def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Path) -> None:

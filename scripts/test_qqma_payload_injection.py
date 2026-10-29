@@ -874,9 +874,9 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         if expected_key == 'batch_id': assert strategy['general_reply_mode_roll'] != 0.822194
         assert render(payload) == result, 'retry must retain the same deterministic roll'
         if expected_key == 'batch_id':
-            assert result.count('【QQA主动协作任务】') == 1
-            assert result.index('【QQA主动协作任务】') < result.index('【本轮回复策略】')
-            assert next(f for f in payload['plugin_prompt_fragments'] if f['slot'] == 'tick_contract')['owner'] == 'interaction_trigger'
+            assert '【QQA主动协作任务】' not in result
+            assert 'task_type: group_proactive_topic' not in result
+            assert all(f['slot'] != 'tick_contract' for f in payload['plugin_prompt_fragments'])
 
     from qq_agent_service.app import router
     def collect_context(payload):

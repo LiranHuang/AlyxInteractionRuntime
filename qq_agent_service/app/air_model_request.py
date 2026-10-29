@@ -193,7 +193,7 @@ def _plugin_prompt_fragments(payload: dict[str, Any]) -> list[dict[str, Any]]:
             or slot in seen_slots
             or isinstance(priority, bool)
             or not isinstance(priority, int)
-            or not 1 <= priority <= 89
+            or not 1 <= priority <= 99
             or not isinstance(lines, list)
             or len(lines) > 19
             or any(not isinstance(line, str) or not line.strip() or len(line) > 600 for line in lines)
@@ -293,8 +293,8 @@ def message_text_for_payload(payload: dict[str, Any]) -> str:
     if str(speaker.get("nickname") or "").strip():
         speaker_fields.append(f"qq={str(speaker.get('nickname') or '').strip()}")
     speaker_fields.append(f"role={role_text}")
-    plan.add("speaker_identity", ["【当前发言人】" + ";".join(speaker_fields)], source="payload.current_speaker", priority=60)
-    plan.add("current_message", ["【当前用户消息】", base], source="payload.current_user_message", priority=90)
+    plan.add("speaker_identity", ["【当前发言人】", ";".join(speaker_fields)], source="payload.current_speaker", priority=60)
+    plan.add("current_message", ["【当前用户消息】", base], source="payload.current_user_message", priority=100)
     payload["_prompt_plan"] = plan.audit()
     return plan.render()
 

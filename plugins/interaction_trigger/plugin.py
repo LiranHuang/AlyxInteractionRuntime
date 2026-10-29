@@ -168,9 +168,8 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
     group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
     group_id = str(group.get('group_id') or recent.get('group_id') or '').strip()
     return [
-        '【本轮封存消息】',
-        '这是 interaction_trigger 封存的本轮完整有序消息；据此选择 tick 动作。',
-        f'batch_id={batch_id}; group_id={group_id}; message_count={len(rows)}',
+        '【近期未读上下文】',
+        f'batch_id={batch_id} | group_id={group_id} | messages={len(rows)}',
         *rows,
     ]
 
@@ -286,15 +285,9 @@ class InteractionTriggerPlugin:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             fragments = []
-            task_type = str(payload.get('task_type') or '').strip()
-            speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-            if task_type in {'group_proactive_topic', 'group_user_followup'} and not str(speaker.get('user_id') or '').strip():
-                fragments.append({'slot': 'tick_contract', 'priority': 10, 'lines': [
-                    '【QQA主动协作任务】', f'task_type: {task_type}',
-                ]})
             batch_lines = _tick_batch_prompt_lines(payload)
             if batch_lines:
-                fragments.append({'slot': 'tick_batch_context', 'priority': 12, 'lines': batch_lines})
+                fragments.append({'slot': 'tick_batch_context', 'priority': 99, 'lines': batch_lines})
             lines = _reply_strategy_prompt_lines(payload)
             if lines:
                 fragments.append({'slot': 'reply_strategy', 'priority': 15, 'lines': lines})
