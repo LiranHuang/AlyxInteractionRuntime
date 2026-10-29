@@ -1193,11 +1193,11 @@ def _scan_route(
                 sent_output_id=sent_output_id,
                 reason='send_result_context_missing',
             )
-        if terminal_run_id:
-            terminal_run_ids.add(terminal_run_id)
-            _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered' if not output_is_interim else 'interim_delivered', output_id=output_id)
         delivery_unknown = _delivery_status_unknown(sent)
         if success or bool(sent.get('skipped', False)) or delivery_unknown:
+            if terminal_run_id:
+                terminal_run_ids.add(terminal_run_id)
+                _complete_terminal_route_runs(route_key, [terminal_run_id], status='final_delivered' if not output_is_interim else 'interim_delivered', output_id=output_id)
             _mark_terminal_output_seen(route_key, output_id, ts)
             extend_route_observe_window(route_key)
             delivered += 1

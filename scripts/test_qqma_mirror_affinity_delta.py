@@ -5,6 +5,43 @@ from qq_agent_service.app import qqma_session_mirror as mirror
 from plugins.persona_progression import plugin as persona_progression
 
 
+def test_mirror_failed_send_keeps_run_and_event_cursor_for_retry():
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    route = {'route_key': 'private:10001', 'session_id': 'sess1', 'scene': 'private',
+             'user_id': '10001', 'active_run_ids': ['run-1'], 'qqma_poll_state': 'pending',
+             'qqma_poll_until_ms': 9_999_999_999_999, 'gateway_event_cursor': 0}
+    output = {'id': 'out-1', 'run_id': 'run-1', 'output_type': 'assistant_final', 'timestamp_ms': 100, 'text': 'hello'}
+    event = {'outputs': [output], 'gateway_event_cursor': 7}
+    calls = {'complete': [], 'cursor': [], 'release': []}
+    context = {'run_id': 'run-1', 'task_type': 'chat', 'speaker_user_id': '10001'}
+    with ExitStack() as stack:
+        def stub(name, value):
+            stack.enter_context(patch.object(mirror, name, value))
+        stub('audit', lambda *a, **k: None)
+        stub('turn_for_run', lambda *a: context)
+        stub('latest_turn_for_session_before', lambda *a: context)
+        stub('_postprocess_final_output', lambda *a, **k: ('hello', {}, [], []))
+        stub('_enqueue_memory_build_from_output', lambda *a, **k: None)
+        stub('claim_route_delivery_signature', lambda *a, **k: True)
+        stub('release_route_delivery_signature', lambda *a, **k: calls['release'].append(a))
+        stub('update_route_cursor', lambda *a, **k: calls['cursor'].append((a, k)))
+        stub('mark_route_run_terminal', lambda *a, **k: None)
+        stub('complete_route_runs', lambda *a, **k: calls['complete'].append(a))
+        stub('extend_route_observe_window', lambda *a, **k: None)
+        stub('_send_private_typing_status', lambda *a, **k: None)
+        send = stack.enter_context(patch.object(mirror, 'send_private_reply', side_effect=[{'success': False}, {'success': True}]))
+        assert mirror._scan_route(route, worker_url='unused', event_payload=event) == 0
+        assert calls['complete'] == []
+        assert calls['cursor'] == []
+        assert len(calls['release']) == 1
+        assert mirror._scan_route(route, worker_url='unused', event_payload=event) == 1
+        assert send.call_count == 2
+        assert calls['complete'] == [('private:10001', ['run-1'])]
+        assert any(k.get('gateway_event_cursor') == 7 for _, k in calls['cursor'])
+
+
 def test_mirror_recognizes_malformed_final_with_arbitrary_plugin_field():
     assert mirror._looks_like_qqma_json_final('prefix {"reply":"bad "inner" quote", "custom_field":{"x":1}}')
     assert not mirror._looks_like_qqma_json_final('ordinary text')
