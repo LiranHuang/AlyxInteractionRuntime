@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import threading
 import time
 from typing import Any, Callable
 
@@ -11,6 +12,48 @@ from app.qqma_delivery_projection import post_primary_delivery_receipts, qqma_ou
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
+
+
+class AsyncTurnTracker:
+    """Track accepted adapter turns until graceful shutdown has drained them."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._active = 0
+        self._closing = False
+
+    def submit(self, target: Callable[..., None], *args: Any) -> bool:
+        with self._condition:
+            if self._closing:
+                return False
+            self._active += 1
+
+            def run() -> None:
+                try:
+                    target(*args)
+                finally:
+                    with self._condition:
+                        self._active -= 1
+                        self._condition.notify_all()
+
+            try:
+                threading.Thread(target=run, daemon=True).start()
+            except Exception:
+                self._active -= 1
+                self._condition.notify_all()
+                raise
+            return True
+
+    def drain(self, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._condition:
+            self._closing = True
+            while self._active:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
+            return True
 
 
 @dataclass(frozen=True, slots=True)

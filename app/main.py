@@ -8,7 +8,6 @@ import re
 import socket
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -63,13 +62,14 @@ from qq_agent_service.app.qqma_session_control import (
 )
 
 from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime
-from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime
+from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime, AsyncTurnTracker
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
 ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
+_ASYNC_TURNS = AsyncTurnTracker()
 
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
@@ -215,6 +215,9 @@ async def _startup_plugin_lifecycle_coordinator() -> None:
 
 @app.on_event('shutdown')
 async def _shutdown_plugin_lifecycle_coordinator() -> None:
+    drained = await asyncio.to_thread(_ASYNC_TURNS.drain, 60.0)
+    if not drained:
+        audit('adapter_turn_shutdown_drain_timed_out', {})
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop')
     stop_private_history_reconciler()
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop')
@@ -1025,11 +1028,8 @@ async def _adapter_webhook(request: Request):
     if local_request and ingress_transport != 'snowluma_history':
         await asyncio.to_thread(_run_adapter_turn_guarded, turn_request)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
-    threading.Thread(
-        target=_run_adapter_turn_guarded,
-        args=(turn_request,),
-        daemon=True,
-    ).start()
+    if not _ASYNC_TURNS.submit(_run_adapter_turn_guarded, turn_request):
+        raise HTTPException(status_code=503, detail='runtime_shutting_down')
     audit('mentioned_message_queued', {
         'transport': ingress_transport,
         'group_id': str(group_id or ''),

@@ -1,10 +1,14 @@
 """Focused behavioral checks for the canonical normalized AIR turn runtime."""
 from __future__ import annotations
 
+import threading
+import time
+
 from app.air_turn_runtime import (
     AdapterTurnRequest,
     AirTurnDependencies,
     AirTurnRuntime,
+    AsyncTurnTracker,
     _outbound_dedupe_key,
     _should_send_outbound_once,
 )
@@ -13,6 +17,34 @@ from app.qqma_delivery_projection import qqma_output_delivery_effects
 
 DELIVERY_KEY_A = 'a' * 64
 DELIVERY_KEY_B = 'b' * 64
+
+
+def test_graceful_shutdown_drains_accepted_turns() -> None:
+    tracker = AsyncTurnTracker()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    def run() -> None:
+        started.set()
+        assert release.wait(3)
+        finished.set()
+    assert tracker.submit(run)
+    assert started.wait(1)
+    result = []
+    waiter = threading.Thread(target=lambda: result.append(tracker.drain(2)))
+    waiter.start()
+    time.sleep(0.05)
+    assert not result
+    assert not tracker.submit(lambda: None)
+    release.set()
+    waiter.join(1)
+    assert result == [True] and finished.is_set()
+
+
+def test_graceful_shutdown_has_bounded_wait() -> None:
+    tracker = AsyncTurnTracker()
+    release = threading.Event()
+    assert tracker.submit(lambda: release.wait(2))
+    assert tracker.drain(0.01) is False
+    release.set()
 
 
 def _delivery_events(*effects: dict) -> list[dict]:
