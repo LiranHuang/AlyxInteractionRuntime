@@ -1,11 +1,10 @@
 {
   "name": "@alyx/air-dsh-adapter",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "./dsh_air_plugin.mjs",
   "exports": { ".": "./dsh_air_plugin.mjs", "./package.json": "./package.json" },
   "files": ["dsh_air_plugin.mjs", "dsh_session_adapter.mjs", "dsh_arsenal_tools.mjs", "cordis.patch.yml"],
-  "dependencies": { "@modelcontextprotocol/sdk": "^1.29.0" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }

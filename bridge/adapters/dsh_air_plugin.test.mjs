@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
-import { processClaimedTask, sessionIdForAccount } from './dsh_air_plugin.mjs';
+import { createStatelessMcpClient, processClaimedTask, sessionIdForAccount } from './dsh_air_plugin.mjs';
 
 const result = value => ({ structuredContent: value, content: [] });
 
@@ -83,6 +83,23 @@ test('account and AIR binding determine one stable isolated DSH Session', () => 
   assert.equal(sessionIdForAccount('10001', 'group:42'), sessionIdForAccount('10001', 'group:42'));
   assert.notEqual(sessionIdForAccount('10001', 'group:42'), sessionIdForAccount('10002', 'group:42'));
   assert.notEqual(sessionIdForAccount('10001', 'group:42'), sessionIdForAccount('10001', 'group:42:reset:1'));
+});
+
+test('stateless AIR MCP client uses the canonical authenticated tools/call contract', async () => {
+  const calls = [];
+  const client = createStatelessMcpClient({ url: 'http://127.0.0.1:18911/mcp', token: 'secret-token' }, async (...args) => {
+    calls.push(args);
+    return { ok: true, async json() { return { jsonrpc: '2.0', id: 1, result: result({ account_id: '10001' }) }; } };
+  });
+
+  assert.deepEqual(await client.callTool('air.runtime_status', {}), result({ account_id: '10001' }));
+  assert.equal(calls[0][0], 'http://127.0.0.1:18911/mcp');
+  assert.equal(calls[0][1].headers.Authorization, 'Bearer secret-token');
+  assert.equal(calls[0][1].headers['MCP-Protocol-Version'], '2025-06-18');
+  assert.deepEqual(JSON.parse(calls[0][1].body), {
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'air.runtime_status', arguments: {} },
+  });
 });
 
 test('claimed AIR task binds a DSH Session and returns the final reply through AIR MCP', async () => {

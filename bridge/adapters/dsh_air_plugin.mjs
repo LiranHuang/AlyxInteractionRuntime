@@ -74,20 +74,36 @@ function mcpValue(result) {
   return parsed;
 }
 
-async function defaultClientFactory(profile) {
-  const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
-    import('@modelcontextprotocol/sdk/client/index.js'),
-    import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
-  ]);
-  const transport = new StreamableHTTPClientTransport(new URL(profile.url), {
-    requestInit: { headers: { Authorization: `Bearer ${profile.token}` } },
-  });
-  const client = new Client({ name: 'alyx-air-dsh-adapter', version: '0.2.0' });
-  await client.connect(transport);
+export function createStatelessMcpClient(profile, request = fetch) {
+  let requestId = 0;
   return {
-    callTool: (toolName, args) => client.callTool({ name: toolName, arguments: args }),
-    close: () => client.close(),
+    async callTool(toolName, args) {
+      const response = await request(profile.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${profile.token}`,
+          Accept: 'application/json, text/event-stream',
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': '2025-06-18',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: ++requestId, method: 'tools/call',
+          params: { name: toolName, arguments: args },
+        }),
+      });
+      if (!response.ok) throw new Error(`AIR MCP HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!payload || payload.jsonrpc !== '2.0' || payload.error || !payload.result) {
+        throw new Error(`AIR MCP protocol error${payload?.error?.message ? `: ${payload.error.message}` : ''}`);
+      }
+      return payload.result;
+    },
+    async close() {},
   };
+}
+
+async function defaultClientFactory(profile) {
+  return createStatelessMcpClient(profile);
 }
 
 function sleep(milliseconds, signal) {
