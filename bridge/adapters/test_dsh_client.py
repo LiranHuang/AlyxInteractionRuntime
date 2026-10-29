@@ -103,7 +103,7 @@ class ClientTest(unittest.TestCase):
         outputs = [{'id': 'turn-1', 'seq': 5, 'timestampMs': 123, 'requestIds': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}]
         self.client.call = lambda method, payload: {'outputs': outputs}
         self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['a', 'b']), [
-            {'id': 'turn-1', 'seq': 5, 'timestamp_ms': 123, 'run_ids': ['a', 'b'], 'status': 'completed', 'text': 'reply'}])
+            {'id': 'turn-1', 'seq': 5, 'timestamp_ms': 123, 'run_ids': ['a', 'b'], 'request_ids': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}])
         self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['other']), [])
         outputs[0]['seq'] = 0
         with self.assertRaises(DshProtocolError):

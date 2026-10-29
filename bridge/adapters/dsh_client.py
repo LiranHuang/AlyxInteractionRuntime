@@ -125,7 +125,7 @@ class DshClient:
             previous = seq
             matching = list(dict.fromkeys(x for x in ids if x in active))
             if matching:
-                result.append({'id': item['id'], 'seq': seq, 'timestamp_ms': timestamp, 'run_ids': matching, 'status': item['status'], 'text': item['text']})
+                result.append({'id': item['id'], 'seq': seq, 'timestamp_ms': timestamp, 'run_ids': matching, 'request_ids': list(dict.fromkeys(ids)), 'status': item['status'], 'text': item['text']})
         return result
 
     def call(self, method: str, payload: dict) -> dict:

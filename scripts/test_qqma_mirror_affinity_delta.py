@@ -5,6 +5,33 @@ from qq_agent_service.app import qqma_session_mirror as mirror
 from plugins.persona_progression import plugin as persona_progression
 
 
+def test_dsh_poll_routes_final_and_terminal_outputs_without_advancing_source_cursor():
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    route = {'route_key': 'private:1', 'session_id': 'sess1', 'scene': 'private', 'user_id': '1',
+             'active_run_ids': ['r1', 'r2', 'r3'], 'qqma_poll_until_ms': 9_999_999_999_999}
+    output = lambda id, run, status, ids=None: {'id': id, 'run_ids': [run], 'request_ids': ids or [run],
+        'seq': 1, 'timestamp_ms': 100, 'status': status, 'text': 'done'}
+    class Client:
+        def completed_turns(self, account, session, after, runs):
+            assert (account, session, after, runs) == ('alyx', 'sess1', 0, ['r1', 'r2', 'r3'])
+            return [output('o1', 'r1', 'completed'), output('o2', 'r2', 'blocked'),
+                    output('o3', 'r3', 'completed', ['r3', 'not-yet-registered'])]
+    calls = []
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(mirror, 'active_routes', return_value=[route]))
+        stack.enter_context(patch.object(mirror, 'route_session_binding_matches', return_value=True))
+        stack.enter_context(patch.object(mirror, 'audit', lambda *a, **k: None))
+        stack.enter_context(patch.object(mirror, '_scan_route', side_effect=lambda r, **k: calls.append(('output', k['event_payload'])) or 1))
+        stack.enter_context(patch.object(mirror, '_handle_terminal_listener_event', side_effect=lambda r, e, **k: calls.append(('terminal', e)) or 1))
+        assert mirror._poll_dsh_routes(Client(), 'alyx', [route], worker_url='unused', dry_run=False) == 2
+    assert calls[0][1]['outputs'][0]['output_type'] == 'assistant_final'
+    assert calls[0][1]['outputs'][0]['run_id'] == 'r1'
+    assert calls[1][1]['run_id'] == 'r2'
+    assert calls[1][1]['terminal_state'] == 'error'
+
+
 def test_mirror_failed_send_keeps_run_and_event_cursor_for_retry():
     from contextlib import ExitStack
     from unittest.mock import patch

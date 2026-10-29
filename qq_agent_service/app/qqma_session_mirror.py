@@ -1520,6 +1520,43 @@ def scan_once(
     return expired_notices + delivered
 
 
+def _poll_dsh_routes(client: Any, account: str, routes: list[dict[str, Any]], *, worker_url: str, dry_run: bool) -> int:
+    """Deliver durable DSH turns through the existing route state machine."""
+    delivered = 0
+    for route in routes:
+        session_id = str(route.get('session_id') or '').strip()
+        run_ids = [str(x).strip() for x in (route.get('active_run_ids') or []) if str(x).strip()]
+        if not session_id or not run_ids:
+            continue
+        try:
+            # Do not advance past unregistered runs: DSH may finish while another
+            # AIR submission is still recording its turn and route association.
+            outputs = client.completed_turns(account, session_id, 0, run_ids)
+            for output in outputs:
+                request_ids = output.get('request_ids') or []
+                matches = output.get('run_ids') or []
+                if len(request_ids) != 1 or len(matches) != 1 or request_ids[0] != matches[0]:
+                    audit('dsh_mirror_ambiguous_turn_rejected', session_id=session_id, output_id=str(output.get('id') or ''), request_count=len(request_ids), matched_count=len(matches))
+                    continue
+                run_id = matches[0]
+                current = _route_for_listener_event(active_routes(), {'session_key': session_id, 'run_id': run_id})
+                if current is None:
+                    continue
+                if output.get('status') == 'completed':
+                    delivered += _scan_route(current, worker_url=worker_url, dry_run=dry_run, event_payload={
+                        'outputs': [{'id': output['id'], 'run_id': run_id, 'output_type': 'assistant_final',
+                                     'timestamp_ms': output['timestamp_ms'], 'text': output['text']}],
+                    })
+                else:
+                    delivered += _handle_terminal_listener_event(current, {
+                        'run_id': run_id, 'terminal_state': 'error', 'event_id': output['id'],
+                    }, dry_run=dry_run, stream_id=str(current.get('gateway_event_stream_id') or ''),
+                        connection_generation=int(current.get('gateway_connection_generation') or 0))
+        except Exception as exc:
+            audit('dsh_mirror_route_poll_failed', route_key=str(route.get('route_key') or ''), error_type=exc.__class__.__name__)
+    return delivered
+
+
 def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: int = 1) -> None:
     idle_wait_seconds = max(1.0, float(interval_seconds or 2.0))
     audit(
@@ -1537,6 +1574,14 @@ def _loop(worker_url: str, interval_seconds: float, dry_run: bool, max_workers: 
             if STOP.is_set():
                 break
             route_list = active_routes()
+            from qq_agent_service.app.openclaw_persistent_backend import _cfg
+            config = _cfg()
+            if str(config.get('worker_mode') or '').strip().lower() == 'dsh':
+                from bridge.adapters.dsh_client import DshClient
+                client, account = DshClient.from_config(config)
+                _poll_dsh_routes(client, account, route_list, worker_url=worker_url, dry_run=dry_run)
+                POLL_WAKE.wait(idle_wait_seconds)
+                continue
             if not route_list:
                 if not empty_subscriptions_synced:
                     _wait_for_listener_events(worker_url=worker_url, route_list=[], timeout_ms=0)
