@@ -1,0 +1,40 @@
+// Register only inside one already-authorized business agent's scope.
+// The caller supplies AIR's canonical contract, authorization and transport.
+export function installArsenalTools({ agent, contract, authorize, execute, renderResult }) {
+  if (!agent || typeof agent.id !== 'string' || !agent.id || typeof agent.ctx?.tools?.register !== 'function' ||
+      !contract || typeof contract.validateArsenalActionArguments !== 'function' ||
+      typeof authorize !== 'function' || typeof execute !== 'function' || typeof renderResult !== 'function') {
+    throw new TypeError('incomplete DSH Arsenal tool binding');
+  }
+  const definitions = [
+    [contract.TOOL_NAME, contract.DSH_RECHARGE_PARAMETERS, 'Perform one authorized recharge workflow action.'],
+    [contract.ARSENAL_CATALOG_TOOL_NAME, contract.DSH_ARSENAL_CATALOG_PARAMETERS, 'Perform one authorized Arsenal catalog workflow action.'],
+  ];
+  const disposers = [];
+  try {
+    for (const [name, parameters, description] of definitions) {
+      if (typeof name !== 'string' || !parameters || typeof parameters !== 'object') throw new TypeError('invalid Arsenal tool contract');
+      const dispose = agent.ctx.tools.register({
+        name, description, parameters,
+        output: { schema: {}, render: (_args, value) => value.content },
+        async execute(args, context) {
+          if (context?.agent !== agent || context.agent.id !== agent.id) throw new Error('Arsenal tool session mismatch');
+          context.signal?.throwIfAborted();
+          if (!contract.validateArsenalActionArguments(name, args)) throw new Error('invalid Arsenal action arguments');
+          if (await authorize({ agent, name, args, context }) !== true) throw new Error('Arsenal action not authorized');
+          context.signal?.throwIfAborted();
+          const result = await execute({ agent, name, args, context });
+          const content = await renderResult({ agent, name, result, context });
+          if (!Array.isArray(content) || !content.length) throw new Error('invalid Arsenal tool result');
+          return { content };
+        },
+      });
+      if (typeof dispose !== 'function') throw new Error('DSH tool disposer unavailable');
+      disposers.push(dispose);
+    }
+  } catch (error) {
+    for (const dispose of disposers.reverse()) dispose();
+    throw error;
+  }
+  return () => { for (const dispose of disposers.reverse()) dispose(); };
+}
