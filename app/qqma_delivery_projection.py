@@ -11,6 +11,7 @@ _QQMA_OUTPUT_DELIVERY_MAX_EFFECTS = 8
 _QQMA_OUTPUT_DELIVERY_MAX_CHARS = 12_000
 _POST_PRIMARY_DELIVERY_PLUGIN = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
 _POST_PRIMARY_DELIVERY_JOB_ID = re.compile(r'^[A-Za-z0-9:_-]{1,160}$')
+_ADAPTER_ACTION_TARGET_ID = re.compile(r'^\d{5,20}$')
 
 
 def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -116,6 +117,30 @@ def post_primary_delivery_receipts(audit_events: list[dict]) -> list[dict[str, A
             'owns_job': payload['owns_job'],
         })
     return receipts
+
+
+def adapter_action_requests(audit_events: list[dict], *, scene: str, group_id: str) -> list[dict[str, str]]:
+    """Project validated plugin requests onto AIR's provider-neutral action surface."""
+    requests: list[dict[str, str]] = []
+    expected_group = str(group_id or '').strip()
+    for event in audit_events or []:
+        if not isinstance(event, dict) or event.get('event_type') != 'air_adapter_action_requested':
+            continue
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        action = str(payload.get('action') or '').strip()
+        target_id = str(payload.get('target_id') or '').strip()
+        target_group = str(payload.get('group_id') or '').strip()
+        if (
+            set(payload) != {'action', 'target_id', 'group_id'}
+            or action != 'poke'
+            or _ADAPTER_ACTION_TARGET_ID.fullmatch(target_id) is None
+            or str(scene or '').strip() != 'group'
+            or not expected_group
+            or target_group != expected_group
+        ):
+            continue
+        requests.append({'action': action, 'target_id': target_id, 'group_id': target_group})
+    return requests[:1]
 
 
 def qqma_output_delivery_effects(audit_events: list[dict]) -> list[dict[str, Any]]:

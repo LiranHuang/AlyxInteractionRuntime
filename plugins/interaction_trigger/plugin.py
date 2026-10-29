@@ -242,15 +242,22 @@ class InteractionTriggerPlugin:
             if not isinstance(state, dict) or not isinstance(state.get('metadata'), dict):
                 return PluginResult.pass_(plugin=self.name, reason='output_action_state_invalid')
             group_id = str(output_context.get('group_id') or '').strip()
-            if self._scope_enabled(group_id) and output_context.get('source_kind') == 'mirror_reply' and output_context.get('scene') == 'group':
+            if self._scope_enabled(group_id) and output_context.get('source_kind') == 'air_model_reply' and output_context.get('scene') == 'group':
                 turn = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
                 decision = _proactive_poke_decision(str(state.get('reply') or ''), state['metadata'], turn)
                 if decision.get('requested') is True:
-                    state['metadata']['air_output_action'] = {
-                        'type': 'poke', 'target_id': str(decision.get('user_id') or ''),
-                        'reason': str(decision.get('reason') or ''),
-                        'requested_target_id': str(decision.get('requested_user_id') or ''),
-                    }
+                    state['reply'] = '__NO_REPLY__'
+                    target_id = str(decision.get('user_id') or '').strip()
+                    if target_id:
+                        state['audit_events'].append({'event_type': 'air_adapter_action_requested', 'payload': {
+                            'action': 'poke', 'target_id': target_id, 'group_id': group_id,
+                        }})
+                    else:
+                        state['audit_events'].append({'event_type': 'air_adapter_action_rejected', 'payload': {
+                            'action': 'poke', 'reason': str(decision.get('reason') or ''),
+                            'group_id': group_id,
+                        }})
+                state['metadata'].pop('air_output_action', None)
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')

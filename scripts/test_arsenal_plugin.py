@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from plugins.arsenal.plugin import ARSENAL_HANDLER_KEY, ArsenalPlugin  # noqa: E402
 from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
 from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from plugins.arsenal import arsenal_orders  # noqa: E402
+from plugins.arsenal import arsenal_orders, arsenal_session_lifecycle  # noqa: E402
 from plugins.wotb import binding as wotb_binding  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.wotb import runtime as wotb_stats
@@ -272,6 +272,40 @@ def test_arsenal_admin_schema() -> None:
     assert schema['actions'] == []
     assert schema['status']['handlers'] == [ARSENAL_HANDLER_KEY]
     assert 'catalog_live_update' in schema['status']
+
+
+def test_catalog_model_final_uses_air_task_correlation_and_stays_internal() -> None:
+    observed: list[tuple[str, str]] = []
+    notified: list[bool] = []
+    original_observe = arsenal_session_lifecycle.mark_model_final_observed
+    original_notify = arsenal_session_lifecycle.notify_coordinator
+    try:
+        arsenal_session_lifecycle.mark_model_final_observed = (
+            lambda run_id, *, model_output_id: observed.append((run_id, model_output_id)) or {}
+        )
+        arsenal_session_lifecycle.notify_coordinator = lambda: notified.append(True)
+        plugin = ArsenalPlugin(services=PluginServices())
+        result = plugin.service.postprocess_qqma_output(
+            {'reply': 'machine result', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []},
+            {
+                'task_type': 'arsenal_catalog_update_dispatch',
+                'turn_context': {'model_final_correlation': {
+                    'source_run_id': 'arsenal-run-1', 'task_id': 'air-task-1',
+                }},
+            },
+        )
+    finally:
+        arsenal_session_lifecycle.mark_model_final_observed = original_observe
+        arsenal_session_lifecycle.notify_coordinator = original_notify
+
+    assert observed == [('arsenal-run-1', 'air-task-1')]
+    assert notified == [True]
+    assert result['reply'] == ''
+    assert result['metadata']['air_output_disposition'] == 'handled'
+    assert result['audit_events'] == [{
+        'event_type': 'arsenal_catalog_update_terminal_observed',
+        'payload': {'run_id': 'arsenal-run-1', 'output_id': 'air-task-1'},
+    }]
 
 
 if __name__ == '__main__':

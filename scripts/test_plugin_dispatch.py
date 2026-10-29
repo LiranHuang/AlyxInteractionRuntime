@@ -35,16 +35,6 @@ def test_target_dispatch_rejects_missing_pass_and_malformed_decisions() -> None:
         assert plugin_dispatch.request_plugin_decision('p', 'o', {}, dispatch=lambda *_args, routed=routed: routed) is None
 
 
-def test_router_compatibility_and_runtime_entrypoint_use_the_neutral_facade() -> None:
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    mirror_source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-
-    assert router.plugin_runtime is plugin_dispatch.plugin_runtime
-    assert '_PLUGIN_RUNTIME = PluginRuntime' not in router_source
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in mirror_source
-    assert 'from qq_agent_service.app.router import emit_plugin_event' not in mirror_source
-    assert 'from qq_agent_service.app.plugin_dispatch import plugin_runtime' in main_source
 
 
 def test_manifest_declared_prompt_contributors_are_target_only_and_closed() -> None:
@@ -290,18 +280,3 @@ def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -
         PluginManifest(name='second', module='nope', qqma_identity_augmentation={'operation': 'second.qqma_identity.v1'}),
     ], services=ambiguous_runtime.services)
     assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=ambiguous_runtime, dispatch=lambda *_args: (_ for _ in ()).throw(AssertionError('must not dispatch'))) == {}
-
-
-if __name__ == '__main__':
-    test_target_dispatch_uses_one_named_plugin_and_copies_payload_and_decision()
-    test_target_dispatch_rejects_missing_pass_and_malformed_decisions()
-    test_router_compatibility_and_runtime_entrypoint_use_the_neutral_facade()
-    test_manifest_declared_prompt_contributors_are_target_only_and_closed()
-    test_prompt_contributor_rejects_bad_receipts_and_duplicate_slots()
-    test_required_prompt_contributor_fails_closed_only_for_its_declared_task_type()
-    test_disabled_required_prompt_contributor_is_not_silently_skipped()
-    test_host_exposes_disabled_required_contributor_only_for_generic_fail_closed_handling()
-    test_prompt_contributions_keep_plugin_source_facts_in_one_dispatch()
-    test_router_attaches_plugin_source_facts_to_the_qqma_payload()
-    test_identity_augmentation_provider_is_unique_target_only_and_user_bound()
-    print('OK: plugin dispatch facade regression passed')

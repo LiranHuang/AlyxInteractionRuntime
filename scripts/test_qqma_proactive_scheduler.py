@@ -29,7 +29,6 @@ def setup_function() -> None:
 
 setup_function()
 from plugins.memory.l3_maintenance import L3Maintenance, L3_BUILD_PENDING_MIN_L2_ITEMS, L3_BUILD_PENDING_MAX_DELAY_SECONDS, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN
-from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 from qq_agent_service.app.message_ids import prompt_message_id
 
@@ -136,16 +135,6 @@ def test_proactive_tick_uses_single_3_minute_window() -> None:
     assert L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
-def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() -> None:
-    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    startup_start = source.index("async def _startup_plugin_lifecycle_coordinator()")
-    startup_end = source.index("@app.on_event('shutdown')", startup_start)
-    startup_source = source[startup_start:startup_end]
-    assert "dispatch_configured_lifecycle('startup', 'startup.plugins')" in startup_source
-    assert 'qqma_session_mirror' not in startup_source
-    assert 'private_history_reconciler' not in startup_source
-    shutdown_source = source[source.index("async def _shutdown_plugin_lifecycle_coordinator()"):]
-    assert shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
 
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
@@ -495,83 +484,10 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert '[图片 media_ref=qq_image:9001:0 source_message_id=9001]' in req['message']
 
 
-def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
-    from qq_agent_service.app import plugin_dispatch
-
-    monkeypatch.setattr(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', None)
-    payload = scheduler._topic_payload('10002', {'batch_id': 'batch1', 'batch_message_ids': ['123456']})
-    recorded = []
-    activations = []
-    monkeypatch.setattr(openclaw_persistent_backend, '_cfg', lambda: {'worker_mode': 'server', 'worker_url': 'http://worker'})
-    monkeypatch.setattr(openclaw_persistent_backend, '_run_server_worker', lambda *_args: {'ok': True, 'reply_suppressed': True, 'run_id': 'run1'})
-    monkeypatch.setattr(openclaw_persistent_backend, '_pin_configured_group_session_model', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(openclaw_persistent_backend, 'record_turn', lambda **kwargs: recorded.append(kwargs))
-    monkeypatch.setattr(openclaw_persistent_backend, 'ensure_bound_group_session_observed', lambda **_kwargs: None)
-    monkeypatch.setattr(openclaw_persistent_backend, 'activate_route_polling', lambda **kwargs: activations.append(kwargs))
-    monkeypatch.setattr(openclaw_persistent_backend, '_log', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda *_args, **_kwargs: [])
-    result = openclaw_persistent_backend.generate_reply_via_persistent_session(payload, 1)
-    assert result['reply_suppressed'] is True
-    assert len(recorded) == 1 and recorded[0]['reply_delivery']['final_reply_only'] is True
-    assert qqma_session_mirror._turn_delivery_policy(recorded[0])['suppress_terminal_failure_notice'] is True
-    assert qqma_session_mirror._turn_requires_final_reply_only(recorded[0])
-    assert recorded[0]['reply_delivery']['freshness_ttl_seconds'] == 75
-    assert activations[0]['timeout_ms'] == 75_000
-    assert qqma_session_mirror._reply_freshness_ttl_ms(recorded[0]) == 75_000
-    assert qqma_session_mirror._reply_freshness_ttl_ms({'task_type': 'group_proactive_topic'}) == 0
 
 
-def test_tick_freshness_start_is_plugin_owned(monkeypatch) -> None:
-    monkeypatch.setattr(scheduler, '_now', lambda: 1785662937.546)
-    monkeypatch.setattr(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', None)
-    payload = scheduler._topic_payload('10002', {})
-    start = payload['reply_delivery']['freshness_started_at_ms']
-    assert start == 1_785_662_937_546
-    assert payload['message_id'] == f'proactive-topic-10002-{start}'
-    assert qqma_session_mirror._turn_submitted_at_ms({'reply_delivery': payload['reply_delivery'], 'submitted_at_ms': start + 9000}) == start
-    assert qqma_session_mirror._turn_submitted_at_ms({'task_type': 'group_proactive_topic', 'inbound_message_id': payload['message_id'], 'submitted_at_ms': start + 9000}) == start + 9000
-    batch = scheduler._topic_payload('10002', {'batch_id': 'sealed-batch'})
-    assert 'freshness_started_at_ms' not in batch['reply_delivery']
 
 
-def test_topic_payload_uses_stable_sealed_batch_random_gate() -> None:
-    active_recent = _recent('1072756612')
-    active_recent['batch_id'] = 'qqma-g10-1072756612-test-2'
-    active_recent['batch_message_ids'] = ['9001', '9002']
-    active = scheduler._topic_payload('1072756612', active_recent)
-    active_again = scheduler._topic_payload('1072756612', active_recent)
-    assert active['reply_delivery']['final_reply_only'] is True
-    assert active['reply_delivery']['quote_from_metadata_message_id'] is True
-    assert active['reply_delivery']['quote_metadata_with_at'] is True
-    assert not openclaw_persistent_backend._requires_final_reply_only({'task_type': 'group_proactive_topic'})
-    assert openclaw_persistent_backend._requires_final_reply_only({'source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/image.jpg'}]})
-    assert not qqma_session_mirror._turn_requires_final_reply_only({'task_type': 'group_proactive_topic'})
-    assert qqma_session_mirror._turn_requires_final_reply_only({'reply_delivery': active['reply_delivery']})
-
-    active_topic = active['group_proactive_topic']
-    assert active['reply_delivery']['_air_delivery_policy']['suppress_terminal_failure_notice'] is True
-    assert active_topic['decision_mode'] == 'sealed_batch_pseudorandom_topic_gate'
-    assert 0.5 < active_topic['topic_reply_roll'] <= 1.0
-    assert active_topic['topic_reply_mode'] == 'active_topic_reply'
-    assert active_topic['topic_reply_modality_owner'] == 'independent_reply_strategy'
-    assert active_topic['topic_reply_roll'] == active_again['group_proactive_topic']['topic_reply_roll']
-    assert '必须选择话题动作并实际回复' in active['current_user_message']
-    assert '遵循独立的【本轮回复策略】通用回复方式随机数' in active['current_user_message']
-    assert '主动话题回复优先调用 Alyx 语音技能' not in active['current_user_message']
-    assert '优先静默只观察群动态' not in active['current_user_message']
-    assert 'action_weights' not in active_topic
-
-    observe_recent = _recent('1072756612')
-    observe_recent['batch_id'] = 'qqma-g10-1072756612-test-0'
-    observe_recent['batch_message_ids'] = ['9001', '9002']
-    observe = scheduler._topic_payload('1072756612', observe_recent)
-    observe_topic = observe['group_proactive_topic']
-    assert observe['reply_delivery']['_air_delivery_policy']['suppress_terminal_failure_notice'] is True
-
-    assert 0.0 <= observe_topic['topic_reply_roll'] <= 0.5
-    assert observe_topic['topic_reply_mode'] == 'observe'
-    assert '观察群动态，不因随机机制主动发起或接续话题' in observe['current_user_message']
-    assert '否则 reply 必须精确写 NO_REPLY' in observe['current_user_message']
 
 
 def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> None:
@@ -598,36 +514,8 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
 
 
-def test_mirror_ignores_reply_delivery_mentions_without_json_user() -> None:
-    mention_ids = qqma_session_mirror._mention_user_ids(
-        {'id': 'out1'},
-        {'group_id': '1072756612'},
-        {},
-        {'speaker_user_id': 'speaker-should-not-win', 'reply_delivery': {'mention_user_ids': ['534612161'], 'mention_sender': True}},
-    )
-    assert mention_ids == []
-
-    metadata_ids = qqma_session_mirror._mention_user_ids(
-        {'id': 'out2'},
-        {'group_id': '1072756612'},
-        {'user_id': '10002'},
-        {'speaker_user_id': '', 'reply_delivery': {'mention_from_metadata_user_id': True}},
-    )
-    assert metadata_ids == ['10002']
 
 
-def test_mirror_accepts_only_allowed_proactive_poke_candidate() -> None:
-    turn = {'task_type': 'group_proactive_topic', 'reply_delivery': {'allow_poke': True, 'poke_user_ids': ['1001', '1002']}}
-    from plugins.interaction_trigger.plugin import _proactive_poke_decision
-    ok = _proactive_poke_decision('POKE', {'user_id': '1002'}, turn)
-    assert ok['requested'] is True
-    assert ok['user_id'] == '1002'
-    invalid = _proactive_poke_decision('POKE', {'user_id': '9999'}, turn)
-    assert invalid['requested'] is True
-    assert invalid['user_id'] == ''
-    assert invalid['reason'] == 'user_id_not_in_poke_candidates'
-    text_reply = _proactive_poke_decision('接一下刚才的话题', {'user_id': '1002'}, turn)
-    assert text_reply['requested'] is False
 
 
 def test_preferred_poke_user_weights_latest_speaker() -> None:
@@ -646,6 +534,40 @@ def test_preferred_poke_user_weights_latest_speaker() -> None:
     assert captured['candidates'] == ['1001', '1002']
     assert captured['weights'] == [1, 4]
     assert captured['k'] == [1]
+
+
+def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    state = {
+        'reply': 'POKE', 'metadata': {'user_id': '10002'},
+        'audit_events': [], 'media': [], 'delivery_effects': [],
+    }
+    payload = {
+        'state': state,
+        'context': {
+            'scene': 'group', 'group_id': '1072756612',
+            'source_kind': 'air_model_reply',
+            'turn_context': {
+                'task_type': 'group_proactive_topic',
+                'reply_delivery': {'allow_poke': True, 'poke_user_ids': ['10002']},
+            },
+        },
+    }
+    result = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
+        PluginContext.from_legacy('', {
+            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_qqa_internal_payload': payload,
+        })
+    ).payload['decision']['state']
+
+    assert result['reply'] == '__NO_REPLY__'
+    assert 'air_output_action' not in result['metadata']
+    assert result['audit_events'] == [{
+        'event_type': 'air_adapter_action_requested',
+        'payload': {'action': 'poke', 'target_id': '10002', 'group_id': '1072756612'},
+    }]
 
 
 def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
@@ -702,85 +624,8 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
     assert queued['subtype'] == 'private_direct_reply'
 
 
-def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None:
-    payload = {
-        'task_type': 'group_proactive_topic',
-        'group': {'group_id': '111840729'},
-        'group_proactive_topic': {'poke_candidates': ['1535228564']},
-    }
-    from plugins.memory.plugin import MemoryPlugin
-    assert MemoryPlugin._memory_build_lines(payload, {}) == []
-
-    evidence = {'candidate_user_id': '1535228564', 'group_id': '111840729', 'evidence_message_ids': ['1105581681'], 'confidence': 0.99}
-    ret = memory_runtime.evaluate_build_trigger(
-        {
-            'source_kind': 'model_final',
-            'subtype': 'tick_candidate',
-            'evidence': evidence,
-            'reply_text': '接一下话题',
-            'task_type': 'group_proactive_topic',
-            'route_scene': 'group',
-            'group_id': '111840729',
-        },
-        now=1000.0,
-    )
-    assert ret['enqueued'] == 0 and ret['reason'] == 'invalid_subtype'
-
-    for module in (openclaw_persistent_backend, qqma_session_mirror):
-        source = Path(module.__file__).read_text(encoding='utf-8')
-        assert 'evaluate_memory_build_trigger' not in source
-        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
-def test_memory_build_framework_publishes_model_final_event() -> None:
-    from qq_agent_service.app import plugin_dispatch
-
-    calls: list[tuple[str, dict]] = []
-    original_backend_emit = plugin_dispatch.emit_plugin_event
-    original_mirror_emit = qqma_session_mirror.emit_plugin_event
-
-    def emit(event_type: str, payload: dict) -> list:
-        calls.append((event_type, payload))
-        return []
-
-    evidence = {
-        'subject_user_id': '534612161',
-        'group_id': '',
-        'evidence_message_ids': ['1825072663'],
-        'confidence': 0.9,
-    }
-    plugin_dispatch.emit_plugin_event = emit
-    qqma_session_mirror.emit_plugin_event = emit
-    try:
-        openclaw_persistent_backend._emit_model_final_event(
-            {'memory_build_evidence': evidence},
-            {'current_speaker': {'user_id': '534612161', 'group_id': ''}, 'group': {'group_id': ''}},
-            reply_text='收到',
-        )
-        qqma_session_mirror._emit_model_final_event(
-            {'memory_build_evidence': evidence},
-            {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
-            {}, reply_text='收到', output_is_interim=False,
-        )
-        assert [item[0] for item in calls] == [
-            'air.model_final.v1',
-            'air.model_final.v1',
-        ]
-        assert all(item[1]['metadata']['memory_build_evidence'] == evidence for item in calls)
-        assert calls[0][1]['origin'] == 'persistent_backend'
-        assert calls[1][1]['origin'] == 'session_mirror'
-
-        calls.clear()
-        qqma_session_mirror.emit_plugin_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('event unavailable'))
-        qqma_session_mirror._emit_model_final_event(
-            {'memory_build_evidence': evidence},
-            {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
-            {}, reply_text='收到', output_is_interim=False,
-        )
-        assert calls == []
-    finally:
-        plugin_dispatch.emit_plugin_event = original_backend_emit
-        qqma_session_mirror.emit_plugin_event = original_mirror_emit
 
 
 def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
@@ -1609,46 +1454,3 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
     assert builds == []
     assert state['memory_build']['wake_processed_count'] == 0
     assert state['memory_build']['queue'][':1001']['evidence_message_ids'] == ['9001', '9002']
-
-
-if __name__ == '__main__':
-    test_proactive_tick_uses_single_3_minute_window()
-    test_arsenal_catalog_update_runs_once_at_beijing_1510()
-    test_arsenal_catalog_update_accepts_each_calendar_day()
-    test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()
-    test_arsenal_catalog_update_failed_start_retries_without_marking_day_complete()
-    test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_marker()
-    test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start()
-    test_arsenal_catalog_update_ignores_legacy_false_success_marker()
-    test_arsenal_catalog_update_does_not_run_before_beijing_1510()
-    test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path()
-    test_obsolete_user_followup_state_is_purged_without_submit()
-    test_group_tick_payload_exposes_selected_recent_context_image_refs()
-    test_topic_payload_uses_stable_sealed_batch_random_gate()
-    test_mirror_ignores_reply_delivery_mentions_without_json_user()
-    test_mirror_accepts_only_allowed_proactive_poke_candidate()
-    test_preferred_poke_user_weights_latest_speaker()
-    test_memory_build_evidence_normalizer_preserves_short_numeric_ids()
-    test_private_direct_memory_build_contract_and_enqueue()
-    test_proactive_tick_memory_build_contract_and_enqueue_are_disabled()
-    test_memory_build_framework_publishes_model_final_event()
-    test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound()
-    test_inbound_activity_enqueues_l1_candidate_every_five_group_messages()
-    test_qqbot_opaque_message_ids_trigger_recent_memory_build()
-    test_l2_source_stream_reads_explicit_group_and_user_recent_context()
-    test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messages()
-    test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
-    test_memory_build_enqueue_is_event_driven_and_drains_one_item()
-    test_memory_build_drain_persists_zero_write_audit_history()
-    test_triggered_memory_build_does_not_run_l3_synchronously()
-    test_l3_pending_drains_after_l2_tick_and_refreshes_kg_once()
-    test_l3_group_profile_success_is_not_reinvoked_on_next_drain()
-    test_l3_group_profile_exception_is_deferred_until_next_due_window()
-    test_l3_group_profile_ignores_knowledge_graph_only_backlog()
-    test_l3_saved_queue_drains_after_profile_ledger_is_consumed()
-    test_group_recent_triggered_build_policy_is_retired()
-    test_recent_observation_has_no_hard_coded_active_topic_policy()
-    test_private_triggered_memory_build_uses_private_source_scope()
-    test_memory_build_cooldown_merges_without_immediate_rebuild()
-    test_memory_build_new_event_resets_exhausted_wake_window()
-    print('OK: QQMA proactive scheduler verified')

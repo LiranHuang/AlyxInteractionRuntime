@@ -513,7 +513,7 @@ def test_unlocked_orphaned_inflight_becomes_unknown_without_an_automatic_delete(
     assert lifecycle.load_record('run-1')['delete']['attempt'] == 1
 
 
-def test_real_final_delivery_remains_a_completion_receipt() -> None:
+def test_air_model_final_remains_a_completion_receipt() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         state = root / 'lifecycle'
@@ -523,16 +523,16 @@ def test_real_final_delivery_remains_a_completion_receipt() -> None:
             patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
         ):
             _prepare_business_durable_turn(root)
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             record = lifecycle.load_record('run-1')
-            assert record['turn']['completion_receipt']['source'] == 'mirror_final'
+            assert record['turn']['completion_receipt']['source'] == 'air_model_final'
             assert lifecycle._has_completion_receipt(record) is True
             unchanged = lifecycle.reconcile_gateway_terminal_receipt('run-1', _gateway_done_snapshot())
-            assert unchanged['turn']['completion_receipt']['source'] == 'mirror_final'
+            assert unchanged['turn']['completion_receipt']['source'] == 'air_model_final'
             assert lifecycle.build_delete_request('run-1', _snapshot(updated_at=789))['expectedSessionUpdatedAt'] == 789
 
 
-def test_late_real_final_preserves_the_prior_gateway_terminal_audit() -> None:
+def test_late_air_model_final_preserves_the_prior_gateway_terminal_audit() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         state = root / 'lifecycle'
@@ -543,9 +543,9 @@ def test_late_real_final_preserves_the_prior_gateway_terminal_audit() -> None:
         ):
             _prepare_business_durable_turn(root)
             lifecycle.reconcile_gateway_terminal_receipt('run-1', _gateway_done_snapshot())
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='late-output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='late-output-1')
             turn = lifecycle.load_record('run-1')['turn']
-            assert turn['completion_receipt']['source'] == 'mirror_final'
+            assert turn['completion_receipt']['source'] == 'air_model_final'
             assert turn['completion_receipt']['terminal_output_id'] == 'late-output-1'
             assert turn['gateway_terminal_receipt']['source'] == 'gateway_terminal'
             assert turn['gateway_terminal_receipt']['ended_at'] == 456
@@ -744,7 +744,7 @@ def test_lifecycle_fences_identity_and_builds_exact_delete_request(terminal_stat
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
                 notice_path=notice, notice_state='pending', logout_evidence_path=status,
             )
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             # Master approval may advance independently while session cleanup
             # runs; that monotonic notification transition must remain valid.
             _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
@@ -885,7 +885,7 @@ def test_final_validation_requires_readable_official_archive() -> None:
                 notice_path=artifacts / 'missing-notice.json', notice_state='none',
                 logout_evidence_path=status,
             )
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             rows = [
                 {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
                 {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
@@ -1426,7 +1426,7 @@ def test_operator_can_reverify_only_a_held_explicit_cas_rejection(tmp_path, monk
     assert approval['reason'] == 'one-run CAS fence approval'
 
 
-def test_operator_reverify_cleans_failed_mirror_final_cas_hold_and_releases_lease(
+def test_operator_reverify_cleans_failed_air_model_final_cas_hold_and_releases_lease(
         tmp_path, monkeypatch) -> None:
     from plugins.arsenal import arsenal_catalog
     from qq_agent_service.app import alyx_session_cli as openclaw_cli
@@ -1452,7 +1452,7 @@ def test_operator_reverify_cleans_failed_mirror_final_cas_hold_and_releases_leas
     lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='master')
     lifecycle.bind_session_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
-    lifecycle.mark_final_delivered('turn-1', terminal_output_id='mirror-output-1')
+    lifecycle.mark_model_final_observed('turn-1', model_output_id='air-output-1')
     lifecycle.hold_run('run-1', reason='terminal business failure', state='BUSINESS_FAILED')
     original = _gateway_done_snapshot(updatedAt=123, activeWriterRunId='')
     lifecycle.capture_predelete_digest('run-1', [other])
@@ -1482,9 +1482,9 @@ def test_operator_reverify_cleans_failed_mirror_final_cas_hold_and_releases_leas
     monkeypatch.setattr(openclaw_cli, 'delete_session', delete)
 
     refreshed = lifecycle.reverify_changed_cas_rejection(
-        'run-1', operator_user_id='master', reason='release exact failed mirror-final run')
+        'run-1', operator_user_id='master', reason='release exact failed AIR model-final run')
     assert refreshed['state'] == 'DELETE_READY'
-    assert refreshed['delete']['terminal_fence']['source'] == 'mirror_final_plus_official_snapshot'
+    assert refreshed['delete']['terminal_fence']['source'] == 'air_model_final_plus_official_snapshot'
 
     cleaned = lifecycle.process_run_once('run-1')
     assert cleaned['state'] == 'CLEANED'
@@ -1667,7 +1667,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
                 notice_path=notice, notice_state='pending', logout_evidence_path=status,
             )
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
             with (
                 patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
@@ -1736,7 +1736,7 @@ def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) 
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
                 notice_path=notice, notice_state='sent', logout_evidence_path=status,
             )
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             with (
                 patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
                     _snapshot(updated_at=456),
@@ -1789,7 +1789,7 @@ def test_operator_revalidates_legacy_success_hold_without_second_delete() -> Non
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
                 notice_path=notice, notice_state='sent', logout_evidence_path=status,
             )
-            lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+            lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             lifecycle.capture_predelete_digest('run-1', before)
             record = lifecycle.load_record('run-1')
             record['verification'].pop('other_session_identity_fingerprints_before', None)
@@ -1881,7 +1881,7 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
     lifecycle.bind_session_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
-    lifecycle.mark_final_delivered('turn-1', terminal_output_id='output-1')
+    lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
 
     rows = [
         {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},

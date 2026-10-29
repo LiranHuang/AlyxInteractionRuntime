@@ -485,8 +485,14 @@ def normalize_model_reply_with_metadata(value: Any, *, plugin_keys: set[str] | N
     reserved = {'reply', 'result', 'text', 'metadata', 'user_id', 'message_id',
                 'reason', 'message_confidence', 'moderation_actions', 'safety',
                 'canonical_safety_verdict', 'safety_verdict', 'moderation_verdict',
-                'canonical_moderation', 'air_output_action', 'air_output_disposition', 'plugin_effects'}
-    plugin_keys = {key for key in plugin_keys if isinstance(key, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key) and key not in reserved}
+                'canonical_moderation', 'air_output_disposition', 'plugin_effects'}
+    plugin_keys = {
+        key for key in plugin_keys
+        if isinstance(key, str)
+        and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key)
+        and key not in reserved
+        and not key.endswith('_action')
+    }
     text, detected, blocked, depth = extract_clean_reply(value)
     metadata = _canonical_metadata(_extract_metadata_from_any(value, plugin_keys=plugin_keys), plugin_keys=plugin_keys)
     if detected:

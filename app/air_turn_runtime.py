@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from app.qqma_delivery_projection import post_primary_delivery_receipts, qqma_output_delivery_effects
+from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
@@ -88,6 +88,7 @@ class AirTurnDependencies:
     outbound_result_confirms_delivery: Callable[[dict[str, Any]], bool]
     send_group_reply: Callable[..., dict[str, Any]]
     send_private_reply: Callable[..., dict[str, Any]]
+    perform_adapter_action: Callable[..., dict[str, Any]]
     dry_run: Callable[[], bool]
     audit: Callable[[str, dict[str, Any]], None]
     adapter_runtime: Any
@@ -170,6 +171,43 @@ class AirTurnRuntime:
                     'primary_delivered': bool(primary_delivered),
                     'listener_count': len(outcomes) if isinstance(outcomes, list) else 0,
                 })
+
+        adapter_actions = adapter_action_requests(
+            audit_events, scene=request.scene, group_id=request.group_id,
+        )
+        if adapter_actions:
+            action = adapter_actions[0]
+            if deps.dry_run():
+                release(False)
+                deps.audit('adapter_action_dry_run', {
+                    'action': action['action'], 'scene': request.scene,
+                    'group_id': request.group_id, 'target_id': action['target_id'],
+                })
+                return {'terminal': True, 'delivered': False, 'reason': 'dry_run', 'receipt': {}}
+            try:
+                result = deps.perform_adapter_action(
+                    action['action'], target_id=action['target_id'],
+                    group_id=action['group_id'],
+                    source=f'{delivery_source}:{inbound_message_id}',
+                    context=delivery_context,
+                    dedupe_ttl_seconds=max(OUTBOUND_DEDUPE_TTL_SECONDS, int(dedupe_ttl_seconds or 0)),
+                )
+            except Exception:
+                release(False)
+                raise
+            primary_delivered = deps.outbound_result_confirms_delivery(result)
+            release(primary_delivered)
+            deps.audit('adapter_action_completed', {
+                'action': action['action'], 'scene': request.scene,
+                'group_id': request.group_id, 'target_id': action['target_id'],
+                'delivered': bool(primary_delivered),
+            })
+            return {
+                'terminal': bool(primary_delivered),
+                'delivered': bool(primary_delivered),
+                'reason': 'delivered' if primary_delivered else 'delivery_failed',
+                'receipt': dict(result) if isinstance(result, dict) else {},
+            }
 
         normalized_reply = deps.normalize_reply(reply)
         if bool(normalized_reply.get('no_reply', False)):

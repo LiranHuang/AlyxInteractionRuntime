@@ -135,6 +135,7 @@ def _delivery_events(*effects: dict) -> list[dict]:
 class FakeAdapter:
     def __init__(self):
         self.payloads: list[tuple[dict, str]] = []
+        self.actions: list[tuple[str, dict]] = []
 
     def inbound_delivery_projection(self, envelope: dict) -> dict:
         return {
@@ -152,6 +153,10 @@ class FakeAdapter:
     def outbound_payload(self, envelope: dict, *, scene: str) -> dict:
         self.payloads.append((envelope, scene))
         return {'scene': scene, 'text': envelope['content']['text']}
+
+    def perform_action(self, action: str, **kwargs) -> dict:
+        self.actions.append((action, dict(kwargs)))
+        return {'delivered': True}
 
 
 def _request(*, scene: str = 'group') -> AdapterTurnRequest:
@@ -216,6 +221,7 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
         outbound_result_confirms_delivery=lambda result: bool(result.get('delivered')),
         send_group_reply=group_send,
         send_private_reply=private_send,
+        perform_adapter_action=lambda action, **kwargs: adapter.perform_action(action, **kwargs),
         dry_run=lambda: dry_run,
         audit=lambda event, payload: calls['audits'].append((event, payload)),
         adapter_runtime=adapter,
@@ -276,6 +282,48 @@ def test_completed_mcp_turn_reuses_the_same_outbound_path() -> None:
         },
     })]
     assert outcome['terminal'] is True and outcome['delivered'] is True
+
+
+def test_plugin_adapter_action_uses_the_same_air_outbound_owner() -> None:
+    events = [{
+        'event_type': 'air_adapter_action_requested',
+        'payload': {'action': 'poke', 'target_id': '10002', 'group_id': 'group-2'},
+    }]
+    runtime, calls = _runtime(reply='__NO_REPLY__', events=events)
+
+    outcome = runtime.deliver(
+        _request(), '__NO_REPLY__', events,
+        delivery_source='air_task:task-2', dedupe_ttl_seconds=604800,
+    )
+
+    assert calls['group_sends'] == [] and calls['private_sends'] == []
+    assert calls['adapter'].actions == [('poke', {
+        'target_id': '10002', 'group_id': 'group-2',
+        'source': 'air_task:task-2:inbound-7',
+        'context': {
+            'raw_message_id': 'raw-77', 'transport': 'snowluma',
+            'snowluma_account_generation': 5,
+        },
+        'dedupe_ttl_seconds': 604800,
+    })]
+    assert outcome == {
+        'terminal': True, 'delivered': True, 'reason': 'delivered',
+        'receipt': {'delivered': True},
+    }
+
+
+def test_plugin_adapter_action_rejects_cross_group_projection() -> None:
+    events = [{
+        'event_type': 'air_adapter_action_requested',
+        'payload': {'action': 'poke', 'target_id': '10002', 'group_id': 'other-group'},
+    }]
+    runtime, calls = _runtime(reply='visible fallback', events=events)
+
+    outcome = runtime.deliver(_request(), 'visible fallback', events)
+
+    assert calls['adapter'].actions == []
+    assert calls['group_sends'][0][0] == ('group-2', 'formatted:visible fallback')
+    assert outcome['delivered'] is True
 
 
 def test_private_dry_run_keeps_quote_and_never_sends() -> None:

@@ -175,6 +175,7 @@ def _postprocess_qqma_output(
     task_type: str,
     audit_events: list[dict[str, Any]],
     current_text: str = '',
+    turn_context: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     """Apply only the closed generic QQMA output pipeline.
 
@@ -188,7 +189,9 @@ def _postprocess_qqma_output(
             {
                 'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
                 'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-                'task_type': str(task_type or ''), 'source_kind': 'direct_reply', 'current_text': str(current_text or ''),
+                'task_type': str(task_type or ''), 'source_kind': 'air_model_reply',
+                'current_text': str(current_text or ''),
+                'turn_context': dict(turn_context or {}),
             },
         )
     except Exception as exc:
@@ -205,7 +208,7 @@ def _postprocess_qqma_output(
     delivery_effects = resolve_qqma_output_delivery_effects(state, {
         'scene': str(scene or ''), 'actor_user_id': str(user_id or ''),
         'group_id': str(group_id or ''), 'message_id': str(message_id or ''),
-        'task_type': str(task_type or ''), 'source_kind': 'direct_reply',
+        'task_type': str(task_type or ''), 'source_kind': 'air_model_reply',
         'delivery_anchor': str(message_id or ''),
     })
     audit_events.append({'event_type': 'qqma_output_delivery_effects_ready', 'payload': {
@@ -227,6 +230,7 @@ def finalize_model_result(
     delivery_state: dict[str, Any] | None,
     audit_events: list[dict[str, Any]] | None = None,
     model_final_origin: str = '',
+    model_final_correlation: dict[str, str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Finalize one backend result before the single AIR outbound path owns it."""
     events = audit_events if isinstance(audit_events, list) else []
@@ -275,6 +279,15 @@ def finalize_model_result(
         group_id=group_id, message_id=message_id,
         task_type=str(payload.get('task_type') or ''), audit_events=events,
         current_text=current_text,
+        turn_context={
+            'task_type': str(payload.get('task_type') or ''),
+            'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
+            'model_final_correlation': {
+                str(key): str(value)[:200]
+                for key, value in (model_final_correlation or {}).items()
+                if str(key).strip() and str(value).strip()
+            },
+        },
     )
     origin = str(model_final_origin or '').strip()
     if origin:

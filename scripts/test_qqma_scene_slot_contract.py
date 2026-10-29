@@ -12,7 +12,6 @@ from unittest.mock import patch
 from qqa_plugin_sdk import PluginContext, PluginServices
 from plugins.memory.service import MemoryPluginService
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-from qq_agent_service.app import qqma_session_mirror
 from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
 from plugins.persona_progression.wardrobe import (
     OWNER_USER_ID,
@@ -215,53 +214,6 @@ def test_add_and_set_current_is_atomic_idempotent_and_owner_authorized() -> None
             os.environ['QQMA_ALYX_WARDROBE_PATH'] = old_wardrobe
 
 
-def test_mirror_applies_scene_and_wardrobe_from_one_normalized_output() -> None:
-    old_wardrobe = os.environ.get('QQMA_ALYX_WARDROBE_PATH')
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            os.environ['QQMA_ALYX_WARDROBE_PATH'] = str(Path(tmp) / 'wardrobe.json')
-            add_outfit(
-                name='通勤装', prompt='墨绿色百褶裙和白色毛衣',
-                approved_by_user_id=OWNER_USER_ID, approval_source_message_id='m1',
-            )
-            metadata = {
-                'scene': {
-                    'number': 1, 'text': '暖色休息厅帘幕旁', 'confidence': 0.98,
-                    'outfit': {
-                        'action': 'add_and_set_current', 'name': '雪白夜宴黑丝装',
-                        'prompt': '白色露肩荷叶边短裙，搭配薄透黑丝和黑色一字扣高跟鞋',
-                    },
-                },
-                'affinity': {},
-            }
-            def target_projection(plugin, operation, payload):
-                if operation == 'persona_progression.apply_qqma_possible_scene_metadata.v1':
-                    return {'outcome': 'applied', 'result': update_possible_scene(**payload)}
-                if operation == 'persona_progression.apply_qqma_wardrobe_metadata.v1':
-                    return {'outcome': 'applied', 'result': apply_wardrobe_update(
-                        update=payload['update'],
-                        approved_by_user_id=payload['approved_by_user_id'],
-                        approval_source_message_id=payload['approval_source_message_id'],
-                    )}
-                raise AssertionError((plugin, operation, payload))
-
-            with patch.object(qqma_session_mirror, 'request_plugin_decision', side_effect=target_projection), patch.object(
-                qqma_session_mirror, '_apply_output_affinity', return_value={'updated': False, 'reason': 'test'},
-            ):
-                result = qqma_session_mirror._apply_output_profile_metadata(
-                    metadata,
-                    {'route_key': 'group:111840729', 'session_id': 's', 'group_id': '111840729'},
-                    {'id': 'resp-test'}, OWNER_USER_ID, '94995638',
-                )
-            assert result['scene']['updated']
-            assert result['wardrobe']['updated']
-            assert result['wardrobe']['outfit_id'] == 'outfit_002'
-            assert get_wardrobe_state()['current_outfit_id'] == 'outfit_002'
-    finally:
-        if old_wardrobe is None:
-            os.environ.pop('QQMA_ALYX_WARDROBE_PATH', None)
-        else:
-            os.environ['QQMA_ALYX_WARDROBE_PATH'] = old_wardrobe
 
 
 def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
@@ -299,10 +251,3 @@ def test_legacy_per_user_group_scenes_migrate_once_to_group_scope() -> None:
             os.environ.pop('QQMA_POSSIBLE_SCENE_DB_PATH', None)
         else:
             os.environ['QQMA_POSSIBLE_SCENE_DB_PATH'] = old_scene
-
-
-if __name__ == '__main__':
-    test_wardrobe_and_scene_state_have_one_prompt_owner()
-    test_memory_plugin_service_writes_and_reads_scene_scope()
-    test_legacy_per_user_group_scenes_migrate_once_to_group_scope()
-    print('PASS: QQMA wardrobe/current outfit/current scene/potential scene injection')

@@ -107,10 +107,6 @@ def test_group_outbound_uses_the_same_allowed_groups_decision() -> None:
         outbound_service.audit = old_audit
 
 
-def test_proactive_topic_delivery_has_no_legacy_chat_gate_owner() -> None:
-    source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_mirror.py').read_text(encoding='utf-8')
-    assert "is_feature_enabled(group_id, 'chat_gate')" not in source
-    assert 'chat_gate_disabled_suppressed' not in source
 
 
 def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_route() -> None:
@@ -194,12 +190,3 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
         main.audit = old_audit
         main.handle_message = old_handle_message
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
-
-if __name__ == '__main__':
-    test_group_message_access_uses_allowed_groups_as_single_ingress_egress_list()
-    test_group_outbound_uses_the_same_allowed_groups_decision()
-    test_proactive_topic_delivery_has_no_legacy_chat_gate_owner()
-    test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_route()
-    test_webhook_denies_acl_blacklisted_user_before_any_qqa_route()
-    print('OK: unified group message ingress/egress gate verified')

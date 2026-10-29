@@ -124,7 +124,7 @@ class MemoryPlugin:
             details = payload['context']
             current = str(details.get('current_text') or '')
             reply = str(state.get('reply') or '')
-            if details.get('source_kind') == 'direct_reply' and self._scope_enabled(str(details.get('group_id') or '')):
+            if details.get('source_kind') == 'air_model_reply' and self._scope_enabled(str(details.get('group_id') or '')):
                 keys = [token for token in ('水母陆战队', '贩鸡', '饭鸡', '状态反馈控制') if token in current]
                 if keys and not any(key in reply for key in keys):
                     reason = 'stale_topic_answer' if '水母陆战队' in keys and any(token in reply for token in ('贩鸡', '饭鸡', 'Heaven_Is_A_PlaceOnEarth')) else 'missing_current_topic_keywords'

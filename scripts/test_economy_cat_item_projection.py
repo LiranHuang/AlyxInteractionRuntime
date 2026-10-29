@@ -13,9 +13,9 @@ def test_economy_preserves_cat_item_domain_result() -> None:
     calls = []
     try:
         plugin.qqma_cat_item_changes = lambda **kwargs: calls.append(kwargs) or dict(expected)
-        context = PluginContext.from_legacy('', {'_qqa_internal_operation': economy.QQMA_CAT_ITEM_CHANGES_OPERATION, '_qqa_internal_payload': {'user_id': 'u1', 'item_changes': expected['changes'], 'source_kind': 'mirror_reply'}})
+        context = PluginContext.from_legacy('', {'_qqa_internal_operation': economy.QQMA_CAT_ITEM_CHANGES_OPERATION, '_qqa_internal_payload': {'user_id': 'u1', 'item_changes': expected['changes'], 'source_kind': 'air_model_reply'}})
         assert plugin.on_message(context).payload['decision'] == {'outcome': 'applied', 'result': expected}
-        assert calls == [{'user_id': 'u1', 'item_changes': expected['changes'], 'source_kind': 'mirror_reply'}]
+        assert calls == [{'user_id': 'u1', 'item_changes': expected['changes'], 'source_kind': 'air_model_reply'}]
     finally: plugin.qqma_cat_item_changes = original
 
 
@@ -26,19 +26,18 @@ def test_economy_cat_item_provenance_is_closed() -> None:
     calls = []
     try:
         cat_feeding.apply_item_changes_from_qqma = lambda user_id, item_changes, *, source: calls.append((user_id, item_changes, source)) or {'applied': True, 'changes': []}
-        plugin.qqma_cat_item_changes(user_id='u1', item_changes=[], source_kind='direct_reply')
-        plugin.qqma_cat_item_changes(user_id='u2', item_changes=[], source_kind='mirror_reply')
-        try:
-            plugin.qqma_cat_item_changes(user_id='u3', item_changes=[], source_kind='untrusted')
-        except ValueError as exc:
-            assert str(exc) == 'invalid_cat_item_source_kind'
-        else:
-            raise AssertionError('invalid source kind was accepted')
+        plugin.qqma_cat_item_changes(user_id='u1', item_changes=[], source_kind='air_model_reply')
+        for invalid in ('direct_reply', 'mirror_reply', 'untrusted'):
+            try:
+                plugin.qqma_cat_item_changes(user_id='u3', item_changes=[], source_kind=invalid)
+            except ValueError as exc:
+                assert str(exc) == 'invalid_cat_item_source_kind'
+            else:
+                raise AssertionError(f'invalid source kind was accepted: {invalid}')
     finally:
         cat_feeding.apply_item_changes_from_qqma = original
     assert calls == [
-        ('u1', [], 'qqma_direct_reply'),
-        ('u2', [], 'qqma_mirror_reply'),
+        ('u1', [], 'qqma_air_model_reply'),
     ]
 
 
@@ -204,7 +203,8 @@ def test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique() -> N
 
 
 def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
-    from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_prompt_fragments, _plugin_worker_context
+    from qq_agent_service.app.air_model_request import _plugin_prompt_fragments
+    from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload, _plugin_worker_context
     backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'cat_feeding' not in backend_source
     assert 'cat_feeding.injection_lines(' not in backend_source
@@ -223,9 +223,7 @@ def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
             {'slot': 'current_message', 'priority': 67, 'lines': ['插件当前消息块'], 'owner': 'future_plugin_2', 'manifest_position': 2},
         ],
     }
-    from unittest.mock import patch
-    with patch('qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines', return_value=[]):
-        rendered = _message_text_for_payload(collision_payload)
+    rendered = _message_text_for_payload(collision_payload)
     assert '插件关系块' in rendered and '插件当前消息块' in rendered
     blocks = collision_payload['_prompt_plan']['blocks']
     assert any(block['block_id'] == 'plugin:relationship' for block in blocks)
@@ -236,48 +234,9 @@ def test_backend_consumes_only_generic_plugin_prompt_fragments() -> None:
     assert 'def _cat_feeding_context_from_economy(' not in (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
 
 
-def test_mirror_item_projection_is_target_only_and_failure_bypasses() -> None:
-    from qq_agent_service.app import qqma_session_mirror as mirror
-    source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    assert 'cat_feeding.apply_item_changes_from_qqma(' not in source
-    assert '_apply_output_cat_item_changes' not in source
-    original = mirror.run_qqma_output_postprocessors
-    calls = []
-    try:
-        def postprocess(state, context):
-            calls.append((state, context))
-            return {
-                **state,
-                'audit_events': [{'event_type': 'economy_item_change_applied', 'payload': {'item_id': 'fish'}}],
-            }
-
-        mirror.run_qqma_output_postprocessors = postprocess
-        reply, metadata, events, effects = mirror._postprocess_final_output(
-            {'text': 'received'},
-            {'scene': 'group', 'group_id': 'g', 'user_id': 'u', 'route_key': 'route'},
-            {'task_type': 'chat'}, output_id='out', output_type='final', terminal_run_id='run', timestamp_ms=1,
-        )
-        assert reply == 'received' and metadata.get('reason') == '' and effects == []
-        assert events == [{'event_type': 'economy_item_change_applied', 'payload': {'item_id': 'fish'}}]
-        assert len(calls) == 1
-        assert calls[0][1]['source_kind'] == 'mirror_reply'
-        assert calls[0][1]['actor_user_id'] == 'u'
-
-        mirror.run_qqma_output_postprocessors = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('storage unavailable'))
-        reply, metadata, events, effects = mirror._postprocess_final_output(
-            {'text': 'received'},
-            {'scene': 'group', 'group_id': 'g', 'user_id': 'u', 'route_key': 'route'},
-            {'task_type': 'chat'}, output_id='out', output_type='final', terminal_run_id='run', timestamp_ms=1,
-        )
-        assert reply == 'received' and metadata.get('reason') == '' and events == [] and effects == []
-    finally:
-        mirror.run_qqma_output_postprocessors = original
 
 def test_router_does_not_fallback_or_invent_insufficient_items() -> None:
     from qq_agent_service.app import router
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     assert 'cat_feeding.apply_item_changes_from_qqma(' not in source
     assert not hasattr(router, '_project_qqma_cat_item_changes')
-
-if __name__ == '__main__':
-    test_economy_preserves_cat_item_domain_result(); test_economy_cat_item_provenance_is_closed(); test_economy_output_stage_owns_cat_store_wording(); test_economy_context_enrichment_is_read_only_and_reuses_one_snapshot(); test_generic_context_collector_routes_economy_once_and_isolates_malformed_receipts(); test_context_enrichment_manifest_is_closed_and_worker_keys_are_unique(); test_backend_consumes_only_generic_plugin_prompt_fragments(); test_mirror_item_projection_is_target_only_and_failure_bypasses(); test_router_does_not_fallback_or_invent_insufficient_items(); print('OK: economy cat item projection passed')

@@ -21,7 +21,6 @@ from qq_agent_service.app.qqma_session_routes import session_key_for_route
 
 WORKER = ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker.js'
 SERVER = ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker_server.js'
-MIRROR = ROOT / 'qq_agent_service' / 'app' / 'qqma_session_mirror.py'
 
 
 def _isolated_routes():
@@ -273,19 +272,6 @@ def test_worker_detects_local_listener_buffer_gap_once_for_exact_session():
     assert payload['second']['events'] == []
 
 
-def test_worker_history_endpoint_is_recovery_only_and_listener_wait_is_normal_path():
-    source = SERVER.read_text(encoding='utf-8')
-    assert "req.url === '/session-events/wait'" in source
-    assert "req.url === '/session-events/release'" in source
-    assert 'await waitForSessionEvents(body)' in source
-    assert 'await releaseSessionEventSubscriptions(body)' in source
-    assert 'body.reconcile_history !== true' in source
-    assert 'session_outputs_is_recovery_only' in source
-    assert 'enqueueSessionOutputEvent(event.session_key, event)' in source
-    mirror = MIRROR.read_text(encoding='utf-8')
-    assert "delivery_mode='gateway_session_event_wait'" in mirror
-    assert 'normal_history_polling=False' in mirror
-    assert "'/session-outputs'" not in mirror.split('def _loop(', 1)[1]
 
 
 def test_worker_explicit_release_unsubscribes_clears_buffer_and_drops_late_event():
@@ -602,167 +588,10 @@ def test_local_worker_http_timeout_recovers_the_same_deterministic_run_id():
     assert completed.stdout.strip().endswith('ok')
 
 
-def test_mirror_runtime_loop_blocks_on_event_wait_instead_of_scanning_routes():
-    script = textwrap.dedent(
-        """
-        import scripts.test_adapter_runtime
-        from qq_agent_service.app import qqma_session_mirror as mirror
-
-        calls = []
-        mirror.active_routes = lambda: [{
-            'route_key': 'private:1',
-            'session_id': 'agent:qqmanageragent:test:event-loop',
-            'scene': 'private',
-            'user_id': '1',
-            'qqma_poll_state': 'pending',
-            'qqma_poll_active': True,
-            'qqma_poll_until_ms': 9_999_999_999_999,
-            'active_run_ids': ['run-loop-1'],
-        }]
-        mirror._notify_expired_pending_routes = lambda **_kwargs: 0
-
-        def wait_for_events(**kwargs):
-            calls.append(kwargs)
-            mirror.STOP.set()
-            return {'events': [], 'stream_id': 'stream-test', 'connection_generation': 1}
-
-        mirror._wait_for_listener_events = wait_for_events
-        mirror.STOP.clear()
-        mirror._loop('http://worker', 2.0, True, 1)
-        assert len(calls) == 1, calls
-        assert calls[0]['route_list'][0]['active_run_ids'] == ['run-loop-1']
-        print('ok')
-        """
-    )
-    completed = subprocess.run(
-        [sys.executable, '-c', script],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert completed.stdout.strip().endswith('ok')
 
 
-def test_mirror_consumes_normalized_event_batch_without_worker_history_call():
-    script = textwrap.dedent(
-        """
-        import scripts.test_adapter_runtime
-        from qq_agent_service.app import qqma_session_mirror as mirror
-
-        post_calls = []
-        cursor_calls = []
-        completed = []
-        mirror._post_json = lambda *args, **kwargs: post_calls.append((args, kwargs)) or {}
-        mirror._postprocess_final_output = lambda *_args, **_kwargs: ('done', {'user_id': '10001'}, [], [])
-        mirror._enqueue_memory_build_from_output = lambda *_args, **_kwargs: None
-        mirror._moderation_event_results = lambda *_args, **_kwargs: []
-        mirror.request_plugin_decision = lambda *_args, **_kwargs: {'outcome': 'processed', 'result': {}}
-        mirror.turn_for_run = lambda run_id: {
-            'run_id': run_id,
-            'task_type': 'chat',
-            'speaker_user_id': '10001',
-            'submitted_at_ms': 100,
-            'reply_delivery': {},
-        }
-        mirror.update_route_cursor = lambda *args, **kwargs: cursor_calls.append((args, kwargs)) or True
-        mirror._complete_terminal_route_runs = lambda route_key, run_ids, **kwargs: completed.append((route_key, tuple(run_ids), kwargs))
-        mirror.send_group_reply = lambda *_args, **_kwargs: {'success': True, 'output_id': 'out-final', 'session_id': 'sess-event'}
-        route = {
-            'route_key': 'group:123',
-            'session_id': 'sess-event',
-            'scene': 'group',
-            'group_id': '123',
-            'active_run_ids': ['run-event'],
-            'qqma_poll_state': 'pending',
-            'qqma_poll_active': True,
-            'qqma_poll_until_ms': 9_999_999_999_999,
-            'last_seen_output_ids': [],
-            'last_seen_timestamp_ms': 0,
-        }
-        delivered = mirror._scan_route(
-            route,
-            worker_url='http://worker',
-            event_payload={
-                'outputs': [{
-                    'id': 'out-final',
-                    'text': 'raw',
-                    'timestamp_ms': 200,
-                    'run_id': 'run-event',
-                    'output_type': 'assistant_final',
-                }],
-                'gateway_event_cursor': 9,
-                'stream_id': 'stream-event',
-                'connection_generation': 4,
-            },
-        )
-        assert delivered == 1
-        assert post_calls == []
-        assert completed == [('group:123', ('run-event',), {'status': 'final_delivered', 'output_id': 'out-final'})]
-        assert any(call[1].get('gateway_event_cursor') == 9 for call in cursor_calls)
-        print('ok')
-        """
-    )
-    completed = subprocess.run(
-        [sys.executable, '-c', script],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert completed.stdout.strip().endswith('ok')
 
 
-def test_terminal_error_is_acknowledged_only_after_notice_delivery_is_accepted():
-    script = textwrap.dedent(
-        """
-        import scripts.test_adapter_runtime
-        from qq_agent_service.app import qqma_session_mirror as mirror
-
-        route = {
-            'route_key': 'private:1',
-            'session_id': 'sess-terminal',
-            'scene': 'private',
-            'user_id': '1',
-            'active_run_ids': ['run-terminal'],
-            'gateway_event_cursor': 0,
-        }
-        event = {
-            'kind': 'run_terminal',
-            'terminal_state': 'error',
-            'run_id': 'run-terminal',
-            'event_id': 'terminal-1',
-            'cursor': 12,
-        }
-        completed = []
-        cursors = []
-        mirror.turn_for_run = lambda _run_id: {'task_type': 'chat'}
-        mirror._complete_terminal_route_runs = lambda *args, **kwargs: completed.append((args, kwargs))
-        mirror.update_route_cursor = lambda *args, **kwargs: cursors.append((args, kwargs))
-        mirror.send_private_reply = lambda *_args, **_kwargs: {'success': False, 'delivery_status': 'failed'}
-        assert mirror._handle_terminal_listener_event(
-            route, event, dry_run=False, stream_id='stream-a', connection_generation=2,
-        ) == 0
-        assert completed == []
-        assert cursors == []
-
-        mirror.send_private_reply = lambda *_args, **_kwargs: {'success': False, 'delivery_status': 'unknown'}
-        assert mirror._handle_terminal_listener_event(
-            route, event, dry_run=False, stream_id='stream-a', connection_generation=2,
-        ) == 1
-        assert len(completed) == 1
-        assert cursors[0][1]['gateway_event_cursor'] == 12
-        print('ok')
-        """
-    )
-    completed = subprocess.run(
-        [sys.executable, '-c', script],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert completed.stdout.strip().endswith('ok')
 
 
 def test_bound_group_without_run_is_idle_and_not_listener_active():
@@ -855,25 +684,3 @@ def test_gateway_event_watermark_is_bound_to_expected_session():
         finally:
             qqma_session_routes.ROUTES_PATH = old_path
             qqma_session_routes._JSON_CACHE.clear()
-
-
-if __name__ == '__main__':
-    test_worker_owns_exact_session_event_subscription_and_gap_recovery()
-    test_worker_subscribes_before_submit_and_delivers_exact_run_event_without_history()
-    test_worker_uses_deterministic_run_for_ambiguous_submit_receipt_without_observer()
-    test_worker_detects_local_listener_buffer_gap_once_for_exact_session()
-    test_worker_history_endpoint_is_recovery_only_and_listener_wait_is_normal_path()
-    test_worker_explicit_release_unsubscribes_clears_buffer_and_drops_late_event()
-    test_worker_release_refuses_active_listener_lease_without_unsubscribing()
-    test_worker_release_failure_keeps_subscription_and_buffer_fence()
-    test_cleanup_releases_exact_listener_before_deleting_route_and_artifacts()
-    test_cleanup_release_failure_retains_route_map_and_session_artifacts()
-    test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishes()
-    test_local_worker_http_timeout_recovers_the_same_deterministic_run_id()
-    test_mirror_runtime_loop_blocks_on_event_wait_instead_of_scanning_routes()
-    test_mirror_consumes_normalized_event_batch_without_worker_history_call()
-    test_terminal_error_is_acknowledged_only_after_notice_delivery_is_accepted()
-    test_bound_group_without_run_is_idle_and_not_listener_active()
-    test_exact_run_is_only_live_listener_and_terminal_closes_it()
-    test_gateway_event_watermark_is_bound_to_expected_session()
-    print('ok')

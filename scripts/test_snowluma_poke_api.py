@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 from qqa_core import PluginHost, load_plugin_manifests
 from qqa_plugin_sdk import PluginContext, PluginServices
 from qq_agent_service.app.snowluma_client import SnowlumaClientService
-from qq_agent_service.app import qqma_session_mirror
 
 
 def _load_runtime_main():
@@ -90,26 +89,37 @@ def test_send_poke_uses_snowluma_private_api_without_group_id() -> None:
     }]
 
 
-def test_mirror_group_poke_calls_selected_adapter_group_poke_path() -> None:
-    calls: list[dict] = []
+def test_air_adapter_action_is_persistently_deduplicated(tmp_path, monkeypatch) -> None:
+    from qq_agent_service.app import outbound_service
 
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': True, 'status_code': 200}
+    calls: list[tuple[str, dict]] = []
+    runtime = type('Runtime', (), {
+        'perform_action': lambda self, action, **payload: calls.append((action, payload)) or {'ok': True},
+    })()
+    monkeypatch.setattr(outbound_service, 'OUTBOUND_DEDUPE_PATH', tmp_path / 'outbound.json')
+    monkeypatch.setattr(outbound_service, 'OUTBOUND_DEDUPE_LOCK_PATH', tmp_path / 'outbound.lock')
+    monkeypatch.setattr(outbound_service, 'active_qq_adapter_runtime', lambda: runtime)
 
-    old = qqma_session_mirror.active_qq_adapter_runtime
-    try:
-        qqma_session_mirror.active_qq_adapter_runtime = lambda: type('Runtime', (), {
-            'provider_id': 'snowluma',
-            'client': FakeClient(),
-        })()
-        ret = qqma_session_mirror._send_group_poke('1072756612', '1002', route_key='r1', session_id='s1', output_id='o1')
-    finally:
-        qqma_session_mirror.active_qq_adapter_runtime = old
+    first = outbound_service.perform_adapter_action_once(
+        'poke', target_id='1002', group_id='1072756612',
+        source='air_task:t1:m1', context={'transport': 'snowluma'},
+        dedupe_ttl_seconds=604800,
+    )
+    replay = outbound_service.perform_adapter_action_once(
+        'poke', target_id='1002', group_id='1072756612',
+        source='air_task:t1:m1', context={'transport': 'snowluma'},
+        dedupe_ttl_seconds=604800,
+    )
 
-    assert ret['success'] is True
-    assert calls == [{'user_id': '1002', 'group_id': '1072756612'}]
+    assert first['success'] is True and first.get('idempotent_replay') is None
+    assert replay['success'] is True and replay['idempotent_replay'] is True
+    assert replay['reason'] == 'already_delivered'
+    assert calls == [('poke', {
+        'target_id': '1002', 'group_id': '1072756612',
+        'delivery_context': {'transport': 'snowluma'},
+    })]
+
+
 
 
 def test_webhook_replies_to_group_poke_targeting_self() -> None:
@@ -378,18 +388,3 @@ def test_moderation_poke_audit_preserves_remote_failure_details() -> None:
         'group_id': '1072756612', 'user_id': '534612161', 'error_type': 'api_failed',
         'status_code': 403, 'error': 'request rejected',
     }) in audits
-
-
-if __name__ == '__main__':
-    test_send_poke_uses_snowluma_group_api_when_group_id_present()
-    test_send_poke_uses_snowluma_private_api_without_group_id()
-    test_mirror_group_poke_calls_selected_adapter_group_poke_path()
-    test_webhook_replies_to_group_poke_targeting_self()
-    test_webhook_uses_bridge_self_id_when_event_omits_it()
-    test_webhook_ignores_poke_not_targeting_self()
-    test_webhook_replies_to_private_poke_targeting_self()
-    test_webhook_poke_plugin_unavailable_never_falls_back_to_direct_send()
-    test_webhook_poke_remote_rejection_is_processed_failure()
-    test_webhook_poke_dry_run_preserves_identity_and_suppresses_send()
-    test_moderation_poke_audit_preserves_remote_failure_details()
-    print('OK: Snowluma poke API verified')

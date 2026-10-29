@@ -107,7 +107,7 @@ def handle_recharge_action_output(
     terminal = bool(result.get('terminal', False))
     bridge = result.get('_openclaw_tool_result_bridge') if isinstance(result.get('_openclaw_tool_result_bridge'), dict) else {}
     # Main-control is one continuous tool turn: the current grid is returned to
-    # the same model turn, so mirror must not inject a second submission.
+    # the same model turn, so AIR must not inject a second submission.
     if str(meta.get('recharge_flow_mode') or '').strip() == 'qqma_intervention_recharge_flow':
         return {
             'handled': True,

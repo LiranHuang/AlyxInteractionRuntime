@@ -348,28 +348,37 @@ class ArsenalRouteService:
             return next_state
         if task_type != 'arsenal_catalog_update_dispatch' or output_is_interim:
             return next_state
-        terminal_run_id = str(context.get('terminal_run_id') or '').strip()
-        if terminal_run_id:
+        turn_context = context.get('turn_context') if isinstance(context.get('turn_context'), dict) else {}
+        correlation = turn_context.get('model_final_correlation') if isinstance(turn_context.get('model_final_correlation'), dict) else {}
+        source_run_id = str(correlation.get('source_run_id') or '').strip()
+        model_output_id = str(correlation.get('task_id') or '').strip()
+        if source_run_id and model_output_id:
             try:
-                arsenal_session_lifecycle.mark_final_delivered(
-                    terminal_run_id,
-                    terminal_output_id=str(context.get('output_id') or ''),
+                arsenal_session_lifecycle.mark_model_final_observed(
+                    source_run_id,
+                    model_output_id=model_output_id,
                 )
                 arsenal_session_lifecycle.notify_coordinator()
             except Exception as exc:
                 self.services.audit(
-                    'arsenal_session_lifecycle_final_delivery_failed',
-                    run_id=terminal_run_id,
-                    output_id=str(context.get('output_id') or ''),
+                    'arsenal_session_lifecycle_model_final_failed',
+                    run_id=source_run_id,
+                    output_id=model_output_id,
                     error_type=exc.__class__.__name__,
                 )
+        else:
+            self.services.audit(
+                'arsenal_session_lifecycle_model_final_missing_correlation',
+                source_run_id=source_run_id,
+                output_id=model_output_id,
+            )
         next_state['reply'] = ''
         next_state['metadata']['air_output_disposition'] = 'handled'
         next_state['audit_events'].append({
             'event_type': 'arsenal_catalog_update_terminal_observed',
             'payload': {
-                'run_id': terminal_run_id,
-                'output_id': str(context.get('output_id') or ''),
+                'run_id': source_run_id,
+                'output_id': model_output_id,
             },
         })
         return next_state

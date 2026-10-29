@@ -350,6 +350,52 @@ def _dedupe_mark_delivery_unknown(target_id: str, source: str, text: str, key: s
             _save_json(OUTBOUND_DEDUPE_PATH, data)
 
 
+def perform_adapter_action_once(
+    action: str,
+    *,
+    target_id: str,
+    group_id: str,
+    source: str,
+    context: dict[str, Any] | None = None,
+    dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS,
+) -> dict[str, Any]:
+    """Execute one bounded adapter action under AIR's persistent outbound dedupe owner."""
+    action_name = str(action or '').strip()
+    target = str(target_id or '').strip()
+    group = str(group_id or '').strip()
+    source_key = str(source or '').strip()
+    if action_name != 'poke' or not target or not group or not source_key:
+        raise ValueError('adapter_action_identity_invalid')
+    dedupe_value = json.dumps(
+        {'action': action_name, 'target_id': target, 'group_id': group},
+        ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+    )
+    ttl = max(1, int(dedupe_ttl_seconds or DEFAULT_TTL_SECONDS))
+    claimed, key = _dedupe_claim_or_suppress(group, source_key, dedupe_value, ttl_seconds=ttl)
+    if not claimed:
+        return {
+            'success': True, 'idempotent_replay': True, 'skipped': False,
+            'reason': 'already_delivered', 'dedupe_key': key,
+        }
+    try:
+        response = active_qq_adapter_runtime().perform_action(
+            action_name, target_id=target, group_id=group,
+            delivery_context=dict(context or {}),
+        )
+    except Exception:
+        _dedupe_mark_delivery_unknown(group, source_key, dedupe_value, key, ttl_seconds=ttl)
+        raise
+    result = dict(response) if isinstance(response, dict) else {}
+    delivered = bool(result.get('success') or result.get('ok')) and not bool(result.get('skipped'))
+    result['success'] = delivered
+    result['dedupe_key'] = key
+    if delivered:
+        _dedupe_mark_sent(group, source_key, dedupe_value, ttl_seconds=ttl, is_group=True)
+    else:
+        _dedupe_release_claim(group, source_key, dedupe_value, key, ttl_seconds=ttl)
+    return result
+
+
 def _sendmsg_timeout_detail(result: dict[str, Any] | None) -> bool:
     if not isinstance(result, dict):
         return False

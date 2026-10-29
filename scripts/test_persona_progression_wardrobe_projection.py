@@ -453,7 +453,11 @@ def test_router_receipts_do_not_fallback_to_direct_wardrobe_mutation() -> None:
         ) == ('QQMA回答', {'scene': {'outfit': {'name': 'test'}}}, [])
         assert calls == [(
             {'reply': 'QQMA回答', 'metadata': {'scene': {'outfit': {'name': 'test'}}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
-            {'scene': '', 'actor_user_id': 'u-1', 'group_id': 'g-1', 'message_id': 'm-5', 'task_type': 'chat', 'source_kind': 'direct_reply'},
+            {
+                'scene': '', 'actor_user_id': 'u-1', 'group_id': 'g-1',
+                'message_id': 'm-5', 'task_type': 'chat',
+                'source_kind': 'air_model_reply', 'current_text': '', 'turn_context': {},
+            },
         )]
     finally:
         router.run_qqma_output_postprocessors = original

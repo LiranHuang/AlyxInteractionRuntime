@@ -535,12 +535,11 @@ class EconomyPlugin:
         *,
         user_id: str | None,
         item_changes: Any,
-        source_kind: str = 'direct_reply',
+        source_kind: str = 'air_model_reply',
     ) -> dict[str, Any]:
         """Apply QQMA item changes with a closed provenance vocabulary."""
         source_by_kind = {
-            'direct_reply': 'qqma_direct_reply',
-            'mirror_reply': 'qqma_mirror_reply',
+            'air_model_reply': 'qqma_air_model_reply',
         }
         source = source_by_kind.get(str(source_kind or '').strip())
         if source is None:
@@ -578,7 +577,7 @@ class EconomyPlugin:
         group_id = str(context.get('group_id') or '')
         message_id = str(context.get('message_id') or '')
         raw_item_changes = metadata.pop('item_changes', None)
-        source_kind = str(context.get('source_kind') or 'direct_reply')
+        source_kind = str(context.get('source_kind') or 'air_model_reply')
         result = self.qqma_cat_item_changes(
             user_id=target_user_id, item_changes=raw_item_changes, source_kind=source_kind,
         )
@@ -766,7 +765,7 @@ class EconomyPlugin:
                 result = self.qqma_cat_item_changes(
                     user_id=payload.get('user_id'),
                     item_changes=payload.get('item_changes'),
-                    source_kind=str(payload.get('source_kind') or 'direct_reply'),
+                    source_kind=str(payload.get('source_kind') or 'air_model_reply'),
                 )
             except Exception as exc:
                 decision = {'outcome': 'failed', 'error': f'{exc.__class__.__name__}:{str(exc)[:200]}'}

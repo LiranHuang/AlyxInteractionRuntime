@@ -66,7 +66,7 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         '    - name: interaction_trigger_output_action\n'
         '      operation: interaction_trigger.qqma_output_action.v1\n'
         '      order: 90\n'
-        '      metadata_keys: [user_id, air_output_action]\n'
+        '      metadata_keys: [user_id]\n'
         '    config:\n'
         '      router_capabilities:\n'
         '      - name: conversation-trigger\n'
@@ -262,12 +262,13 @@ def _assert_legacy_reply_paths_absent(name: str) -> None:
         '"relay_route":any(getattr(route,"path","")=="/internal/qqma-source-reply-event" for route in app.routes),'
         '"relay_module":Path("/opt/alyx/qq_agent_service/app/qqma_source_reply_relay.py").exists(),'
         '"relay_plugin":Path("/opt/alyx/plugins/qqma-source-reply-relay").exists(),'
-        '"history_module":Path("/opt/alyx/qq_agent_service/app/private_history_reconciler.py").exists()}))'
+        '"history_module":Path("/opt/alyx/qq_agent_service/app/private_history_reconciler.py").exists(),'
+        '"mirror_module":Path("/opt/alyx/qq_agent_service/app/qqma_session_mirror.py").exists()}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
     assert result == {
         'loaded': [], 'relay_route': False, 'relay_module': False,
-        'relay_plugin': False, 'history_module': False,
+        'relay_plugin': False, 'history_module': False, 'mirror_module': False,
     }
 
 

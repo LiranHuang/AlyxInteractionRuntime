@@ -393,7 +393,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 }
                 router_module.resolve_qqma_output_delivery_effects = lambda _state, context: [
                     {'text': 'generic follow-up', 'delivery_key': 'a' * 64},
-                ] if context['source_kind'] == 'direct_reply' and context['delivery_anchor'] == 'm1' else []
+                ] if context['source_kind'] == 'air_model_reply' and context['delivery_anchor'] == 'm1' else []
                 router_events: list[dict] = []
                 processed_reply, processed_metadata, delivery_plan = router_module._postprocess_qqma_output(
                     reply='raw', metadata={'user_id': 'u1'}, scene='group', user_id='u1', group_id='g1',
@@ -1178,7 +1178,7 @@ def test_memory_topic_guard_is_plugin_scoped_and_generic_output_pipeline(monkeyp
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'memory', 'priority': 47})()]
     dispatch = lambda name, content, context: host.dispatch_named_message(name, PluginContext.from_legacy(content, context)).to_legacy()
     state = {'reply': '这里是贩鸡', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}
-    context = {'source_kind': 'direct_reply', 'current_text': '水母陆战队是什么', 'group_id': 'enabled'}
+    context = {'source_kind': 'air_model_reply', 'current_text': '水母陆战队是什么', 'group_id': 'enabled'}
     result = run_qqma_output_postprocessors(state, context, runtime=host, dispatch=dispatch)
     assert '没有找到这个问题' in result['reply']
     assert [event['event_type'] for event in result['audit_events']] == ['answer_topic_validation_failed', 'stale_topic_answer_rejected']

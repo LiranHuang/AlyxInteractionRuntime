@@ -44,7 +44,7 @@ from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
-from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
+from qq_agent_service.app.outbound_service import perform_adapter_action_once, send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
 from app.qqma_delivery_projection import (
@@ -413,6 +413,7 @@ def _air_turn_dependencies() -> AirTurnDependencies:
         outbound_result_confirms_delivery=outbound_result_confirms_delivery,
         send_group_reply=send_group_reply,
         send_private_reply=send_private_reply, dry_run=staging_outbound_dry_run,
+        perform_adapter_action=perform_adapter_action_once,
         audit=audit, adapter_runtime=QQ_ADAPTER_RUNTIME,
     )
 
@@ -434,6 +435,12 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
     if not task_id or not account_id or not request_data or not router_data:
         raise ValueError('AIR delivery continuation is incomplete')
     prepared = task.get('prepared_delivery') if isinstance(task.get('prepared_delivery'), dict) else None
+    model_correlation = {
+        'task_id': task_id,
+        'account_id': account_id,
+        'backend_session_id': str(task.get('backend_session_id') or ''),
+        'source_run_id': str(payload.get('run_id') or ''),
+    }
     if prepared is None:
         reply, audit_events = finalize_model_result(
             payload=payload, result=result,
@@ -449,6 +456,7 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
             ),
             audit_events=[],
             model_final_origin='air_mcp',
+            model_final_correlation=model_correlation,
         )
         prepared = get_air_task_runtime().prepare_delivery(
             task_id, account_id, owner,
@@ -462,11 +470,7 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         delivery_source=f'air_task:{task_id}',
         dedupe_ttl_seconds=7 * 24 * 60 * 60,
         model_output_task_type=str(router_data.get('task_type') or ''),
-        model_output_correlation={
-            'task_id': task_id,
-            'account_id': account_id,
-            'backend_session_id': str(task.get('backend_session_id') or ''),
-        },
+        model_output_correlation=model_correlation,
     )
 
 

@@ -814,8 +814,8 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
         'current_user_message': content,
         'persistent_submit_only': True,
         'persistent_session_key': session_key,
-        # The mirror consumes this route in lifecycle-only mode. Its arsenal
-        # branch suppresses the assistant output and never submits a new turn.
+        # AIR MCP returns this lifecycle-only result to the Arsenal output
+        # processor, which suppresses user-visible text and closes the turn.
         'disable_route_polling': False,
         'source_facts': facts,
         'user': {'user_id': str(dispatch.get('operator_user_id') or '')},

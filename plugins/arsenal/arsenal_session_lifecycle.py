@@ -515,9 +515,9 @@ def mark_business_durable(
         return record
 
 
-def mark_final_delivered(openclaw_run_id: str, *, terminal_output_id: str) -> dict[str, Any]:
+def mark_model_final_observed(openclaw_run_id: str, *, model_output_id: str) -> dict[str, Any]:
     turn_id = str(openclaw_run_id or '').strip()
-    output_id = str(terminal_output_id or '').strip()
+    output_id = str(model_output_id or '').strip()
     if not turn_id or not output_id:
         raise LifecycleInvariantError('final_delivery_identity_missing')
     with _locked():
@@ -542,9 +542,9 @@ def mark_final_delivered(openclaw_run_id: str, *, terminal_output_id: str) -> di
             'terminal_output_id': output_id,
             'final_delivered_at': now_iso(),
             'completion_receipt': {
-                'source': 'mirror_final',
+                'source': 'air_model_final',
                 'terminal_output_id': output_id,
-                'delivered_at': now_iso(),
+                'observed_at': now_iso(),
             },
         })
         record['turn'] = turn
@@ -554,7 +554,7 @@ def mark_final_delivered(openclaw_run_id: str, *, terminal_output_id: str) -> di
 
 
 def _has_completion_receipt(record: dict[str, Any]) -> bool:
-    """Accept a real mirror delivery or a verified successful Gateway turn end."""
+    """Accept an AIR model-final observation or a verified successful backend turn end."""
     turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
     if turn.get('final_delivery_status') == 'final_delivered':
         return True
@@ -890,15 +890,15 @@ def _terminal_receipt_fence(record: dict[str, Any], snapshot: dict[str, Any] | N
     if not isinstance(receipt, dict) or receipt.get('source') != 'gateway_terminal':
         receipt = turn.get('gateway_terminal_receipt')
     if not isinstance(receipt, dict) or receipt.get('source') != 'gateway_terminal':
-        mirror_receipt = turn.get('completion_receipt')
+        model_final_receipt = turn.get('completion_receipt')
         run_id = str(record.get('openclaw_run_id') or '').strip()
         output_id = str(turn.get('terminal_output_id') or '').strip()
         if (
             not isinstance(snapshot, dict)
-            or not isinstance(mirror_receipt, dict)
-            or mirror_receipt.get('source') != 'mirror_final'
+            or not isinstance(model_final_receipt, dict)
+            or model_final_receipt.get('source') != 'air_model_final'
             or turn.get('final_delivery_status') != 'final_delivered'
-            or str(mirror_receipt.get('terminal_output_id') or '').strip() != output_id
+            or str(model_final_receipt.get('terminal_output_id') or '').strip() != output_id
             or not run_id or not output_id
             or str(snapshot.get('sessionId') or '').strip() != str(record.get('expected_session_id') or '').strip()
             or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
@@ -913,7 +913,7 @@ def _terminal_receipt_fence(record: dict[str, Any], snapshot: dict[str, Any] | N
         ):
             return {}
         return {
-            'source': 'mirror_final_plus_official_snapshot',
+            'source': 'air_model_final_plus_official_snapshot',
             'openclaw_run_id': run_id,
             'ended_at': snapshot['endedAt'],
             'status': str(snapshot.get('status') or '').strip(),

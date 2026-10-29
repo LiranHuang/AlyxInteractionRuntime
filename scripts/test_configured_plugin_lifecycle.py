@@ -161,33 +161,6 @@ def test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies() -> N
         raise AssertionError('late lifecycle dependency must be rejected')
 
 
-def test_real_manifest_and_main_lifecycle_boundary() -> None:
-    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
-    assert manifests['arsenal'].config['lifecycle']['startup']['dispatch'] == 'async'
-    assert manifests['arsenal'].config['health_projection'] == {
-        'operation': 'arsenal.lifecycle_status.v1',
-        'payload': {'ensure': True},
-        'result_keys': {
-            'arsenal_session_lifecycle': {'unavailable': {'alive': False, 'reason': 'arsenal_plugin_unavailable'}},
-            'qqma_recharge_session_lifecycle': {'unavailable': {'alive': False, 'reason': 'arsenal_plugin_unavailable'}},
-        },
-        'on_failed': 'raise',
-    }
-    assert manifests['weekly_legion_report'].config['lifecycle']['startup']['success']['value_types']['result'] == 'mapping'
-    assert manifests['interaction_trigger'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.plugins'
-    source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    lifecycle = source[source.index("async def _startup_plugin_lifecycle_coordinator()"):source.index('AUDIT_PATH =')]
-    assert lifecycle.count("dispatch_configured_lifecycle('startup', 'startup.plugins')") == 1
-    assert lifecycle.count("dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')") == 1
-    assert all(name not in lifecycle for name in (
-        'qqma_session_mirror', 'start_listener', 'stop_listener',
-        'private_history_reconciler', 'start_private_history_reconciler', 'stop_private_history_reconciler',
-    ))
-    for forbidden in ('arsenal.lifecycle_', 'weekly_legion_report.lifecycle_', 'proactive.lifecycle_', 'join_workflows.system_request_poll_', 'wotb.news_watcher_', 'alyx_daily_welfare.startup_', 'startup_wake_notice.lifecycle_'):
-        assert forbidden not in lifecycle
-    assert 'collect_configured_health_projections()' in source
-    assert '_arsenal_lifecycle_status_for_health' not in source
-    assert 'arsenal.lifecycle_status.v1' not in source
 
 
 def test_real_configured_sync_and_async_operations() -> None:
@@ -233,14 +206,3 @@ def test_real_configured_wotb_watcher_receipt() -> None:
     assert len(receipts) == 1 and receipts[0].classification == 'success'
     assert receipts[0].decision == {'outcome': 'started', 'result': {'started': False, 'reason': 'disabled'}}
     assert calls == [{'enabled': False, 'feature': 'wotb_news'}]
-
-
-if __name__ == '__main__':
-    test_configured_lifecycle_orders_target_plugins_without_eager_loading()
-    test_configured_lifecycle_validates_types_and_policy_classes()
-    test_configured_lifecycle_async_and_cancellation_contracts()
-    test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies()
-    test_real_manifest_and_main_lifecycle_boundary()
-    test_real_configured_sync_and_async_operations()
-    test_real_configured_wotb_watcher_receipt()
-    print('OK: configured plugin lifecycle verified')

@@ -1042,7 +1042,7 @@ class PersonaProgressionPlugin:
         item_changes = economy_effects.get('validated_item_changes') if isinstance(economy_effects.get('validated_item_changes'), list) else []
         decision = self._operation_decision(self._apply_affinity_metadata({
             'user_id': user_id, 'group_id': group_id,
-            'source': {'kind': str(context.get('source_kind') or 'router_direct_reply'), 'message_id': message_id},
+            'source': {'kind': str(context.get('source_kind') or 'air_model_reply'), 'message_id': message_id},
             'affinity': dict(affinity), 'item_changes': item_changes, 'reason': str(metadata.get('reason') or ''),
         }))
         if not (set(decision) == {'outcome', 'result', 'effective_affinity', 'received_chapter_progress_delta', 'suppression'} and decision.get('outcome') == 'applied'):
@@ -1106,9 +1106,8 @@ class PersonaProgressionPlugin:
             'current_chapter': None,
             'current_progress': None,
         }
-        # Router intentionally dispatches an explicit empty mapping as a
-        # defaulted affinity event.  Only an absent/non-mapping payload is a
-        # no-op; mirror retains its own falsey-mapping early return upstream.
+        # AIR intentionally dispatches an explicit empty mapping as a defaulted
+        # affinity event. Only an absent/non-mapping payload is a no-op.
         if affinity is None or not user_id:
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {
                 'outcome': 'applied',

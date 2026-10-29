@@ -119,16 +119,6 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
     assert 'parse_acl_command(content)' not in source
 
 
-def test_mirror_uses_only_generic_output_stages_for_arsenal_machine_output() -> None:
-    mirror = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
-    manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
-    assert 'qqma_recharge_action_wrapper' not in mirror
-    assert 'arsenal_session_lifecycle' not in mirror
-    assert 'handle_recharge_action_output' not in mirror
-    assert 'arsenal.qqma_output_postprocess.v1' in manifest
-    assert 'def postprocess_qqma_output(' in arsenal
-    assert "from plugins.arsenal import qqma_output" in arsenal
 
 
 def test_interaction_trigger_has_no_business_maintenance_boundary() -> None:
@@ -2927,40 +2917,6 @@ def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant(
     assert 'router._request_plugin_decision' not in source
 
 
-def test_active_ingress_has_no_direct_route_runtime_owner() -> None:
-    targets = [
-        ROOT / 'app/main.py',
-        ROOT / 'qq_agent_service/app/router.py',
-        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
-        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
-        ROOT / 'plugins/wotb/group_identity_gate.py',
-        ROOT / 'qq_agent_service/app/manager_client.py',
-        ROOT / 'qq_agent_service/app/reply_normalizer.py',
-        ROOT / 'plugins/non_at_business/runtime.py',
-    ]
-    forbidden = ('plugins.',)
-    for path in targets:
-        source = path.read_text(encoding='utf-8')
-        tree = ast.parse(source)
-        imports = [
-            node.module or ''
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom)
-        ]
-        direct_plugin_imports = [name for name in imports if name.startswith(forbidden)]
-        typed_error_imports = {
-            'plugins.comfyui_wai.plugin', 'plugins.cosyvoice_tts.plugin', 'plugins.soulx_singing.plugin',
-        }
-        assert not [name for name in direct_plugin_imports if name not in typed_error_imports], path
-        if path in {ROOT / 'app/main.py', ROOT / 'qq_agent_service/app/router.py', ROOT / 'plugins/non_at_business/runtime.py'}:
-            assert 'get_help_reply' not in source and 'parse_help_command' not in source, path
-        assert 'runtime_action(' not in source, path
-        assert "'_list_group_members'" not in source, path
-    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_client.py').read_text(encoding='utf-8')
-    assert 'def get_help_reply(' not in manager_source
-    assert 'def parse_help_command(' not in manager_source
-    for path in (ROOT / 'plugins' / 'help' / 'plugin.py', ROOT / 'plugins' / 'help' / 'runtime.py'):
-        assert 'qq_agent_service.app.manager_core' not in path.read_text(encoding='utf-8'), path
 
 
 def test_auxiliary_plugin_services_expose_only_typed_framework_contracts() -> None:
@@ -3105,67 +3061,8 @@ def test_niuniu_injection_command_classification_is_plugin_owned() -> None:
     finally:
         plugin.is_injection_command_text = original_classifier
 
-def test_model_final_event_preserves_correlated_ingress_provenance(monkeypatch) -> None:
-    from qq_agent_service.app import openclaw_persistent_backend as backend, plugin_dispatch, qqma_session_mirror as mirror
-
-    events = []
-    monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
-    monkeypatch.setattr(mirror, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
-    backend._emit_model_final_event({}, {
-        'message_id': '123456', 'current_speaker': {'user_id': '10001'},
-    }, reply_text='direct')
-    mirror._emit_model_final_event({}, {'user_id': '20002', 'scene': 'private'}, {
-        'inbound_message_id': '654321', 'speaker_user_id': '10001',
-    }, reply_text='mirror', output_is_interim=False)
-    assert [event[1]['turn']['inbound_message_id'] for event in events] == ['123456', '654321']
-    assert [event[1]['turn']['speaker_user_id'] for event in events] == ['10001', '10001']
-    assert events[1][1]['turn']['route']['user_id'] == '20002'
-    for path in (
-        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
-        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
-    ):
-        source = path.read_text(encoding='utf-8')
-        assert '_enqueue_memory_build' not in source
-        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
-def test_memory_model_final_build_is_plugin_owned() -> None:
-    from plugins.memory import runtime as memory_runtime
-    from plugins.memory.plugin import MemoryPlugin
-
-    plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}})
-    captured: dict = {}
-    original = memory_runtime.evaluate_build_trigger
-    memory_runtime.evaluate_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
-    try:
-        result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
-            'origin': 'persistent_backend',
-            'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
-            'reply_text': '收到',
-            'output_is_interim': False,
-            'turn': {'reply_delivery': {}, 'task_type': '', 'speaker_user_id': '10001', 'inbound_message_id': '123456', 'current_speaker': {'user_id': '10001'}, 'group': {}},
-        }})
-    finally:
-        memory_runtime.evaluate_build_trigger = original
-    assert result.reason == 'model_final_memory_build_checked'
-    assert captured == {'signal': {
-        'source_kind': 'model_final', 'subtype': 'private_direct_reply',
-        'evidence': {'subject_user_id': '10001', 'group_id': '', 'evidence_message_ids': ['123456'], 'confidence': 0.9, 'reason': ''}, 'reply_text': '收到',
-        'task_type': '', 'route_scene': 'private', 'group_id': '',
-    }}
-    assert plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {'origin': 'persistent_backend'}}).type == PluginResultType.PASS
-    interaction_source = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
-    assert 'air.model_final.v1' not in interaction_source
-    assert 'evaluate_memory_build_trigger' not in interaction_source
-    for path in (
-        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
-        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
-    ):
-        source = path.read_text(encoding='utf-8')
-        assert "_plugin_service('interaction_trigger')" not in source
-        assert '.evaluate_memory_build_trigger(' not in source
-        assert "'interaction_trigger.memory_build_trigger.v1'" not in source
-        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
 def test_private_model_evidence_requires_exact_turn_provenance() -> None:
@@ -3182,7 +3079,7 @@ def test_private_model_evidence_requires_exact_turn_provenance() -> None:
     turn = {'speaker_user_id': '10001', 'inbound_message_id': '123456', 'route': {'scene': 'private', 'user_id': '10001'}}
     def emit(evidence_value, turn_value):
         return plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
-            'origin': 'session_mirror', 'metadata': {'memory_build_evidence': evidence_value},
+            'origin': 'air_mcp', 'metadata': {'memory_build_evidence': evidence_value},
             'reply_text': '收到', 'turn': turn_value,
         }})
     try:
@@ -3209,7 +3106,7 @@ def test_group_model_evidence_uses_group_batch_memory_path_only() -> None:
     turn = {'reply_delivery': {'direct_bot_mention': True}, 'route': {'scene': 'group', 'group_id': '10002'}}
     def emit(ids):
         return plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
-            'origin': 'session_mirror', 'reply_text': '收到', 'turn': turn,
+            'origin': 'air_mcp', 'reply_text': '收到', 'turn': turn,
             'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'group_id': '10002', 'evidence_message_ids': ids, 'confidence': 0.9}},
         }})
     try:
@@ -3619,37 +3516,6 @@ def test_join_workflows_review_uses_only_framework_bridge() -> None:
 
 
 
-def test_session_mirror_uses_typed_moderation_event_results() -> None:
-    from types import SimpleNamespace
-    from qq_agent_service.app import qqma_session_mirror as mirror
-
-    payloads: list[dict] = []
-    original = mirror.emit_plugin_event
-    try:
-        mirror.emit_plugin_event = lambda event_type, payload: payloads.append({'event_type': event_type, **payload}) or [
-            SimpleNamespace(plugin='other', result=PluginResult.handoff(payload={'results': [{'wrong': True}]})),
-            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': [{'ok': True}]})),
-        ]
-        assert mirror._moderation_event_results(
-            [{'action': 'mute'}], group_id='g1', source_user_id='u1', source_message_id='m1', dry_run=True,
-        ) == [{'ok': True}]
-        assert payloads == [{
-            'event_type': 'qqa.qqma_moderation_actions.v1', 'actions': [{'action': 'mute'}],
-            'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'dry_run': True,
-        }]
-        mirror.emit_plugin_event = lambda *_args, **_kwargs: [
-            SimpleNamespace(plugin='moderation', result=PluginResult.handoff(payload={'results': ['malformed']})),
-        ]
-        assert mirror._moderation_event_results(
-            [{'action': 'mute'}], group_id='g1', source_user_id='u1', source_message_id='m1', dry_run=False,
-        ) == []
-    finally:
-        mirror.emit_plugin_event = original
-
-    source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    assert "_plugin_service('moderation')" not in source
-    assert '.apply_actions(' not in source
-    assert source.count('_moderation_event_results(') == 3
 
 
 def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin() -> None:
@@ -3819,78 +3685,8 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
     assert 'def _identity_augmentation_profile_context(' in backend_source
 
 
-def test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables() -> None:
-    from qq_agent_service.app.plugin_dispatch import collect_qqma_execution_profile, _valid_qqma_execution_profile
-    from qq_agent_service.app.qqma_session_mirror import _turn_delivery_policy
-    from plugins.arsenal.plugin import ArsenalRouteService
-    from plugins.join_workflows.plugin import _qqma_execution_profile as join_execution_profile
-
-    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
-    manifests = {item['name']: PluginManifest.from_dict(item) for item in raw_manifest['plugins']}
-    assert manifests['arsenal'].qqma_execution_profile == {'operation': 'arsenal.qqma_execution_profile.v1'}
-    assert manifests['join_workflows'].qqma_execution_profile == {'operation': 'join_workflows.qqma_execution_profile.v1'}
-
-    arsenal = ArsenalRouteService()
-    recharge = arsenal.qqma_execution_profile({'task_type': 'qqma_recharge_dispatch'})
-    assert recharge and recharge['session_lane'] == 'recharge'
-    assert recharge['message_mode'] == 'current_user_message'
-    assert recharge['force_direct_image'] is True
-    assert recharge['delivery_policy'] == {'suppress_final_output': True}
-    catalog = arsenal.qqma_execution_profile({'task_type': 'arsenal_catalog_update_dispatch'})
-    assert catalog and catalog['session_lane'] == 'arsenal_catalog_update'
-    assert catalog['image_source_role'] == 'grid_cell_selection'
-    assert catalog['source_facts_mode'] == 'selected_image_facts'
-    assert catalog['delivery_policy'] == {
-        'suppress_terminal_failure_notice': True,
-        'suppress_typing_status': True,
-    }
-    review_payload = {'group_id': '111840729', 'user_id': '42'}
-    join = join_execution_profile({'task_type': 'join_request_review', 'join_request_review_payload': review_payload})
-    assert join and join['session_lane'] == 'join_request_review'
-    assert join['delivery_policy'] == {'suppress_final_output': True}
-    validated_join = _valid_qqma_execution_profile(join)
-    assert validated_join and _turn_delivery_policy({'reply_delivery': {'_air_delivery_policy': validated_join['delivery_policy']}})['suppress_final_output'] is True
-    assert join['request_context']['join_request_review_payload'] == review_payload
-
-    class Runtime:
-        def qqma_execution_profile_contributors(self):
-            return [{'plugin': 'example', 'operation': 'example.execution_profile.v1', 'manifest_position': 1}]
-
-        @staticmethod
-        def dispatch_named_legacy(_plugin, _content, _context):
-            return {'decision': {'outcome': 'available', 'profile': {'session_lane': 'dedicated', 'message_mode': 'current_user_message'}}}
-
-    resolved = collect_qqma_execution_profile({'task_type': 'custom'}, runtime=Runtime())
-    assert resolved['owner'] == 'example'
-    assert resolved['session_lane'] == 'dedicated'
-
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    assert 'def _with_resolved_execution_profile(' in backend_source
-    assert 'def _conversation_lane_for_payload(' in backend_source
-    for retired_backend_branch in (
-        "task_type == 'qqma_recharge_dispatch'",
-        "task_type == 'arsenal_catalog_update_dispatch'",
-        "task_type == 'join_request_review'",
-        'qqma_recharge_main_control_system_prompt',
-        'arsenal_session_lifecycle.mark_turn_submitted',
-    ):
-        assert retired_backend_branch not in backend_source
 
 
-def test_persona_wardrobe_state_is_plugin_owned() -> None:
-    legacy_path = ROOT / 'qq_agent_service/app/qqma_memory_v2/alyx_wardrobe.py'
-    plugin_path = ROOT / 'plugins/persona_progression/wardrobe.py'
-    persona_source = (ROOT / 'plugins/persona_progression/plugin.py').read_text(encoding='utf-8')
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    mirror_source = (ROOT / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-
-    assert not legacy_path.exists()
-    assert plugin_path.exists()
-    assert 'from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state' in persona_source
-    for source in (router_source, mirror_source):
-        assert 'alyx_wardrobe' not in source
-        assert 'apply_wardrobe_update(' not in source
-        assert 'get_wardrobe_state(' not in source
 
 
 def test_economy_state_is_plugin_owned() -> None:
@@ -3910,94 +3706,3 @@ def test_economy_state_is_plugin_owned() -> None:
     for source in [*(ROOT / 'plugins').rglob('*.py'), *(ROOT / 'qq_agent_service/app').rglob('*.py')]:
         text = source.read_text(encoding='utf-8')
         assert not any(retired in text for retired in retired_imports), source
-
-
-if __name__ == '__main__':
-    test_target_load_then_full_load_is_once_and_priority_ordered()
-    test_main_uses_only_manifest_declared_admitted_ingress_routing()
-    test_main_has_no_retired_unowned_helpers()
-    test_air_turn_runtime_is_the_only_router_to_delivery_orchestrator()
-    test_weekly_public_asset_delivery_has_no_legacy_authorization_path()
-    test_router_has_no_unreferenced_legacy_helpers()
-    test_startup_wake_notice_uses_only_the_framework_bridge()
-    test_all_members_counter_uses_only_the_framework_bridge()
-    test_zombie_uses_only_the_framework_bridge()
-    test_farm_crop_reminder_sender_is_framework_bridge_owned()
-    test_title_owner_notice_sender_is_framework_bridge_owned()
-    test_pocket_palou_outbound_senders_are_framework_bridge_owned()
-    test_deer_calendar_segments_are_framework_bridge_owned()
-    test_team_match_segments_are_framework_bridge_owned()
-    test_alyx_daily_welfare_group_reply_is_framework_bridge_owned()
-    test_equal_priority_target_load_converges_to_manifest_order()
-    test_declared_dependency_loads_before_consumer_regardless_of_manifest_order()
-    test_invalid_dependency_graph_fails_closed()
-    test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
-    test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load()
-    test_domain_plugins_own_their_qqma_event_effects_and_audits()
-    test_router_only_emits_generic_events_for_plugin_owned_effects()
-    test_prompt_fragment_operations_are_plugin_owned()
-    test_meme_learning_management_operation_is_plugin_owned_and_fails_closed()
-    test_wotb_soft_route_operations_are_plugin_owned()
-    test_team_match_due_task_processing_is_plugin_owned_and_nonblocking()
-    test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values()
-    test_help_command_classification_is_plugin_owned_and_fails_closed()
-    test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook()
-    test_team_match_keyword_classification_is_plugin_owned_and_fails_closed()
-    test_pdf_plugin_is_fully_retired_from_live_runtime()
-    test_plugin_owned_private_entry_uses_generic_terminal_and_delivery_contract()
-    test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed()
-    test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma()
-    test_arsenal_catalog_action_is_plugin_owned_and_fails_closed()
-    test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed()
-    test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed()
-    test_moderation_group_recall_policy_is_plugin_owned()
-    test_moderation_group_session_refusal_is_a_configured_router_capability()
-    test_moderation_group_recall_transport_is_framework_bridge_owned()
-    test_moderation_user_poke_reply_is_plugin_owned()
-    test_group_memory_capture_is_a_manifest_declared_admitted_action()
-    test_admin_config_does_not_project_weekly_plugin_scope()
-    test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract()
-    test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract()
-    test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely()
-    test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_contract()
-    test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed()
-    test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract()
-    test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_open()
-    test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplication()
-    test_media_generation_operations_are_plugin_owned_and_fail_closed()
-    test_media_internal_endpoints_fail_closed_for_non_success_decisions()
-    test_group_card_audit_operations_are_plugin_owned()
-    test_title_product_catalog_is_plugin_owned_and_fails_closed()
-    test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed()
-    test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch()
-    test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant()
-    test_active_ingress_has_no_direct_route_runtime_owner()
-    test_auxiliary_plugin_services_expose_only_typed_framework_contracts()
-    test_arsenal_domain_operations_are_plugin_owned()
-    test_arsenal_giftcard_market_leaf_is_plugin_owned()
-    test_arsenal_catalog_service_preserves_runner_result_contracts()
-    test_proactive_model_final_memory_build_is_plugin_owned()
-    test_main_has_no_retired_newcomer_followup_wrapper()
-    test_join_workflows_friend_approval_is_strictly_plugin_owned()
-    test_retired_proactive_inbound_activity_operation_is_absent_from_runtime_sources()
-    test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_contract()
-    test_join_workflows_owns_newcomer_followup_operations()
-    test_join_workflows_welcome_and_followup_use_only_framework_bridge()
-    test_join_workflows_card_rename_uses_only_framework_bridge()
-    test_join_workflows_system_request_poll_uses_only_framework_bridge()
-    test_join_workflows_entry_uses_only_framework_bridge()
-    test_join_workflows_review_uses_only_framework_bridge()
-    test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations()
-    test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties()
-    test_session_mirror_uses_typed_moderation_event_results()
-    test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin()
-    test_router_delegates_forward_incident_persistence_to_memory_plugin()
-    test_retired_direct_memory_fact_capability_is_absent()
-    test_admitted_message_terminal_handler_is_generic_and_pre_observation()
-    test_router_has_no_retired_observed_frequency_or_group_memory_seams()
-    test_qqma_session_control_is_framework_native_and_single_owned()
-    test_router_uses_generic_plugin_prompt_context_enrichment()
-    test_plugin_owned_qqma_execution_profiles_replace_backend_task_tables()
-    test_persona_wardrobe_state_is_plugin_owned()
-    test_economy_state_is_plugin_owned()
-    print('OK: Stage 9.14b PluginRuntime closure passed')

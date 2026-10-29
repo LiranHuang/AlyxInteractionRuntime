@@ -1004,7 +1004,7 @@ plugins:
   - name: interaction_trigger_output_action
     operation: interaction_trigger.qqma_output_action.v1
     order: 90
-    metadata_keys: [user_id, air_output_action]
+    metadata_keys: [user_id]
   permissions:
   - interaction_trigger.schedule
   state_dir: qq_agent_service/state
