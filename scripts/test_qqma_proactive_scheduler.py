@@ -478,7 +478,8 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
             }],
         }
     service = SimpleNamespace(assemble_tick_prompt=lambda **_kwargs: packet, mark_l1_prompt_injected=lambda **_kwargs: None)
-    contribution = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
+    with Patch(memory_runtime, '_IDENTITY_PROVIDER', memory_runtime._IDENTITY_PROVIDER):
+        contribution = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
     payload['plugin_prompt_fragments'] = [{**item, 'owner': 'memory', 'manifest_position': 0} for item in contribution['fragments']]
     payload['source_facts'] = contribution['source_facts']
     req = openclaw_persistent_backend._build_worker_request(
@@ -665,9 +666,10 @@ def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
 
 
 def test_private_direct_memory_build_contract_and_enqueue() -> None:
+    subject_user_id = '1677023143'
     payload = {
         'message_id': '1825072663',
-        'current_speaker': {'user_id': '534612161', 'group_id': ''},
+        'current_speaker': {'user_id': subject_user_id, 'group_id': ''},
         'group': {'group_id': ''},
         'reply_delivery': {'direct_bot_mention': False},
     }
@@ -675,7 +677,7 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
     lines = MemoryPlugin._memory_build_lines(payload, payload['current_speaker'])
     text = '\n'.join(lines)
     assert text.count('【记忆构建】') == 1
-    assert 'memory_build_evidence' in text and '534612161' in text and '1825072663' in text
+    assert 'memory_build_evidence' in text and subject_user_id in text and '1825072663' in text
 
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
@@ -685,7 +687,7 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
             {
                 'source_kind': 'model_final',
                 'subtype': 'private_direct_reply',
-                'evidence': {'subject_user_id': '534612161', 'group_id': '', 'evidence_message_ids': ['1825072663'], 'confidence': 0.9},
+                'evidence': {'subject_user_id': subject_user_id, 'group_id': '', 'evidence_message_ids': ['1825072663'], 'confidence': 0.9},
                 'reply_text': '收到',
                 'route_scene': 'private',
             },
@@ -693,8 +695,8 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
         )
         state = json.loads(state_path.read_text(encoding='utf-8'))
     assert ret['enqueued'] == 1
-    assert ':534612161' in state['memory_build']['queue']
-    queued = state['memory_build']['queue'][':534612161']
+    assert f':{subject_user_id}' in state['memory_build']['queue']
+    queued = state['memory_build']['queue'][f':{subject_user_id}']
     assert queued['source_kind'] == 'model_final'
     assert queued['subtype'] == 'private_direct_reply'
 
@@ -749,12 +751,12 @@ def test_memory_build_framework_publishes_model_final_event() -> None:
     plugin_dispatch.emit_plugin_event = emit
     qqma_session_mirror.emit_plugin_event = emit
     try:
-        openclaw_persistent_backend._enqueue_memory_build_from_metadata(
+        openclaw_persistent_backend._emit_model_final_event(
             {'memory_build_evidence': evidence},
             {'current_speaker': {'user_id': '534612161', 'group_id': ''}, 'group': {'group_id': ''}},
             reply_text='收到',
         )
-        qqma_session_mirror._enqueue_memory_build_from_output(
+        qqma_session_mirror._emit_model_final_event(
             {'memory_build_evidence': evidence},
             {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
             {}, reply_text='收到', output_is_interim=False,
@@ -769,7 +771,7 @@ def test_memory_build_framework_publishes_model_final_event() -> None:
 
         calls.clear()
         qqma_session_mirror.emit_plugin_event = lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError('event unavailable'))
-        qqma_session_mirror._enqueue_memory_build_from_output(
+        qqma_session_mirror._emit_model_final_event(
             {'memory_build_evidence': evidence},
             {'route_key': 'r1', 'scene': 'private', 'group_id': '', 'user_id': '534612161'},
             {}, reply_text='收到', output_is_interim=False,
@@ -1032,7 +1034,8 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
     from plugins.memory.plugin import MemoryPlugin
     service = SimpleNamespace(assemble_front_prompt=lambda **kwargs: fake_assemble(**kwargs))
     payload['current_text'] = '我现在这条消息你能看到什么记忆'
-    result = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
+    with Patch(memory_runtime, '_IDENTITY_PROVIDER', memory_runtime._IDENTITY_PROVIDER):
+        result = MemoryPlugin(services=PluginServices(memory=service)).qqma_prompt_contributions(payload)
     lines = [line for fragment in result['fragments'] for line in fragment['lines']]
 
     assert captured['user_id'] == '534612161'
@@ -1052,6 +1055,7 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
 
 def test_memory_build_drain_persists_zero_write_audit_history() -> None:
     now = {'value': 10_000.0}
+    subject_user_id = '1677023143'
 
     def fake_build(item):
         return {
@@ -1076,8 +1080,8 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
             json.dumps({
                 'memory_build': {
                     'queue': {
-                        ':534612161': {
-                            'subject_user_id': '534612161',
+                        f':{subject_user_id}': {
+                            'subject_user_id': subject_user_id,
                             'group_id': '',
                             'source_kind': 'recent_observation',
                             'subtype': 'l1_private_recent_candidate',
@@ -1108,7 +1112,7 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
     assert result['memory_build']['l2_inserted'] == 0
     assert entry['subtype'] == 'l1_private_recent_candidate'
     assert entry['route_scene'] == 'private'
-    assert entry['subject_user_id'] == '534612161'
+    assert entry['subject_user_id'] == subject_user_id
     assert entry['evidence_message_ids'] == ['1804314533', '62580747']
     assert entry['quality_gate_seen'] == 2
     assert entry['quality_gate_rejected'] == 2

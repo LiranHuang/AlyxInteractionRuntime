@@ -370,7 +370,7 @@ if __name__ == '__main__':
     test_image_source_batch_is_owned_by_interaction_trigger()
     test_chat_image_sources_do_not_become_model_attachments()
     test_regular_chat_image_sources_forward_up_to_ten_paths()
-    test_direct_model_image_attachment_selection_remains_limited_to_four()
+    test_direct_model_image_attachment_selection_uses_ten_image_limit()
     test_regular_worker_request_forwards_ten_image_tool_sources()
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool()

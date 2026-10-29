@@ -172,6 +172,31 @@ def build_payload(*, group_id: str) -> dict:
     return payload
 
 
+def _memory_fragment_fixture() -> dict:
+    return {
+        'slot': 'memory_l1_l2_l3',
+        'priority': 20,
+        'lines': [
+            '【临时记忆】', '- L1 fixture',
+            '【稳定记忆】', '- L2 fixture',
+            '【长期记忆】', '- L3 fixture',
+        ],
+        'owner': 'memory',
+        'manifest_position': 15,
+    }
+
+
+def test_framework_renders_only_explicit_memory_fragment() -> None:
+    payload = build_payload(group_id='987654321')
+    without_memory = _message_text_for_payload(payload)
+    assert '【临时记忆】' not in without_memory
+    payload['plugin_prompt_fragments'].append(_memory_fragment_fixture())
+    with_memory = _message_text_for_payload(payload)
+    assert with_memory.count('【临时记忆】') == 1
+    assert with_memory.count('【稳定记忆】') == 1
+    assert with_memory.count('【长期记忆】') == 1
+
+
 def test_retired_observed_path_has_no_framework_prompt() -> None:
     payload = {
         'task_type': 'observed_group_chat',
@@ -300,9 +325,11 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
 
 
 def main() -> None:
+    test_framework_renders_only_explicit_memory_fragment()
     test_persona_relationship_fragment_uses_real_manifest_pipeline()
     test_arsenal_commerce_fragment_uses_real_manifest_pipeline()
     group_payload = build_payload(group_id='987654321')
+    group_payload['plugin_prompt_fragments'].append(_memory_fragment_fixture())
     private_payload = build_payload(group_id='')
     private_sentinel_payload = build_payload(group_id='private')
 
