@@ -1940,42 +1940,49 @@ def test_admin_config_does_not_project_weekly_plugin_scope() -> None:
 
 def test_admin_knowledge_uses_memory_plugin_snapshot_owner() -> None:
     from app import main
-    from plugins.memory import static_knowledge
-    from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
+    from plugins.memory import plugin as memory_plugin
+    from qq_agent_service.app import admin_console
+    from types import SimpleNamespace
 
     class Request:
-        pass
+        client = None
+        async def json(self): return {'params': {}}
 
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    route = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.AsyncFunctionDef) and node.name == 'admin_knowledge')
-    route_source = ast.get_source_segment(source, route)
-    assert 'ensure_admin_request(request)' in route_source
-    assert "dispatch_configured_http_capability('memory-manifest-snapshot', {})" in route_source
-    assert 'QQMA_BASE' not in source and 'manifest.json' not in route_source
-    assert static_knowledge.MANIFEST_PATH == get_qqmanager_memory_knowledge_root().resolve() / 'manifest.json'
+    assert '/admin/api/knowledge' not in source and 'memory-manifest-snapshot' not in source
     original_auth = main.ensure_admin_request
-    original_path = static_knowledge.MANIFEST_PATH
     original_runtime = main.plugin_runtime
-    manifest = PluginManifest(name='memory', module='plugins.memory.plugin', config={
-        'internal_http_capabilities': {'memory-manifest-snapshot': {'operation': 'memory.knowledge_manifest_snapshot.v1'}},
-    })
-    host = PluginHost([manifest])
+    original_load = admin_console.load_plugin_manifests
+    original_audit = admin_console.audit
+    original_snapshot = memory_plugin.read_knowledge_manifest_snapshot
+    plugin = memory_plugin.MemoryPlugin()
+    manifest = PluginManifest(name='memory', module='plugins.memory.plugin', enabled=True)
+    host = SimpleNamespace(get_plugin=lambda name: plugin if name == 'memory' else None)
+    runtime = SimpleNamespace(config_path='unused', host=lambda: host)
     try:
         main.ensure_admin_request = lambda _request: None
-        main.plugin_runtime = lambda: host
-        with tempfile.TemporaryDirectory() as tmpdir:
-            static_knowledge.MANIFEST_PATH = Path(tmpdir) / 'manifest.json'
-            expected = {'version': 1, 'large': 'x' * 30000}
-            static_knowledge.MANIFEST_PATH.write_text(json.dumps(expected), encoding='utf-8')
-            assert asyncio.run(main.admin_knowledge(Request())) == {'manifest': expected}
-            static_knowledge.MANIFEST_PATH.write_text('[]', encoding='utf-8')
-            assert asyncio.run(main.admin_knowledge(Request())) == {'manifest': {}}
-            manifest.enabled = False
-            assert asyncio.run(main.admin_knowledge(Request())) == {'manifest': {}}
+        main.plugin_runtime = lambda: runtime
+        admin_console.load_plugin_manifests = lambda _path: [manifest]
+        admin_console.audit = lambda *_args, **_kwargs: None
+        expected = {'version': 1, 'large': 'x' * 30000}
+        memory_plugin.read_knowledge_manifest_snapshot = lambda: expected
+        response = asyncio.run(main.admin_plugin_action('memory', 'knowledge_manifest', Request()))
+        assert response['result'] == {'manifest': expected}
+        memory_plugin.read_knowledge_manifest_snapshot = lambda: {}
+        assert asyncio.run(main.admin_plugin_action('memory', 'knowledge_manifest', Request()))['result'] == {'manifest': {}}
+        manifest.enabled = False
+        try:
+            asyncio.run(main.admin_plugin_action('memory', 'knowledge_manifest', Request()))
+        except Exception as exc:
+            assert getattr(exc, 'status_code', None) == 503
+        else:
+            raise AssertionError('disabled memory action must not run')
     finally:
         main.ensure_admin_request = original_auth
         main.plugin_runtime = original_runtime
-        static_knowledge.MANIFEST_PATH = original_path
+        admin_console.load_plugin_manifests = original_load
+        admin_console.audit = original_audit
+        memory_plugin.read_knowledge_manifest_snapshot = original_snapshot
 
 
 def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -> None:

@@ -1238,15 +1238,6 @@ async def admin_logs(request: Request):
     }
 
 
-@app.get('/admin/api/knowledge')
-async def admin_knowledge(request: Request):
-    ensure_admin_request(request)
-    result = plugin_runtime().dispatch_configured_http_capability('memory-manifest-snapshot', {})
-    decision = result.payload.get('decision') if isinstance(result.payload, dict) else None
-    manifest = decision.get('manifest') if isinstance(decision, dict) else None
-    return {'manifest': manifest if isinstance(manifest, dict) else {}}
-
-
 @app.post('/admin/api/smoke-test')
 async def admin_smoke_test(request: Request):
     ensure_admin_request(request)

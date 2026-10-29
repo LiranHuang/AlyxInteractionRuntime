@@ -25,7 +25,6 @@ ROUTER_INSTRUCTION_INTERACTION_OPERATION = 'memory.mark_router_instruction_inter
 FORWARD_INCIDENT_OPERATION = 'memory.record_forward_incident.v1'
 STATIC_KNOWLEDGE_SEARCH_OPERATION = 'memory.static_knowledge_search.v1'
 STATIC_KNOWLEDGE_READ_OPERATION = 'memory.static_knowledge_read.v1'
-KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION = 'memory.knowledge_manifest_snapshot.v1'
 KNOWLEDGE_INDEX_OPERATIONS = {
     'memory.index_rebuild.v1', 'memory.index_available.v1',
     'memory.manifest_rebuild.v1', 'memory.legacy_gate.v1', 'memory.legacy_trigger.v1',
@@ -161,10 +160,6 @@ class MemoryPlugin:
             else:
                 result = {'available': self._scope_enabled(str(payload.get('group_id') or ''))}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})
-        if operation == KNOWLEDGE_MANIFEST_SNAPSHOT_OPERATION:
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'decision': {'manifest': read_knowledge_manifest_snapshot()},
-            })
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
@@ -648,6 +643,11 @@ class MemoryPlugin:
     def shutdown(self) -> None:
         return None
 
+    def admin_action(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if action != 'knowledge_manifest' or params:
+            raise ValueError('unknown_memory_admin_action')
+        return {'manifest': read_knowledge_manifest_snapshot()}
+
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}
         recall = self.config.get('recall') or {}
@@ -665,12 +665,7 @@ class MemoryPlugin:
                 {'key': 'retention.l2_status', 'type': 'select', 'label': 'Default L2 status', 'options': ['active', 'archived', 'retired'], 'default': str(retention.get('l2_status') or 'active')},
             ],
             'actions': [
-                {'key': 'inspect_status', 'label': 'Inspect memory status', 'danger': False},
-                {'key': 'debug_l2_recall', 'label': 'Debug L2 recall', 'danger': False},
-                {'key': 'debug_l3_recall', 'label': 'Debug L3 recall', 'danger': False},
-                {'key': 'assemble_front_prompt', 'label': 'Assemble front prompt', 'danger': False},
-                {'key': 'run_daily_audit', 'label': 'Run daily audit', 'danger': False},
-                {'key': 'run_rebuild', 'label': 'Run rebuild/repair', 'danger': True},
+                {'key': 'knowledge_manifest', 'label': 'Inspect knowledge manifest', 'danger': False},
             ],
             'status': {
                 'service': 'qqa_plugin_sdk.MemoryService',
