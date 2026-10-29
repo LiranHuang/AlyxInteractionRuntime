@@ -5779,6 +5779,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
         return None
     if str(ctx.get('scene') or '') == 'group' and not is_feature_enabled(str(ctx.get('group_id') or ''), 'ironblood_farm'):
         return {'handled': True, 'reply': '铁血农场暂未在本群开启喵。', 'action': 'ironblood_farm_disabled'}
+    if text.startswith(RECHARGE_PREFIXES + WITHDRAW_PREFIXES):
+        enabled = ctx.get('_farm_economy_enabled')
+        if enabled is not True:
+            reply = '经济服务暂不可用，请稍后再试喵。' if enabled is None and '_farm_economy_enabled' in ctx else '此处未开启经济插件，无法进行功勋兑换喵。'
+            return {'handled': True, 'reply': reply}
     name = _display_name(ctx, uid)
     with _StateLock():
         try:

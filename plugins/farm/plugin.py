@@ -44,6 +44,14 @@ class FarmPlugin:
         text = str(context.content or '').strip()
         if not text:
             return PluginResult.pass_(plugin=self.name, reason='empty')
+        command_text = ironblood_farm._strip_bot_at(text, legacy_context)  # noqa: SLF001
+        if command_text.startswith(ironblood_farm.RECHARGE_PREFIXES + ironblood_farm.WITHDRAW_PREFIXES):
+            try:
+                economy = self.services.service_lookup('economy') if self.services.service_lookup else None
+                enabled = bool(economy.group_enabled(context.group_id)) if economy is not None and context.scene == 'group' else economy is not None and context.scene == 'private'
+            except Exception:
+                enabled = None
+            legacy_context['_farm_economy_enabled'] = enabled
         result = ironblood_farm.try_handle(text, legacy_context)
         if isinstance(result, dict) and result.get('handled'):
             self._audit_claim(context, text)

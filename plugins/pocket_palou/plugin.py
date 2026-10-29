@@ -54,6 +54,14 @@ class PocketPalouPlugin:
         text = str(context.content or '').strip()
         if not _looks_like_pocket_palou(text, legacy_context):
             return PluginResult.pass_(plugin=self.name, reason='not_pocket_palou')
+        parsed = pocket_palou._parse_kind(text, legacy_context)  # noqa: SLF001
+        if isinstance(parsed, dict) and parsed.get('kind') in {'recharge', 'withdraw'}:
+            try:
+                economy = self.services.service_lookup('economy') if self.services.service_lookup else None
+                enabled = bool(economy.group_enabled(context.group_id)) if economy is not None and context.scene == 'group' else economy is not None and context.scene == 'private'
+            except Exception:
+                enabled = None
+            legacy_context['_palou_economy_enabled'] = enabled
         self.services.audit(
             'pocket_palou_plugin_claimed',
             message_id=context.message_id,

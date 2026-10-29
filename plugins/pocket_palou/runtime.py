@@ -2603,6 +2603,11 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> dict[str,
     actor_name = _display_name(ctx, user_id)
     mentions = parsed.get('mentions') or []
     kind = str(parsed.get('kind') or '')
+    if kind in {'recharge', 'withdraw'}:
+        enabled = ctx.get('_palou_economy_enabled')
+        if enabled is not True:
+            reply = '经济服务暂不可用，请稍后再试喵。' if enabled is None and '_palou_economy_enabled' in ctx else '此处未开启经济插件，无法进行功勋兑换喵。'
+            return {'handled': True, 'reply': reply}
     audit('pocket_palou_requested', group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), kind=kind, content=preview_text(text, 120))
 
     post_gym_success_records: list[dict[str, Any]] = []
