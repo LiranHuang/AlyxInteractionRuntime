@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import hashlib
+import ipaddress
 import base64
 import binascii
 import json
@@ -85,7 +86,13 @@ class DshClient:
         host = profile.get('host')
         authority = profile.get('authority')
         port = profile.get('port')
-        if host not in {'127.0.0.1', 'localhost', 'host.docker.internal'} or not isinstance(account, str) or not account.strip() or not isinstance(credential_env, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', credential_env):
+        bridge_enabled = profile.get('wsl_bridge') is True
+        try:
+            bridge_host = ipaddress.ip_address(host) if isinstance(host, str) else None
+        except ValueError:
+            bridge_host = None
+        allowed_host = host in {'127.0.0.1', 'localhost', 'host.docker.internal'} or (bridge_enabled and isinstance(bridge_host, ipaddress.IPv4Address) and bridge_host.is_private)
+        if not allowed_host or not isinstance(account, str) or not account.strip() or not isinstance(credential_env, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', credential_env):
             raise ValueError('invalid DSH account configuration')
         return cls(host, port, authority, account, os.environ.get(credential_env, '')), account
 

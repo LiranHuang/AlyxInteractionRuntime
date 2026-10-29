@@ -1,5 +1,6 @@
 import { cancelBoundRequest, readBoundOutputs, readBoundRequestStatus, submitBoundSession } from './dsh_session_adapter.mjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createArsenalExecutor, createArsenalImageLoader, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
@@ -67,6 +68,90 @@ function reply(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
+function ipv4(value) {
+  const parts = typeof value === 'string' ? value.replace(/^::ffff:/, '').split('.') : [];
+  if (parts.length !== 4 || parts.some(part => !/^(0|[1-9]\d{0,2})$/.test(part) || Number(part) > 255)) return undefined;
+  return parts.map(Number);
+}
+
+function inCidr(address, cidr) {
+  const [networkText, prefixText] = typeof cidr === 'string' ? cidr.split('/') : [];
+  const target = ipv4(address);
+  const network = ipv4(networkText);
+  const prefix = Number(prefixText);
+  if (!target || !network || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
+  const targetValue = target.reduce((value, part) => (value << 8) | part, 0) >>> 0;
+  const networkValue = network.reduce((value, part) => (value << 8) | part, 0) >>> 0;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return (targetValue & mask) === (networkValue & mask);
+}
+
+function bridgeConfig(value) {
+  if (value === undefined) return undefined;
+  const host = value?.host;
+  const port = Number(value?.port);
+  const allowedCidr = value?.allowedCidr;
+  if (!ipv4(host) || !Number.isInteger(port) || port < 1024 || port > 65535 || !ipv4(String(allowedCidr).split('/')[0]) || !inCidr(host, allowedCidr)) {
+    throw new TypeError('invalid AIR WSL bridge configuration');
+  }
+  return { host, port, allowedCidr };
+}
+
+function rewriteBridgeHeaders(header, origin) {
+  const lines = header.toString('latin1').split('\r\n');
+  if (!/^POST \/air\/v1\/session HTTP\/1\.[01]$/.test(lines[0])) throw new Error('invalid AIR bridge request');
+  let hostCount = 0;
+  for (let index = 1; index < lines.length; index += 1) {
+    if (/^host:/i.test(lines[index])) {
+      hostCount += 1;
+      lines[index] = `Host: ${origin.host}`;
+    }
+  }
+  if (hostCount !== 1) throw new Error('invalid AIR bridge host');
+  return Buffer.from(lines.join('\r\n'), 'latin1');
+}
+
+// The DSH web server remains loopback-only. This bridge is intentionally bound
+// to the Windows WSL vNIC and only proxies a single AIR RPC endpoint back to it.
+export function createWslBridge(config, origin) {
+  const bridge = bridgeConfig(config);
+  if (!bridge) return undefined;
+  const upstreamPort = Number(origin.port || 80);
+  const server = net.createServer(socket => {
+    if (!inCidr(socket.remoteAddress, bridge.allowedCidr)) return socket.destroy();
+    socket.setTimeout(30_000, () => socket.destroy());
+    let buffered = Buffer.alloc(0);
+    const reject = () => socket.destroy();
+    const receive = chunk => {
+      buffered = Buffer.concat([buffered, chunk]);
+      const boundary = buffered.indexOf('\r\n\r\n');
+      if (boundary < 0) {
+        if (buffered.length > 16 * 1024) reject();
+        return;
+      }
+      socket.off('data', receive);
+      let opening;
+      try { opening = rewriteBridgeHeaders(buffered.subarray(0, boundary + 4), origin); }
+      catch { return reject(); }
+      const upstream = net.createConnection({ host: origin.hostname, port: upstreamPort });
+      upstream.once('error', reject);
+      socket.once('error', () => upstream.destroy());
+      socket.once('close', () => upstream.destroy());
+      upstream.once('close', () => socket.destroy());
+      upstream.once('connect', () => {
+        upstream.write(opening);
+        if (buffered.length > boundary + 4) upstream.write(buffered.subarray(boundary + 4));
+        socket.pipe(upstream);
+        upstream.pipe(socket);
+      });
+    };
+    socket.on('data', receive);
+  });
+  server.on('error', error => console.error('AIR WSL bridge failed', error));
+  server.listen({ host: bridge.host, port: bridge.port });
+  return server;
+}
+
 export function apply(ctx, config) {
   const profiles = config?.accounts;
   if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles) || !Object.keys(profiles).length) throw new TypeError('AIR account profiles are required');
@@ -80,7 +165,9 @@ export function apply(ctx, config) {
   }
   const origin = new URL(ctx.webServer.getOrigin());
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('AIR transport requires a loopback DSH listener');
-  return ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: endpoint, async handler(req, res) {
+  return ctx.effect(() => {
+    const bridge = createWslBridge(config?.wslBridge, origin);
+    const unregister = ctx.webServer.register({ kind: 'exact', path: endpoint, async handler(req, res) {
     if (req.method !== 'POST' || req.headers.host !== origin.host || req.headers.origin !== undefined) return reply(res, 403, { ok: false });
     const account = req.headers['x-air-account'];
     const authorization = req.headers.authorization;
@@ -115,5 +202,10 @@ export function apply(ctx, config) {
     } catch {
       return reply(res, 400, { ok: false });
     }
-  } }));
+    } });
+    return () => {
+      unregister();
+      bridge?.close();
+    };
+  });
 }

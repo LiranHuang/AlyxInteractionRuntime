@@ -111,6 +111,13 @@ class ClientTest(unittest.TestCase):
             cfg['dsh']['host'] = 'external.invalid'
             with self.assertRaises(ValueError):
                 DshClient.from_config(cfg)
+            cfg['dsh']['host'] = '172.17.128.1'
+            with self.assertRaises(ValueError):
+                DshClient.from_config(cfg)
+            cfg['dsh']['wsl_bridge'] = True
+            client, account = DshClient.from_config(cfg)
+            self.assertEqual(client._host, '172.17.128.1')
+            self.assertEqual(account, 'alyx')
 
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
         request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好', 'extra_system_prompt': 'business instructions'}

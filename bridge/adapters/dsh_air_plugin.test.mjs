@@ -1,8 +1,45 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { apply, sessionIdForAccount } from './dsh_air_plugin.mjs';
+import { apply, createWslBridge, sessionIdForAccount } from './dsh_air_plugin.mjs';
+
+async function reservePort() {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+
+test('WSL bridge exposes only the AIR RPC and rewrites its Host to the loopback DSH origin', async () => {
+  const upstream = http.createServer((req, res) => {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/air/v1/session');
+    assert.equal(req.headers.host, `127.0.0.1:${upstream.address().port}`);
+    res.end('ok');
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const bridge = createWslBridge({ host: '127.0.0.1', port: await reservePort(), allowedCidr: '127.0.0.1/32' }, new URL(`http://127.0.0.1:${upstream.address().port}`));
+  await new Promise(resolve => bridge.once('listening', resolve));
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const request = http.request({ host: '127.0.0.1', port: bridge.address().port, path: '/air/v1/session', method: 'POST', headers: { Host: 'external.invalid', 'Content-Length': 0 } }, response => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => { body += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, body }));
+      });
+      request.on('error', reject);
+      request.end();
+    });
+    assert.deepEqual(result, { status: 200, body: 'ok' });
+  } finally {
+    await new Promise(resolve => bridge.close(resolve));
+    await new Promise(resolve => upstream.close(resolve));
+  }
+});
 
 test('account credentials isolate AIR sessions without DSH owner access', async () => {
   const previousA = process.env.AIR_TEST_ALYX_TOKEN;
