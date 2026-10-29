@@ -1,5 +1,6 @@
 from plugins.deer import plugin as deer_plugin, runtime as deer
 from qqa_plugin_sdk import PluginContext, PluginServices
+import pytest
 
 
 def test_economy_scope_is_derived_from_enabled_plugin(monkeypatch):
@@ -57,3 +58,23 @@ def test_deer_duplicate_checks_use_economy_owned_asset_service(monkeypatch):
         assert not deer._asset_has_deer_monthly_full_attendance_grant('99999', '2026-07')
     finally:
         deer.configure_economy_service(previous)
+
+
+@pytest.mark.parametrize('monthly_due', [False, True])
+def test_failed_duplicate_lookup_preserves_checkin_without_grant(monkeypatch, tmp_path, monthly_due):
+    monkeypatch.setattr(deer, 'STATE_PATH', tmp_path / 'deer.json')
+    monkeypatch.setattr(deer, 'LOCK_PATH', tmp_path / 'deer.lock')
+    monkeypatch.setattr(deer, '_now', lambda: deer.datetime(2026, 7, 7, 12))
+    monkeypatch.setattr(deer, '_has_month_full_attendance', lambda *_: monthly_due)
+    monkeypatch.setattr(deer, 'audit', lambda *_args, **_kwargs: None)
+    class UnavailableEconomy:
+        def has_asset_transaction(self, *_args, **_kwargs):
+            raise RuntimeError('lookup unavailable')
+    monkeypatch.setattr(deer, '_ECONOMY_SERVICE', UnavailableEconomy())
+    def unexpected_grant(*_args, **_kwargs):
+        raise AssertionError('must not grant without duplicate verification')
+    monkeypatch.setattr(deer, 'fund_grant_user', unexpected_grant)
+    reply = deer._sign('on', '12345', 'A', '12345', 'A', is_help=False, economy_enabled=True)
+    assert '签到' in reply and '功勋核验暂不可用' in reply
+    assert '12345' in deer.STATE_PATH.read_text(encoding='utf-8')
+    assert '已经鹿过' in deer._sign('on', '12345', 'A', '12345', 'A', is_help=False, economy_enabled=True)

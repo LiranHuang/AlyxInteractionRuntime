@@ -409,7 +409,7 @@ def _asset_has_deer_merit_grant(user_id: str, date_key: str) -> bool:
         return bool(_ECONOMY_SERVICE.has_asset_transaction(uid, tx_type='checkin', created_prefix=day, reason_prefix='鹿管每日签到'))
     except Exception as exc:
         audit('deer_merit_existing_check_failed', target_id=safe_user_id(uid), date_key=day, reason=type(exc).__name__)
-    return False
+        raise
 
 
 def _asset_has_deer_monthly_full_attendance_grant(user_id: str, month_key: str) -> bool:
@@ -423,7 +423,7 @@ def _asset_has_deer_monthly_full_attendance_grant(user_id: str, month_key: str) 
         return bool(_ECONOMY_SERVICE.has_asset_transaction(uid, tx_type='checkin', created_prefix=month, reason_contains='每月全勤'))
     except Exception as exc:
         audit('deer_monthly_full_attendance_existing_check_failed', target_id=safe_user_id(uid), month_key=month, reason=type(exc).__name__)
-    return False
+        raise
 
 
 def _mark_deer_merit_granted(user_id: str, name: str, date_key: str, *, monthly_full_attendance_key: str = '') -> None:
@@ -997,9 +997,17 @@ def _sign(group_id: str, actor_id: str, actor_name: str, target_id: str, target_
         if is_help:
             return f'{_mention(target_id, target_name)} 今日第{checkin_order}个鹿管签到喵。已帮你鹿了一下。连续 {streak} 天。\n{tips}'
         return f'{_mention(actor_id, actor_name)} 今日第{checkin_order}个鹿管签到喵。连续 {streak} 天。\n{tips}'
-    monthly_full_attendance_asset_granted = _asset_has_deer_monthly_full_attendance_grant(target_id, month_key) if monthly_full_attendance_due else False
+    try:
+        monthly_full_attendance_asset_granted = _asset_has_deer_monthly_full_attendance_grant(target_id, month_key) if monthly_full_attendance_due else False
+        already_granted = merit_already_granted or _asset_has_deer_merit_grant(target_id, merit_date_key)
+    except Exception as exc:
+        audit('deer_merit_verification_failed', group_id=safe_group_id(group_id), target_id=safe_user_id(target_id), reason=type(exc).__name__)
+        tips = '功勋核验暂不可用，本次未发放。\n发送[看鹿][鹿榜]查看签到日历和排行'
+        if is_help:
+            return f'{_mention(target_id, target_name)} 今日第{checkin_order}个鹿管签到喵。已帮你鹿了一下。连续 {streak} 天。\n{tips}'
+        return f'{_mention(actor_id, actor_name)} 今日第{checkin_order}个鹿管签到喵。连续 {streak} 天。\n{tips}'
     monthly_full_attendance_pending = monthly_full_attendance_due and not monthly_full_attendance_asset_granted
-    if merit_already_granted or _asset_has_deer_merit_grant(target_id, merit_date_key):
+    if already_granted:
         _mark_deer_merit_granted(
             target_id,
             target_name,
