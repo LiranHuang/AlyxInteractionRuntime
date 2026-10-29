@@ -26,7 +26,7 @@ from qqa_plugin_sdk import FrameworkBridge, PluginContext
 from qq_agent_service.app import framework_bridge as app_framework_bridge
 from qq_agent_service.app.air_model_request import build_model_request
 from plugins.weekly_legion_report import runtime as weekly
-from plugins.weekly_legion_report.plugin import WEEKLY_IMAGE_OUTPUT_OPERATION, WeeklyLegionReportPlugin
+from plugins.weekly_legion_report.plugin import WEEKLY_MODEL_OUTPUT_OPERATION, WeeklyLegionReportPlugin
 
 
 def _framework_bridge(*, session_pinner=None, worker_probe=None, air_submitter=None, group_reply_sender=None, group_text_sender=None) -> FrameworkBridge:
@@ -43,17 +43,96 @@ def _framework_bridge(*, session_pinner=None, worker_probe=None, air_submitter=N
     )
 
 
-def test_weekly_summary_session_key_matches_worker_lowercase_canonical_form():
-    session_key = weekly._weekly_qqma_session_key(
-        'summary',
-        week_id='2026-W35',
-        section='HHC-L',
-        discriminator='ABCDEF1234',
-    )
+def test_weekly_analyzer_uses_stable_air_business_session():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_state = weekly.STATE_BASE
+        original_bridge = weekly._FRAMEWORK_BRIDGE
+        submitted = []
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly._write_generation_status('111840729', '2026-W35', {
+                'group_id': '111840729', 'week_id': '2026-W35',
+                'status': 'running', 'analyzer_run_id': 'run-1',
+                'analyzer_fingerprint': 'fingerprint-1',
+            })
+            weekly.configure_framework_bridge(_framework_bridge(
+                air_submitter=lambda payload, scene, user_id, group_id, message_id, session_id: submitted.append({
+                    'payload': payload, 'scene': scene, 'user_id': user_id,
+                    'group_id': group_id, 'message_id': message_id, 'session_id': session_id,
+                }) or {'task_id': 'task-1', 'session_id': session_id},
+            ))
+            result = weekly._queue_weekly_analyzer_section(
+                section='topics', week_id='2026-W35', group_id='111840729',
+                structured={}, memory_window={}, base_context='context', previous_sections={},
+                fingerprint='fingerprint-1', run_id='run-1', collage_path_value='',
+                requested_by='owner', trigger_reason='manual',
+            )
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.configure_framework_bridge(original_bridge)
 
-    assert session_key == session_key.lower()
-    assert ':summary:v3:2026-w35:' in session_key
-    assert ':hhc-l:' in session_key
+    assert result['status'] == 'queued'
+    assert submitted[0]['session_id'] == 'business:weekly-report:111840729:2026-W35'
+    payload = submitted[0]['payload']
+    assert payload['task_type'] == 'weekly_report_topics_analyzer'
+    assert payload['plugin_completion']['operation'] == weekly.WEEKLY_ANALYZER_COMPLETION_OPERATION
+    assert 'persistent_session_key' not in payload
+    assert 'debug_backend' not in payload
+
+
+def test_weekly_analyzer_rejects_foreign_air_task_completion():
+    original_state = weekly.STATE_BASE
+    try:
+        weekly._write_generation_status('111840729', '2026-W36', {
+            'group_id': '111840729',
+            'week_id': '2026-W36',
+            'status': 'waiting_model',
+            'analyzer_run_id': 'run-foreign-check',
+            'analyzer_fingerprint': 'fingerprint-foreign-check',
+            'analyzer_pending_section': 'topics',
+            'analyzer_pending_marker': 'run-foreign-check:topics:fingerprint-fore',
+            'analyzer_pending_task_id': 'task-owned',
+        })
+        outcome = weekly.complete_weekly_analyzer_section({
+            'operation': weekly.WEEKLY_ANALYZER_COMPLETION_OPERATION,
+            'group_id': '111840729',
+            'week_id': '2026-W36',
+            'section': 'topics',
+            'fingerprint': 'fingerprint-foreign-check',
+            'run_id': 'run-foreign-check',
+            'request_marker': 'run-foreign-check:topics:fingerprint-fore',
+            'task_id': 'task-foreign',
+        }, json.dumps({'section': 'topics', 'topics': []}, ensure_ascii=False))
+        status = weekly._read_generation_status('111840729', '2026-W36')
+    finally:
+        weekly.STATE_BASE = original_state
+
+    assert outcome['status'] == 'stale_completion'
+    assert status['analyzer_pending_task_id'] == 'task-owned'
+    assert 'analyzer_sections' not in status
+
+
+def test_weekly_async_generation_does_not_duplicate_pending_or_ready_air_run():
+    with tempfile.TemporaryDirectory() as td:
+        original_state = weekly.STATE_BASE
+        try:
+            weekly.STATE_BASE = Path(td) / 'state'
+            week_id = weekly.current_week_id()
+            for state_name in ('waiting_model', 'ready_delivery'):
+                weekly._write_generation_status('111840729', week_id, {
+                    'group_id': '111840729',
+                    'week_id': week_id,
+                    'status': state_name,
+                    'analyzer_run_id': 'run-1',
+                })
+                started, reason = weekly._start_async_generation(
+                    '111840729', 'owner', 'manual',
+                )
+                assert started is False
+                assert reason == 'already_running'
+        finally:
+            weekly.STATE_BASE = original_state
 
 
 def test_x7_task_round_text_is_not_normalized_as_reward_progress():
@@ -676,7 +755,7 @@ def test_weekly_hero_section_does_not_double_count_title_header_height():
 
 
 def test_weekly_image_output_postprocessor_suppresses_raw_model_json():
-    state = {'reply': '{"军团":"HHC-A"}', 'metadata': {}, 'audit_events': []}
+    state = {'reply': '{"军团":"HHC-A"}', 'metadata': {}, 'audit_events': [], 'media': []}
     called = []
     original_complete = weekly.complete_weekly_image_parse
     try:
@@ -685,7 +764,7 @@ def test_weekly_image_output_postprocessor_suppresses_raw_model_json():
             'reply_text': '复验完成喵：HHC-A 本周汇报截图已识别为 7/10。',
         }
         result = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_IMAGE_OUTPUT_OPERATION,
+            '_qqa_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
             '_qqa_internal_payload': {
                 'state': state,
                 'context': {
@@ -704,52 +783,78 @@ def test_weekly_image_output_postprocessor_suppresses_raw_model_json():
     assert state['audit_events'][-1]['payload']['status'] == 'validated'
     assert result['decision']['state'] is state
 
-def test_weekly_summary_wait_sees_json_after_many_interim_outputs():
-    calls = []
-    original_post = weekly._post_worker_json
+
+def test_weekly_analyzer_output_postprocessor_returns_final_media_through_air():
+    state = {'reply': '{"section":"alyx_illustration"}', 'metadata': {}, 'audit_events': [], 'media': []}
+    called = []
+    original_complete = weekly.complete_weekly_analyzer_section
     try:
-        final_json = json.dumps({
-            'schema_version': 'weekly_report_content_v1',
-            'week_id': '2026-W31',
-            'title': '2026年31周军团周报放送中~',
-            'summary': '周报总评',
-            'stats': [],
-            'subgroups': [],
-            'topics': [],
-            'member_portraits': [],
-            'high_energy_quotes': [],
-            'chat_quality_review': {'title': '聊天质量锐评', 'summary': '完成'},
-            'report_text': '周报正文',
-            'confidence': 0.9,
-            'reason': 'test',
-        }, ensure_ascii=False)
-
-        def fake_post(_url, payload, timeout_seconds=20):
-            calls.append(payload)
-            outputs = [
-                {'id': f'noise-{idx}', 'text': 'NO_REPLY' if idx % 2 else '我还在整理。', 'timestamp_ms': idx}
-                for idx in range(49)
-            ]
-            outputs.append({'id': 'final-json', 'text': final_json, 'timestamp_ms': 50})
-            return {'outputs': outputs}
-
-        weekly._post_worker_json = fake_post
-        reply = weekly._resolve_qqma_json_reply(
-            {
-                'reply_suppressed': True,
-                'reply': '',
-                'session_key': weekly.WEEKLY_QQMA_SESSION_KEY,
+        weekly.complete_weekly_analyzer_section = lambda completion, raw_output: called.append((completion, raw_output)) or {
+            'status': 'ready_delivery',
+            'reply_text': '本周汇报完成喵。',
+            'media': ['/state/final_report.png'],
+        }
+        result = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
+            '_qqa_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
+            '_qqa_internal_payload': {
+                'state': state,
+                'context': {
+                    'task_type': 'weekly_report_alyx_illustration_analyzer',
+                    'raw_output_text': '{"section":"alyx_illustration"}',
+                    'turn_context': {
+                        'plugin_completion': {'operation': weekly.WEEKLY_ANALYZER_COMPLETION_OPERATION},
+                        'model_final_correlation': {'task_id': 'task-final'},
+                    },
+                },
             },
-            submitted_after_ms=1000,
-            timeout_seconds=2,
-            event_prefix='weekly_qqma_summary_test',
-        )
+        })).to_legacy()
     finally:
-        weekly._post_worker_json = original_post
+        weekly.complete_weekly_analyzer_section = original_complete
 
-    assert json.loads(reply)['schema_version'] == 'weekly_report_content_v1'
-    assert calls
-    assert calls[0]['limit'] >= 50
+    assert called[0][0]['task_id'] == 'task-final'
+    assert state['reply'] == '本周汇报完成喵。'
+    assert state['media'] == ['/state/final_report.png']
+    assert state['metadata']['air_output_disposition'] == 'handled'
+    assert result['decision']['state'] is state
+
+def test_weekly_analyzer_completion_queues_next_section_without_visible_reply():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        original_state = weekly.STATE_BASE
+        original_bridge = weekly._FRAMEWORK_BRIDGE
+        original_context = weekly._weekly_analyzer_context
+        submitted = []
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly._weekly_analyzer_context = lambda _week, _group: {
+                'structured': {}, 'memory_window': {}, 'report_title': '周报',
+                'base_context': 'context', 'fingerprint': 'fingerprint-1',
+            }
+            weekly._write_generation_status('111840729', '2026-W31', {
+                'group_id': '111840729', 'week_id': '2026-W31', 'status': 'waiting_model',
+                'analyzer_run_id': 'run-1', 'analyzer_fingerprint': 'fingerprint-1',
+                'analyzer_pending_section': 'topics',
+                'analyzer_pending_marker': 'run-1:topics:fingerprint-1',
+                'analyzer_pending_task_id': 'task-topics',
+            })
+            weekly.configure_framework_bridge(_framework_bridge(
+                air_submitter=lambda payload, _scene, _user, _group, _message, session_id: submitted.append(payload) or {
+                    'task_id': 'task-quotes', 'session_id': session_id,
+                },
+            ))
+            outcome = weekly.complete_weekly_analyzer_section({
+                'operation': weekly.WEEKLY_ANALYZER_COMPLETION_OPERATION,
+                'group_id': '111840729', 'week_id': '2026-W31', 'section': 'topics',
+                'fingerprint': 'fingerprint-1', 'run_id': 'run-1',
+                'request_marker': 'run-1:topics:fingerprint-1', 'task_id': 'task-topics',
+            }, json.dumps({'section': 'topics', 'topics': [{'title': '战术', 'summary': '完成复盘'}]}, ensure_ascii=False))
+        finally:
+            weekly.STATE_BASE = original_state
+            weekly.configure_framework_bridge(original_bridge)
+            weekly._weekly_analyzer_context = original_context
+
+    assert outcome == {'status': 'next_queued', 'next_section': 'high_energy_quotes', 'reply_text': '', 'media': []}
+    assert submitted[0]['task_type'] == 'weekly_report_high_energy_quotes_analyzer'
 
 
 def test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup():
@@ -959,25 +1064,12 @@ def test_weekly_explicit_upload_still_prompts_for_missing_image():
     assert result == '请同时发送军团任务进度截图喵。'
 
 
-def test_weekly_qqma_session_model_is_pinned_to_5_5():
-    calls = []
-    original_bridge = weekly._FRAMEWORK_BRIDGE
-    try:
-        weekly.configure_framework_bridge(_framework_bridge(
-            session_pinner=lambda session_key, model, provider: calls.append((session_key, model, provider)) or {
-                'ok': True, 'changed': True, 'session_key': session_key,
-                'model': model, 'modelProvider': provider, 'modelOverride': model,
-            },
-        ))
-        result = weekly._ensure_weekly_qqma_session_model()
-    finally:
-        weekly.configure_framework_bridge(original_bridge)
+def test_weekly_analyzer_has_no_backend_specific_model_pin():
+    source = Path(weekly.__file__).read_text(encoding='utf-8')
 
-    assert result['ok'] is True
-    assert result['model'] == 'gpt-5.5'
-    assert result['modelProvider'] == 'openai'
-    assert result['modelOverride'] == 'gpt-5.5'
-    assert calls == [(weekly.WEEKLY_QQMA_SESSION_KEY, 'gpt-5.5', 'openai')]
+    assert '_ensure_weekly_qqma_session_model' not in source
+    assert 'persistent_session_key' not in source
+    assert 'generate_model_reply' not in source
 
 
 def test_air_session_pinner_updates_only_an_existing_session_without_global_model_change():
@@ -1005,204 +1097,125 @@ def test_air_session_pinner_updates_only_an_existing_session_without_global_mode
     assert 'agent:missing' not in sessions
 
 
-def test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory():
+def test_weekly_summary_chains_all_sections_through_one_air_session_and_finalizes_after_delivery():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        collage = root / 'weekly_report_collage.jpg'
-        collage.write_bytes(b'fake collage')
         memory_root = root / 'group_memory'
         memory_root.mkdir()
-        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text(
-            '### 2026-05-10 20:12:00\n'
-            '[user_id: 123]\n'
-            '[sender_card: 群友A]\n'
-            '草了这波打法也太离谱了？！\n'
-            '---\n',
-            encoding='utf-8',
-        )
-        (memory_root / 'group_memory_894271601_2026-05-10.md').write_text(
-            '### 2026-05-10 20:20:00\n'
-            '[user_id: 456]\n'
-            '[sender_card: 群友B]\n'
-            '不是，怎么还能这样打，直接给我看笑了！\n'
-            '---\n',
-            encoding='utf-8',
-        )
-        (memory_root / 'group_memory_469117293_2026-05-10.md').write_text(
-            '### 2026-05-10 20:25:00\n'
-            '[user_id: 789]\n'
-            '[sender_card: 群友C]\n'
-            '这局复盘越看越逆天。\n'
-            '---\n',
-            encoding='utf-8',
-        )
-        (memory_root / 'group_memory_1072756612_2026-05-10.md').write_text('- excluded main chat event\n', encoding='utf-8')
+        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- 战术复盘\\n', encoding='utf-8')
+        collage = root / 'weekly_report_collage.jpg'
+        collage.write_bytes(b'collage')
         original_state = weekly.STATE_BASE
         original_memory_root = weekly.get_qqmanager_group_memory_root
         original_allowed_groups = weekly._weekly_allowed_group_ids
-        original_generate = weekly.generate_model_reply
-        original_processed_path = weekly.PROCESSED_MESSAGES_PATH
+        original_bridge = weekly._FRAMEWORK_BRIDGE
+        original_render = weekly._render_weekly_dynamic_report
+        submitted = []
         try:
             weekly.STATE_BASE = root / 'state'
-            weekly.PROCESSED_MESSAGES_PATH = weekly.STATE_BASE / 'processed_messages.json'
             weekly.get_qqmanager_group_memory_root = lambda: memory_root
-            weekly._weekly_allowed_group_ids = lambda: {'111840729', '894271601', '469117293'}
-            captured = {'payloads': [], 'timeouts': []}
-            def fake_generate(payload, timeout_seconds):
-                captured['payloads'].append(payload)
-                captured['timeouts'].append(timeout_seconds)
-                assert payload['task_type'] in {
-                    'weekly_report_topics_analyzer',
-                    'weekly_report_high_energy_quotes_analyzer',
-                    'weekly_report_member_portraits_analyzer',
-                    'weekly_report_chat_quality_review_analyzer',
-                    'weekly_report_alyx_illustration_analyzer',
-                }
-                assert 'attachments' not in payload
-                assert '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md' in payload['content']
-                assert '像 Alyx 本喵在现场吐槽和撒娇' in payload['content']
-                assert '禁止写成“作为AI/模型/助手”的自我说明' in payload['content']
-                assert payload['content'].count('周报 Alyx 点评人格锚点') == 1
+            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+
+            def submit(payload, scene, user_id, group_id, message_id, session_id):
+                task_id = f'task-{len(submitted) + 1}'
+                submitted.append({
+                    'task_id': task_id, 'payload': payload, 'scene': scene,
+                    'user_id': user_id, 'group_id': group_id,
+                    'message_id': message_id, 'session_id': session_id,
+                })
+                return {'task_id': task_id, 'session_id': session_id}
+
+            def render(week_id, group_id, reply, structured, collage_path):
+                assert week_id == '2026-W20'
+                assert group_id == '1072756612'
+                assert json.loads(reply)['schema_version'] == 'weekly_report_content_v1'
+                assert collage_path == str(collage)
+                output = weekly.week_dir(week_id, group_id) / 'final_report.png'
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b'final-report')
+                (output.parent / 'final_report.content.json').write_text(reply, encoding='utf-8')
+                return str(output)
+
+            weekly.configure_framework_bridge(_framework_bridge(air_submitter=submit))
+            weekly._render_weekly_dynamic_report = render
+            weekly._write_generation_status('1072756612', '2026-W20', {
+                'group_id': '1072756612', 'week_id': '2026-W20', 'status': 'running',
+                'analyzer_run_id': 'run-1', 'requested_by': '534612161',
+                'trigger_reason': 'manual', 'started_at': '2026-05-11T00:00:00+00:00',
+            })
+            queued = weekly._queue_qqma_weekly_summary(
+                '2026-W20', '1072756612', str(collage),
+                requested_by='534612161', trigger_reason='manual',
+            )
+            assert queued['pending'] is True
+
+            replies = {
+                'topics': {'section': 'topics', 'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。'}], 'summary': '有热点'},
+                'high_energy_quotes': {'section': 'high_energy_quotes', 'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}]},
+                'member_portraits': {'section': 'member_portraits', 'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把讨论拉回实战。'}]},
+                'chat_quality_review': {'section': 'chat_quality_review', 'chat_quality_review': {'title': '聊天质量锐评', 'summary': '有料', 'dimensions': [{'name': '复盘浓度', 'percentage': 100, 'comment': '信息密度不错。'}]}, 'summary': '有料'},
+                'alyx_illustration': {'section': 'alyx_illustration', 'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx 周报插图', 'placement': 'hero'}},
+            }
+            index = 0
+            outcome = {}
+            while index < len(submitted):
+                item = submitted[index]
+                payload = item['payload']
                 section = payload['task_type'].removeprefix('weekly_report_').removesuffix('_analyzer')
-                assert payload['content'].startswith(f'当前唯一栏目：{section}。')
-                assert f'只允许返回 {section} 这一栏的严格 JSON' in payload['content']
-                assert '禁止调用 message 或发送任何可见群/私聊消息' in payload['content']
-                assert '禁止读取 QQAgent 代码、周报 schema/layout/asset 文件或渲染器实现' in payload['content']
-                if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    assert '"section":"topics","topics":[{"title":"热点标题"' in payload['content']
-                    assert 'TopicAnalyzer' in payload['content']
-                    assert '不要依赖标题词统计、关键词堆砌、情绪分数或现成摘要拼接' in payload['content']
-                    assert f'热点目标输出 {weekly.WEEKLY_TOPIC_TARGET_RANGE} 个' in payload['content']
-                    assert '不要压成关键词短句' in payload['content']
-                    assert payload['content'].count('热点目标输出') == 1
-                if payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
-                    assert 'GoldenQuoteAnalyzer' in payload['content']
-                    assert 'QQMA 自己先检索/读取本周 group_memory 原始聊天证据' in payload['content']
-                    assert '不要使用 QQAgent 预筛候选池' in payload['content']
-                    assert '禁止未经检索就返回空数组' in payload['content']
-                    assert '不要复述热点话题摘要' in payload['content']
-                    assert f'目标输出 {weekly.WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言' in payload['content']
-                    assert '不要只给 3-5 条保守摘要' in payload['content']
-                    assert 'comment 是 Alyx 对这条发言的短评正文' in payload['content']
-                    assert '禁止带 "Alyx："' in payload['content']
-                    assert 'Alyx猫娘锐评' in payload['content']
-                    assert '荒诞点、反差点、自爆点或离谱逻辑' in payload['content']
-                    assert 'Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻' in payload['content']
-                    assert '禁止温吞总结、正经复盘或空泛夸奖' in payload['content']
-                    assert payload['content'].count('Alyx 对这条发言') == 1
-                    assert payload['content'].count('目标输出') == 1
-                if payload['task_type'] == 'weekly_report_member_portraits_analyzer':
-                    assert 'UserTitleAnalyzer' in payload['content']
-                    assert '本栏目不摘原话、不生成话题、不生成锐评分类' in payload['content']
-                    assert 'QQMA 自己先从当前 group_memory 检索本周候选用户' in payload['content']
-                    assert 'QQAgent 不提供预装候选用户或画像答案' in payload['content']
-                    assert f'画像目标输出 {weekly.WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个' in payload['content']
-                    assert '不要只挑少数熟面孔' in payload['content']
-                    assert '带一点 Alyx 本喵的亲近观察感' in payload['content']
-                    assert payload['content'].count('画像目标输出') == 1
-                if payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
-                    assert 'ChatQualityAnalyzer' in payload['content']
-                    assert '优先使用前置栏目输出和结构元数据做综合判断' in payload['content']
-                    assert '由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in payload['content']
-                    assert 'QQAgent 不为本栏目预筛内容' in payload['content']
-                    assert f'划分为 {weekly.WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度' in payload['content']
-                    assert '符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评' in payload['content']
-                    assert '不要像 AI 报告' in payload['content']
-                    assert '不要复述 TopicAnalyzer 的热点标题' in payload['content']
-                assert '只能检索/读取 group_memory_retrieval_request 列出的 group_memory 文件' in payload['content']
-                assert '不要读取未列出的群，不要把触发群/干部群当作语料边界' in payload['content']
-                assert '栏目内容必须由 QQMA 自己检索 memory 后生成' in payload['content']
-                assert 'QQAgent 只编排、验收和渲染' in payload['content']
-                assert '周报标题建议：2026年20周军团周报放送中~' in payload['content']
-                assert payload['content'].count('top_contributors') >= 1
-                assert f'贡献分数＞{weekly.CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE}过滤' in payload['content']
-                assert '第1名3功勋、第2名2功勋、第3名1功勋' in payload['content']
-                assert 'weekly_collage_path' not in payload['content']
-                assert 'weekly_report_collage_path' not in payload['content']
-                assert 'content_schema_path' not in payload['content']
-                assert 'layout_contract_path' not in payload['content']
-                assert 'visual_asset_root' not in payload['content']
-                assert 'report_shell_stats' not in payload['content']
-                assert 'high_energy_quote_candidates' not in payload['content']
-                assert 'weekly_report_high_energy_quote_candidates' not in payload['content']
-                assert 'member_profile_context' not in payload['content']
-                assert 'weekly_report_member_profile_context' not in payload['content']
-                assert 'source_group_id' not in payload['content']
-                assert '1072756612' not in payload['content']
-                assert '"二、第一贡献"' not in payload['content']
-                assert payload['group_memory_context']['path'] == str(memory_root)
-                assert 'group_id' not in payload['group_memory_context']
-                assert payload['group_memory_context']['status'] == 'previous_week_weekly_report_enabled_groups_window'
-                assert payload['group_memory_context']['group_ids'] == ['111840729', '469117293', '894271601']
-                assert len(payload['group_memory_context']['groups']) == 3
-                assert payload['source_facts'][1]['type'] == 'group_memory_retrieval_request'
-                assert [fact.get('type') for fact in payload['source_facts']] == [
-                    'weekly_report_section_request',
-                    'group_memory_retrieval_request',
-                    'weekly_report_structured_scope',
-                    'weekly_report_analyzer_section',
-                ]
-                assert not any(fact.get('type') == 'weekly_report_collage_path' for fact in payload['source_facts'])
-                assert not any(fact.get('type') == 'weekly_report_high_energy_quote_candidates' for fact in payload['source_facts'])
-                assert not any(fact.get('type') == 'weekly_report_member_profile_context' for fact in payload['source_facts'])
-                structured = payload['source_facts'][2]['data']
-                assert 'source_group_id' not in structured
-                assert structured['group_memory_scope'] == 'weekly_report_enabled_groups'
-                assert structured['group_memory_group_ids'] == ['111840729', '469117293', '894271601']
-                assert 'content_schema_path' not in structured
-                assert 'layout_contract_path' not in structured
-                assert 'visual_asset_root' not in structured
-                assert 'hot_events' not in structured
-                assert 'high_energy_quote_candidates' not in structured
-                assert 'member_profile_context' not in structured
-                memory_request = payload['source_facts'][1]['data']
-                assert memory_request['scope'] == 'previous_week_weekly_report_enabled_groups'
-                assert memory_request['scope'] != 'previous_week_group_memory'
-                assert 'source_group_id' not in memory_request
-                assert memory_request['required'] is True
-                assert memory_request['owner'] == 'qqma'
-                assert memory_request['contract'] == 'qqma_memory_retrieval_then_section_json'
-                assert str(memory_root) == memory_request['group_memory_root']
-                assert memory_request['group_ids'] == ['111840729', '469117293', '894271601']
-                assert len(memory_request['groups']) == 3
-                assert len(memory_request['files']) == 3
-                assert all('group_memory_1072756612_' not in p for p in memory_request['files'])
-                assert any('group_memory_111840729_' in p for p in memory_request['files'])
-                assert any('group_memory_469117293_' in p for p in memory_request['files'])
-                assert any('group_memory_894271601_' in p for p in memory_request['files'])
-                if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    body = {'section': 'topics', 'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。', 'tags': ['军团'], 'evidence_dates': ['2026-05-10']}], 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.88}
-                elif payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
-                    body = {'section': 'high_energy_quotes', 'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
-                    body = {'section': 'member_portraits', 'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
-                    body = {'section': 'chat_quality_review', 'chat_quality_review': {'title': '聊天质量锐评', 'subtitle': '复盘浓度观察', 'summary': '本周话题：群里完成了战术复盘。', 'dimensions': [{'name': '复盘浓度', 'percentage': 100.0, 'comment': '讨论集中在打法复盘，信息密度不错。'}]}, 'summary': '本周话题：群里完成了战术复盘。', 'confidence': 0.86}
-                else:
-                    body = {'section': 'alyx_illustration', 'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx 军团周报插图', 'placement': 'hero'}, 'confidence': 0.7}
-                return {'reply': json.dumps(body, ensure_ascii=False)}
-            weekly.generate_model_reply = fake_generate
-            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
+                completion = dict(payload['plugin_completion'])
+                completion['task_id'] = item['task_id']
+                outcome = weekly.complete_weekly_analyzer_section(
+                    completion, json.dumps(replies[section], ensure_ascii=False),
+                )
+                index += 1
+
+            status = weekly._read_generation_status('1072756612', '2026-W20')
+            finalized = weekly.mark_weekly_report_output_delivered({
+                'event_type': 'air.model_output_delivered.v1',
+                'payload': {
+                    'group_id': '1072756612',
+                    'task_type': 'weekly_report_alyx_illustration_analyzer',
+                    'correlation': {'task_id': submitted[-1]['task_id']},
+                },
+            })
+            meta = json.loads(weekly.metadata_path('2026-W20', '1072756612').read_text(encoding='utf-8'))
         finally:
             weekly.STATE_BASE = original_state
             weekly.get_qqmanager_group_memory_root = original_memory_root
             weekly._weekly_allowed_group_ids = original_allowed_groups
-            weekly.generate_model_reply = original_generate
-            weekly.PROCESSED_MESSAGES_PATH = original_processed_path
-        assert result['ok'] is True
-        assert result['summary_text'].startswith('2026年20周军团周报放送中~\n')
-        assert '本周话题' in result['summary_text']
-        assert [
-            next(fact for fact in p['source_facts'] if fact.get('type') == 'weekly_report_analyzer_section')['section']
-            for p in captured['payloads']
-        ] == list(weekly.WEEKLY_ANALYZER_SECTION_ORDER)
-        assert all(p['persistent_session_key'] != weekly.WEEKLY_QQMA_SESSION_KEY for p in captured['payloads'])
-        assert all(':analyzer:v3:2026-w20:' in p['persistent_session_key'] for p in captured['payloads'])
-        assert captured['timeouts'][0] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
-        assert captured['timeouts'][1] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
-        member_index = list(weekly.WEEKLY_ANALYZER_SECTION_ORDER).index('member_portraits')
-        assert captured['timeouts'][member_index] == weekly.WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS
+            weekly.configure_framework_bridge(original_bridge)
+            weekly._render_weekly_dynamic_report = original_render
 
+    assert [item['payload']['task_type'] for item in submitted] == [
+        f'weekly_report_{section}_analyzer' for section in weekly.WEEKLY_ANALYZER_SECTION_ORDER
+    ]
+    assert {item['session_id'] for item in submitted} == {'business:weekly-report:1072756612:2026-W20'}
+    assert all('persistent_session_key' not in item['payload'] for item in submitted)
+    assert all('debug_backend' not in item['payload'] for item in submitted)
+    assert outcome['status'] == 'ready_delivery'
+    assert outcome['media'] == [status['final_image_path']]
+    assert outcome['reply_text'].startswith('2026年20周军团周报放送中~')
+    assert status['status'] == 'ready_delivery'
+    assert finalized is True
+    assert meta['finalized_at']
+    assert meta['final_image_path'] == outcome['media'][0]
+
+
+def test_weekly_plugin_consumes_final_air_delivery_receipt():
+    original = weekly.mark_weekly_report_output_delivered
+    observed = []
+    try:
+        weekly.mark_weekly_report_output_delivered = lambda event: observed.append(event) or True
+        result = WeeklyLegionReportPlugin().on_event({
+            'event_type': 'air.model_output_delivered.v1',
+            'payload': {'task_type': 'weekly_report_alyx_illustration_analyzer'},
+        })
+    finally:
+        weekly.mark_weekly_report_output_delivered = original
+
+    assert observed
+    assert result.type.value == 'HANDOFF'
+    assert result.reason == 'weekly_report_delivery_finalized'
 
 def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
     source = Path(weekly.__file__).read_text(encoding='utf-8')
@@ -1214,100 +1227,38 @@ def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
     assert 'group_memory_topic_request' not in source
 
 
-def test_weekly_gateway_preflight_classifies_unavailable_and_transport_errors():
-    original_bridge = weekly._FRAMEWORK_BRIDGE
-    original_generate = weekly.generate_model_reply
-    generate_calls = []
-    try:
-        weekly.generate_model_reply = lambda *args, **kwargs: generate_calls.append((args, kwargs)) or {'reply': '{}'}
-        health = {
-            'reachable': True,
-            'gateway_client_ready': False,
-            'status': 'degraded',
-            'last_error': 'gateway connection refused',
-        }
-        weekly.configure_framework_bridge(_framework_bridge(worker_probe=lambda *_args, **_kwargs: dict(health)))
-        unavailable = weekly._weekly_gateway_preflight()
-        assert unavailable['error_type'] == 'upstream_unavailable'
-        blocked = weekly._request_qqma_weekly_summary(
-            '2026-W39', '1072756612', '', gateway_preflight=unavailable,
-        )
-        assert blocked['ok'] is False
-        assert blocked['error_type'] == 'upstream_unavailable'
-        assert blocked['raw']['failed_required_sections'] == ['upstream_unavailable']
-
-        health.update({
-            'reachable': False,
-            'gateway_client_ready': False,
-            'status': 'error',
-            'last_error': 'ConnectionRefusedError: worker unavailable',
-        })
-        transport = weekly._weekly_gateway_preflight()
-        assert transport['error_type'] == 'transport_error'
-        assert weekly._weekly_upstream_error_type({'reason': 'transport_error'}) == 'transport_error'
-        assert generate_calls == []
-    finally:
-        weekly.configure_framework_bridge(original_bridge)
-        weekly.generate_model_reply = original_generate
-
-
-def test_weekly_analyzer_short_circuits_after_upstream_failure_and_reuses_preflight():
+def test_weekly_analyzer_submit_failure_is_persisted_without_worker_fallback():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        memory_root = root / 'group_memory'
-        memory_root.mkdir()
-        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\\n', encoding='utf-8')
         original_state = weekly.STATE_BASE
-        original_memory_root = weekly.get_qqmanager_group_memory_root
-        original_allowed_groups = weekly._weekly_allowed_group_ids
-        original_generate = weekly.generate_model_reply
-        original_preflight = weekly._weekly_gateway_preflight
+        original_bridge = weekly._FRAMEWORK_BRIDGE
         try:
             weekly.STATE_BASE = root / 'state'
-            weekly.get_qqmanager_group_memory_root = lambda: memory_root
-            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
-            probe_calls = []
-            model_calls = []
-
-            def fake_preflight():
-                probe_calls.append(1)
-                return {'ok': True, 'worker_url': 'http://worker.test', 'health': {'reachable': True, 'gateway_client_ready': True}}
-
-            def fake_generate(payload, timeout_seconds):
-                model_calls.append(payload['task_type'])
-                return {
-                    'error_type': 'transport_error',
-                    'error_message': 'connect ECONNREFUSED 127.0.0.1:18789',
-                    'reply': '',
-                }
-
-            weekly._weekly_gateway_preflight = fake_preflight
-            weekly.generate_model_reply = fake_generate
-            preflight = weekly._weekly_gateway_preflight()
-            result = weekly._request_qqma_weekly_summary(
-                '2026-W20', '1072756612', '', gateway_preflight=preflight,
+            weekly._write_generation_status('1072756612', '2026-W20', {
+                'group_id': '1072756612', 'week_id': '2026-W20',
+                'status': 'running', 'analyzer_run_id': 'run-1',
+                'analyzer_fingerprint': 'fingerprint-1',
+            })
+            weekly.configure_framework_bridge(_framework_bridge(
+                air_submitter=lambda *_args, **_kwargs: (_ for _ in ()).throw(ConnectionError('offline')),
+            ))
+            result = weekly._queue_weekly_analyzer_section(
+                section='topics', week_id='2026-W20', group_id='1072756612',
+                structured={}, memory_window={}, base_context='context', previous_sections={},
+                fingerprint='fingerprint-1', run_id='run-1', collage_path_value='',
+                requested_by='owner', trigger_reason='manual',
             )
             status = weekly._read_generation_status('1072756612', '2026-W20')
         finally:
             weekly.STATE_BASE = original_state
-            weekly.get_qqmanager_group_memory_root = original_memory_root
-            weekly._weekly_allowed_group_ids = original_allowed_groups
-            weekly.generate_model_reply = original_generate
-            weekly._weekly_gateway_preflight = original_preflight
+            weekly.configure_framework_bridge(original_bridge)
 
-        assert probe_calls == [1]
-        assert model_calls == ['weekly_report_topics_analyzer']
-        assert result['ok'] is False
-        assert result['error_type'] == 'transport_error'
-        section_results = result['raw']['section_results']
-        assert section_results['topics']['error_type'] == 'transport_error'
-        assert section_results['high_energy_quotes']['raw']['short_circuited_after'] == 'topics'
-        assert section_results['member_portraits']['raw']['short_circuited_after'] == 'topics'
-        assert section_results['chat_quality_review']['raw']['short_circuited_after'] == 'topics'
-        assert section_results['alyx_illustration']['raw']['short_circuited_after'] == 'topics'
-        assert status['analyzer_last_section'] == 'alyx_illustration'
-        assert all(status['analyzer_sections'][section]['error_type'] == 'transport_error' for section in weekly.WEEKLY_ANALYZER_SECTION_ORDER)
-
+    assert result == {'status': 'submit_failed', 'error_type': 'ConnectionError'}
+    assert status['status'] == 'failed'
+    assert status['error_type'] == 'air_mcp_submit_failed'
+    source = Path(weekly.__file__).read_text(encoding='utf-8')
+    assert '_weekly_gateway_preflight' not in source
+    assert '/session-outputs' not in source
 
 def test_weekly_analyzer_rejects_wrong_section_reply_contract():
     parsed = {
@@ -1327,91 +1278,53 @@ def test_weekly_analyzer_rejects_wrong_section_reply_contract():
     assert weekly._weekly_required_analyzer_section_error(results, 'high_energy_quotes') == 'high_energy_quotes:wrong_section'
 
 
-def test_weekly_summary_requires_all_core_analyzer_sections():
+def test_weekly_required_section_failure_stops_chain_and_returns_air_failure_reply():
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        collage = root / 'weekly_report_collage.jpg'
-        collage.write_bytes(b'fake collage')
-        memory_root = root / 'group_memory'
-        memory_root.mkdir()
-        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
         original_state = weekly.STATE_BASE
-        original_memory_root = weekly.get_qqmanager_group_memory_root
-        original_allowed_groups = weekly._weekly_allowed_group_ids
-        original_generate = weekly.generate_model_reply
+        original_bridge = weekly._FRAMEWORK_BRIDGE
         try:
             weekly.STATE_BASE = root / 'state'
-            weekly.get_qqmanager_group_memory_root = lambda: memory_root
-            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
-
-            def fake_generate(payload, timeout_seconds):
-                if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    return {'reply': 'NO_REPLY'}
-                if payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
-                    body = {'high_energy_quotes': [{'speaker': '群友', 'text': '这把得复盘', 'date': '2026-05-10'}], 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
-                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
-                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'summary': '有料'}, 'summary': '有料', 'confidence': 0.8}
-                else:
-                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx', 'placement': 'hero'}, 'confidence': 0.7}
-                return {'reply': json.dumps(body, ensure_ascii=False)}
-
-            weekly.generate_model_reply = fake_generate
-            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
+            weekly.configure_framework_bridge(_framework_bridge(
+                air_submitter=lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('must not queue next section')),
+            ))
+            weekly._write_generation_status('1072756612', '2026-W20', {
+                'group_id': '1072756612', 'week_id': '2026-W20', 'status': 'waiting_model',
+                'analyzer_run_id': 'run-1', 'analyzer_fingerprint': 'fingerprint-1',
+                'analyzer_pending_section': 'topics',
+                'analyzer_pending_marker': 'run-1:topics:fingerprint-1',
+                'analyzer_pending_task_id': 'task-1',
+            })
+            outcome = weekly.complete_weekly_analyzer_section({
+                'operation': weekly.WEEKLY_ANALYZER_COMPLETION_OPERATION,
+                'group_id': '1072756612', 'week_id': '2026-W20',
+                'section': 'topics', 'fingerprint': 'fingerprint-1',
+                'run_id': 'run-1', 'request_marker': 'run-1:topics:fingerprint-1',
+                'task_id': 'task-1',
+            }, 'NO_REPLY')
+            status = weekly._read_generation_status('1072756612', '2026-W20')
         finally:
             weekly.STATE_BASE = original_state
-            weekly.get_qqmanager_group_memory_root = original_memory_root
-            weekly._weekly_allowed_group_ids = original_allowed_groups
-            weekly.generate_model_reply = original_generate
+            weekly.configure_framework_bridge(original_bridge)
 
-        assert result['ok'] is False
-        assert result['reply'] == ''
-        assert result['raw']['failed_required_sections'] == ['topics']
+    assert outcome['status'] == 'failed'
+    assert '核心栏目没有通过验收' in outcome['reply_text']
+    assert outcome['media'] == []
+    assert status['status'] == 'failed'
+    assert status['error_type'] == 'weekly_analyzer_contract_failed'
 
 
-def test_weekly_summary_rejects_empty_required_high_energy_quotes():
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        collage = root / 'weekly_report_collage.jpg'
-        collage.write_bytes(b'fake collage')
-        memory_root = root / 'group_memory'
-        memory_root.mkdir()
-        (memory_root / 'group_memory_111840729_2026-05-10.md').write_text('- hot event\n', encoding='utf-8')
-        original_state = weekly.STATE_BASE
-        original_memory_root = weekly.get_qqmanager_group_memory_root
-        original_allowed_groups = weekly._weekly_allowed_group_ids
-        original_generate = weekly.generate_model_reply
-        try:
-            weekly.STATE_BASE = root / 'state'
-            weekly.get_qqmanager_group_memory_root = lambda: memory_root
-            weekly._weekly_allowed_group_ids = lambda: {'111840729'}
+def test_weekly_empty_high_energy_quotes_fails_required_section():
+    parsed = {'section': 'high_energy_quotes', 'high_energy_quotes': [], 'reason': 'empty'}
+    result = {
+        'high_energy_quotes': {
+            'ok': True, 'parsed': parsed, 'contract_error': '',
+        },
+    }
 
-            def fake_generate(payload, timeout_seconds):
-                if payload['task_type'] == 'weekly_report_topics_analyzer':
-                    body = {'topics': [{'title': '战术复盘', 'summary': '群里完成了战术复盘。'}], 'summary': '有热点', 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_high_energy_quotes_analyzer':
-                    body = {'high_energy_quotes': [], 'confidence': 0.8, 'reason': 'empty but parsed'}
-                elif payload['task_type'] == 'weekly_report_member_portraits_analyzer':
-                    body = {'member_portraits': [{'user_id': '123', 'name': '群友', 'tags': ['复盘'], 'summary': '经常把战术讨论拉回实战细节。'}], 'confidence': 0.8}
-                elif payload['task_type'] == 'weekly_report_chat_quality_review_analyzer':
-                    body = {'chat_quality_review': {'title': '聊天质量锐评', 'summary': '有料'}, 'summary': '有料', 'confidence': 0.8}
-                else:
-                    body = {'alyx_illustration': {'required': True, 'fresh_each_report': True, 'prompt': 'Alyx', 'placement': 'hero'}, 'confidence': 0.7}
-                return {'reply': json.dumps(body, ensure_ascii=False)}
-
-            weekly.generate_model_reply = fake_generate
-            result = weekly._request_qqma_weekly_summary('2026-W20', '1072756612', str(collage))
-        finally:
-            weekly.STATE_BASE = original_state
-            weekly.get_qqmanager_group_memory_root = original_memory_root
-            weekly._weekly_allowed_group_ids = original_allowed_groups
-            weekly.generate_model_reply = original_generate
-
-        assert result['ok'] is False
-        assert result['reply'] == ''
-        assert result['raw']['failed_required_sections'] == ['high_energy_quotes:empty']
-
+    assert weekly._weekly_required_analyzer_section_error(
+        result, 'high_energy_quotes',
+    ) == 'high_energy_quotes:empty'
 
 def test_weekly_generation_output_collection_excludes_stale_final_report_when_strict():
     with tempfile.TemporaryDirectory() as td:
@@ -1775,33 +1688,14 @@ def test_weekly_manual_progress_correction_rejected_after_report_finalized():
         assert 'manual_corrections' not in meta['items'][0]
 
 
-def test_weekly_qqma_json_wait_filters_by_active_run_id():
-    original_post = weekly._post_worker_json
-    calls = []
-    try:
-        def fake_post(_url, payload, timeout_seconds=20):
-            calls.append(payload)
-            return {'outputs': [
-                {'id': 'foreign', 'run_id': 'run-other', 'text': json.dumps({'is_valid': True, 'request_marker': 'marker-1', 'progress': '1/10'})},
-                {'id': 'target', 'run_id': 'run-target', 'text': json.dumps({'is_valid': True, 'request_marker': 'marker-1', 'progress': '10/10'})},
-            ]}
+def test_weekly_runtime_has_no_direct_worker_or_session_polling_path():
+    source = Path(weekly.__file__).read_text(encoding='utf-8')
 
-        weekly._post_worker_json = fake_post
-        reply = weekly._resolve_qqma_json_reply(
-            {'reply_suppressed': True, 'session_key': 'weekly-test', 'run_id': 'run-target', 'trace_id': 'marker-1'},
-            submitted_after_ms=1234,
-            timeout_seconds=2,
-            event_prefix='weekly_qqma_image_parse_test',
-            request_marker='marker-1',
-        )
-    finally:
-        weekly._post_worker_json = original_post
-
-    assert json.loads(reply)['progress'] == '10/10'
-    target_calls = [call for call in calls if call.get('active_run_ids') == ['run-target']]
-    assert target_calls
-    assert target_calls[-1]['active_run_contexts'][0]['trace_id'] == 'marker-1'
-
+    assert '_post_worker_json' not in source
+    assert '_resolve_qqma_json_reply' not in source
+    assert '/session-outputs' not in source
+    assert 'generate_model_reply' not in source
+    assert 'persistent_session_key' not in source
 
 def test_weekly_air_completion_adopts_pending_submission_only():
     with tempfile.TemporaryDirectory() as td:
@@ -1848,11 +1742,12 @@ def test_weekly_air_completion_adopts_pending_submission_only():
 
 
 if __name__ == '__main__':
-    test_weekly_summary_session_key_matches_worker_lowercase_canonical_form()
+    test_weekly_analyzer_uses_stable_air_business_session()
     test_x7_task_round_text_is_not_normalized_as_reward_progress()
     test_weekly_image_parse_queues_air_mcp_task_after_submission_is_persisted()
     test_weekly_image_parse_completion_adopts_same_submission_and_returns_notice()
     test_weekly_image_output_postprocessor_suppresses_raw_model_json()
+    test_weekly_analyzer_output_postprocessor_returns_final_media_through_air()
     test_store_item_uses_qqma_subgroup_when_text_lacks_subgroup()
     test_store_item_upgrades_broad_hhc_to_specific_qqma_subgroup()
     test_direct_subgroup_missing_image_mentions_requested_subgroup()
@@ -1860,8 +1755,8 @@ if __name__ == '__main__':
     test_weekly_embedded_generate_command_does_not_trigger_upload_prompt()
     test_weekly_embedded_upload_command_does_not_trigger_upload_prompt()
     test_weekly_explicit_upload_still_prompts_for_missing_image()
-    test_weekly_qqma_session_model_is_pinned_to_5_5()
-    test_weekly_summary_delegates_hot_topic_extraction_to_qqma_group_memory()
+    test_weekly_analyzer_has_no_backend_specific_model_pin()
+    test_weekly_summary_chains_all_sections_through_one_air_session_and_finalizes_after_delivery()
     test_weekly_report_top_contributors_filters_reward_threshold()
     test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor()
     test_weekly_quote_alyx_emotion_assets_are_manifested_transparent_pngs()
@@ -1877,7 +1772,7 @@ if __name__ == '__main__':
     test_weekly_commentary_layout_uses_tight_independent_note_row()
     test_chat_screenshot_with_progress_text_is_rejected_before_cache_write()
     test_weekly_upload_replies_when_qqma_parse_pending()
-    test_weekly_qqma_json_wait_filters_by_active_run_id()
+    test_weekly_runtime_has_no_direct_worker_or_session_polling_path()
     test_weekly_air_completion_adopts_pending_submission_only()
     test_weekly_upload_rejected_after_report_finalized_without_cache_write()
     test_weekly_manual_progress_correction_rejected_after_report_finalized()

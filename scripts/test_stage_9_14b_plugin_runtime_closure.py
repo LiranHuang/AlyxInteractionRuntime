@@ -2390,8 +2390,11 @@ def test_weekly_report_transport_and_session_capabilities_are_bridge_owned() -> 
     weekly_source = (ROOT / 'plugins' / 'weekly_legion_report' / 'runtime.py').read_text(encoding='utf-8')
     assert 'qq_agent_service.app.outbound_service' not in weekly_source
     assert 'qq_agent_service.app.openclaw_persistent_backend' not in weekly_source
-    assert '_framework_bridge().pin_existing_persistent_session_model(' in weekly_source
-    assert '_framework_bridge().probe_persistent_worker(' in weekly_source
+    assert '_framework_bridge().submit_air_model_task(' in weekly_source
+    assert 'generate_model_reply' not in weekly_source
+    assert 'pin_existing_persistent_session_model' not in weekly_source
+    assert 'probe_persistent_worker' not in weekly_source
+    assert '/session-outputs' not in weekly_source
 
 
 def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:

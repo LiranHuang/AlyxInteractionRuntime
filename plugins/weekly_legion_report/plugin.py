@@ -11,7 +11,7 @@ WEEKLY_LIFECYCLE_START_OPERATION = 'weekly_legion_report.lifecycle_start.v1'
 WEEKLY_LIFECYCLE_STOP_OPERATION = 'weekly_legion_report.lifecycle_stop.v1'
 WEEKLY_ADMIN_STATUS_OPERATION = 'weekly_legion_report.admin_status.v1'
 WEEKLY_QQMA_TURN_POLICY_OPERATION = 'weekly_legion_report.qqma_turn_policy.v1'
-WEEKLY_IMAGE_OUTPUT_OPERATION = 'weekly_legion_report.qqma_image_output.v1'
+WEEKLY_MODEL_OUTPUT_OPERATION = 'weekly_legion_report.qqma_output.v1'
 WEEKLY_REPORT_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 
 
@@ -45,27 +45,45 @@ class WeeklyLegionReportPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
         operation = str(extras.get('_qqa_internal_operation') or '').strip()
-        if operation == WEEKLY_IMAGE_OUTPUT_OPERATION:
+        if operation == WEEKLY_MODEL_OUTPUT_OPERATION:
             payload = extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             state = payload.get('state') if isinstance(payload.get('state'), dict) else None
             output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
-            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
-                return PluginResult.pass_(plugin=self.name, reason='weekly_image_output_state_invalid')
-            if str(output_context.get('task_type') or '') != 'weekly_report_image_parse':
-                return PluginResult.pass_(plugin=self.name, reason='weekly_image_output_not_applicable')
+            if (
+                state is None
+                or not isinstance(state.get('metadata'), dict)
+                or not isinstance(state.get('audit_events'), list)
+                or not isinstance(state.get('media'), list)
+            ):
+                return PluginResult.pass_(plugin=self.name, reason='weekly_model_output_state_invalid')
+            task_type = str(output_context.get('task_type') or '')
+            if task_type != 'weekly_report_image_parse' and not (
+                task_type.startswith('weekly_report_') and task_type.endswith('_analyzer')
+            ):
+                return PluginResult.pass_(plugin=self.name, reason='weekly_model_output_not_applicable')
             raw_output = str(output_context.get('raw_output_text') or state.get('reply') or '')
             turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
-            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            completion = dict(turn_context.get('plugin_completion')) if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            correlation = turn_context.get('model_final_correlation') if isinstance(turn_context.get('model_final_correlation'), dict) else {}
+            completion['task_id'] = str(correlation.get('task_id') or '')
             try:
-                outcome = weekly_legion_report.complete_weekly_image_parse(completion, raw_output)
+                outcome = (
+                    weekly_legion_report.complete_weekly_image_parse(completion, raw_output)
+                    if task_type == 'weekly_report_image_parse'
+                    else weekly_legion_report.complete_weekly_analyzer_section(completion, raw_output)
+                )
             except Exception as exc:
                 outcome = {'status': 'completion_failed'}
-                self.services.audit('weekly_legion_report_image_output_failed', error_type=exc.__class__.__name__)
+                self.services.audit('weekly_legion_report_model_output_failed', error_type=exc.__class__.__name__)
             state['reply'] = str(outcome.get('reply_text') or '')
+            for media_path in outcome.get('media') or []:
+                clean_path = str(media_path or '').strip()
+                if clean_path and clean_path not in state['media']:
+                    state['media'].append(clean_path)
             state['metadata']['air_output_disposition'] = 'handled'
             state['audit_events'].append({
-                'event_type': 'weekly_legion_report_image_output_completed',
+                'event_type': 'weekly_legion_report_model_output_completed',
                 'payload': {'status': str(outcome.get('status') or '')},
             })
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
@@ -161,7 +179,17 @@ class WeeklyLegionReportPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        return PluginResult.pass_(plugin=self.name)
+        if str(event.get('event_type') or '') != 'air.model_output_delivered.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        try:
+            finalized = weekly_legion_report.mark_weekly_report_output_delivered(event)
+        except Exception as exc:
+            self.services.audit('weekly_legion_report_delivery_receipt_failed', error_type=exc.__class__.__name__)
+            return PluginResult.pass_(plugin=self.name, reason='delivery_receipt_failed')
+        return (
+            PluginResult.handoff(plugin=self.name, reason='weekly_report_delivery_finalized')
+            if finalized else PluginResult.pass_(plugin=self.name, reason='delivery_event_not_owned')
+        )
 
     def on_tick(self) -> None:
         return None

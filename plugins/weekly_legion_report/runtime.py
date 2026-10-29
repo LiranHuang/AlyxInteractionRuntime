@@ -26,10 +26,9 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.audit_logger import safe_user_id
-from qq_agent_service.app.config_service import active_agent_session_key, get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.economy.state.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
-from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
@@ -231,14 +230,6 @@ DIRECT_SUBGROUP_UPLOAD_ACTION_KEYWORDS = ('添加', '提交', '上传', '登记'
 DIRECT_SUBGROUP_UPLOAD_CANCEL_KEYWORDS = ('删除', '删掉', '移除', '清除', '清空', '撤销', '取消', '作废')
 WEEKLY_EXPLICIT_UPLOAD_TERMS = ('任务截图', '进度截图', '汇报截图', '上传周报', '提交周报', '上传本周汇报', '提交本周汇报')
 WEEKLY_INFO_QUESTION_KEYWORDS = ('介绍', '说明', '讲讲', '聊聊', '怎么看', '如何', '为什么', '近期', '最近', '情况')
-WEEKLY_QQMA_SESSION_KEY = active_agent_session_key('weekly-report-vision-v2')
-WEEKLY_QQMA_SESSION_PREFIX = active_agent_session_key('weekly-report')
-WEEKLY_QQMA_MODEL = 'gpt-5.5'
-WEEKLY_QQMA_MODEL_PROVIDER = 'openai'
-WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS = 300
-WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS = 180
-WEEKLY_QQMA_LONG_ANALYZER_SECTIONS = {'topics', 'high_energy_quotes', 'member_portraits', 'chat_quality_review'}
-WEEKLY_QQMA_SESSION_OUTPUT_LIMIT = 200
 DEFAULT_WEEKLY_DEADLINE = {'weekday': 3, 'hour': 12, 'minute': 0}
 SUBGROUP_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|HHC总部|总部|HHC)', re.IGNORECASE)
 SUBGROUP_INTENT_PATTERN = re.compile(r'(HHC[- ]?[A-Z]|[A-Z]团|[A-Z]|HHC总部|总部|HHC)\s*(?:本周)?\s*(?:进度|完成情况|汇报|提交)(?:截图)?', re.IGNORECASE)
@@ -248,14 +239,15 @@ PROCESSED_MESSAGES_PATH = STATE_BASE / 'processed_messages.json'
 PENDING_UPLOAD_INTENTS_PATH = STATE_BASE / 'pending_upload_intents.json'
 PENDING_UPLOAD_IMAGES_PATH = STATE_BASE / 'pending_upload_images.json'
 PENDING_UPLOAD_INTENT_TTL_SECONDS = 10 * 60
-GROUP_LOCKS: dict[str, threading.Lock] = {}
-JOB_LOCKS: dict[str, threading.Lock] = {}
+GROUP_LOCKS: dict[str, threading.RLock] = {}
+JOB_LOCKS: dict[str, threading.RLock] = {}
 ASYNC_GEN_LOCK = threading.Lock()
 ASYNC_GEN_THREADS: dict[str, threading.Thread] = {}
 GEN_STATUS_PATH = STATE_BASE / '_generation_status'
 MANUAL_CORRECTION_PATTERN = re.compile(r'^(?:@\S+\s*)?修正本周\s+(.+?)\s+(最高贡献|进度)\s+(.+?)\s*$')
 VALIDATOR_VERSION = 'weekly_qqma_minimal_json_v3'
 WEEKLY_IMAGE_COMPLETION_OPERATION = 'weekly_report_image_parse.complete.v1'
+WEEKLY_ANALYZER_COMPLETION_OPERATION = 'weekly_report_analyzer_section.complete.v1'
 WEEKLY_ANALYZER_SECTION_ORDER = (
     'topics',
     'high_energy_quotes',
@@ -327,49 +319,6 @@ def start_background_workflows() -> dict[str, Any]:
 def stop_background_workflows() -> None:
     _AUTO_FINALIZE_STOP.set()
     _log('weekly_auto_finalize_stopped', {})
-
-
-def _weekly_session_key_part(value: Any, fallback: str = 'na') -> str:
-    text = re.sub(r'[^A-Za-z0-9_-]+', '-', str(value or '').strip()).strip('-')
-    return (text[:64] or fallback).lower()
-
-
-def _weekly_qqma_session_key(kind: str, *, week_id: str = '', section: str = '', discriminator: str = '') -> str:
-    kind_part = _weekly_session_key_part(kind, 'task')
-    parts = [WEEKLY_QQMA_SESSION_PREFIX, kind_part, 'v3']
-    if week_id:
-        parts.append(_weekly_session_key_part(week_id))
-    if section:
-        parts.append(_weekly_session_key_part(section))
-    if discriminator:
-        parts.append(_weekly_session_key_part(discriminator))
-    return ':'.join(parts)
-
-
-def _ensure_weekly_qqma_session_model(session_key: str = WEEKLY_QQMA_SESSION_KEY) -> dict[str, Any]:
-    target_session_key = str(session_key or WEEKLY_QQMA_SESSION_KEY)
-    try:
-        result = _framework_bridge().pin_existing_persistent_session_model(target_session_key, WEEKLY_QQMA_MODEL, WEEKLY_QQMA_MODEL_PROVIDER)
-    except Exception as exc:
-        return {'ok': False, 'reason': f'weekly_qqma_session_pin_error:{exc.__class__.__name__}'}
-    if not bool(result.get('ok')):
-        reason = str(result.get('reason') or '')
-        mapping = {
-            'session_store_missing': 'weekly_qqma_session_store_missing',
-            'session_store_invalid': 'weekly_qqma_session_store_invalid',
-            'session_not_initialized': 'weekly_qqma_session_not_initialized',
-        }
-        if reason.startswith('session_store_error:'):
-            reason = f'weekly_qqma_session_store_error:{reason.split(":", 1)[1]}'
-        elif reason.startswith('session_pin_error:'):
-            reason = f'weekly_qqma_session_pin_error:{reason.split(":", 1)[1]}'
-        else:
-            reason = mapping.get(reason, f'weekly_qqma_session_pin_error:{reason or "unknown"}')
-        return {'ok': False, 'reason': reason, 'session_key': target_session_key}
-    after = {key: result.get(key) for key in ('model', 'modelProvider', 'modelOverride')}
-    if bool(result.get('changed')):
-        _log('weekly_qqma_session_model_pinned', {'session_key': target_session_key, 'after': after})
-    return {'ok': True, 'session_key': target_session_key, **after}
 
 
 def _load_qqagent_cfg() -> dict:
@@ -571,9 +520,9 @@ def _save_json(path: Path, data: Any) -> None:
     _log('weekly_metadata_atomic_write', {'path_name': path.name})
 
 
-def _lock_for(mapping: dict[str, threading.Lock], key: str) -> threading.Lock:
+def _lock_for(mapping: dict[str, threading.RLock], key: str) -> threading.RLock:
     if key not in mapping:
-        mapping[key] = threading.Lock()
+        mapping[key] = threading.RLock()
     return mapping[key]
 
 
@@ -1205,134 +1154,7 @@ def _weekly_layout_int(key: str, default: int) -> int:
         return default
 
 
-def _weekly_persistent_worker_url() -> str:
-    cfg = get_feature_config('persistent_backend')
-    return str(cfg.get('worker_url') or 'http://127.0.0.1:18916').strip() or 'http://127.0.0.1:18916'
-
-
-def _post_worker_json(url: str, payload: dict[str, Any], timeout_seconds: int = 20) -> dict[str, Any]:
-    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
-    with urllib.request.urlopen(req, timeout=max(1, int(timeout_seconds))) as resp:
-        data = json.loads(resp.read().decode('utf-8', errors='replace'))
-    return data if isinstance(data, dict) else {}
-
-
 _WEEKLY_UPSTREAM_ERROR_TYPES = {'upstream_unavailable', 'transport_error'}
-
-
-def _weekly_gateway_preflight() -> dict[str, Any]:
-    worker_url = _weekly_persistent_worker_url()
-    try:
-        health = _framework_bridge().probe_persistent_worker(worker_url, timeout_seconds=5)
-    except Exception as exc:
-        return {
-            'ok': False,
-            'error_type': 'transport_error',
-            'error_message': f'{exc.__class__.__name__}: {str(exc)[:240]}',
-            'worker_url': worker_url,
-        }
-    if not bool(health.get('reachable')):
-        return {
-            'ok': False,
-            'error_type': 'transport_error',
-            'error_message': str(health.get('last_error') or 'weekly QQMA worker is unreachable')[:300],
-            'worker_url': worker_url,
-            'health': health,
-        }
-    if not bool(health.get('gateway_client_ready')):
-        return {
-            'ok': False,
-            'error_type': 'upstream_unavailable',
-            'error_message': str(health.get('last_error') or 'OpenClaw Gateway is unavailable')[:300],
-            'worker_url': worker_url,
-            'health': health,
-        }
-    return {'ok': True, 'worker_url': worker_url, 'health': health}
-
-
-def _weekly_upstream_error_type(result: dict[str, Any] | None) -> str:
-    value = str((result or {}).get('error_type') or (result or {}).get('reason') or '').strip().lower()
-    if value in _WEEKLY_UPSTREAM_ERROR_TYPES:
-        return value
-    if value in {'transport', 'connection', 'connection_error'}:
-        return 'transport_error'
-    if 'upstream' in value or 'gateway' in value or 'worker_not_ready' in value:
-        return 'upstream_unavailable'
-    if 'transport' in value or 'connection' in value or 'socket' in value:
-        return 'transport_error'
-    return ''
-
-
-def _qqma_json_matches_request(parsed: dict[str, Any], *, request_marker: str = '') -> bool:
-    marker = str(request_marker or '').strip()
-    if not marker:
-        return True
-    parsed_marker = str(parsed.get('request_marker') or parsed.get('request_id') or parsed.get('trace_id') or '').strip()
-    return not parsed_marker or parsed_marker == marker
-
-
-def _resolve_qqma_json_reply(result: dict[str, Any], *, submitted_after_ms: int, timeout_seconds: int, event_prefix: str, request_marker: str = '') -> str:
-    direct = str((result or {}).get('reply', '') or '').strip() if isinstance(result, dict) else ''
-    parsed_direct = _parse_qqma_weekly_json(direct)
-    if parsed_direct and _qqma_json_matches_request(parsed_direct, request_marker=request_marker):
-        return direct
-    if not isinstance(result, dict) or not bool(result.get('reply_suppressed', False)):
-        if direct:
-            _log(f'{event_prefix}_non_json_reply_ignored', {'reply_preview': direct[:160]})
-        return ''
-    session_key = str(result.get('session_key') or '').strip()
-    if not session_key:
-        return ''
-    run_id = str(result.get('run_id') or '').strip()
-    trace_id = str(result.get('trace_id') or result.get('_trace_id') or request_marker or '').strip()
-    worker_url = _weekly_persistent_worker_url().rstrip('/')
-    after_ms = max(0, int(submitted_after_ms or 0) - 250)
-    deadline = time.time() + max(1, int(timeout_seconds))
-    last_text = ''
-    _log(f'{event_prefix}_wait_started', {'session_key': session_key, 'run_id': run_id, 'trace_id': trace_id, 'after_timestamp_ms': after_ms, 'timeout_seconds': int(timeout_seconds)})
-    while time.time() < deadline:
-        try:
-            payload = _post_worker_json(
-                f'{worker_url}/session-outputs',
-                {
-                    'session_key': session_key,
-                    'after_timestamp_ms': after_ms,
-                    'limit': WEEKLY_QQMA_SESSION_OUTPUT_LIMIT,
-                    'active_run_ids': [run_id] if run_id else [],
-                    'active_run_contexts': [{'run_id': run_id, 'trace_id': trace_id, 'submitted_ms': submitted_after_ms}] if run_id else [],
-                    'trace_id': trace_id,
-                },
-                timeout_seconds=min(20, max(2, int(deadline - time.time()) + 1)),
-            )
-            outputs = payload.get('outputs') if isinstance(payload.get('outputs'), list) else []
-            for output in outputs:
-                if not isinstance(output, dict):
-                    continue
-                # Tool results are progress observations, never a candidate
-                # for strict section JSON. A tool loop may expose many
-                # NO_REPLY markers before its final assistant message;
-                # accepting one here would terminate the wait early.
-                if str(output.get('output_type') or '').strip() == 'tool_activity':
-                    continue
-                text = str(output.get('text') or output.get('reply') or '').strip()
-                if not text:
-                    continue
-                last_text = text
-                output_run_id = str(output.get('run_id') or '').strip()
-                if run_id and output_run_id and output_run_id != run_id:
-                    _log(f'{event_prefix}_foreign_run_output_ignored', {'session_key': session_key, 'run_id': run_id, 'output_run_id': output_run_id, 'output_id': str(output.get('id') or '')[:80]})
-                    continue
-                parsed = _parse_qqma_weekly_json(text)
-                if parsed and _qqma_json_matches_request(parsed, request_marker=request_marker):
-                    _log(f'{event_prefix}_wait_finished', {'session_key': session_key, 'run_id': run_id, 'output_id': str(output.get('id') or '')[:80]})
-                    return text
-            time.sleep(0.5)
-        except Exception as exc:
-            _log(f'{event_prefix}_wait_error', {'session_key': session_key, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240]})
-            time.sleep(0.5)
-    _log(f'{event_prefix}_wait_timeout', {'session_key': session_key, 'run_id': run_id, 'last_text_preview': last_text[:160]})
-    return ''
 
 
 def _normalize_progress_value(value: Any, completed_value: Any = None, total_value: Any = None) -> tuple[str, int | None, int, str]:
@@ -4278,7 +4100,7 @@ def _weekly_analyzer_payload(
     group_id: str,
     structured: dict[str, Any],
     memory_window: dict[str, Any],
-    session_key: str,
+    plugin_completion: dict[str, Any],
 ) -> dict[str, Any]:
     structured_scope = {
         'week_id': structured.get('week_id'),
@@ -4295,12 +4117,14 @@ def _weekly_analyzer_payload(
         'group': {'group_id': group_id, 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
         'raw_content': content,
-        'debug_backend': 'persistent',
-        'persistent_session_key': session_key,
-        'disable_route_polling': True,
-        # Weekly analyzers must exercise the persistent server retry path and
-        # fail closed rather than silently switching to the legacy subprocess.
-        'disable_subprocess_worker_fallback': True,
+        'current_user_message': content,
+        'current_speaker': {
+            'user_id': 'system:weekly_legion_report',
+            'role': 'system',
+            'display_name': 'Weekly Legion Report',
+        },
+        'plugin_completion': dict(plugin_completion),
+        'reply_delivery': {'mention_sender': False, 'mention_user_ids': [], 'final_reply_only': True},
         'source_facts': [
             {
                 'type': 'weekly_report_section_request',
@@ -4348,7 +4172,7 @@ def _weekly_analyzer_section_contract_error(section: str, parsed: Any) -> str:
     return ''
 
 
-def _request_qqma_weekly_analyzer_section(
+def _queue_weekly_analyzer_section(
     *,
     section: str,
     week_id: str,
@@ -4357,89 +4181,100 @@ def _request_qqma_weekly_analyzer_section(
     memory_window: dict[str, Any],
     base_context: str,
     previous_sections: dict[str, dict[str, Any]],
-    gateway_preflight: dict[str, Any] | None = None,
+    fingerprint: str,
+    run_id: str,
+    collage_path_value: str,
+    requested_by: str,
+    trigger_reason: str,
 ) -> dict[str, Any]:
-    if isinstance(gateway_preflight, dict) and not bool(gateway_preflight.get('ok')):
-        error_type = str(gateway_preflight.get('error_type') or 'upstream_unavailable').strip()
-        error_message = str(gateway_preflight.get('error_message') or error_type)[:300]
-        _log('weekly_report_analyzer_section_upstream_preflight_failed', {
-            'week_id': week_id,
-            'group_id': group_id,
-            'section': section,
-            'error_type': error_type,
-            'error_message': error_message,
-        })
-        return {
-            'ok': False,
-            'reply': '',
-            'parsed': {},
-            'raw': {'gateway_preflight': gateway_preflight},
-            'contract_error': '',
-            'error_type': error_type,
-            'error_message': error_message,
-        }
+    group_id_norm = _normalized_group_id(group_id)
+    if section not in WEEKLY_ANALYZER_SECTION_ORDER:
+        return {'status': 'invalid_section'}
+    run_id = str(run_id or '').strip()
+    fingerprint = str(fingerprint or '').strip()
+    if not run_id or not fingerprint:
+        return {'status': 'invalid_identity'}
     content = _weekly_analyzer_section_prompt(section, base_context, previous_sections, structured)
-    submitted_after_ms = int(time.time() * 1000)
-    session_key = _weekly_qqma_session_key(
-        'analyzer',
-        week_id=week_id,
-        section=section,
-        discriminator=str(submitted_after_ms),
-    )
+    request_marker = f'{run_id}:{section}:{fingerprint[:16]}'
+    message_id = f'weekly-analyzer:{group_id_norm}:{week_id}:{request_marker}'
+    session_id = f'business:weekly-report:{group_id_norm}:{week_id}'
+    completion = {
+        'plugin': 'weekly_legion_report',
+        'operation': WEEKLY_ANALYZER_COMPLETION_OPERATION,
+        'group_id': group_id_norm,
+        'week_id': week_id,
+        'section': section,
+        'fingerprint': fingerprint,
+        'run_id': run_id,
+        'request_marker': request_marker,
+        'collage_path': str(collage_path_value or ''),
+        'requested_by': str(requested_by or ''),
+        'trigger_reason': str(trigger_reason or 'manual'),
+    }
     payload = _weekly_analyzer_payload(
         section=section,
         content=content,
-        group_id=group_id,
+        group_id=group_id_norm,
         structured=structured,
         memory_window=memory_window,
-        session_key=session_key,
+        plugin_completion=completion,
     )
-    timeout = WEEKLY_QQMA_SUMMARY_TIMEOUT_SECONDS if section in WEEKLY_QQMA_LONG_ANALYZER_SECTIONS else WEEKLY_QQMA_SECTION_TIMEOUT_SECONDS
-    _ensure_weekly_qqma_session_model(session_key)
-    result = generate_model_reply(payload, timeout)
-    result_dict = result if isinstance(result, dict) else {}
-    upstream_error_type = _weekly_upstream_error_type(result_dict)
-    if upstream_error_type:
-        error_message = str(result_dict.get('error_message') or result_dict.get('reason') or upstream_error_type)[:300]
-        _log('weekly_report_analyzer_section_upstream_failed', {
-            'week_id': week_id,
-            'group_id': group_id,
-            'section': section,
-            'error_type': upstream_error_type,
-            'error_message': error_message,
-            'session_key': session_key,
+    payload['message_id'] = message_id
+    payload['_trace_id'] = request_marker
+    lock = _lock_for(JOB_LOCKS, f'{group_id_norm}:{week_id}')
+    with lock:
+        status = _read_generation_status(group_id_norm, week_id)
+        if str(status.get('analyzer_run_id') or '') != run_id or str(status.get('analyzer_fingerprint') or '') != fingerprint:
+            return {'status': 'stale_generation'}
+        if (
+            str(status.get('analyzer_pending_marker') or '') == request_marker
+            and str(status.get('analyzer_pending_task_id') or '')
+        ):
+            return {
+                'status': 'already_queued',
+                'task_id': str(status.get('analyzer_pending_task_id') or ''),
+                'session_id': session_id,
+            }
+        status.update({
+            'status': 'waiting_model',
+            'analyzer_pending_section': section,
+            'analyzer_pending_marker': request_marker,
+            'analyzer_pending_task_id': '',
+            'analyzer_last_error': '',
         })
-        return {
-            'ok': False,
-            'reply': '',
-            'parsed': {},
-            'raw': result,
-            'contract_error': '',
-            'error_type': upstream_error_type,
-            'error_message': error_message,
-        }
-    reply = _resolve_qqma_json_reply(
-        result_dict,
-        submitted_after_ms=submitted_after_ms,
-        timeout_seconds=timeout,
-        event_prefix=f'weekly_qqma_{section}',
-    ) if isinstance(result, dict) else str(result or '').strip()
-    parsed = _parse_qqma_weekly_json(reply)
-    contract_error = _weekly_analyzer_section_contract_error(section, parsed) if parsed else section
-    item_count = _weekly_analyzer_section_item_count(section, parsed)
-    _log('weekly_report_analyzer_section_completed', {
-        'week_id': week_id,
-        'group_id': group_id,
-        'section': section,
-        'ok': bool(parsed) and not contract_error,
-        'item_count': item_count,
-        'contract_error': contract_error,
-        'error_type': '',
-        'session_key': session_key,
-        'memory_retrieval_owner': 'qqma',
-        'qqagent_content_prefilter_used': False,
+        _write_generation_status(group_id_norm, week_id, status)
+        try:
+            submitted = _framework_bridge().submit_air_model_task(
+                payload,
+                scene='group',
+                user_id='system:weekly_legion_report',
+                group_id=group_id_norm,
+                message_id=message_id,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            status.update({
+                'status': 'failed',
+                'analyzer_pending_task_id': '',
+                'analyzer_last_error': f'air_mcp_submit_failed:{exc.__class__.__name__}',
+                'error_type': 'air_mcp_submit_failed',
+                'error': str(exc)[:300],
+                'finished_at': datetime.now(timezone.utc).isoformat(),
+            })
+            _write_generation_status(group_id_norm, week_id, status)
+            _log('weekly_report_analyzer_section_submit_failed', {
+                'week_id': week_id, 'group_id': group_id_norm, 'section': section,
+                'error_type': exc.__class__.__name__,
+            })
+            return {'status': 'submit_failed', 'error_type': exc.__class__.__name__}
+        task_id = str(submitted.get('task_id') or '')
+        status['analyzer_pending_task_id'] = task_id
+        _write_generation_status(group_id_norm, week_id, status)
+    _log('weekly_report_analyzer_section_queued', {
+        'week_id': week_id, 'group_id': group_id_norm, 'section': section,
+        'task_id': task_id, 'session_id': session_id,
     })
-    return {'ok': bool(parsed) and not contract_error, 'reply': reply, 'parsed': parsed, 'raw': result, 'contract_error': contract_error, 'error_type': '', 'error_message': ''}
+    return {'status': 'queued', 'task_id': task_id, 'session_id': session_id, 'section': section}
 
 
 def _weekly_section_list(section_results: dict[str, dict[str, Any]], section: str, key: str) -> list[dict[str, Any]]:
@@ -4637,140 +4472,320 @@ def _compose_weekly_dynamic_content_from_analyzer_sections(
     return _normalize_weekly_dynamic_content(content, structured, week_id)
 
 
-def _request_qqma_weekly_summary(
-    week_id: str,
-    group_id: str,
-    collage_path_value: str,
-    *,
-    gateway_preflight: dict[str, Any] | None = None,
-) -> dict:
-    if isinstance(gateway_preflight, dict) and not bool(gateway_preflight.get('ok')):
-        error_type = str(gateway_preflight.get('error_type') or 'upstream_unavailable').strip()
-        error_message = str(gateway_preflight.get('error_message') or error_type)[:300]
-        _log('weekly_report_summary_upstream_preflight_failed', {
-            'week_id': week_id,
-            'group_id': _normalized_group_id(group_id),
-            'error_type': error_type,
-            'error_message': error_message,
-            'worker_url': str(gateway_preflight.get('worker_url') or ''),
-        })
-        return {
-            'ok': False,
-            'reply': '',
-            'summary_text': '',
-            'error_type': error_type,
-            'error_message': error_message,
-            'raw': {'failed_required_sections': [error_type], 'gateway_preflight': gateway_preflight},
-            'structured': {},
-        }
+def _weekly_analyzer_context(week_id: str, group_id: str) -> dict[str, Any]:
     structured = _structured_weekly_report_payload(week_id, group_id)
-    fingerprint = _weekly_analyzer_fingerprint(structured)
     memory_window = structured.get('group_memory_retrieval_request') if isinstance(structured.get('group_memory_retrieval_request'), dict) else {}
     report_title = _weekly_report_broadcast_title(week_id)
-    contribution_rule_text = _contribution_reward_rule_text()
     base_context = _weekly_qqma_analyzer_base_context(
         structured=structured,
         memory_window=memory_window,
         report_title=report_title,
-        contribution_rule_text=contribution_rule_text,
+        contribution_rule_text=_contribution_reward_rule_text(),
     )
-    section_results: dict[str, dict[str, Any]] = _weekly_analyzer_cached_sections(group_id, week_id, fingerprint)
-    short_circuit_error: tuple[str, str, str] | None = None
-    for section in WEEKLY_ANALYZER_SECTION_ORDER:
-        if section in section_results:
-            _log('weekly_report_analyzer_section_cache_hit', {
-                'week_id': week_id,
-                'group_id': _normalized_group_id(group_id),
-                'section': section,
-            })
-            continue
-        if short_circuit_error is not None:
-            error_type, error_message, failed_section = short_circuit_error
-            section_results[section] = {
-                'ok': False,
-                'reply': '',
-                'parsed': {},
-                'raw': {'short_circuited_after': failed_section},
-                'contract_error': '',
-                'error_type': error_type,
-                'error_message': error_message,
-            }
-        else:
-            section_results[section] = _request_qqma_weekly_analyzer_section(
-                section=section,
-                week_id=week_id,
-                group_id=group_id,
-                structured=structured,
-                memory_window=memory_window,
-                base_context=base_context,
-                previous_sections=section_results,
-                # The caller performs the initial health check once. Reuse
-                # that result for every section rather than probing the
-                # worker (and its 5-second timeout) inside the loop.
-                gateway_preflight=gateway_preflight,
-            )
-        _write_weekly_analyzer_section_status(
-            group_id,
-            week_id,
-            fingerprint=fingerprint,
-            section=section,
-            result=section_results[section],
-        )
-        section_error_type = _weekly_upstream_error_type(section_results[section])
-        if section_error_type and short_circuit_error is None:
-            short_circuit_error = (
-                section_error_type,
-                str(section_results[section].get('error_message') or section_error_type)[:300],
-                section,
-            )
-    failed_required_sections = [
-        error
-        for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
-        for error in [_weekly_required_analyzer_section_error(section_results, section)]
-        if error
-    ]
-    if failed_required_sections:
-        _log('weekly_report_analyzer_required_sections_failed', {
-            'week_id': week_id,
-            'group_id': _normalized_group_id(group_id),
-            'failed_sections': failed_required_sections,
+    return {
+        'structured': structured,
+        'fingerprint': _weekly_analyzer_fingerprint(structured),
+        'memory_window': memory_window,
+        'report_title': report_title,
+        'base_context': base_context,
+    }
+
+
+def _queue_qqma_weekly_summary(
+    week_id: str,
+    group_id: str,
+    collage_path_value: str,
+    *,
+    requested_by: str,
+    trigger_reason: str,
+) -> dict:
+    group_id_norm = _normalized_group_id(group_id)
+    context = _weekly_analyzer_context(week_id, group_id_norm)
+    fingerprint = str(context['fingerprint'])
+    lock = _lock_for(JOB_LOCKS, f'{group_id_norm}:{week_id}')
+    with lock:
+        status = _read_generation_status(group_id_norm, week_id)
+        run_id = str(status.get('analyzer_run_id') or uuid.uuid4().hex).strip()
+        if str(status.get('analyzer_fingerprint') or '') != fingerprint:
+            status['analyzer_sections'] = {}
+        status.update({
+            'analyzer_run_id': run_id,
+            'analyzer_fingerprint': fingerprint,
+            'analyzer_collage_path': str(collage_path_value or ''),
+            'requested_by': str(requested_by or ''),
+            'trigger_reason': str(trigger_reason or 'manual'),
         })
-        first_error_type = next(
-            (str(section_results.get(section, {}).get('error_type') or '').strip()
-             for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
-             if str(section_results.get(section, {}).get('error_type') or '').strip() in _WEEKLY_UPSTREAM_ERROR_TYPES),
-            '',
+        _write_generation_status(group_id_norm, week_id, status)
+    section_results = _weekly_analyzer_cached_sections(group_id_norm, week_id, fingerprint)
+    missing = [section for section in WEEKLY_ANALYZER_SECTION_ORDER if section not in section_results]
+    section = missing[0] if missing else WEEKLY_ANALYZER_SECTION_ORDER[-1]
+    if not missing:
+        section_results.pop(section, None)
+    queued = _queue_weekly_analyzer_section(
+        section=section,
+        week_id=week_id,
+        group_id=group_id_norm,
+        structured=context['structured'],
+        memory_window=context['memory_window'],
+        base_context=str(context['base_context']),
+        previous_sections=section_results,
+        fingerprint=fingerprint,
+        run_id=run_id,
+        collage_path_value=collage_path_value,
+        requested_by=requested_by,
+        trigger_reason=trigger_reason,
+    )
+    return {
+        'ok': False,
+        'pending': str(queued.get('status') or '') in {'queued', 'already_queued'},
+        'queue': queued,
+        'structured': context['structured'],
+        'fingerprint': fingerprint,
+        'run_id': run_id,
+        'error_type': '' if str(queued.get('status') or '') in {'queued', 'already_queued'} else str(queued.get('status') or 'air_mcp_submit_failed'),
+        'error_message': str(queued.get('error_type') or ''),
+    }
+
+
+def complete_weekly_analyzer_section(completion: dict[str, Any], raw_output: str) -> dict[str, Any]:
+    if completion.get('operation') != WEEKLY_ANALYZER_COMPLETION_OPERATION:
+        return {'status': 'invalid_completion', 'reply_text': '', 'media': []}
+    group_id = _normalized_group_id(str(completion.get('group_id') or ''))
+    week_id = str(completion.get('week_id') or '').strip()
+    section = str(completion.get('section') or '').strip()
+    fingerprint = str(completion.get('fingerprint') or '').strip()
+    run_id = str(completion.get('run_id') or '').strip()
+    request_marker = str(completion.get('request_marker') or '').strip()
+    task_id = str(completion.get('task_id') or '').strip()
+    if not group_id or not week_id or section not in WEEKLY_ANALYZER_SECTION_ORDER or not fingerprint or not run_id or not task_id:
+        return {'status': 'invalid_completion', 'reply_text': '', 'media': []}
+    parsed = _parse_qqma_weekly_json(str(raw_output or ''))
+    contract_error = _weekly_analyzer_section_contract_error(section, parsed) if parsed else section
+    result = {
+        'ok': bool(parsed) and not contract_error,
+        'reply': str(raw_output or ''),
+        'parsed': parsed,
+        'raw': {'air_mcp': True},
+        'contract_error': contract_error,
+        'error_type': '',
+        'error_message': '',
+    }
+    lock = _lock_for(JOB_LOCKS, f'{group_id}:{week_id}')
+    with lock:
+        status = _read_generation_status(group_id, week_id)
+        if str(status.get('analyzer_run_id') or '') != run_id or str(status.get('analyzer_fingerprint') or '') != fingerprint:
+            return {'status': 'stale_completion', 'reply_text': '', 'media': []}
+        if str(status.get('status') or '') in {'ready_delivery', 'success'} and str(status.get('analyzer_final_task_id') or '') == task_id:
+            return {
+                'status': 'already_completed',
+                'reply_text': str(status.get('final_report_text') or ''),
+                'media': [str(status.get('final_image_path') or '')] if str(status.get('final_image_path') or '') else [],
+            }
+        if (
+            str(status.get('analyzer_pending_section') or '') != section
+            or str(status.get('analyzer_pending_marker') or '') != request_marker
+            or str(status.get('analyzer_pending_task_id') or '') != task_id
+        ):
+            sections = status.get('analyzer_sections') if isinstance(status.get('analyzer_sections'), dict) else {}
+            existing = sections.get(section) if isinstance(sections.get(section), dict) else {}
+            if str(existing.get('air_task_status') or '') == 'completed':
+                return {'status': 'already_completed', 'reply_text': '', 'media': []}
+            return {'status': 'stale_completion', 'reply_text': '', 'media': []}
+        _write_weekly_analyzer_section_status(
+            group_id, week_id, fingerprint=fingerprint, section=section, result=result,
         )
-        first_error_message = next(
-            (str(section_results.get(section, {}).get('error_message') or '').strip()
-             for section in WEEKLY_REQUIRED_ANALYZER_SECTIONS
-             if str(section_results.get(section, {}).get('error_message') or '').strip()),
-            '',
+        status = _read_generation_status(group_id, week_id)
+        sections = status.get('analyzer_sections') if isinstance(status.get('analyzer_sections'), dict) else {}
+        section_state = sections.get(section) if isinstance(sections.get(section), dict) else {}
+        section_state['air_task_status'] = 'completed'
+        section_state['task_id'] = task_id
+        section_state['request_marker'] = request_marker
+        sections[section] = section_state
+        status.update({
+            'analyzer_sections': sections,
+            'analyzer_pending_section': '',
+            'analyzer_pending_marker': '',
+            'analyzer_pending_task_id': '',
+        })
+        _write_generation_status(group_id, week_id, status)
+    _log('weekly_report_analyzer_section_completed', {
+        'week_id': week_id, 'group_id': group_id, 'section': section,
+        'ok': bool(result['ok']), 'item_count': _weekly_analyzer_section_item_count(section, parsed),
+        'contract_error': contract_error, 'memory_retrieval_owner': 'model_adapter',
+        'qqagent_content_prefilter_used': False,
+    })
+    if section in WEEKLY_REQUIRED_ANALYZER_SECTIONS and not bool(result['ok']):
+        reply_text = '本周汇报内容生成失败喵。核心栏目没有通过验收，已停止发送旧长图；请稍后重新生成。'
+        with lock:
+            status = _read_generation_status(group_id, week_id)
+            status.update({
+                'status': 'failed', 'finished_at': datetime.now(timezone.utc).isoformat(),
+                'error_type': 'weekly_analyzer_contract_failed', 'error': contract_error,
+                'final_report_text': reply_text, 'final_image_path': '',
+                'analyzer_final_task_id': task_id,
+            })
+            _write_generation_status(group_id, week_id, status)
+        return {'status': 'failed', 'reply_text': reply_text, 'media': []}
+
+    context = _weekly_analyzer_context(week_id, group_id)
+    if str(context['fingerprint']) != fingerprint:
+        reply_text = '本周汇报内容在生成期间发生变化，已停止发送旧结果喵。请重新生成。'
+        with lock:
+            status = _read_generation_status(group_id, week_id)
+            status.update({
+                'status': 'failed',
+                'finished_at': datetime.now(timezone.utc).isoformat(),
+                'error_type': 'weekly_analyzer_inputs_changed',
+                'error': 'weekly_analyzer_inputs_changed',
+                'final_report_text': reply_text,
+                'final_image_path': '',
+                'analyzer_final_task_id': task_id,
+            })
+            _write_generation_status(group_id, week_id, status)
+        return {'status': 'stale_inputs', 'reply_text': reply_text, 'media': []}
+    section_results = _weekly_analyzer_cached_sections(group_id, week_id, fingerprint)
+    current_status = _read_generation_status(group_id, week_id)
+    current_sections = current_status.get('analyzer_sections') if isinstance(current_status.get('analyzer_sections'), dict) else {}
+    completed_sections = {
+        str(name)
+        for name, value in current_sections.items()
+        if isinstance(value, dict) and str(value.get('air_task_status') or '') == 'completed'
+    }
+    missing = [
+        name for name in WEEKLY_ANALYZER_SECTION_ORDER
+        if name not in section_results and name not in completed_sections
+    ]
+    if missing:
+        next_section = missing[0]
+        queued = _queue_weekly_analyzer_section(
+            section=next_section,
+            week_id=week_id,
+            group_id=group_id,
+            structured=context['structured'],
+            memory_window=context['memory_window'],
+            base_context=str(context['base_context']),
+            previous_sections=section_results,
+            fingerprint=fingerprint,
+            run_id=run_id,
+            collage_path_value=str(completion.get('collage_path') or ''),
+            requested_by=str(completion.get('requested_by') or ''),
+            trigger_reason=str(completion.get('trigger_reason') or 'manual'),
         )
-        return {
-            'ok': False,
-            'reply': '',
-            'summary_text': '',
-            'error_type': first_error_type,
-            'error_message': first_error_message,
-            'raw': {'section_results': section_results, 'failed_required_sections': failed_required_sections},
-            'structured': structured,
-        }
+        if str(queued.get('status') or '') in {'queued', 'already_queued'}:
+            return {'status': 'next_queued', 'next_section': next_section, 'reply_text': '', 'media': []}
+        reply_text = '本周汇报内容生成失败喵。后续栏目未能进入 AIR 任务队列，请稍后重新生成。'
+        with lock:
+            status = _read_generation_status(group_id, week_id)
+            status.update({
+                'status': 'failed',
+                'finished_at': datetime.now(timezone.utc).isoformat(),
+                'error_type': 'air_mcp_submit_failed',
+                'error': str(queued.get('error_type') or queued.get('status') or 'air_mcp_submit_failed')[:300],
+                'final_report_text': reply_text,
+                'final_image_path': '',
+                'analyzer_final_task_id': task_id,
+            })
+            _write_generation_status(group_id, week_id, status)
+        return {'status': 'queue_failed', 'reply_text': reply_text, 'media': []}
+
     content = _compose_weekly_dynamic_content_from_analyzer_sections(
         week_id=week_id,
-        report_title=report_title,
-        structured=structured,
+        report_title=str(context['report_title']),
+        structured=context['structured'],
         section_results=section_results,
     )
     reply = json.dumps(content, ensure_ascii=False)
-    summary_text = _ensure_weekly_report_broadcast_title(_qqma_weekly_summary_text(reply), week_id)
-    return {
-        'ok': True,
-        'reply': reply,
-        'summary_text': summary_text,
-        'raw': {'section_results': section_results},
-        'structured': structured,
-    }
+    summary_text = _with_weekly_followup_prompt(
+        _ensure_weekly_report_broadcast_title(_qqma_weekly_summary_text(reply), week_id),
+    )
+    try:
+        final_image_path = _render_weekly_dynamic_report(
+            week_id,
+            group_id,
+            reply,
+            context['structured'],
+            str(completion.get('collage_path') or ''),
+        )
+    except Exception as exc:
+        reply_text = f'本周汇报长图生成失败喵：{exc.__class__.__name__}'
+        with lock:
+            status = _read_generation_status(group_id, week_id)
+            status.update({
+                'status': 'failed', 'finished_at': datetime.now(timezone.utc).isoformat(),
+                'error_type': 'weekly_render_failed', 'error': str(exc)[:300],
+                'final_report_text': reply_text, 'final_image_path': '',
+                'analyzer_final_task_id': task_id,
+            })
+            _write_generation_status(group_id, week_id, status)
+        return {'status': 'render_failed', 'reply_text': reply_text, 'media': []}
+    with lock:
+        status = _read_generation_status(group_id, week_id)
+        status.update({
+            'status': 'ready_delivery',
+            'finished_at': '',
+            'summary_text': summary_text,
+            'final_report_text': summary_text,
+            'final_image_path': final_image_path,
+            'output_files': [final_image_path],
+            'dynamic_content_path': str(week_dir(week_id, group_id) / 'final_report.content.json'),
+            'analyzer_final_task_id': task_id,
+            'error': '',
+            'error_type': '',
+            'image_send_status': 'pending_air_outbound',
+        })
+        _write_generation_status(group_id, week_id, status)
+    return {'status': 'ready_delivery', 'reply_text': summary_text, 'media': [final_image_path]}
+
+
+def mark_weekly_report_output_delivered(event: dict[str, Any]) -> bool:
+    payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+    if str(payload.get('event_type') or event.get('event_type') or '') not in {'', 'air.model_output_delivered.v1'}:
+        return False
+    task_type = str(payload.get('task_type') or '')
+    if not task_type.startswith('weekly_report_') or not task_type.endswith('_analyzer'):
+        return False
+    correlation = payload.get('correlation') if isinstance(payload.get('correlation'), dict) else {}
+    task_id = str(correlation.get('task_id') or '').strip()
+    group_id = _normalized_group_id(str(payload.get('group_id') or ''))
+    if not task_id or not group_id:
+        return False
+    group_root = GEN_STATUS_PATH / group_id
+    for path in sorted(group_root.glob('*/generation_status.json')):
+        status = _load_json(path, {})
+        if str(status.get('analyzer_final_task_id') or '') != task_id or str(status.get('status') or '') not in {'ready_delivery', 'success'}:
+            continue
+        week_id = str(status.get('week_id') or path.parent.name)
+        lock = _lock_for(JOB_LOCKS, f'{group_id}:{week_id}')
+        with lock:
+            status = _read_generation_status(group_id, week_id)
+            if str(status.get('analyzer_final_task_id') or '') != task_id:
+                return False
+            status.update({
+                'status': 'success',
+                'finished_at': datetime.now(timezone.utc).isoformat(),
+                'image_send_status': 'success',
+                'explicit_image_sent': True,
+            })
+            _write_generation_status(group_id, week_id, status)
+            meta_path = metadata_path(week_id, group_id)
+            metadata = _ensure_metadata_shape(_load_json(meta_path, {}), week_id, group_id)
+            metadata.update({
+                'finalized_at': datetime.now(timezone.utc).isoformat(),
+                'finalized_by': str(status.get('requested_by') or status.get('trigger_reason') or 'system'),
+                'final_report_text': str(status.get('final_report_text') or ''),
+                'final_image_path': str(status.get('final_image_path') or ''),
+                'dynamic_content_path': str(status.get('dynamic_content_path') or ''),
+                'followup_commands': ['转发到主群', '结算本周功勋奖励'],
+            })
+            _save_json(meta_path, metadata)
+        _log('weekly_report_finalized', {
+            'week_id': week_id, 'group_id': group_id,
+            'trigger_reason': str(status.get('trigger_reason') or ''),
+            'trigger_user_id': str(status.get('requested_by') or ''),
+            'task_id': task_id,
+        })
+        return True
+    return False
 
 
 def _short_error_text(value: Any) -> str:
@@ -5114,7 +5129,16 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
     now = datetime.now(timezone.utc)
     with ASYNC_GEN_LOCK:
         status = _read_generation_status(group_id, wid)
-        if isinstance(status, dict) and str(status.get('status') or '') == 'running':
+        current_status = str(status.get('status') or '') if isinstance(status, dict) else ''
+        if current_status in {'waiting_model', 'ready_delivery'}:
+            _log('weekly_report_generate_already_running', {
+                'group_id': _normalized_group_id(group_id),
+                'week_id': wid,
+                'requested_by': str(requested_by or ''),
+                'status': current_status,
+            })
+            return False, 'already_running'
+        if isinstance(status, dict) and current_status == 'running':
             started_at = _parse_iso(str(status.get('started_at') or ''))
             active_thread = ASYNC_GEN_THREADS.get(key)
             if active_thread is not None and active_thread.is_alive() and started_at and (now - started_at).total_seconds() <= 20 * 60:
@@ -5152,6 +5176,7 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
             'result_summary': '',
             'output_files': [],
             'error': '',
+            'analyzer_run_id': uuid.uuid4().hex,
         }
         if isinstance(status, dict):
             running_status.update(_weekly_analyzer_status_fields(status))
@@ -5162,81 +5187,28 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
             _log('weekly_report_generate_background_started', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
             try:
                 result = run_weekly_report_job(group_id=group_id, dry_run=False, trigger_reason=trigger_reason, trigger_user_id=str(requested_by or ''), allow_regenerate=allow_regenerate)
-                collage_ok = bool(result.get('collage_generated'))
-                summary = f"有效汇报：{result.get('collage_input_count', 0)}，未下载：{result.get('pending_download_count', 0)}，无效：{result.get('rejected_invalid_image_count', 0)}"
-                output_files = _collect_weekly_output_images(group_id, wid, result, include_existing=False)
-                if output_files:
-                    s = _read_generation_status(group_id, wid)
-                    if isinstance(s, dict):
-                        s['output_files'] = output_files
-                        _write_generation_status(group_id, wid, s)
-                    _log('weekly_report_long_image_generated', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'long_image_generated': True, 'image_files_found': [Path(x).name for x in output_files[:10]], 'expected_output_dir': str(week_dir(wid, group_id))})
-                else:
-                    _log('weekly_report_long_image_generated', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'long_image_generated': False, 'image_files_found': [], 'expected_output_dir': str(week_dir(wid, group_id))})
-                qqma_text = str(result.get('qqma_summary_text') or '').strip()
-                final_report_text = qqma_text or f"本周汇报已生成完成喵。\n{summary}"
-                summary_text = _with_weekly_followup_prompt(final_report_text)
-                if bool(result.get('qqma_summary_ok')):
-                    image_ok, image_err = _send_weekly_images(group_id, wid, requested_by, output_files, summary_text=summary_text)
-                else:
-                    image_ok, image_err = False, 'qqma_summary_failed'
-                    _log('weekly_report_image_send_skipped_summary_failed', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                result['explicit_image_sent'] = bool(image_ok)
-                result['image_send_success'] = bool(image_ok)
-                result['image_sent'] = bool(image_ok)
-                if image_ok:
-                    send_group_text(_normalized_group_id(group_id), "本周汇报发送完成喵。", source='weekly_report_generate_finished', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                else:
-                    if str(image_err or '') == 'qqma_summary_failed':
-                        send_group_text(_normalized_group_id(group_id), "本周汇报内容生成失败喵。核心栏目没有通过验收，已停止发送旧长图；请稍后重新生成。", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                    elif str(image_err or '') == 'no_image_outputs':
-                        _log('weekly_report_no_image_outputs', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                        _log('weekly_report_generation_blocked_no_images', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                        send_group_text(_normalized_group_id(group_id), "本周还没有可用于生成长图的汇报截图喵。请先上传分团截图，或发送“查看本周汇报状态”确认当前状态。", source='weekly_report_generate_blocked_no_images', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                    else:
-                        send_group_text(_normalized_group_id(group_id), "本周汇报文字版已生成，但长图发送失败喵。\n你可以稍后发送：重发本周汇报长图", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
-                final_ok = bool(collage_ok) and bool(result.get('qqma_summary_ok')) and bool(image_ok)
-                business_no_images = (str(image_err or '') == 'no_image_outputs')
-                summary_failed = (str(image_err or '') == 'qqma_summary_failed')
-                final_status = _preserve_weekly_analyzer_status_fields(group_id, wid, {
-                    'group_id': _normalized_group_id(group_id),
-                    'week_id': wid,
-                    'status': 'success' if final_ok else ('blocked_no_images' if business_no_images else 'failed'),
-                    'requested_by': str(requested_by or ''),
-                    'started_at': now.isoformat(),
+                if bool(result.get('qqma_summary_pending')):
+                    _log('weekly_report_generate_waiting_air_mcp', {
+                        'group_id': _normalized_group_id(group_id),
+                        'week_id': wid,
+                        'requested_by': str(requested_by or ''),
+                        'task_id': str((result.get('qqma_summary_queue') or {}).get('task_id') or ''),
+                    })
+                    return
+                err = str(result.get('qqma_summary_error_type') or 'air_mcp_submit_failed')
+                status = _read_generation_status(group_id, wid)
+                status.update({
+                    'status': 'failed',
                     'finished_at': datetime.now(timezone.utc).isoformat(),
-                    'message': '',
-                    'result_summary': summary,
-                    'summary_text': '' if summary_failed else summary_text,
-                    'final_report_text': '' if summary_failed else final_report_text,
-                    'output_files': [] if summary_failed else output_files,
-                    'dynamic_content_path': '' if summary_failed else str(result.get('dynamic_content_path') or ''),
-                    'error': str(result.get('qqma_summary_error_message') or _short_error_text(image_err or result.get('image_send_error') or ''))[:300],
-                    'error_type': 'business_no_image_outputs' if business_no_images else (str(result.get('qqma_summary_error_type') or 'qqma_summary_failed') if summary_failed else ('send_failed' if not final_ok else '')),
-                    'mixed_text_sent': bool(result.get('mixed_text_sent', False)),
-                    'mixed_image_attempted': bool(result.get('mixed_image_attempted', False)),
-                    'explicit_image_sent': bool(image_ok),
-                    'image_send_status': 'success' if image_ok else ('no_outputs' if business_no_images else ('skipped_summary_failed' if summary_failed else 'failed')),
+                    'error_type': err,
+                    'error': str(result.get('qqma_summary_error_message') or err)[:300],
                 })
-                _write_generation_status(group_id, wid, final_status)
-                if final_ok:
-                    meta_path = metadata_path(wid, _normalized_group_id(group_id))
-                    meta = _ensure_metadata_shape(_load_json(meta_path, {}), wid, _normalized_group_id(group_id))
-                    final_image_path, _ = _select_final_report_image(group_id, wid, output_files)
-                    meta['finalized_at'] = datetime.now(timezone.utc).isoformat()
-                    meta['finalized_by'] = str(requested_by or trigger_reason or 'system')
-                    meta['final_report_text'] = final_report_text
-                    meta['final_image_path'] = final_image_path
-                    meta['dynamic_content_path'] = str(result.get('dynamic_content_path') or '')
-                    meta['followup_commands'] = ['转发到主群', '结算本周功勋奖励']
-                    _save_json(meta_path, meta)
-                    _log('weekly_report_finalized', {'week_id': wid, 'group_id': _normalized_group_id(group_id), 'trigger_reason': trigger_reason, 'trigger_user_id': str(requested_by or '')})
-                    _log('weekly_report_generate_background_success', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'elapsed_ms': int((time.time()-started)*1000)})
-                    _log('weekly_report_generate_result_sent', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'status': 'success'})
-                else:
-                    err = _short_error_text(image_err or result.get('image_send_error') or result)
-                    _log('weekly_report_generate_background_failed', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'elapsed_ms': int((time.time()-started)*1000), 'error': err})
-                    _log('weekly_report_generate_result_sent', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'status': 'blocked_no_images' if business_no_images else 'failed'})
+                _write_generation_status(group_id, wid, status)
+                _log('weekly_report_generate_background_failed', {
+                    'group_id': _normalized_group_id(group_id), 'week_id': wid,
+                    'requested_by': str(requested_by or ''),
+                    'elapsed_ms': int((time.time() - started) * 1000), 'error': err,
+                })
             except Exception as exc:
                 err = _short_error_text(exc)
                 failed_status = _preserve_weekly_analyzer_status_fields(group_id, wid, {
@@ -5245,7 +5217,6 @@ def _start_async_generation(group_id: str, requested_by: str, trigger_reason: st
                 })
                 _write_generation_status(group_id, wid, failed_status)
                 _log('weekly_report_generate_background_failed', {'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or ''), 'elapsed_ms': int((time.time()-started)*1000), 'error': err})
-                send_group_text(_normalized_group_id(group_id), f"本周汇报生成失败喵。\n原因：{err}\n你可以先发送“查看本周汇报状态”确认截图状态，再重新发送“生成本周汇报”。", source='weekly_report_generate_failed', context={'group_id': _normalized_group_id(group_id), 'week_id': wid, 'requested_by': str(requested_by or '')})
             finally:
                 with ASYNC_GEN_LOCK:
                     ASYNC_GEN_THREADS.pop(key, None)
@@ -5325,38 +5296,30 @@ def run_weekly_report_job(week_id: str | None = None, dry_run: bool = False, gro
             result['job_total_elapsed_ms'] = int((time.time() - job_started) * 1000)
             return result
         qqma_started = time.time()
-        gateway_preflight = _weekly_gateway_preflight()
-        summary_result = _request_qqma_weekly_summary(
+        summary_result = _queue_qqma_weekly_summary(
             wid,
             target_group_id,
             collage,
-            gateway_preflight=gateway_preflight,
+            requested_by=str(trigger_user_id or ''),
+            trigger_reason=str(trigger_reason or 'manual'),
         )
         result['qqma_weekly_summary_elapsed_ms'] = int((time.time() - qqma_started) * 1000)
         result['qqma_summary_ok'] = bool(summary_result.get('ok', False))
+        result['qqma_summary_pending'] = bool(summary_result.get('pending', False))
+        result['qqma_summary_queue'] = summary_result.get('queue') if isinstance(summary_result.get('queue'), dict) else {}
         result['qqma_summary_error_type'] = str(summary_result.get('error_type') or '').strip()
         result['qqma_summary_error_message'] = str(summary_result.get('error_message') or '').strip()[:300]
         result['qqma_summary_reply'] = str(summary_result.get('reply', '') or '')
         result['qqma_summary_text'] = str(summary_result.get('summary_text', '') or '')
         result['qqma_summary_structured'] = summary_result.get('structured') if isinstance(summary_result.get('structured'), dict) else {}
         result['dynamic_report_path'] = ''
-        if result['qqma_summary_ok']:
-            try:
-                final_report_path = _render_weekly_dynamic_report(
-                    wid,
-                    target_group_id,
-                    str(summary_result.get('reply') or ''),
-                    result['qqma_summary_structured'],
-                    collage,
-                )
-                result['dynamic_report_path'] = final_report_path
-                content_path = week_dir(wid, target_group_id) / 'final_report.content.json'
-                result['dynamic_content_path'] = str(content_path) if content_path.exists() else ''
-            except Exception as exc:
-                _log('weekly_report_dynamic_renderer_failed', {'week_id': wid, 'group_id': target_group_id, 'error': str(exc)[:240]})
-            result['mixed_text_sent'] = False
-            result['mixed_image_attempted'] = False
-            _log('weekly_report_mixed_send_delegated_to_async_callback', {'week_id': wid, 'group_id': target_group_id, 'collage_name': Path(collage).name, 'dynamic_report_name': Path(str(result.get('dynamic_report_path') or '')).name})
+        if result['qqma_summary_pending']:
+            _log('weekly_report_summary_queued_air_mcp', {
+                'week_id': wid,
+                'group_id': target_group_id,
+                'task_id': str(result['qqma_summary_queue'].get('task_id') or ''),
+                'section': str(result['qqma_summary_queue'].get('section') or ''),
+            })
         else:
             _log('weekly_report_summary_generation_failed', {'week_id': wid, 'group_id': target_group_id})
         if result.get('collage_generated') and result.get('explicit_image_sent') and result.get('qqma_summary_ok'):
@@ -5676,13 +5639,11 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid})
             ack = "本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
-            send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running'})
-            _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running'})
-            return {'handled': True, 'reply': None}
+            _log('weekly_report_generate_ack_ready', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running'})
+            return ack
         ack = "正在后台生成本周汇报喵，完成后我会自动发送。"
-        send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running'})
-        _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running'})
-        return {'handled': True, 'reply': None}
+        _log('weekly_report_generate_ack_ready', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running'})
+        return ack
     if text == '自动生成本周汇报' and not _extract_images(ctx.get('media'), ctx.get('message_segments')):
         allowed, _, _ = _check_weekly_permission(ctx.get('user_id'), 'auto_generate', group_id)
         if not allowed:
@@ -5701,13 +5662,11 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         if not started and reason == 'already_running':
             _log('weekly_report_generate_already_running', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'mode': 'auto'})
             ack = "本周汇报正在生成中喵，请稍等，完成后我会自动发送。"
-            send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running', 'mode': 'auto'})
-            _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running', 'mode': 'auto'})
-            return {'handled': True, 'reply': None}
+            _log('weekly_report_generate_ack_ready', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'already_running', 'mode': 'auto'})
+            return ack
         ack = "正在后台生成本周汇报喵，完成后我会自动发送。"
-        send_group_text(group_id, ack, source='weekly_report_generate_started', context={'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
-        _log('weekly_report_generate_ack_sent', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
-        return {'handled': True, 'reply': None}
+        _log('weekly_report_generate_ack_ready', {'group_id': group_id, 'week_id': current_week_id(), 'requested_by': req_uid, 'status': 'running', 'mode': 'auto'})
+        return ack
 
     if report_group and _weekly_report_is_finalized(group_id):
         trigger = weekly_trigger_check(ctx)
