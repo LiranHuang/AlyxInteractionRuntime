@@ -282,6 +282,7 @@ def finalize_model_result(
         turn_context={
             'task_type': str(payload.get('task_type') or ''),
             'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
+            'plugin_completion': dict(payload.get('plugin_completion') or {}) if isinstance(payload.get('plugin_completion'), dict) else {},
             'model_final_correlation': {
                 str(key): str(value)[:200]
                 for key, value in (model_final_correlation or {}).items()

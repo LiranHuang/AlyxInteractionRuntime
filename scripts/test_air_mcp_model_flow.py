@@ -118,3 +118,43 @@ def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:
     assert event['turn']['route'] == {
         'scene': 'group', 'group_id': 'group-1', 'user_id': 'user-1',
     }
+
+
+def test_model_result_finalizer_carries_plugin_completion_to_output_pipeline() -> None:
+    observed: list[dict] = []
+
+    def postprocess(**kwargs):
+        observed.append(dict(kwargs['turn_context']))
+        return kwargs['reply'], kwargs['metadata'], []
+
+    with patch.object(
+        router, '_apply_qqma_turn_entitlement',
+        lambda **kwargs: (True, None, kwargs['delivery_state']),
+    ), patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None), patch.object(
+        router, '_postprocess_qqma_output', postprocess,
+    ), patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None):
+        router.finalize_model_result(
+            payload={
+                'task_type': 'join_request_review',
+                'plugin_completion': {
+                    'plugin': 'join_workflows',
+                    'operation': 'join_request_review.complete.v1',
+                    'flag': 'flag-1',
+                },
+            },
+            result={'reply': '{}', 'backend_used': 'dsh', 'metadata': {}},
+            scene='group', user_id='user-1', group_id='group-1', content='review',
+            message_id='flag-1', current_text='review',
+            delivery_state={'prompt_context': {}, 'delivery_effect': None},
+            model_final_origin='air_mcp',
+        )
+    assert observed == [{
+        'task_type': 'join_request_review',
+        'reply_delivery': {},
+        'plugin_completion': {
+            'plugin': 'join_workflows',
+            'operation': 'join_request_review.complete.v1',
+            'flag': 'flag-1',
+        },
+        'model_final_correlation': {},
+    }]

@@ -9,6 +9,7 @@ import tempfile
 import inspect
 import asyncio
 import threading
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -39,7 +40,7 @@ from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 from plugins.join_workflows import review as m
 
 
-def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=None, group_reply_sender=None, group_add_request_reviewer=None) -> FrameworkBridge:
+def _join_request_admin_framework(*, leader: bool, air_model_task_submitter=None, group_reply_sender=None, group_add_request_reviewer=None) -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=Path.cwd(),
@@ -60,7 +61,7 @@ def _join_request_admin_framework(*, leader: bool, persistent_qqma_submitter=Non
         feature_enabled_lookup=lambda _group_id, _feature: True,
         leader_or_above_lookup=lambda _user_id: leader,
         group_add_request_reviewer=group_add_request_reviewer,
-        persistent_qqma_submitter=persistent_qqma_submitter,
+        air_model_task_submitter=air_model_task_submitter,
         group_reply_sender=group_reply_sender,
     )
 
@@ -166,9 +167,23 @@ def run() -> dict:
         qqma_state = {'handler': lambda *_args, **_kwargs: {'reply': ''}}
         reply_state = {'handler': lambda _group_id, _text, **_kwargs: {'success': True}}
 
-        def persistent_qqma_submitter(payload, timeout_seconds):
-            bridge_submissions.append((dict(payload), int(timeout_seconds)))
-            return qqma_state['handler'](payload, timeout_seconds)
+        def complete_air_submission(target_framework, payload, scene, user_id, group_id, message_id, session_id):
+            context = {
+                'scene': scene, 'user_id': user_id, 'group_id': group_id,
+                'message_id': message_id, 'session_id': session_id,
+            }
+            bridge_submissions.append((dict(payload), context))
+            model_result = qqma_state['handler'](payload, 45)
+            review_module.complete_join_request_review(
+                payload['plugin_completion'],
+                str((model_result or {}).get('reply') or ''),
+                audit=audit,
+                framework=target_framework,
+            )
+            return {'task_id': f'air-{message_id}', 'session_id': session_id}
+
+        def air_model_task_submitter(payload, scene, user_id, group_id, message_id, session_id):
+            return complete_air_submission(framework, payload, scene, user_id, group_id, message_id, session_id)
 
         def group_reply_sender(group_id, text, **kwargs):
             bridge_replies.append((str(group_id), str(text), dict(kwargs)))
@@ -176,7 +191,7 @@ def run() -> dict:
 
         framework = _join_request_admin_framework(
             leader=True,
-            persistent_qqma_submitter=persistent_qqma_submitter,
+            air_model_task_submitter=air_model_task_submitter,
             group_reply_sender=group_reply_sender,
             group_add_request_reviewer=group_add_request_reviewer,
         )
@@ -191,7 +206,7 @@ def run() -> dict:
                 out['tests_passed'] += 1
             except Exception as e:
                 out['tests_failed'] += 1
-                out['failed_tests'].append({'name': name, 'error': str(e)})
+                out['failed_tests'].append({'name': name, 'error': f'{e.__class__.__name__}:{e}', 'traceback': traceback.format_exc(limit=3)})
 
         # 1 core strict success
         def t1():
@@ -200,7 +215,7 @@ def run() -> dict:
             r = m.handle_group_add_request({'group_id': '111840729', 'user_id': 'u1', 'flag': 'f1', 'comment': 'V团 CN_BlackOrWhite'}, audit=audit)
             assert r.get('status') == 'approved'
             assert bridge_submissions[-1][0]['task_type'] == 'join_request_review'
-            assert bridge_submissions[-1][1] == 45
+            assert bridge_submissions[-1][1]['session_id'] == 'business:join_request_review:111840729'
 
         # 2 core missing game id
         def t2():
@@ -470,7 +485,7 @@ def run() -> dict:
             assert r.get('status') == 'approved'
 
         def t19():
-            prompt_source = inspect.getsource(m._call_qqma_review)
+            prompt_source = inspect.getsource(m._submit_qqma_review)
             assert '已绑定到其他QQ' in prompt_source
             assert prompt_source.count('已绑定到其他QQ') == 1
 
@@ -498,7 +513,7 @@ def run() -> dict:
             assert not send_calls
 
         def t21():
-            prompt_source = inspect.getsource(m._call_qqma_review)
+            prompt_source = inspect.getsource(m._submit_qqma_review)
             assert '被主群移除/不符合主群要求' in prompt_source
             assert prompt_source.count('被主群移除/不符合主群要求') == 1
 
@@ -713,11 +728,16 @@ def run() -> dict:
                     'risk_flags': [], 'reason': 'ok', 'recommended_card': 'V团 RetryPlayer',
                 }, ensure_ascii=False),
             }
+            missing_bridge_holder = {}
             missing_action_bridge = _join_request_admin_framework(
                 leader=True,
-                persistent_qqma_submitter=persistent_qqma_submitter,
+                air_model_task_submitter=(
+                    lambda payload, scene, user_id, group_id, message_id, session_id:
+                    complete_air_submission(missing_bridge_holder['bridge'], payload, scene, user_id, group_id, message_id, session_id)
+                ),
                 group_reply_sender=group_reply_sender,
             )
+            missing_bridge_holder['bridge'] = missing_action_bridge
             event = {'group_id': '111840729', 'user_id': 'u29', 'flag': 'f29', 'comment': 'V团 RetryPlayer'}
             first = review_module.handle_group_add_request(event, audit=audit, framework=missing_action_bridge)
             assert first['status'] == 'failed'
@@ -760,7 +780,47 @@ def run() -> dict:
             assert calls == [('qqbot', 'm1', 'g-qqbot', 'u1'), ('selected-action', 'm2')]
             assert action_calls == [('delete_message', {'message_id': 'm2'})]
 
-        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27), ('t28', t28), ('t29', t29), ('t30', t30)]
+        def t31():
+            from plugins.join_workflows.plugin import JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION, JoinWorkflowsPlugin
+
+            completion = {
+                'plugin': 'join_workflows',
+                'operation': 'join_request_review.complete.v1',
+                'group_id': '111840729',
+                'user_id': 'u31',
+                'flag': 'f31',
+                'comment': 'V团',
+                'parsed': m.parse_join_request_comment('V团'),
+                'wotb': {'attempted': True, 'success': False, 'managed_clan': False, 'error': 'not_found'},
+                'candidates': [],
+                'is_core_strict_group': True,
+            }
+            m._save_json(m.PROCESSED_PATH, {'f31': {
+                'group_id': '111840729', 'user_id': 'u31', 'status': 'pending_model', 'task_id': 'air-f31',
+            }})
+            plugin = JoinWorkflowsPlugin(services=PluginServices(framework=framework))
+            state = {
+                'reply': json.dumps({
+                    'suggested_decision': 'manual_review', 'confidence': 0.9,
+                    'parsed': {'division_hint': 'V团', 'game_id': ''},
+                    'risk_flags': ['missing_game_id'], 'reason': 'need review', 'recommended_card': '',
+                }, ensure_ascii=False),
+                'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': [],
+            }
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION,
+                '_qqa_internal_payload': {'state': state, 'context': {
+                    'task_type': 'join_request_review',
+                    'turn_context': {'plugin_completion': completion},
+                }},
+            })).to_legacy()
+            final_state = result['decision']['state']
+            assert final_state['reply'] == ''
+            assert final_state['metadata']['air_output_disposition'] == 'handled'
+            assert final_state['audit_events'][-1]['event_type'] == 'join_review_output_completed'
+            assert m.processed_status('f31') == 'manual_review'
+
+        tests = [('t1', t1), ('t2', t2), ('t3', t3), ('t4', t4), ('t5', t5), ('t6', t6), ('t7', t7), ('t8', t8), ('t9', t9), ('t10', t10), ('t11', t11), ('t12', t12), ('t13', t13), ('t14', t14), ('t15', t15), ('t16', t16), ('t17', t17), ('t18', t18), ('t19', t19), ('t20', t20), ('t21', t21), ('t22', t22), ('t23', t23), ('t24', t24), ('t25', t25), ('t26', t26), ('t27', t27), ('t28', t28), ('t29', t29), ('t30', t30), ('t31', t31)]
         for n, fn in tests:
             test_case(n, fn)
 

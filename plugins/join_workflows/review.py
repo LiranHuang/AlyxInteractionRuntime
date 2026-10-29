@@ -380,7 +380,30 @@ def _division_from_hint_or_clan(hint: str, clan: str, tag_to_div: dict[str, str]
     return ''
 
 
-def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBridge | None, group_id: str, user_id: str, flag: str) -> dict[str, Any]:
+def _parse_qqma_review(text: str) -> dict[str, Any]:
+    raw = str(text or '').strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            parsed = ast.literal_eval(raw)
+        except (SyntaxError, ValueError):
+            return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
+def _submit_qqma_review(
+    payload: dict[str, Any],
+    *,
+    completion: dict[str, Any],
+    audit,
+    framework: FrameworkBridge | None,
+    group_id: str,
+    user_id: str,
+    flag: str,
+) -> dict[str, Any]:
     _log(audit, 'join_request_qqma_review_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': bool(payload.get('is_core_strict_group', False))})
     ask = {
         'task_type': 'join_request_review',
@@ -399,32 +422,29 @@ def _call_qqma_review(payload: dict[str, Any], *, audit, framework: FrameworkBri
         'source_facts': [],
         'attachments': [],
         'join_request_review_payload': payload,
-        'persistent_submit_only': False,
-        'disable_route_polling': True,
+        'plugin_completion': completion,
         '_ingress_started_at': time.time(),
     }
     if framework is None:
         _log(audit, 'join_request_qqma_review_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'error': 'framework_bridge_unavailable'})
         return {}
     try:
-        result = framework.submit_persistent_qqma(ask, 45)
-        text = str(result.get('reply') or '').strip()
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            parsed = ast.literal_eval(text)
-        if not isinstance(parsed, dict):
-            raise ValueError('qqma_not_object')
-        _log(audit, 'join_request_qqma_review_success', {
-            'group_id': group_id, 'user_id': user_id, 'flag': flag,
-            'is_core_strict_group': bool(payload.get('is_core_strict_group', False)),
-            'qqma_confidence': float(parsed.get('confidence', 0.0) or 0.0),
-            'qqma_decision': str(parsed.get('suggested_decision') or 'manual_review'),
+        result = framework.submit_air_model_task(
+            ask,
+            scene='group',
+            user_id=user_id,
+            group_id=group_id,
+            message_id=flag,
+            session_id=f'business:join_request_review:{group_id}',
+        )
+        _log(audit, 'join_request_qqma_review_queued', {
+            'group_id': group_id,
+            'user_id': user_id,
+            'flag': flag,
+            'task_id': str(result.get('task_id') or ''),
+            'session_id': str(result.get('session_id') or ''),
         })
-        return parsed
-    except json.JSONDecodeError:
-        _log(audit, 'join_request_qqma_review_parse_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        return {}
+        return dict(result)
     except Exception as exc:
         _log(audit, 'join_request_qqma_review_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'error': str(exc)[:180]})
         return {}
@@ -676,6 +696,210 @@ def _core_unmanaged_clan_reject_reason(*, is_core: bool, division: str, game_id:
     return f'主群要求游戏ID在受管理军团内；{nickname} 当前未验证到军团，请先加入对应分团后再申请。'
 
 
+def complete_join_request_review(
+    completion: dict[str, Any],
+    model_reply: str,
+    *,
+    audit,
+    framework: FrameworkBridge | None,
+) -> dict[str, Any]:
+    """Resume a durable join review after an AIR MCP client returns the model result."""
+    group_id = str(completion.get('group_id') or '')
+    user_id = str(completion.get('user_id') or '')
+    flag = str(completion.get('flag') or '')
+    comment = str(completion.get('comment') or '')
+    parsed = dict(completion.get('parsed') or {}) if isinstance(completion.get('parsed'), dict) else {}
+    wotb = dict(completion.get('wotb') or {}) if isinstance(completion.get('wotb'), dict) else {}
+    candidates = [str(item) for item in (completion.get('candidates') or []) if str(item).strip()]
+    is_core = completion.get('is_core_strict_group') is True
+    if not group_id or not user_id or not flag:
+        return {'accepted': True, 'handled': True, 'status': 'invalid_completion'}
+
+    with PROCESSED_CLAIM_LOCK:
+        processed = _load_json(PROCESSED_PATH, {})
+        processed = processed if isinstance(processed, dict) else {}
+        existing = processed.get(flag) if isinstance(processed.get(flag), dict) else {}
+        existing_status = str(existing.get('status') or '')
+        if existing_status in {'approved', 'rejected', 'manual_review', 'failed'}:
+            _log(audit, 'join_request_qqma_review_completion_duplicate', {
+                'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status': existing_status,
+            })
+            return {'accepted': True, 'handled': True, 'status': existing_status, 'duplicate': True}
+
+    cfg = _cfg()
+    managed_tags, tag_to_div = _join_wotb_identity_cfg()
+    division_hint = str(parsed.get('division_hint') or '')
+    selected_game_id = str(parsed.get('selected_game_id') or '')
+    qqma_review = _parse_qqma_review(model_reply)
+    if qqma_review:
+        _log(audit, 'join_request_qqma_review_success', {
+            'group_id': group_id, 'user_id': user_id, 'flag': flag,
+            'is_core_strict_group': is_core,
+            'qqma_confidence': float(qqma_review.get('confidence', 0.0) or 0.0),
+            'qqma_decision': str(qqma_review.get('suggested_decision') or 'manual_review'),
+        })
+    else:
+        _log(audit, 'join_request_qqma_review_parse_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+
+    if not wotb.get('success'):
+        q_conf = float(qqma_review.get('confidence', 0.0) or 0.0)
+        q_parsed = qqma_review.get('parsed') if isinstance(qqma_review.get('parsed'), dict) else {}
+        q_gid = str(q_parsed.get('game_id') or '').strip()
+        if q_gid and q_conf >= float(cfg.get('qqma_min_confidence_candidate_retry', 0.70) or 0.70):
+            _log(audit, 'join_request_qqma_candidate_retry_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid, 'qqma_confidence': q_conf})
+            retry = _managed_lookup([q_gid], managed_tags, require_rendered_clan=True, audit=audit)
+            if retry.get('success') and retry.get('managed_clan'):
+                wotb = retry
+                if q_gid not in candidates:
+                    candidates.insert(0, q_gid)
+                _log(audit, 'join_request_qqma_candidate_retry_success', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid, 'clan_tag': str(retry.get('clan_tag') or '')})
+            else:
+                _log(audit, 'join_request_qqma_candidate_retry_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid})
+
+    q_raw_decision = str(qqma_review.get('suggested_decision') or '').strip()
+    q_decision = q_raw_decision if q_raw_decision in {'approve', 'manual_review', 'reject'} else 'manual_review'
+    qqma_has_decision = q_raw_decision in {'approve', 'manual_review', 'reject'}
+    q_conf = float(qqma_review.get('confidence', 0.0) or 0.0)
+    q_risks = {str(item) for item in list(qqma_review.get('risk_flags') or [])}
+    approve_threshold = float(cfg.get('qqma_min_confidence_auto_approve', 0.78) or 0.78)
+    reject_threshold = float(
+        cfg.get('qqma_min_confidence_auto_reject', 0.85) if is_core
+        else cfg.get('qqma_min_confidence_auto_reject_non_core', 0.80)
+    )
+    q_parsed = qqma_review.get('parsed') if isinstance(qqma_review.get('parsed'), dict) else {}
+    division = _division_from_hint_or_clan(
+        division_hint or str(q_parsed.get('division_hint') or ''),
+        str(wotb.get('clan_tag') or ''),
+        tag_to_div,
+    )
+    game_id = str(wotb.get('canonical_nickname') or selected_game_id or q_parsed.get('game_id') or '').strip()
+    bound_duplicate = _bound_wotb_duplicate(applicant_user_id=user_id, game_id=game_id, wotb=wotb)
+    core_bound_duplicate_reject_reason = _core_bound_duplicate_reject_reason(is_core=is_core, duplicate=bound_duplicate)
+    core_unmanaged_reject_reason = _core_unmanaged_clan_reject_reason(is_core=is_core, division=division, game_id=game_id, wotb=wotb)
+
+    final_decision = 'manual_review'
+    final_reason = 'manual_review_default'
+    if q_decision == 'approve' and q_conf >= approve_threshold:
+        final_decision = 'auto_approve'
+        final_reason = 'qqma_high_confidence_approve'
+    elif q_decision == 'reject' and q_conf >= reject_threshold:
+        final_decision = 'auto_reject'
+        final_reason = 'qqma_high_confidence_reject'
+    elif not qqma_has_decision:
+        final_reason = 'qqma_decision_unavailable'
+    elif q_decision == 'manual_review':
+        final_reason = 'qqma_manual_review'
+    else:
+        final_reason = f'qqma_low_confidence_{q_decision}'
+    _log(audit, 'join_request_final_decision_qqma_controlled', {
+        'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core,
+        'qqma_confidence': q_conf, 'qqma_decision': q_decision,
+        'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')),
+        'local_duplicate_detected': bool(core_bound_duplicate_reject_reason),
+        'local_unmanaged_detected': bool(core_unmanaged_reject_reason),
+        'final_decision': final_decision, 'final_reason': final_reason,
+    })
+
+    qqma_conclusion = {
+        'called': bool(cfg.get('qqma_assist_enabled', True)),
+        'suggested_decision': q_decision,
+        'confidence': q_conf,
+        'risk_flags': sorted(q_risks),
+        'reason': str(qqma_review.get('reason') or '')[:160],
+        'recommended_card': str(qqma_review.get('recommended_card') or '')[:80],
+    }
+    if final_decision == 'auto_reject':
+        reason = str(qqma_review.get('reason') or '').strip()[:180] or '申请信息不符合入群要求'
+        _log(audit, 'join_request_review_reject_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': reason[:120]})
+        res = _review_join_request_api(group_id=group_id, user_id=user_id, request_id=flag, approve=False, reason=reason)
+        body = res.get('body') if isinstance(res.get('body'), dict) else {}
+        _log(audit, 'join_request_review_reject_response', {
+            'group_id': group_id, 'user_id': user_id, 'flag': flag,
+            'http_status': int(res.get('status_code') or 0), 'retcode': body.get('retcode'),
+            'status': body.get('status'), 'message': str(body.get('message') or '')[:120],
+            'wording': str(body.get('wording') or '')[:120],
+            'has_data': 'data' in body and body.get('data') not in (None, '', {}, []),
+        })
+        if not bool(res.get('ok', False)):
+            processed[flag] = {
+                'group_id': group_id, 'user_id': user_id, 'status': 'failed',
+                'final_decision': 'auto_reject', 'final_reason': 'reject_api_failed',
+                'action_failure_reason': str(res.get('failure_reason') or ''), 'qqma_review': qqma_conclusion,
+            }
+            _save_json(PROCESSED_PATH, processed)
+            return {'accepted': True, 'handled': True, 'status': 'failed', 'qqma_review': qqma_conclusion, 'final_reason': 'reject_api_failed'}
+        processed[flag] = {
+            'group_id': group_id, 'user_id': user_id, 'status': 'rejected', 'is_core_strict_group': is_core,
+            'raw_comment': comment[:300], 'answer_text': str(parsed.get('answer_text') or '')[:300],
+            'qqma_review': qqma_conclusion, 'final_decision': 'auto_reject', 'final_reason': final_reason,
+            'rejected_at': datetime.utcnow().isoformat(),
+        }
+        _save_json(PROCESSED_PATH, processed)
+        _append_history({'event': 'rejected', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
+        _log(audit, 'join_request_review_rejected', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+        return {'accepted': True, 'handled': True, 'status': 'rejected', 'qqma_review': qqma_conclusion, 'final_reason': final_reason}
+
+    if final_decision != 'auto_approve':
+        _log(audit, 'join_request_final_decision_manual_review', {
+            'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core,
+            'qqma_confidence': q_conf, 'qqma_decision': q_decision,
+            'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')),
+            'final_decision': 'manual_review', 'final_reason': final_reason,
+        })
+        pending_card = _store_pending_card_update(
+            group_id=group_id, user_id=user_id, division=division, game_id=game_id,
+            comment=comment, parsed=parsed, flag=flag, status='manual_review', audit=audit,
+        )
+        notice = _notify_qqma_manual_review(
+            audit=audit, framework=framework, group_id=group_id, user_id=user_id, flag=flag,
+            comment=comment, parsed=parsed, wotb=wotb, qqma_review=qqma_review, final_reason=final_reason,
+        )
+        processed[flag] = {
+            'group_id': group_id, 'user_id': user_id, 'status': 'manual_review', 'is_core_strict_group': is_core,
+            'raw_comment': comment[:300], 'answer_text': str(parsed.get('answer_text') or '')[:300],
+            'pending_card_created': bool(pending_card), 'qqma_review': qqma_conclusion,
+            'final_decision': 'manual_review', 'final_reason': final_reason,
+            'manual_review_notice': {'sent': bool(notice.get('sent')), 'group_id': str(notice.get('group_id') or ''), 'reason': str(notice.get('reason') or '')},
+        }
+        _save_json(PROCESSED_PATH, processed)
+        _append_history({'event': 'manual_review', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
+        return {'accepted': True, 'handled': True, 'status': 'manual_review', 'qqma_review': qqma_conclusion, 'manual_review_notice': notice, 'final_reason': final_reason}
+
+    _log(audit, 'join_request_review_approve_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id})
+    res = _review_join_request_api(group_id=group_id, user_id=user_id, request_id=flag, approve=True, reason='')
+    body = res.get('body') if isinstance(res.get('body'), dict) else {}
+    _log(audit, 'join_request_review_approve_response', {
+        'group_id': group_id, 'user_id': user_id, 'flag': flag,
+        'http_status': int(res.get('status_code') or 0), 'retcode': body.get('retcode'),
+        'status': body.get('status'), 'message': str(body.get('message') or '')[:120],
+        'wording': str(body.get('wording') or '')[:120],
+        'has_data': 'data' in body and body.get('data') not in (None, '', {}, []),
+    })
+    if not bool(res.get('ok', False)):
+        processed[flag] = {
+            'group_id': group_id, 'user_id': user_id, 'status': 'failed',
+            'final_decision': 'auto_approve', 'final_reason': 'approve_api_failed',
+            'action_failure_reason': str(res.get('failure_reason') or ''),
+        }
+        _save_json(PROCESSED_PATH, processed)
+        return {'accepted': True, 'handled': True, 'status': 'failed'}
+    pending_card = _store_pending_card_update(
+        group_id=group_id, user_id=user_id, division=division, game_id=game_id,
+        comment=comment, parsed=parsed, flag=flag, status='approved', audit=audit,
+    )
+    processed[flag] = {
+        'group_id': group_id, 'user_id': user_id, 'division': division, 'game_id': game_id,
+        'status': 'approved', 'approved_at': datetime.utcnow().isoformat(),
+        'raw_comment': comment[:300], 'answer_text': str(parsed.get('answer_text') or '')[:300],
+        'pending_card_created': bool(pending_card), 'qqma_review': qqma_conclusion,
+        'final_decision': 'auto_approve', 'final_reason': final_reason, 'is_core_strict_group': is_core,
+    }
+    _save_json(PROCESSED_PATH, processed)
+    _append_history({'event': 'approved', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id, 'final_reason': final_reason})
+    _log(audit, 'join_request_review_approved', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
+    return {'accepted': True, 'handled': True, 'status': 'approved'}
+
+
 def handle_group_add_request(event: dict[str, Any], *, audit, framework: FrameworkBridge | None) -> dict[str, Any]:
     group_id = str(event.get('group_id') or '')
     user_id = str(event.get('user_id') or '')
@@ -809,236 +1033,61 @@ def handle_group_add_request(event: dict[str, Any], *, audit, framework: Framewo
         },
     }
 
-    qqma_review = {}
-    if bool(cfg.get('qqma_assist_enabled', True)):
-        qqma_review = _call_qqma_review(qqma_payload, audit=audit, framework=framework, group_id=group_id, user_id=user_id, flag=flag)
-
-    # qqma candidate retry
-    if (not wotb.get('success')) and isinstance(qqma_review, dict):
-        q_conf = float(qqma_review.get('confidence', 0.0) or 0.0)
-        q_gid = str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review.get('parsed'), dict) else {}).get('game_id') or '').strip()
-        if q_gid and q_conf >= float(cfg.get('qqma_min_confidence_candidate_retry', 0.70) or 0.70):
-            _log(audit, 'join_request_qqma_candidate_retry_started', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid, 'qqma_confidence': q_conf})
-            retry = _managed_lookup([q_gid], managed_tags, require_rendered_clan=True, audit=audit)
-            if retry.get('success') and retry.get('managed_clan'):
-                wotb = retry
-                if q_gid not in candidates:
-                    candidates.insert(0, q_gid)
-                _log(audit, 'join_request_qqma_candidate_retry_success', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid, 'clan_tag': str(retry.get('clan_tag') or '')})
-            else:
-                _log(audit, 'join_request_qqma_candidate_retry_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'candidate': q_gid})
-
-    q_raw_decision = str((qqma_review.get('suggested_decision') if isinstance(qqma_review, dict) else '') or '').strip()
-    q_decision = q_raw_decision if q_raw_decision in {'approve', 'manual_review', 'reject'} else 'manual_review'
-    qqma_has_decision = q_raw_decision in {'approve', 'manual_review', 'reject'}
-    q_conf = float((qqma_review.get('confidence') if isinstance(qqma_review, dict) else 0.0) or 0.0)
-    q_risks = set([str(x) for x in list((qqma_review.get('risk_flags') if isinstance(qqma_review, dict) else []) or [])])
-    approve_threshold = float(cfg.get('qqma_min_confidence_auto_approve', 0.78) or 0.78)
-    reject_threshold = float(
-        cfg.get('qqma_min_confidence_auto_reject', 0.85) if is_core
-        else cfg.get('qqma_min_confidence_auto_reject_non_core', 0.80)
-    )
-
-    division = _division_from_hint_or_clan(division_hint or str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review, dict) else {}).get('division_hint') or ''), str(wotb.get('clan_tag') or ''), tag_to_div)
-    game_id = str(wotb.get('canonical_nickname') or selected_game_id or str(((qqma_review.get('parsed') or {}) if isinstance(qqma_review, dict) else {}).get('game_id') or '')).strip()
-    bound_duplicate = _bound_wotb_duplicate(applicant_user_id=user_id, game_id=game_id, wotb=wotb)
-    core_bound_duplicate_reject_reason = _core_bound_duplicate_reject_reason(is_core=is_core, duplicate=bound_duplicate)
-    core_unmanaged_reject_reason = _core_unmanaged_clan_reject_reason(is_core=is_core, division=division, game_id=game_id, wotb=wotb)
-
-    final_decision = 'manual_review'
-    final_reason = 'manual_review_default'
-
-    if q_decision == 'approve' and q_conf >= approve_threshold:
-        final_decision = 'auto_approve'
-        final_reason = 'qqma_high_confidence_approve'
-    elif q_decision == 'reject' and q_conf >= reject_threshold:
-        final_decision = 'auto_reject'
-        final_reason = 'qqma_high_confidence_reject'
-    elif not qqma_has_decision:
-        final_reason = 'qqma_decision_unavailable'
-    elif q_decision == 'manual_review':
-        final_reason = 'qqma_manual_review'
-    else:
-        final_reason = f'qqma_low_confidence_{q_decision}'
-    _log(audit, 'join_request_final_decision_qqma_controlled', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'local_duplicate_detected': bool(core_bound_duplicate_reject_reason), 'local_unmanaged_detected': bool(core_unmanaged_reject_reason), 'final_decision': final_decision, 'final_reason': final_reason})
-
-    if final_decision == 'auto_reject':
-        reason = str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '').strip()[:180]
-        if not reason:
-            reason = '申请信息不符合入群要求'
-        _log(audit, 'join_request_review_reject_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'reason': reason[:120]})
-        res = _review_join_request_api(
-            group_id=group_id,
-            user_id=user_id,
-            request_id=flag,
-            approve=False,
-            reason=reason,
-        )
-        body = res.get('body') if isinstance(res.get('body'), dict) else {}
-        _log(audit, 'join_request_review_reject_response', {
-            'group_id': group_id,
-            'user_id': user_id,
-            'flag': flag,
-            'http_status': int(res.get('status_code') or 0),
-            'retcode': body.get('retcode'),
-            'status': body.get('status'),
-            'message': str(body.get('message') or '')[:120],
-            'wording': str(body.get('wording') or '')[:120],
-            'has_data': 'data' in body and body.get('data') not in (None, '', {}, []),
-        })
-        processed = processed if isinstance(processed, dict) else {}
-        qqma_conclusion = {
-            'called': bool(cfg.get('qqma_assist_enabled', True)),
-            'suggested_decision': q_decision,
-            'confidence': q_conf,
-            'risk_flags': sorted(list(q_risks)),
-            'reason': reason[:160],
-            'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
-        }
-        if not bool(res.get('ok', False)):
-            _log(audit, 'join_request_review_reject_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status_code': int(res.get('status_code') or 0)})
-            processed[flag] = {
-                'group_id': group_id,
-                'user_id': user_id,
-                'status': 'failed',
-                'final_decision': 'auto_reject',
-                'final_reason': 'reject_api_failed',
-                'action_failure_reason': str(res.get('failure_reason') or ''),
-                'qqma_review': qqma_conclusion,
-            }
-            _save_json(PROCESSED_PATH, processed)
-            return {'accepted': True, 'handled': True, 'status': 'failed', 'qqma_review': qqma_conclusion, 'final_reason': 'reject_api_failed'}
-        processed[flag] = {
-            'group_id': group_id, 'user_id': user_id, 'status': 'rejected', 'is_core_strict_group': is_core,
-            'raw_comment': comment[:300],
-            'answer_text': str(parsed.get('answer_text') or '')[:300],
-            'qqma_review': qqma_conclusion,
-            'final_decision': 'auto_reject',
-            'final_reason': final_reason,
-            'rejected_at': datetime.utcnow().isoformat(),
-        }
-        _save_json(PROCESSED_PATH, processed)
-        _append_history({'event': 'rejected', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
-        _log(audit, 'join_request_review_rejected', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-        return {'accepted': True, 'handled': True, 'status': 'rejected', 'qqma_review': qqma_conclusion, 'final_reason': final_reason}
-
-    if final_decision != 'auto_approve':
-        _log(audit, 'join_request_final_decision_manual_review', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'is_core_strict_group': is_core, 'qqma_confidence': q_conf, 'qqma_decision': q_decision, 'wotb_verified': bool(wotb.get('success')), 'managed_clan': bool(wotb.get('managed_clan')), 'final_decision': 'manual_review', 'final_reason': final_reason})
-        pending_card = _store_pending_card_update(
-            group_id=group_id,
-            user_id=user_id,
-            division=division,
-            game_id=game_id,
-            comment=comment,
-            parsed=parsed,
-            flag=flag,
-            status='manual_review',
-            audit=audit,
-        )
-        qqma_review_for_notice = dict(qqma_review) if isinstance(qqma_review, dict) else {}
-        notice = _notify_qqma_manual_review(
-            audit=audit,
-            framework=framework,
-            group_id=group_id,
-            user_id=user_id,
-            flag=flag,
-            comment=comment,
-            parsed=parsed,
-            wotb=wotb,
-            qqma_review=qqma_review_for_notice,
-            final_reason=final_reason,
-        )
-        processed = processed if isinstance(processed, dict) else {}
-        qqma_conclusion = {
-            'called': bool(cfg.get('qqma_assist_enabled', True)),
-            'suggested_decision': q_decision,
-            'confidence': q_conf,
-            'risk_flags': sorted(list(q_risks)),
-            'reason': str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '')[:160],
-            'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
-        }
-        processed[flag] = {
-            'group_id': group_id, 'user_id': user_id, 'status': 'manual_review', 'is_core_strict_group': is_core,
-            'raw_comment': comment[:300],
-            'answer_text': str(parsed.get('answer_text') or '')[:300],
-            'pending_card_created': bool(pending_card),
-            'qqma_review': qqma_conclusion,
-            'final_decision': 'manual_review',
-            'final_reason': final_reason,
-            'manual_review_notice': {'sent': bool(notice.get('sent')), 'group_id': str(notice.get('group_id') or ''), 'reason': str(notice.get('reason') or '')},
-        }
-        _save_json(PROCESSED_PATH, processed)
-        _append_history({'event': 'manual_review', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'final_reason': final_reason})
-        return {'accepted': True, 'handled': True, 'status': 'manual_review', 'qqma_review': qqma_conclusion, 'manual_review_notice': notice, 'final_reason': final_reason}
-
-    _log(audit, 'join_request_review_approve_attempt', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id})
-    res = _review_join_request_api(
-        group_id=group_id,
-        user_id=user_id,
-        request_id=flag,
-        approve=True,
-        reason='',
-    )
-    body = res.get('body') if isinstance(res.get('body'), dict) else {}
-    _log(audit, 'join_request_review_approve_response', {
+    completion = {
+        'plugin': 'join_workflows',
+        'operation': 'join_request_review.complete.v1',
         'group_id': group_id,
         'user_id': user_id,
         'flag': flag,
-        'http_status': int(res.get('status_code') or 0),
-        'retcode': body.get('retcode'),
-        'status': body.get('status'),
-        'message': str(body.get('message') or '')[:120],
-        'wording': str(body.get('wording') or '')[:120],
-        'has_data': 'data' in body and body.get('data') not in (None, '', {}, []),
-    })
-    if not bool(res.get('ok', False)):
-        _log(audit, 'join_request_review_approve_failed', {'group_id': group_id, 'user_id': user_id, 'flag': flag, 'status_code': int(res.get('status_code') or 0)})
-        processed = processed if isinstance(processed, dict) else {}
-        processed[flag] = {
-            'group_id': group_id,
-            'user_id': user_id,
-            'status': 'failed',
-            'final_decision': 'auto_approve',
-            'final_reason': 'approve_api_failed',
-            'action_failure_reason': str(res.get('failure_reason') or ''),
-        }
-        _save_json(PROCESSED_PATH, processed)
-        return {'accepted': True, 'handled': True, 'status': 'failed'}
-
-    pending_card = _store_pending_card_update(
-        group_id=group_id,
-        user_id=user_id,
-        division=division,
-        game_id=game_id,
-        comment=comment,
-        parsed=parsed,
-        flag=flag,
-        status='approved',
-        audit=audit,
-    )
-
-    processed = processed if isinstance(processed, dict) else {}
-    processed[flag] = {
-        'group_id': group_id, 'user_id': user_id, 'division': division, 'game_id': game_id, 'status': 'approved', 'approved_at': datetime.utcnow().isoformat(),
-        'raw_comment': comment[:300],
-        'answer_text': str(parsed.get('answer_text') or '')[:300],
-        'pending_card_created': bool(pending_card),
-        'qqma_review': {
-            'called': bool(cfg.get('qqma_assist_enabled', True)),
-            'suggested_decision': q_decision,
-            'confidence': q_conf,
-            'risk_flags': sorted(list(q_risks)),
-            'reason': str((qqma_review.get('reason') if isinstance(qqma_review, dict) else '') or '')[:160],
-            'recommended_card': str((qqma_review.get('recommended_card') if isinstance(qqma_review, dict) else '') or '')[:80],
-        },
-        'final_decision': 'auto_approve',
-        'final_reason': final_reason,
+        'comment': comment,
+        'parsed': parsed,
+        'wotb': wotb,
+        'candidates': candidates,
         'is_core_strict_group': is_core,
     }
-    _save_json(PROCESSED_PATH, processed)
-    _append_history({'event': 'approved', 'group_id': group_id, 'user_id': user_id, 'flag': flag, 'division': division, 'game_id': game_id, 'final_reason': final_reason})
-    _log(audit, 'join_request_review_approved', {'group_id': group_id, 'user_id': user_id, 'flag': flag})
-    return {'accepted': True, 'handled': True, 'status': 'approved'}
+    if not bool(cfg.get('qqma_assist_enabled', True)):
+        return complete_join_request_review(completion, '', audit=audit, framework=framework)
+    submitted = _submit_qqma_review(
+        qqma_payload,
+        completion=completion,
+        audit=audit,
+        framework=framework,
+        group_id=group_id,
+        user_id=user_id,
+        flag=flag,
+    )
+    if not submitted.get('task_id'):
+        return complete_join_request_review(completion, '', audit=audit, framework=framework)
+    with PROCESSED_CLAIM_LOCK:
+        current = _load_json(PROCESSED_PATH, {})
+        current = current if isinstance(current, dict) else {}
+        existing = current.get(flag) if isinstance(current.get(flag), dict) else {}
+        if str(existing.get('status') or '') in {'approved', 'rejected', 'manual_review', 'failed'}:
+            return {
+                'accepted': True,
+                'handled': True,
+                'status': str(existing.get('status')),
+                'qqma_review': dict(existing.get('qqma_review') or {}) if isinstance(existing.get('qqma_review'), dict) else {},
+                'manual_review_notice': dict(existing.get('manual_review_notice') or {}) if isinstance(existing.get('manual_review_notice'), dict) else {},
+                'final_reason': str(existing.get('final_reason') or ''),
+            }
+        current[flag] = {
+            **existing,
+            'group_id': group_id,
+            'user_id': user_id,
+            'status': 'pending_model',
+            'task_id': str(submitted.get('task_id') or ''),
+            'session_id': str(submitted.get('session_id') or ''),
+            'queued_at': datetime.utcnow().isoformat(),
+        }
+        _save_json(PROCESSED_PATH, current)
+    return {
+        'accepted': True,
+        'handled': True,
+        'status': 'pending_model',
+        'task_id': str(submitted.get('task_id') or ''),
+        'session_id': str(submitted.get('session_id') or ''),
+    }
 
 
 def _review_join_request_api(*, group_id: str, user_id: str, request_id: str, approve: bool, reason: str = '') -> dict[str, Any]:

@@ -172,7 +172,38 @@ class JoinWorkflowsPlugin:
             output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
             if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
                 return PluginResult.pass_(plugin=self.name, reason='output_guard_state_invalid')
-            if _is_review_output(str(output_context.get('raw_output_text') or state.get('reply') or '')):
+            raw_output = str(output_context.get('raw_output_text') or state.get('reply') or '')
+            task_type = str(output_context.get('task_type') or '').strip()
+            turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            if task_type == 'join_request_review' and completion.get('operation') == 'join_request_review.complete.v1':
+                from plugins.join_workflows import review
+                try:
+                    outcome = review.complete_join_request_review(
+                        completion,
+                        raw_output,
+                        audit=self._workflow_audit,
+                        framework=self.services.framework_bridge(),
+                    )
+                except Exception as exc:
+                    self.services.audit('join_review_output_completion_failed', error_type=exc.__class__.__name__)
+                    try:
+                        outcome = review.complete_join_request_review(
+                            completion,
+                            '',
+                            audit=self._workflow_audit,
+                            framework=self.services.framework_bridge(),
+                        )
+                    except Exception as fallback_exc:
+                        outcome = {'status': 'completion_failed'}
+                        self.services.audit('join_review_output_fail_closed_failed', error_type=fallback_exc.__class__.__name__)
+                state['reply'] = ''
+                state['metadata']['air_output_disposition'] = 'handled'
+                state['audit_events'].append({
+                    'event_type': 'join_review_output_completed',
+                    'payload': {'status': str(outcome.get('status') or '')},
+                })
+            elif _is_review_output(raw_output):
                 state['reply'] = ''
                 state['metadata']['air_output_disposition'] = 'handled'
                 state['audit_events'].append({'event_type': 'join_review_output_suppressed', 'payload': {}})
