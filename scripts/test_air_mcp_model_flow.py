@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import tempfile
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+_ENV = tempfile.TemporaryDirectory(prefix='air-mcp-model-flow-')
+_RUNTIME = Path(_ENV.name)
+(_RUNTIME / 'alyx-runtime.runtime-config.yaml').write_text(
+    'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    encoding='utf-8',
+)
+(_RUNTIME / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME / 'plugins.yaml').write_text('plugins: []\n', encoding='utf-8')
+_OPENCLAW = _RUNTIME / 'openclaw.json'
+_OPENCLAW.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN = _RUNTIME / 'openclaw'
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME),
+    'OPENCLAW_CONFIG_PATH': str(_OPENCLAW),
+    'OPENCLAW_BIN': str(_OPENCLAW_BIN),
+})
+
+from qq_agent_service.app import model_backend, router
+from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+
+
+def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        payload = {
+            'message_id': 'message-1', 'task_type': 'chat', 'content': 'hello',
+            '_openclaw_ingress': {'account_id': 'alyx'},
+            '_air_session_id': 'g:1:u:2',
+            '_air_delivery_context': {'request': {'scene': 'group'}},
+        }
+        try:
+            with patch.object(model_backend, 'load_config', lambda: {'model_backend': {'mode': 'air_mcp'}}), \
+                 patch.object(model_backend, 'get_air_task_runtime', lambda: runtime):
+                result = model_backend.generate_reply(payload, 1)
+            assert result['reply_suppressed'] is True
+            assert result['backend_used'] == 'air_mcp'
+            claimed = runtime.claim('alyx', 'dsh')
+            assert claimed is not None
+            assert claimed['session_id'] == 'g:1:u:2'
+            assert '_air_session_id' not in claimed['payload']
+            assert '_air_delivery_context' not in claimed['payload']
+            assert claimed['payload']['content'] == 'hello'
+        finally:
+            runtime.close()
+
+
+def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:
+    turns: list[tuple] = []
+    events: list[dict] = []
+    with patch.object(
+        router, '_apply_qqma_turn_entitlement',
+        lambda **kwargs: (True, None, kwargs['delivery_state']),
+    ), patch.object(
+        router, '_emit_plugin_event',
+        lambda _event, _payload, audit: audit.append({'event_type': 'plugin_seen', 'payload': {}}),
+    ), patch.object(
+        router, '_postprocess_qqma_output',
+        lambda **kwargs: (kwargs['reply'] + '-processed', kwargs['metadata'], []),
+    ), patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: turns.append(args)):
+        reply, observed = router.finalize_model_result(
+            payload={'task_type': 'chat', 'debug_backend': 'air_mcp'},
+            result={'reply': 'answer', 'backend_used': 'dsh', 'metadata': {}},
+            scene='group', user_id='user-1', group_id='group-1', content='hello',
+            message_id='message-1', current_text='hello',
+            delivery_state={'prompt_context': {}, 'delivery_effect': None},
+            audit_events=events,
+        )
+    assert reply == 'answer-processed'
+    assert turns[-1][2:] == ('assistant', 'answer-processed')
+    assert any(item['event_type'] == 'qqma_direct_reply_ready' for item in observed)

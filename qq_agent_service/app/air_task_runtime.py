@@ -1,6 +1,7 @@
 """Canonical durable AIR task runtime shared by ingress and MCP tools."""
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import threading
@@ -108,6 +109,36 @@ class AirTaskRuntime:
             if status is None:
                 raise RuntimeError('AIR task disappeared after delivery')
             return status
+
+    def submit_model_task(
+        self,
+        payload: dict[str, Any],
+        delivery_context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Create the one durable AIR-owned task represented by a routed turn."""
+        if not isinstance(payload, dict) or not isinstance(delivery_context, dict):
+            raise ValueError('invalid AIR model task')
+        adapter_payload = dict(payload)
+        session_id = str(adapter_payload.pop('_air_session_id', '') or '').strip()
+        adapter_payload.pop('_air_delivery_context', None)
+        ingress = adapter_payload.get('_openclaw_ingress')
+        ingress = ingress if isinstance(ingress, dict) else {}
+        account = str(ingress.get('account_id') or '').strip()
+        message_id = str(adapter_payload.get('message_id') or adapter_payload.get('_trace_id') or '').strip()
+        if not account or not session_id or not message_id:
+            raise ValueError('AIR task identity is incomplete')
+        digest = hashlib.sha256(
+            f'{account}\0{session_id}\0{message_id}'.encode('utf-8'),
+        ).hexdigest()
+        task_id = f'air-{digest[:48]}'
+        status = self.submit(
+            task_id, account, session_id, adapter_payload,
+            activate=True, delivery_context=delivery_context,
+        )
+        return {
+            'task_id': task_id, 'session_id': session_id,
+            'account_id': account, 'status': status,
+        }
 
 
 _RUNTIME: AirTaskRuntime | None = None

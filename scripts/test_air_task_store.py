@@ -45,7 +45,8 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     assert store.status('t', 'alyx')['delivery_state'] == 'pending'
     claimed_delivery = store.claim_delivery('alyx', 'air-outbound')
     assert claimed_delivery == {
-        'task_id': 't', 'session_id': 'group:1', 'reply': {'text': 'answer'},
+        'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'},
+        'reply': {'text': 'answer'},
         'delivery_context': delivery, 'delivery_attempt': 1,
     }
     store = AirTaskStore(store.db)

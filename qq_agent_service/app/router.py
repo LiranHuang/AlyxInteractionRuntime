@@ -18,7 +18,7 @@ from qq_agent_service.app.async_reply import release, should_async, try_acquire
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample
-from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
+from qq_agent_service.app.model_backend import generate_reply as generate_model_reply, uses_air_task_runtime
 from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT as QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from qq_agent_service.app.audit_logger import audit as plugin_audit
 from qq_agent_service.app.state import append_turn, check_rate_limit, get_recent
@@ -212,6 +212,139 @@ def _postprocess_qqma_output(
         'effects': delivery_effects,
     }})
     return final_reply, dict(state['metadata']), delivery_effects
+
+
+def finalize_model_result(
+    *,
+    payload: dict[str, Any],
+    result: dict[str, Any],
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    content: str,
+    message_id: str,
+    current_text: str,
+    delivery_state: dict[str, Any] | None,
+    audit_events: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Finalize one backend result before the single AIR outbound path owns it."""
+    events = audit_events if isinstance(audit_events, list) else []
+    state = dict(delivery_state) if isinstance(delivery_state, dict) else {
+        'prompt_context': {}, 'delivery_effect': None,
+    }
+    reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
+    result_profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
+    result_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
+    allowed, entitlement_reply, state = _apply_qqma_turn_entitlement(
+        phase='model_result', scene=scene, user_id=user_id, group_id=group_id,
+        content=content, message_id=message_id, delivery_state=state,
+        audit_events=events,
+        usage_facts={
+            'task_type': str(payload.get('task_type') or ''),
+            'run_id': str(result.get('run_id') or ''),
+            'backend_used': str(result.get('backend_used') or ''),
+            'tool_names': result_tools.get('tool_names') or [],
+            'reply': reply,
+        },
+    )
+    if not allowed:
+        return str(entitlement_reply or ''), events
+    events.append({'event_type': 'answer_topic_validation_started', 'payload': {
+        'current_text': current_text[:200], 'reply_preview': reply[:200],
+    }})
+    events.append({'event_type': 'backend_used', 'payload': {
+        'backend_used': result.get('backend_used', ''),
+        'fallback_used': bool(result.get('fallback_used', False)),
+        'debug_backend': str(payload.get('debug_backend') or 'persistent'),
+    }})
+    metadata = result.get('metadata') if isinstance(result.get('metadata'), dict) else {}
+    _emit_plugin_event('qqa.qqma_metadata_observed.v1', {
+        'group_id': str(group_id or '') if scene == 'group' else '',
+        'user_id': str(user_id or ''), 'message_id': str(message_id or ''),
+        'text': current_text if scene == 'group' else '', 'metadata': metadata,
+    }, events)
+    if scene == 'group':
+        _emit_plugin_event('qqa.qqma_moderation_actions.v1', {
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'message_id': str(message_id or ''),
+            'actions': metadata.get('moderation_actions'),
+        }, events)
+    reply, metadata, _delivery_effects = _postprocess_qqma_output(
+        reply=reply, metadata=metadata, scene=scene, user_id=user_id,
+        group_id=group_id, message_id=message_id,
+        task_type=str(payload.get('task_type') or ''), audit_events=events,
+        current_text=current_text,
+    )
+    manager_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
+    if manager_tools:
+        events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})
+    reply = _append_delivery_effect(
+        final_outbound_text_guard(reply), state.get('delivery_effect'), user_id,
+    )
+    if reply not in {'NO_REPLY', '__NO_REPLY__'}:
+        events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'reply_user_id': '', 'message_id': str(message_id or ''),
+        }})
+    _append_conversation_turn(user_id, group_id, 'assistant', reply)
+    return reply, events
+
+
+def _model_task_delivery_context(
+    *,
+    scene: str,
+    user_id: str | None,
+    group_id: str | None,
+    content: str,
+    current_text: str,
+    message_id: str,
+    raw_message_id: str,
+    timestamp: str,
+    transport: str,
+    account_id: str,
+    trusted_identity: bool,
+    display_name: str,
+    sender_card: str,
+    nickname: str,
+    sender_title: str,
+    sender_role: str,
+    raw_text: str,
+    message_segments: list[dict[str, Any]],
+    ingress_started_at: float,
+    reply_to_bot_mention: bool,
+    delivery_state: dict[str, Any],
+    task_type: str,
+) -> dict[str, Any]:
+    """Persist only the AIR continuation facts that an adapter must not own."""
+    return {
+        'request': {
+            'envelope': {
+                'message_id': str(message_id or ''), 'timestamp': str(timestamp or ''),
+                'metadata': {
+                    'identity_trusted': bool(trusted_identity),
+                    'raw_message_id': str(raw_message_id or ''),
+                    'transport': str(transport or ''),
+                    'account_id': str(account_id or ''),
+                },
+                'account_ref': {'account_id': str(account_id or '')},
+            },
+            'body': {}, 'allow_debug_skip_rate_limit': False,
+            'raw_text': str(raw_text or ''), 'clean_content': str(current_text or ''),
+            'message_segments': list(message_segments or []), 'scene': str(scene or ''),
+            'user_id': str(user_id or ''), 'group_id': str(group_id or ''),
+            'display_name': str(display_name or ''), 'sender_card': str(sender_card or ''),
+            'nickname': str(nickname or ''), 'sender_title': str(sender_title or ''),
+            'sender_role': str(sender_role or ''),
+            'ingress_started_at': float(ingress_started_at or 0.0),
+            'reply_to_bot_mention': bool(reply_to_bot_mention),
+        },
+        'router': {
+            'scene': str(scene or ''), 'user_id': str(user_id or ''),
+            'group_id': str(group_id or ''), 'content': str(content or ''),
+            'message_id': str(message_id or ''), 'current_text': str(current_text or ''),
+            'delivery_state': dict(delivery_state), 'task_type': str(task_type or ''),
+        },
+    }
 
 
 def _record_user_seen(
@@ -1581,8 +1714,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if debug_skip_cache:
             audit_events.append({'event_type': 'cache_bypassed_for_debug', 'payload': {'message_id': message_id}})
     acquired_sync_lock = False
-    qqma_reply_user_id = ''
-    qqma_target_user_id = str(user_id or '')
     audit_events.append({'event_type': 'before_any_chat_route', 'payload': {'content': str(content or '')[:160], 'reason': 'pre_persistent_dispatch', 'about_to_route_chat': True, 'task_type': task_type}})
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_wait_start', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     if not try_acquire(conversation_id):
@@ -1590,7 +1721,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return str((cfg.get('async_reply', {}) or {}).get('busy_reply', '上一条还在处理，等一下喵。')), audit_events
     acquired_sync_lock = True
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_acquired', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
-    qqma_direct_reply = False
     try:
         if scene == 'group' and not (direct_turn and direct_turn['bypass_entitlement']):
             quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
@@ -1705,60 +1835,44 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_payload_current_message', 'payload': {'preview': current_text[:200]}})
         audit_events.append({'event_type': 'persistent_payload_quoted_context_present', 'payload': {'present': bool(quoted_context), 'preview': str(quoted_context or '')[:160]}})
         audit_events.append({'event_type': 'persistent_payload_recent_context_size', 'payload': {'size': len(recent[-3:])}})
+        if uses_air_task_runtime():
+            payload['_air_session_id'] = conversation_id
+            payload['_air_delivery_context'] = _model_task_delivery_context(
+                scene=scene, user_id=user_id, group_id=group_id, content=content,
+                current_text=current_text, message_id=str(message_id or ''),
+                raw_message_id=str(raw_message_id or ''), timestamp=timestamp,
+                transport=inbound_transport, account_id=str(account_id or ''),
+                trusted_identity=trusted_identity, display_name=display_name,
+                sender_card=sender_card, nickname=nickname,
+                sender_title=sender_title, sender_role=sender_role,
+                raw_text=raw_text, message_segments=list(message_segments or []),
+                ingress_started_at=ingress_started_at,
+                reply_to_bot_mention=reply_to_bot_mention,
+                delivery_state=qqma_delivery_state,
+                task_type=str(payload.get('task_type') or ''),
+            )
         result = generate_model_reply(payload, int(cfg.get('manager', {}).get('timeout_seconds', 45) or 45))
         if bool(result.get('reply_suppressed', False)):
             reply = '__NO_REPLY__'
-            audit_events.append({'event_type': 'qqma_submit_suppressed_for_mirror_delivery', 'payload': {'message_id': str(message_id or ''), 'session_key': str(result.get('session_key') or ''), 'run_id': str(result.get('run_id') or ''), 'reason': str(result.get('reason', '') or '')}})
+            suppressed_event = 'air_task_queued' if str(result.get('reason') or '') == 'air_task_pending' else 'qqma_submit_suppressed_for_mirror_delivery'
+            audit_events.append({'event_type': suppressed_event, 'payload': {
+                'message_id': str(message_id or ''),
+                'session_key': str(result.get('session_key') or ''),
+                'run_id': str(result.get('run_id') or ''),
+                'task_id': str(result.get('task_id') or ''),
+                'reason': str(result.get('reason', '') or ''),
+            }})
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
-        reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
-        result_profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
-        result_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
-        extra_allowed, extra_reply, qqma_delivery_state = _apply_qqma_turn_entitlement(
-            phase='model_result', scene=scene, user_id=user_id, group_id=group_id,
-            content=content, message_id=message_id, delivery_state=qqma_delivery_state,
+        return finalize_model_result(
+            payload=payload, result=result, scene=scene, user_id=user_id,
+            group_id=group_id, content=content, message_id=str(message_id or ''),
+            current_text=current_text, delivery_state=qqma_delivery_state,
             audit_events=audit_events,
-            usage_facts={'task_type': str(payload.get('task_type') or ''), 'run_id': str(result.get('run_id') or ''), 'backend_used': str(result.get('backend_used') or ''), 'tool_names': result_tools.get('tool_names') or [], 'reply': reply},
         )
-        if not extra_allowed:
-            return str(extra_reply or ''), audit_events
-        qqma_direct_reply = True
-        audit_events.append({'event_type': 'answer_topic_validation_started', 'payload': {'current_text': current_text[:200], 'reply_preview': reply[:200]}})
-        audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'debug_backend': debug_backend or 'persistent'}})
-        profile = result.get('profile', {}) if isinstance(result.get('profile'), dict) else {}
-        metadata = result.get('metadata', {}) if isinstance(result.get('metadata'), dict) else {}
-        _emit_plugin_event('qqa.qqma_metadata_observed.v1', {
-            'group_id': str(group_id or '') if scene == 'group' else '', 'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''), 'text': current_text if scene == 'group' else '', 'metadata': metadata,
-        }, audit_events)
-        if scene == 'group':
-            _emit_plugin_event('qqa.qqma_moderation_actions.v1', {
-                'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
-                'message_id': str(message_id or ''), 'actions': metadata.get('moderation_actions'),
-            }, audit_events)
-        reply, metadata, _delivery_effects = _postprocess_qqma_output(
-            reply=reply,
-            metadata=metadata,
-            scene=scene,
-            user_id=user_id,
-            group_id=group_id,
-            message_id=message_id,
-            task_type=str(payload.get('task_type') or ''),
-            audit_events=audit_events,
-            current_text=current_text,
-        )
-        manager_tools = profile.get('manager_tools', {}) if isinstance(profile.get('manager_tools'), dict) else {}
-        if manager_tools:
-            audit_events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})
     except Exception as exc:
         audit_events.append({'event_type': 'persistent_dispatch_failed', 'payload': {'content': content, 'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500]}})
-        reply = 'NO_REPLY'
+        return 'NO_REPLY', audit_events
     finally:
         if acquired_sync_lock:
             release(conversation_id)
-
-    reply = _append_delivery_effect(final_outbound_text_guard(reply), qqma_delivery_state.get('delivery_effect'), user_id)
-    if qqma_direct_reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
-        audit_events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'reply_user_id': qqma_reply_user_id, 'message_id': str(message_id or '')}})
-    _append_conversation_turn(user_id, group_id, 'assistant', reply)
-    return reply, audit_events

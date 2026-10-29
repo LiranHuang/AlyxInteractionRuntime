@@ -247,7 +247,7 @@ class AirTaskStore:
         self.db.execute('BEGIN IMMEDIATE')
         try:
             row = self.db.execute(
-                """SELECT task_id,session_id,reply,delivery_context,delivery_attempts
+                """SELECT task_id,session_id,payload,reply,delivery_context,delivery_attempts
                      FROM air_tasks
                     WHERE account=? AND state='completed' AND delivery_state='claimed'
                       AND delivery_owner=? ORDER BY rowid LIMIT 1""",
@@ -255,7 +255,7 @@ class AirTaskStore:
             ).fetchone()
             if row is None:
                 row = self.db.execute(
-                    """SELECT task_id,session_id,reply,delivery_context,delivery_attempts
+                    """SELECT task_id,session_id,payload,reply,delivery_context,delivery_attempts
                          FROM air_tasks
                         WHERE account=? AND state='completed' AND delivery_state='pending'
                         ORDER BY rowid LIMIT 1""",
@@ -270,7 +270,7 @@ class AirTaskStore:
                             WHERE task_id=? AND delivery_state='pending'""",
                         (owner, now_ms, row[0]),
                     )
-                    row = (*row[:4], int(row[4] or 0) + 1)
+                    row = (*row[:5], int(row[5] or 0) + 1)
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -280,9 +280,10 @@ class AirTaskStore:
         return {
             'task_id': str(row[0]),
             'session_id': str(row[1]),
-            'reply': json.loads(row[2]),
-            'delivery_context': json.loads(row[3]),
-            'delivery_attempt': int(row[4] or 0),
+            'payload': json.loads(row[2]),
+            'reply': json.loads(row[3]),
+            'delivery_context': json.loads(row[4]),
+            'delivery_attempt': int(row[5] or 0),
         }
 
     def release_delivery(self, task_id: str, account: str, owner: str, error: str) -> None:

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from .openclaw_persistent_backend import generate_reply_via_persistent_session
 from .reply_normalizer import final_outbound_text_guard, normalize_model_reply
 from .config_service import load_runtime_config
+from .air_task_runtime import get_air_task_runtime
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
@@ -23,6 +25,18 @@ FALLBACK_REPLY = {
 
 def load_config() -> dict:
     return load_runtime_config()
+
+
+def configured_backend_mode() -> str:
+    override = os.environ.get('ALYX_MODEL_BACKEND_MODE', '').strip().lower()
+    if override:
+        return override
+    cfg = load_config()
+    return str((cfg.get('model_backend') or {}).get('mode') or 'persistent').strip().lower()
+
+
+def uses_air_task_runtime() -> bool:
+    return configured_backend_mode() == 'air_mcp'
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -128,7 +142,25 @@ def should_escalate_to_search(content: str, task_type: str) -> tuple[bool, str]:
 def generate_reply(payload: dict, timeout_seconds: int) -> dict:
     task_type = str(payload.get('task_type', 'chat') or 'chat')
     cfg = load_config()
-    mode = str((cfg.get('model_backend') or {}).get('mode') or 'persistent').strip().lower()
+    mode = configured_backend_mode()
+    if mode == 'air_mcp':
+        delivery_context = payload.get('_air_delivery_context')
+        if not isinstance(delivery_context, dict):
+            return _generic_api_fallback('air_delivery_context_missing')
+        try:
+            submission = get_air_task_runtime().submit_model_task(payload, delivery_context)
+        except Exception as exc:
+            _log('air_task_submit_failed', {
+                'task_type': task_type, 'error_type': exc.__class__.__name__,
+                'error': str(exc)[:300],
+            })
+            return _generic_api_fallback('air_task_submit_failed', str(exc))
+        return {
+            'reply': '', 'safety': 'ok', 'reason': 'air_task_pending',
+            'backend_used': 'air_mcp', 'fallback_used': False,
+            'reply_suppressed': True, 'task_id': submission['task_id'],
+            'session_key': submission['session_id'],
+        }
     if mode == 'generic_api':
         generic_config = cfg.get('generic_api') if isinstance(cfg.get('generic_api'), dict) else {}
         return _generate_reply_via_generic_api(payload, generic_config)
