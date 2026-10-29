@@ -37,6 +37,7 @@ def test_one_air_service_exposes_exactly_two_listeners() -> None:
     air = compose["services"]["air"]
     assert air["restart"] == "always"
     assert air["command"] == ["air"]
+    assert air["environment"]["ALYX_MODEL_BACKEND_MODE"] == "air_mcp"
     assert air["environment"]["ALYX_SNOWLUMA_TOKEN"] == "${ALYX_SNOWLUMA_TOKEN:?set ALYX_SNOWLUMA_TOKEN for this AIR instance}"
     assert air["ports"] == [
         "${ALYX_INGRESS_BIND_HOST:-127.0.0.1}:${ALYX_INGRESS_HOST_PORT:-18910}:18910",

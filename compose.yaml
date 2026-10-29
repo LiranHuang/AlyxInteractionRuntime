@@ -13,6 +13,7 @@ services:
       ALYX_INSTANCE: ${ALYX_INSTANCE}
       ALYX_RUNTIME_ROOT: /run/alyx/runtime
       ALYX_INBOUND_ADAPTER: snowluma
+      ALYX_MODEL_BACKEND_MODE: air_mcp
       ALYX_INGRESS_PORT: 18910
       ALYX_MCP_PORT: 18911
       ALYX_MCP_TOKEN: ${ALYX_MCP_TOKEN:?set ALYX_MCP_TOKEN for this AIR instance}
