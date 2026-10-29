@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from dataclasses import asdict, dataclass
@@ -58,9 +59,26 @@ DATASETS = (
     Dataset('arsenal', 'merit/arsenal/audit.jsonl', 'merit/arsenal/audit.jsonl'),
     Dataset('arsenal', 'merit/arsenal/qqma_dispatches.jsonl', 'merit/arsenal/qqma_dispatches.jsonl'),
     Dataset('arsenal', 'merit/arsenal/giftcard_market.json', 'merit/arsenal/giftcard_market.json'),
+    Dataset('arsenal', 'merit/arsenal/secret.key', 'merit/arsenal/secret.key', strategy='replace_source', required=True),
+    Dataset('arsenal', 'merit/arsenal/payment_qr.json', 'merit/arsenal/payment_qr.json', strategy='replace_source'),
+    Dataset('arsenal', 'merit/arsenal/shop_front.json', 'merit/arsenal/shop_front.json', strategy='replace_source'),
+    Dataset('arsenal', 'merit/arsenal/steam_balance_account.json', 'merit/arsenal/steam_balance_account.json', strategy='replace_source'),
+    Dataset('arsenal', 'merit/arsenal/images', 'merit/arsenal/images', strategy='tree_replace_source', kind='tree'),
+    Dataset(
+        'arsenal',
+        'merit/arsenal/payment_qr_sources',
+        'merit/arsenal/payment_qr_sources',
+        strategy='tree_replace_source',
+        kind='tree',
+    ),
+    Dataset('economy', 'merit/order_history.jsonl', 'merit/order_history.jsonl'),
+    Dataset('economy', 'merit/weekly_salary.json', 'merit/weekly_salary.json'),
+    Dataset('arsenal', 'merit/legion_gift_codes.json', 'merit/legion_gift_codes.json'),
+    Dataset('arsenal', 'merit/private_documents', 'merit/private_documents', kind='tree'),
     Dataset('economy', 'group_level_quota/usage.json', 'group_level_quota/usage.json'),
     Dataset('moderation', 'spam_guard.json', 'spam_guard.json'),
     Dataset('wotb', 'wotb_news_watch.json', 'wotb_news_watch.json'),
+    Dataset('interaction_trigger', 'qqma_proactive_scheduler.json', 'qqma_proactive_scheduler.json', strategy='merge_mapping'),
     Dataset(
         'alyx_daily_welfare',
         'plugins/alyx_daily_welfare/scheduler.json',
@@ -78,6 +96,11 @@ DATASETS = (
         kind='tree',
     ),
     Dataset('team_match', 'team_match', 'team_match', kind='tree'),
+    Dataset('farm', 'farm_selection_images', 'plugins/farm/farm_selection_images', kind='tree'),
+    Dataset('pocket_palou', 'pocket_palou_avatar_icons', 'plugins/pocket_palou/pocket_palou_avatar_icons', kind='tree'),
+    Dataset('pocket_palou', 'pocket_palou_gym_leaders', 'plugins/pocket_palou/pocket_palou_gym_leaders', kind='tree'),
+    Dataset('join_workflows', 'group_identity_index', 'group_identity_index', kind='tree'),
+    Dataset('meme_learning', 'plugins/meme_learning', 'plugins/meme_learning', strategy='tree_replace_source', kind='tree'),
     Dataset(
         'weekly_legion_report',
         'weekly_reports',
@@ -93,7 +116,94 @@ DATASETS = (
         kind='tree',
         exclude_prefixes=('generated/',),
     ),
-    Dataset('soulx_singing', 'plugins/soulx_singing', 'plugins/soulx_singing', kind='tree'),
+    Dataset(
+        'soulx_singing',
+        'plugins/soulx_singing',
+        'plugins/soulx_singing',
+        kind='tree',
+        exclude_prefixes=('generated/',),
+    ),
+    Dataset(
+        'memory',
+        'group_memory',
+        'plugins/memory/data/group_memory',
+        source_domain='memory_derived',
+        strategy='tree_merge_memory_markdown',
+        required=True,
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'user_memory',
+        'plugins/memory/data/user_memory',
+        source_domain='memory_derived',
+        strategy='tree_merge_memory_markdown',
+        required=True,
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'group_recent_context',
+        'plugins/memory/data/group_recent_context',
+        source_domain='memory_derived',
+        strategy='tree_preserve_target',
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'user_recent_context',
+        'plugins/memory/data/user_recent_context',
+        source_domain='memory_derived',
+        strategy='tree_preserve_target',
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'user_profile_v2',
+        'plugins/memory/data/user_profile_v2',
+        source_domain='memory_derived',
+        strategy='tree_replace_source',
+        required=True,
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'user_profiles',
+        'plugins/memory/data/user_profiles',
+        source_domain='memory_derived',
+        strategy='tree_replace_source',
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'archive',
+        'plugins/memory/data/archive',
+        source_domain='memory_derived',
+        strategy='tree_preserve_target',
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'group_profile_v2',
+        'plugins/memory/data/group_profile_v2',
+        source_domain='memory_workspace',
+        strategy='tree_replace_source',
+        kind='tree',
+    ),
+    Dataset(
+        'memory',
+        'knowledge_base',
+        'plugins/memory/data/knowledge_base',
+        source_domain='memory_workspace',
+        strategy='tree_replace_source',
+        kind='tree',
+    ),
+    Dataset('memory', 'persona_memory.json', 'plugins/memory/data/persona_memory.json', 'memory_workspace', 'replace_source'),
+    Dataset('affinity', 'alyx_wardrobe.json', 'plugins/memory/data/alyx_wardrobe.json', 'memory_workspace', 'replace_source'),
+    Dataset('memory', 'forward_incidents.sqlite3', 'plugins/memory/data/forward_incidents.sqlite3', 'memory_workspace', 'replace_source'),
+    Dataset('memory', 'long_term_memory.json', 'plugins/memory/data/long_term_memory.json', 'memory_workspace', 'replace_source'),
+    Dataset('memory', 'user_profiles.json', 'plugins/memory/data/user_profiles.json', 'memory_workspace', 'replace_source'),
+    Dataset('memory', 'group_summaries.json', 'plugins/memory/data/group_summaries.json', 'memory_workspace', 'replace_source'),
 )
 
 
@@ -191,6 +301,48 @@ def _json_is_empty(path: Path) -> bool:
     return isinstance(value, (dict, list)) and not value
 
 
+def _memory_markdown_blocks(text: str) -> tuple[str, list[str]]:
+    header: list[str] = []
+    blocks: list[list[str]] = []
+    current: list[str] | None = None
+    for raw in str(text or '').splitlines():
+        if raw.startswith('### '):
+            if current:
+                blocks.append(current)
+            current = [raw]
+        elif current is None:
+            header.append(raw)
+        else:
+            current.append(raw)
+    if current:
+        blocks.append(current)
+    return '\n'.join(header).strip(), ['\n'.join(block).strip() for block in blocks if any(line.strip() for line in block)]
+
+
+def _memory_markdown_block_key(block: str) -> str:
+    match = re.search(r'^\[message_id:\s*([^\]]+)\]\s*$', block, re.MULTILINE)
+    if match and match.group(1).strip():
+        return f'message:{match.group(1).strip()}'
+    normalized = ' '.join(str(block or '').split()).lower()
+    return 'content:' + hashlib.sha256(normalized.encode('utf-8')).hexdigest()
+
+
+def _merged_memory_markdown_bytes(source_path: Path, target_path: Path) -> bytes:
+    source_header, source_blocks = _memory_markdown_blocks(source_path.read_text(encoding='utf-8', errors='strict'))
+    target_header, target_blocks = _memory_markdown_blocks(target_path.read_text(encoding='utf-8', errors='strict'))
+    seen: set[str] = set()
+    merged: list[str] = []
+    for block in [*source_blocks, *target_blocks]:
+        key = _memory_markdown_block_key(block)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(block.rstrip())
+    header = source_header or target_header
+    sections = [section for section in (header, *merged) if section]
+    return ('\n\n'.join(sections).rstrip() + '\n').encode('utf-8')
+
+
 def _tree_plan(source_root: Path, target_root: Path, dataset: Dataset) -> tuple[str, str, int]:
     if not source_root.is_dir():
         return ('required_source_missing' if dataset.required else 'source_missing', '', 0)
@@ -201,6 +353,7 @@ def _tree_plan(source_root: Path, target_root: Path, dataset: Dataset) -> tuple[
     digest = hashlib.sha256()
     missing = 0
     replaceable = 0
+    target_preserved = 0
     for source_path in files:
         relative = source_path.relative_to(source_root)
         source_digest = _sha256(source_path)
@@ -213,6 +366,14 @@ def _tree_plan(source_root: Path, target_root: Path, dataset: Dataset) -> tuple[
         elif _sha256(target_path) != source_digest:
             if dataset.strategy == 'tree_replace_empty_json' and _json_is_empty(target_path):
                 replaceable += 1
+            elif dataset.strategy == 'tree_replace_source':
+                replaceable += 1
+            elif dataset.strategy == 'tree_preserve_target':
+                target_preserved += 1
+            elif dataset.strategy == 'tree_merge_memory_markdown' and target_path.suffix.lower() == '.md':
+                merged_digest = hashlib.sha256(_merged_memory_markdown_bytes(source_path, target_path)).hexdigest()
+                if merged_digest != _sha256(target_path):
+                    replaceable += 1
             else:
                 return 'conflict', digest.hexdigest(), len(files)
     if missing or replaceable:
@@ -221,6 +382,8 @@ def _tree_plan(source_root: Path, target_root: Path, dataset: Dataset) -> tuple[
             digest.hexdigest(),
             len(files),
         )
+    if target_preserved:
+        return 'target_preserved', digest.hexdigest(), len(files)
     return 'identical', digest.hexdigest(), len(files)
 
 
@@ -228,13 +391,27 @@ def _copy_tree_missing(source_root: Path, target_root: Path, dataset: Dataset) -
     for source_path in _tree_files(source_root, dataset):
         relative = source_path.relative_to(source_root)
         target_path = target_root / relative
+        payload: bytes | None = None
         if target_path.exists():
             if target_path.is_file() and _sha256(target_path) == _sha256(source_path):
                 continue
-            if not (
+            if target_path.is_file() and dataset.strategy == 'tree_preserve_target':
+                continue
+            if target_path.is_file() and dataset.strategy == 'tree_replace_source':
+                payload = source_path.read_bytes()
+            elif (
                 target_path.is_file()
-                and dataset.strategy == 'tree_replace_empty_json'
-                and _json_is_empty(target_path)
+                and dataset.strategy == 'tree_merge_memory_markdown'
+                and target_path.suffix.lower() == '.md'
+            ):
+                payload = _merged_memory_markdown_bytes(source_path, target_path)
+            if not (
+                payload is not None
+                or (
+                    target_path.is_file()
+                    and dataset.strategy == 'tree_replace_empty_json'
+                    and _json_is_empty(target_path)
+                )
             ):
                 raise MigrationConflict(f'target tree conflict: {dataset.plugin}:{relative.as_posix()}')
         target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,8 +422,13 @@ def _copy_tree_missing(source_root: Path, target_root: Path, dataset: Dataset) -
         os.close(descriptor)
         temporary_path = Path(temporary_name)
         try:
-            shutil.copy2(source_path, temporary_path)
-            if _sha256(temporary_path) != _sha256(source_path):
+            if payload is None:
+                shutil.copy2(source_path, temporary_path)
+                expected_digest = _sha256(source_path)
+            else:
+                temporary_path.write_bytes(payload)
+                expected_digest = hashlib.sha256(payload).hexdigest()
+            if _sha256(temporary_path) != expected_digest:
                 raise RuntimeError(f'migration checksum mismatch: {dataset.plugin}:{relative.as_posix()}')
             os.replace(temporary_path, target_path)
         finally:
@@ -331,6 +513,8 @@ def plan(
             elif dataset.strategy == 'merge_named_mapping':
                 merged = _merged_named_mapping_bytes(source_path, target_path, dataset.merge_key)
                 status = 'identical' if hashlib.sha256(merged).hexdigest() == _sha256(target_path) else 'merge'
+            elif dataset.strategy == 'replace_source':
+                status = 'replace_source'
             elif dataset.strategy == 'replace_empty' and _target_is_empty(target_path, dataset.empty_kind):
                 status = 'replace_empty'
             else:
@@ -375,7 +559,7 @@ def apply(
                 dataset,
             )
             continue
-        if item['status'] not in {'copy', 'merge', 'replace_empty'}:
+        if item['status'] not in {'copy', 'merge', 'replace_empty', 'replace_source'}:
             continue
         source_path = roots[item['source_domain']] / item['source']
         target_path = target / item['target']
@@ -395,7 +579,7 @@ def apply(
                 )
             else:
                 shutil.copy2(source_path, temporary_path)
-            if item['status'] in {'copy', 'replace_empty'} and _sha256(temporary_path) != item['source_sha256']:
+            if item['status'] in {'copy', 'replace_empty', 'replace_source'} and _sha256(temporary_path) != item['source_sha256']:
                 raise RuntimeError(f"migration checksum mismatch: {item['plugin']}")
             os.replace(temporary_path, target_path)
         finally:
@@ -407,12 +591,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description='Migrate legacy plugin user state into one AIR account state root.')
     parser.add_argument('--source-root', required=True)
     parser.add_argument('--wotb-source-root', required=True)
+    parser.add_argument('--memory-derived-source-root', required=True)
+    parser.add_argument('--memory-workspace-source-root', required=True)
     parser.add_argument('--target-root', required=True)
     parser.add_argument('--expected-account-id', required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     validate_target_account(args.target_root, args.expected_account_id)
-    external_source_roots = {'wotb': args.wotb_source_root}
+    external_source_roots = {
+        'wotb': args.wotb_source_root,
+        'memory_derived': args.memory_derived_source_root,
+        'memory_workspace': args.memory_workspace_source_root,
+    }
     result = (
         apply(
             args.source_root,

@@ -16,9 +16,13 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
     try:
         source = root / 'source'
         wotb = root / 'wotb'
+        memory_derived = root / 'memory-derived'
+        memory_workspace = root / 'memory-workspace'
         target = root / 'target'
         source.mkdir(parents=True, exist_ok=True)
         wotb.mkdir(parents=True, exist_ok=True)
+        memory_derived.mkdir(parents=True, exist_ok=True)
+        memory_workspace.mkdir(parents=True, exist_ok=True)
         target.mkdir(parents=True, exist_ok=True)
         (target / 'snowluma_active_account.json').write_text(
             json.dumps({'active_self_id': 'alyx-account'}),
@@ -58,6 +62,30 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         (source / 'plugins/cosyvoice_tts/human_samples/reference.wav').write_bytes(b'voice')
         (source / 'plugins/cosyvoice_tts/generated').mkdir(parents=True, exist_ok=True)
         (source / 'plugins/cosyvoice_tts/generated/cache.wav').write_bytes(b'cache')
+        (source / 'merit/arsenal/images').mkdir(parents=True, exist_ok=True)
+        (source / 'merit/arsenal/images/product.png').write_bytes(b'product-image')
+        (source / 'merit/arsenal/secret.key').parent.mkdir(parents=True, exist_ok=True)
+        (source / 'merit/arsenal/secret.key').write_bytes(b'test-secret')
+        (source / 'merit/arsenal/shop_front.json').write_text('{"products":["legacy"]}', encoding='utf-8')
+        (memory_derived / 'group_memory').mkdir(parents=True, exist_ok=True)
+        (memory_derived / 'group_memory/group_memory_g1_2026-10-29.md').write_text(
+            '# group_memory\n\n### 2026-10-29 10:00\n[user_id: u1]\n[message_id: old-message]\n\nold memory\n\n---\n',
+            encoding='utf-8',
+        )
+        (memory_derived / 'user_memory').mkdir(parents=True, exist_ok=True)
+        (memory_derived / 'user_memory/u1.md').write_text(
+            '# user_memory_v2\n[user_id: u1]\n\n### 2026-10-29 10:00\n[user_id: u1]\n[group_id: g1]\n[message_id: old-user-message]\n\nold user memory\n\n---\n',
+            encoding='utf-8',
+        )
+        (memory_derived / 'group_recent_context').mkdir(parents=True, exist_ok=True)
+        (memory_derived / 'group_recent_context/g1.md').write_text('legacy context\n', encoding='utf-8')
+        (memory_derived / 'user_profile_v2').mkdir(parents=True, exist_ok=True)
+        (memory_derived / 'user_profile_v2/u1.json').write_text('{"source":"legacy"}', encoding='utf-8')
+        (memory_workspace / 'group_profile_v2').mkdir(parents=True, exist_ok=True)
+        (memory_workspace / 'group_profile_v2/g1.json').write_text('{"profile":"legacy"}', encoding='utf-8')
+        (memory_workspace / 'knowledge_base').mkdir(parents=True, exist_ok=True)
+        (memory_workspace / 'knowledge_base/readme.md').write_text('knowledge\n', encoding='utf-8')
+        (memory_workspace / 'persona_memory.json').write_text('{"persona":"alyx"}', encoding='utf-8')
         (wotb / 'bindings.json').write_text(
             json.dumps({'global': {'old-user': {'nickname': 'old'}}}),
             encoding='utf-8',
@@ -90,7 +118,27 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             json.dumps({'jobs': {'new-job': {'status': 'pending'}}, 'updated_at': 20}),
             encoding='utf-8',
         )
-        external_roots = {'wotb': wotb}
+        (target / 'merit/arsenal').mkdir(parents=True, exist_ok=True)
+        (target / 'merit/arsenal/shop_front.json').write_text('{"products":[]}', encoding='utf-8')
+        (target / 'plugins/memory/data/group_memory').mkdir(parents=True, exist_ok=True)
+        (target / 'plugins/memory/data/group_memory/group_memory_g1_2026-10-29.md').write_text(
+            '# group_memory\n\n### 2026-10-29 11:00\n[user_id: u2]\n[message_id: new-message]\n\nnew memory\n\n---\n',
+            encoding='utf-8',
+        )
+        (target / 'plugins/memory/data/user_memory').mkdir(parents=True, exist_ok=True)
+        (target / 'plugins/memory/data/user_memory/u1.md').write_text(
+            '# user_memory_v2\n[user_id: u1]\n\n### 2026-10-29 11:00\n[user_id: u1]\n[group_id: g1]\n[message_id: new-user-message]\n\nnew user memory\n\n---\n',
+            encoding='utf-8',
+        )
+        (target / 'plugins/memory/data/group_recent_context').mkdir(parents=True, exist_ok=True)
+        (target / 'plugins/memory/data/group_recent_context/g1.md').write_text('current context\n', encoding='utf-8')
+        (target / 'plugins/memory/data/user_profile_v2').mkdir(parents=True, exist_ok=True)
+        (target / 'plugins/memory/data/user_profile_v2/u1.json').write_text('{"source":"new"}', encoding='utf-8')
+        external_roots = {
+            'wotb': wotb,
+            'memory_derived': memory_derived,
+            'memory_workspace': memory_workspace,
+        }
 
         before = {(item['plugin'], item['target']): item['status'] for item in plan(
             source,
@@ -106,6 +154,10 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         assert before[('join_workflows', 'join_request')] == 'merge_tree'
         assert before[('alyx_daily_welfare', 'plugins/alyx_daily_welfare/scheduler.json')] == 'merge'
         assert before[('cosyvoice_tts', 'plugins/cosyvoice_tts')] == 'copy_tree'
+        assert before[('arsenal', 'merit/arsenal/shop_front.json')] == 'replace_source'
+        assert before[('memory', 'plugins/memory/data/group_memory')] == 'merge_tree'
+        assert before[('memory', 'plugins/memory/data/group_recent_context')] == 'target_preserved'
+        assert before[('memory', 'plugins/memory/data/user_profile_v2')] == 'merge_tree'
 
         migrated = {(item['plugin'], item['target']): item['status'] for item in apply(
             source,
@@ -121,6 +173,10 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         assert migrated[('join_workflows', 'join_request')] == 'identical'
         assert migrated[('alyx_daily_welfare', 'plugins/alyx_daily_welfare/scheduler.json')] == 'identical'
         assert migrated[('cosyvoice_tts', 'plugins/cosyvoice_tts')] == 'identical'
+        assert migrated[('arsenal', 'merit/arsenal/shop_front.json')] == 'identical'
+        assert migrated[('memory', 'plugins/memory/data/group_memory')] == 'identical'
+        assert migrated[('memory', 'plugins/memory/data/group_recent_context')] == 'target_preserved'
+        assert migrated[('memory', 'plugins/memory/data/user_profile_v2')] == 'identical'
         assert json.loads((target / 'plugins/deer/deer_checkin.json').read_text(encoding='utf-8'))['users']['user']['streak'] == 3
         suggestions = json.loads((target / 'plugins/wotb/auto_bind_suggestions.json').read_text(encoding='utf-8'))
         assert set(suggestions) == {'old-group:old-user', 'new-group:new-user'}
@@ -137,6 +193,16 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         }
         assert (target / 'plugins/cosyvoice_tts/human_samples/reference.wav').read_bytes() == b'voice'
         assert not (target / 'plugins/cosyvoice_tts/generated/cache.wav').exists()
+        assert (target / 'merit/arsenal/images/product.png').read_bytes() == b'product-image'
+        assert (target / 'merit/arsenal/secret.key').read_bytes() == b'test-secret'
+        merged_group_memory = (target / 'plugins/memory/data/group_memory/group_memory_g1_2026-10-29.md').read_text(encoding='utf-8')
+        assert merged_group_memory.count('[message_id: old-message]') == 1
+        assert merged_group_memory.count('[message_id: new-message]') == 1
+        merged_user_memory = (target / 'plugins/memory/data/user_memory/u1.md').read_text(encoding='utf-8')
+        assert merged_user_memory.count('[message_id: old-user-message]') == 1
+        assert merged_user_memory.count('[message_id: new-user-message]') == 1
+        assert (target / 'plugins/memory/data/group_recent_context/g1.md').read_text(encoding='utf-8') == 'current context\n'
+        assert json.loads((target / 'plugins/memory/data/user_profile_v2/u1.json').read_text(encoding='utf-8'))['source'] == 'legacy'
 
         apply(source, target, expected_account_id='alyx-account', external_source_roots=external_roots)
         (target / 'join_request/history.jsonl').write_text('{"event":"new"}\n', encoding='utf-8')
