@@ -8,6 +8,7 @@ import binascii
 import json
 import os
 import re
+import subprocess
 import uuid
 
 
@@ -24,6 +25,24 @@ class DshSubmissionUncertain(RuntimeError):
         super().__init__('DSH submission outcome is unconfirmed')
         self.session_key = session_key
         self.candidate_run_id = request_id
+
+
+def _credential_from_windows_user_environment(name: str) -> str:
+    """Read a named user secret without persisting it in the WSL service unit."""
+    if os.name == 'nt':
+        return ''
+    try:
+        result = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+             "[Console]::Out.Write([Environment]::GetEnvironmentVariable($args[0], [EnvironmentVariableTarget]::User))", name],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return result.stdout.strip() if result.returncode == 0 else ''
 
 
 def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dict]:
@@ -94,7 +113,10 @@ class DshClient:
         allowed_host = host in {'127.0.0.1', 'localhost', 'host.docker.internal'} or (bridge_enabled and isinstance(bridge_host, ipaddress.IPv4Address) and bridge_host.is_private)
         if not allowed_host or not isinstance(account, str) or not account.strip() or not isinstance(credential_env, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', credential_env):
             raise ValueError('invalid DSH account configuration')
-        return cls(host, port, authority, account, os.environ.get(credential_env, '')), account
+        credential = os.environ.get(credential_env, '')
+        if not credential and profile.get('windows_user_credential') is True:
+            credential = _credential_from_windows_user_environment(credential_env)
+        return cls(host, port, authority, account, credential), account
 
     def submit_worker_request(self, account: str, request: dict, *, prepare_images=None) -> dict:
         """Submit one AIR request and return the existing asynchronous worker receipt."""

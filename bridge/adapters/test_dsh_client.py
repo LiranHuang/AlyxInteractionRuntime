@@ -119,6 +119,18 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(client._host, '172.17.128.1')
             self.assertEqual(account, 'alyx')
 
+    def test_explicit_windows_user_credential_is_used_only_when_service_environment_lacks_it(self):
+        cfg = {'dsh': {'host': '172.17.128.1', 'port': self.server.server_port,
+                       'authority': f'127.0.0.1:{self.server.server_port}',
+                       'account': 'alyx', 'credential_env': 'AIR_TEST_CLIENT_SECRET',
+                       'wsl_bridge': True, 'windows_user_credential': True}}
+        with patch.dict(os.environ, {}, clear=True), \
+             patch('bridge.adapters.dsh_client._credential_from_windows_user_environment', return_value='c' * 32) as lookup:
+            client, account = DshClient.from_config(cfg)
+        self.assertEqual(account, 'alyx')
+        self.assertEqual(client._credential, 'c' * 32)
+        lookup.assert_called_once_with('AIR_TEST_CLIENT_SECRET')
+
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
         request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好', 'extra_system_prompt': 'business instructions'}
         receipt = self.client.submit_worker_request('alyx', request)
