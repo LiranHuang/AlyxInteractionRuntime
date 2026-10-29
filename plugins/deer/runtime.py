@@ -74,6 +74,19 @@ AVATAR_DIR = STATE_DIR / 'deer_checkin_avatars'
 ASSET_DIR = SERVICE_ROOT / 'assets' / 'deer_checkin'
 STICKER_DIR = SERVICE_ROOT / 'assets' / 'stickers'
 
+
+def configure_state_dir(state_dir: str | Path | None) -> None:
+    """Bind all mutable deer state to the plugin-owned runtime directory."""
+    global STATE_DIR, STATE_PATH, LOCK_PATH, IMAGE_DIR, AVATAR_DIR
+    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    if not root.is_absolute():
+        root = SERVICE_ROOT.parent / root
+    STATE_DIR = root.resolve()
+    STATE_PATH = STATE_DIR / 'deer_checkin.json'
+    LOCK_PATH = STATE_DIR / 'deer_checkin.lock'
+    IMAGE_DIR = STATE_DIR / 'deer_checkin_images'
+    AVATAR_DIR = STATE_DIR / 'deer_checkin_avatars'
+
 BOT_QQ_IDS = {'2267236706'}
 FEATURE_NAME = 'deer_checkin'
 GLOBAL_PRIVATE_SCOPE_ID = '__private__'

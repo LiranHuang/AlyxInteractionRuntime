@@ -33,6 +33,7 @@ class FarmPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        ironblood_farm.configure_state_dir(services.state_dir)
         ironblood_farm.configure_framework_bridge(services.framework_bridge())
         self._configure_optional_services()
 

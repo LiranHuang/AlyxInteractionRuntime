@@ -74,6 +74,17 @@ def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
 STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'ironblood_farm.json'
 LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
+
+
+def configure_state_dir(state_dir: str | Path | None) -> None:
+    """Bind all mutable farm state to the plugin-owned runtime directory."""
+    global STATE_DIR, STATE_PATH, LOCK_PATH
+    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    if not root.is_absolute():
+        root = SERVICE_ROOT.parent / root
+    STATE_DIR = root.resolve()
+    STATE_PATH = STATE_DIR / 'ironblood_farm.json'
+    LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
 SHOP_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'shop_items'
 SHOP_ICON_MANIFEST_PATH = SHOP_ICON_DIR / 'manifest.json'
 ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'

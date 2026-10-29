@@ -85,6 +85,18 @@ GYM_ASSET_DIR = SERVICE_ROOT / 'assets' / 'pocket_palou'
 GYM_LEADER_ASSET_DIR = GYM_ASSET_DIR / 'gym_leaders'
 GYM_BADGE_ASSET_DIR = GYM_ASSET_DIR / 'gym_badges'
 
+
+def configure_state_dir(state_dir: str | Path | None) -> None:
+    """Bind all mutable pocket-palou state to the plugin-owned runtime directory."""
+    global STATE_DIR, STATE_PATH, LOCK_PATH, PALOU_AVATAR_ICON_DIR
+    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    if not root.is_absolute():
+        root = SERVICE_ROOT.parent / root
+    STATE_DIR = root.resolve()
+    STATE_PATH = STATE_DIR / 'pocket_palou.json'
+    LOCK_PATH = STATE_DIR / 'pocket_palou.lock'
+    PALOU_AVATAR_ICON_DIR = STATE_DIR / 'pocket_palou_avatar_icons'
+
 FEATURE_NAME = 'pocket_palou'
 GLOBAL_GROUP_ID = '__global__'
 MASTER_USER_IDS: set[str] = set()

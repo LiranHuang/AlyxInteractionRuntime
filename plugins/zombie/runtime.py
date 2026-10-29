@@ -31,6 +31,16 @@ def configure(*, framework: FrameworkBridge | None = None) -> None:
     _FRAMEWORK = framework
 
 
+def configure_state_dir(state_dir: str | Path | None) -> None:
+    global STATE_DIR, STATE_PATH, LOCK_PATH
+    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    if not root.is_absolute():
+        root = SERVICE_ROOT.parent / root
+    STATE_DIR = root.resolve()
+    STATE_PATH = STATE_DIR / 'zombie_base.json'
+    LOCK_PATH = STATE_DIR / 'zombie_base.lock'
+
+
 def _framework() -> FrameworkBridge:
     if _FRAMEWORK is None:
         raise RuntimeError('zombie framework bridge is not configured')

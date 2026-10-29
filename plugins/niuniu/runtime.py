@@ -31,6 +31,17 @@ STATE_DIR = SERVICE_ROOT / 'state'
 STATE_PATH = STATE_DIR / 'niuniu_duel.json'
 LOCK_PATH = STATE_DIR / 'niuniu_duel.lock'
 
+
+def configure_state_dir(state_dir: str | Path | None) -> None:
+    """Bind all mutable niuniu state to the plugin-owned runtime directory."""
+    global STATE_DIR, STATE_PATH, LOCK_PATH
+    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    if not root.is_absolute():
+        root = SERVICE_ROOT.parent / root
+    STATE_DIR = root.resolve()
+    STATE_PATH = STATE_DIR / 'niuniu_duel.json'
+    LOCK_PATH = STATE_DIR / 'niuniu_duel.lock'
+
 FEATURE_NAME = 'niuniu_duel'
 GLOBAL_GROUP_ID = '__global__'
 FATIGUE_MAX_VALUE = 20

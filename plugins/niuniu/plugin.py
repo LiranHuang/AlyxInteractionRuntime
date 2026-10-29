@@ -35,6 +35,7 @@ class NiuniuPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        niuniu_duel.configure_state_dir(services.state_dir)
         self._apply_runtime_config()
 
     def _apply_runtime_config(self) -> None:

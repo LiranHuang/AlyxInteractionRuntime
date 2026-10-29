@@ -46,6 +46,7 @@ class PocketPalouPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        pocket_palou.configure_state_dir(services.state_dir)
         pocket_palou.configure_framework_bridge(services.framework_bridge())
         try:
             profile = self.services.plugin_service('persona_progression')

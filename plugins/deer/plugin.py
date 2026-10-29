@@ -25,6 +25,7 @@ class DeerPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        deer_checkin.configure_state_dir(services.state_dir)
         deer_checkin.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
