@@ -6,8 +6,6 @@ import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +13,7 @@ import yaml
 
 from qqa_core import PluginRuntime, load_plugin_manifests
 from qqa_plugin_sdk import PluginServices
+from qq_agent_service.app.air_task_runtime import get_air_task_runtime
 from qq_agent_service.app.audit_logger import AUDIT_PATH, audit, read_tail_lines
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
@@ -354,38 +353,35 @@ def run_plugin_action(
     return {'success': True, 'plugin': plugin_name, 'action': action, 'result': result}
 
 
-def _fetch_json(url: str, timeout: float = 1.5) -> dict[str, Any]:
-    try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(url, timeout=timeout) as response:
-            data = json.loads(response.read().decode('utf-8'))
-            return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, urllib.error.URLError):
-        return {}
-
-
 def runtime_status(runtime: PluginRuntime) -> dict[str, Any]:
     host = runtime.host()
     if not host.plugins:
         host.load()
     snowluma = read_snowluma_account_state()
-    worker = _fetch_json('http://127.0.0.1:18916/health')
     runtime_config = load_runtime_config()
-    persistent = runtime_config.get('persistent_backend') if isinstance(runtime_config.get('persistent_backend'), dict) else {}
-    backend_ready = bool(worker.get('gateway_client_ready'))
+    mode = str(
+        os.environ.get('ALYX_MODEL_BACKEND_MODE')
+        or (runtime_config.get('model_backend') or {}).get('mode')
+        or ''
+    ).strip().lower()
+    task_store_ready = False
+    task_store_error = ''
+    try:
+        task_store_ready = get_air_task_runtime().path.is_file()
+    except Exception as exc:
+        task_store_error = exc.__class__.__name__
     return {
         'service': {'status': 'ok', 'plugin_count': len(host.plugins)},
-        'worker': {'status': 'ok' if worker else 'down', 'details': worker},
-        'backend': {
-            'status': 'ok' if backend_ready else 'down',
-            'mode': str((runtime_config.get('model_backend') or {}).get('mode') or ''),
-            'implementation': str(persistent.get('implementation') or ''),
-            'session_key': str(worker.get('session_key') or ''),
-            'last_error': str(worker.get('last_error') or ''),
+        'air_mcp': {
+            'status': 'ok' if mode == 'air_mcp' and task_store_ready else 'down',
+            'mode': mode,
+            'contract': 'air-mcp.v1',
+            'task_store': 'ready' if task_store_ready else 'unavailable',
+            'last_error': task_store_error,
         },
         'snowluma': {
             'status': 'ok' if bool(snowluma.get('api_ready')) else 'down',
-            'account_id': str(snowluma.get('account_id') or ''),
+            'account_id': str(snowluma.get('active_self_id') or snowluma.get('account_id') or ''),
         },
         'timestamp': int(time.time()),
     }

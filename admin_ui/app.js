@@ -40,10 +40,9 @@ function setView(name,plugin=null){
 function statusLabel(value){return value==="ok"?"正常":"异常"}
 function renderStatus(status,catalog){
   const defs=[
-    ["QQA Core",status.service,"统一服务 / 18910"],
-    ["Worker",status.worker,"Gateway / 18916"],
-    ["QQ Gateway",status.napcat,status.napcat.account_id||"未连接"],
-    ["OpenClaw / QQMA",status.backend,(status.backend.mode||"—")+" · "+(status.backend.implementation||"—")]
+    ["AIR Runtime",status.service,"插件与路由运行时"],
+    ["AIR MCP",status.air_mcp,(status.air_mcp.contract||"—")+" · 18911"],
+    ["SnowLuma",status.snowluma,status.snowluma.account_id||"未连接"]
   ];
   const grid=$("statusGrid");grid.replaceChildren();
   defs.forEach(def=>{

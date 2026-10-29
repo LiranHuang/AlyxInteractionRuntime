@@ -1,16 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-printf '== services ==\n'
-printf '-- qqagent-worker --\n'
-systemctl --user --no-pager --full status qqagent-worker.service --lines=0 || true
-printf '\n-- qqagent --\n'
-systemctl --user --no-pager --full status qqagent.service --lines=0 || true
-printf '\n== rollback standby ==\n'
-systemctl --user --no-pager --full status qqmanager.service --lines=0 || true
-printf '\n== health ==\n'
-printf '18910: '
-curl -fsS http://127.0.0.1:18910/health || echo 'down'
-printf '\n18916: '
-curl -fsS http://127.0.0.1:18916/health || echo 'down'
-printf '\n\n== listening ports ==\n'
-ss -ltnp | grep -E ':(18910|18914|18916)\\b' || true
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+env_file="${1:-${ALYX_COMPOSE_ENV_FILE:-}}"
+[[ -n "$env_file" ]] || { echo 'usage: scripts/status.sh <instance-env-file>' >&2; exit 64; }
+[[ -f "$env_file" ]] || { echo "AIR instance env file not found: $env_file" >&2; exit 66; }
+
+compose=(docker compose --env-file "$env_file" -f "$repo_root/compose.yaml")
+"${compose[@]}" ps air
+"${compose[@]}" exec -T air python3 -c \
+  "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:18910/health', timeout=3).read().decode())"

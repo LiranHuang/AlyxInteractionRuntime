@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+for path in \
+  "$ROOT/Dockerfile" \
+  "$ROOT/compose.yaml" \
+  "$ROOT/deploy/docker/entrypoint.sh" \
+  "$ROOT/scripts/restart.sh" \
+  "$ROOT/scripts/status.sh"; do
+  [[ -f "$path" ]] || { echo "missing AIR deployment file: $path" >&2; exit 1; }
+done
+
+for retired in \
+  "$ROOT/deploy/systemd/qqagent-worker.service" \
+  "$ROOT/deploy/wsl/start_qqagent_worker.sh"; do
+  [[ ! -e "$retired" ]] || { echo "retired Worker deployment remains: $retired" >&2; exit 1; }
+done
+
+grep -Fq 'EXPOSE 18910 18911' "$ROOT/Dockerfile"
+grep -Fq 'CMD ["air"]' "$ROOT/Dockerfile"
+grep -Fq 'ALYX_MODEL_BACKEND_MODE: air_mcp' "$ROOT/compose.yaml"
+grep -Fq 'ALYX_INGRESS_PORT: 18910' "$ROOT/compose.yaml"
+grep -Fq 'ALYX_MCP_PORT: 18911' "$ROOT/compose.yaml"
+[[ "$(grep -c '^  [a-zA-Z0-9_-]*:$' "$ROOT/compose.yaml")" -eq 1 ]]
+! grep -Eq 'worker:|account_reconciler:|18916' "$ROOT/compose.yaml"
+
+for script in "$ROOT/scripts/restart.sh" "$ROOT/scripts/status.sh"; do
+  grep -Fq 'docker compose' "$script"
+  grep -Fq 'compose.yaml' "$script"
+  ! grep -Eq 'systemctl|qqagent-worker|18916' "$script"
+done
+
+! grep -Eq '127\.0\.0\.1:18916|persistent_backend|qqagent-worker' "$ROOT/qq_agent_service/app/admin_console.py"
+grep -Fq 'AIR MCP' "$ROOT/admin_ui/app.js"
+grep -Fq 'status.air_mcp' "$ROOT/admin_ui/app.js"
+grep -Fq '<title>AIR 管理台</title>' "$ROOT/admin_ui/index.html"
+! grep -Eq 'Worker|18916|status\.worker|status\.backend' "$ROOT/admin_ui/app.js"
+bash -n "$ROOT/scripts/restart.sh" "$ROOT/scripts/status.sh" "$ROOT/scripts/test_air_container_owner.sh"
+printf 'PASS: AIR container is the only deployment owner and exposes exactly ingress plus MCP\n'

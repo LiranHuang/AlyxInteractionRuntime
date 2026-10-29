@@ -1,40 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-wait_health() {
-  local name="$1"
-  local url="$2"
-  local attempts="${3:-30}"
-  local delay="${4:-1}"
-
-  printf '%s: ' "$name"
-  for ((i = 1; i <= attempts; i++)); do
-    if curl -fsS --max-time 2 "$url"; then
-      printf '\n'
-      return 0
-    fi
-    if (( i < attempts )); then
-      sleep "$delay"
-    fi
-  done
-  printf 'health check failed after %s attempts\n' "$attempts" >&2
-  return 1
-}
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ "${1:-}" == "--check" ]]; then
   exit 0
 fi
 
-systemctl --user restart qqagent-worker.service
-systemctl --user restart qqagent.service
+env_file="${1:-${ALYX_COMPOSE_ENV_FILE:-}}"
+[[ -n "$env_file" ]] || { echo 'usage: scripts/restart.sh <instance-env-file>' >&2; exit 64; }
+[[ -f "$env_file" ]] || { echo "AIR instance env file not found: $env_file" >&2; exit 66; }
 
-systemctl --user is-active --quiet qqagent-worker.service
-systemctl --user is-active --quiet qqagent.service
-
-printf '== qqagent-worker ==\n'
-systemctl --user --no-pager --full status qqagent-worker.service --lines=0 || true
-printf '\n== qqagent ==\n'
-systemctl --user --no-pager --full status qqagent.service --lines=0 || true
-printf '\n== health ==\n'
-wait_health '18910' 'http://127.0.0.1:18910/health'
-wait_health '18916' 'http://127.0.0.1:18916/health'
+compose=(docker compose --env-file "$env_file" -f "$repo_root/compose.yaml")
+"${compose[@]}" restart air
+"${compose[@]}" ps air
+for ((attempt = 1; attempt <= 30; attempt++)); do
+  if "${compose[@]}" exec -T air python3 -c \
+    "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18910/health', timeout=3)"; then
+    exit 0
+  fi
+  (( attempt < 30 )) && sleep 1
+done
+echo 'AIR health check failed after restart' >&2
+exit 1
