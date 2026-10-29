@@ -35,3 +35,25 @@ def test_disabled_economy_does_not_read_or_mutate_assets(monkeypatch, tmp_path):
     assert '签到' in reply and '功勋' not in reply
     reply = deer._makeup('off', '12345', 'A', 6, economy_enabled=False)
     assert '补鹿成功' in reply and '功勋' not in reply
+
+
+def test_deer_duplicate_checks_use_economy_owned_asset_service(monkeypatch):
+    from contextlib import nullcontext
+    from plugins.economy.plugin import EconomyPlugin
+    from plugins.economy.state import asset_service
+
+    rows = [
+        {'user_id': '12345', 'type': 'checkin', 'created_at': '2026-07-07T12:00', 'reason': '鹿管每日签到：每月全勤'},
+        {'user_id': '99999', 'type': 'checkin', 'created_at': '2026-07-08T12:00', 'reason': '鹿管每日签到'},
+    ]
+    monkeypatch.setattr(asset_service, 'AssetLock', nullcontext)
+    monkeypatch.setattr(asset_service, 'load_unlocked', lambda: {'transactions': rows})
+    previous = deer._ECONOMY_SERVICE
+    try:
+        deer.configure_economy_service(EconomyPlugin())
+        assert deer._asset_has_deer_merit_grant('12345', '2026-07-07')
+        assert not deer._asset_has_deer_merit_grant('12345', '2026-07-08')
+        assert deer._asset_has_deer_monthly_full_attendance_grant('12345', '2026-07')
+        assert not deer._asset_has_deer_monthly_full_attendance_grant('99999', '2026-07')
+    finally:
+        deer.configure_economy_service(previous)

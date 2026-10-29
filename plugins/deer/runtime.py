@@ -18,8 +18,7 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import is_feature_enabled
-from plugins.economy.state import asset_service
-from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state.merit_economy import EconomyError
 from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.state.merit_wallet import MeritError
 from qq_agent_service.app.time_service import beijing_now
@@ -27,6 +26,24 @@ from qq_agent_service.app.time_service import beijing_now
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 _WOTB_SERVICE: Any | None = None
+_ECONOMY_SERVICE: Any | None = None
+
+
+def configure_economy_service(service: Any | None) -> None:
+    global _ECONOMY_SERVICE
+    _ECONOMY_SERVICE = service
+
+
+def fund_receive_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_receive_user(*args, **kwargs)
+
+
+def fund_grant_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_grant_user(*args, **kwargs)
 
 
 def configure_wotb_service(service: Any | None) -> None:
@@ -387,20 +404,9 @@ def _asset_has_deer_merit_grant(user_id: str, date_key: str) -> bool:
     if not uid or not day:
         return False
     try:
-        with asset_service.AssetLock():
-            data = asset_service.load_unlocked()
-            txs = data.get('transactions') if isinstance(data.get('transactions'), list) else []
-            for row in txs:
-                if not isinstance(row, dict):
-                    continue
-                if str(row.get('user_id') or '') != uid:
-                    continue
-                if str(row.get('type') or '') != 'checkin':
-                    continue
-                if not str(row.get('created_at') or '').startswith(day):
-                    continue
-                if str(row.get('reason') or '').startswith('鹿管每日签到'):
-                    return True
+        if _ECONOMY_SERVICE is None:
+            raise RuntimeError('economy service unavailable')
+        return bool(_ECONOMY_SERVICE.has_asset_transaction(uid, tx_type='checkin', created_prefix=day, reason_prefix='鹿管每日签到'))
     except Exception as exc:
         audit('deer_merit_existing_check_failed', target_id=safe_user_id(uid), date_key=day, reason=type(exc).__name__)
     return False
@@ -412,20 +418,9 @@ def _asset_has_deer_monthly_full_attendance_grant(user_id: str, month_key: str) 
     if not uid or not month:
         return False
     try:
-        with asset_service.AssetLock():
-            data = asset_service.load_unlocked()
-            txs = data.get('transactions') if isinstance(data.get('transactions'), list) else []
-            for row in txs:
-                if not isinstance(row, dict):
-                    continue
-                if str(row.get('user_id') or '') != uid:
-                    continue
-                if str(row.get('type') or '') != 'checkin':
-                    continue
-                if not str(row.get('created_at') or '').startswith(month):
-                    continue
-                if '每月全勤' in str(row.get('reason') or ''):
-                    return True
+        if _ECONOMY_SERVICE is None:
+            raise RuntimeError('economy service unavailable')
+        return bool(_ECONOMY_SERVICE.has_asset_transaction(uid, tx_type='checkin', created_prefix=month, reason_contains='每月全勤'))
     except Exception as exc:
         audit('deer_monthly_full_attendance_existing_check_failed', target_id=safe_user_id(uid), month_key=month, reason=type(exc).__name__)
     return False

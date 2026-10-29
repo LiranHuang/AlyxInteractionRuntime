@@ -115,6 +115,25 @@ class EconomyPlugin:
         from plugins.economy.state.merit_economy import fund_grant_user
         return fund_grant_user(user_id, amount, reason, operator_user_id, tx_type=tx_type)
 
+    def has_asset_transaction(self, user_id: str, *, tx_type: str, created_prefix: str, reason_prefix: str = '', reason_contains: str = '') -> bool:
+        from plugins.economy.state import asset_service
+        uid = str(user_id or '').strip()
+        period = str(created_prefix or '').strip()
+        if not uid or not period:
+            return False
+        with asset_service.AssetLock():
+            data = asset_service.load_unlocked()
+            rows = data.get('transactions') if isinstance(data.get('transactions'), list) else []
+            return any(
+                isinstance(row, dict)
+                and str(row.get('user_id') or '') == uid
+                and str(row.get('type') or '') == tx_type
+                and str(row.get('created_at') or '').startswith(period)
+                and str(row.get('reason') or '').startswith(reason_prefix)
+                and reason_contains in str(row.get('reason') or '')
+                for row in rows
+            )
+
     def grant_merit(
         self,
         user_id: str,
