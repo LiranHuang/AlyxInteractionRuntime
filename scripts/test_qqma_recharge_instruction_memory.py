@@ -190,3 +190,20 @@ def test_failed_recharge_submission_does_not_consume_instruction_context(monkeyp
     )
     assert result['submitted'] is False
     assert consumed == []
+def test_recharge_submission_keeps_one_identity_across_retries(monkeypatch):
+    from plugins.arsenal import qqma_recharge_dispatcher as dispatcher
+    from qq_agent_service.app import model_backend
+
+    seen = []
+    def submit(payload, timeout_seconds):
+        seen.append(dict(payload))
+        return {'reason': 'persistent_unavailable'} if len(seen) == 1 else {'run_id': 'accepted', 'reply_suppressed': True}
+    monkeypatch.setattr(model_backend, 'generate_reply', submit)
+    monkeypatch.setattr(dispatcher, 'RECHARGE_SESSION_PERSISTENT_UNAVAILABLE_RETRY_DELAY_SECONDS', 0)
+    result = dispatcher._submit_to_recharge_session('test', operator_user_id='operator', source_order_id='order')
+    assert result['submitted'] is True
+    assert len(seen) == 2
+    assert seen[0]['idempotency_key'] == seen[1]['idempotency_key']
+    assert seen[0]['idempotency_key'].startswith('arsenal-recharge:')
+    dispatcher._submit_to_recharge_session('test', operator_user_id='operator', source_order_id='order')
+    assert seen[2]['idempotency_key'] != seen[0]['idempotency_key']

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,8 @@ def _submit_to_recharge_session(
     session_key = _recharge_session_key_for_order(source_order_id)
     payload = {
         'task_type': str(task_type or 'qqma_recharge_dispatch'),
+        # One identity per submission, retained across the bounded retry loop.
+        'idempotency_key': f'arsenal-recharge:{uuid.uuid4().hex}',
         'recharge_prompt_mode': str(recharge_prompt_mode or AUTONOMOUS_PROMPT_MODE),
         'content': content,
         'raw_content': content,
