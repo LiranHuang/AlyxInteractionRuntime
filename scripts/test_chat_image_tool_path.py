@@ -331,11 +331,12 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
 
 
 if __name__ == '__main__':
+    test_image_context_plugin_projection_through_runtime()
+    test_observed_image_routing_is_owned_by_interaction_trigger()
     test_chat_image_sources_do_not_become_model_attachments()
     test_regular_chat_image_sources_forward_up_to_ten_paths()
     test_direct_model_image_attachment_selection_remains_limited_to_four()
     test_regular_worker_request_forwards_ten_image_tool_sources()
-    test_l1_image_recall_does_not_reduce_current_image_tool_sources_to_four()
     test_quoted_image_sources_are_marked_as_reference_images()
     test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool()
     test_worker_request_keeps_image_paths_as_source_facts_only()
