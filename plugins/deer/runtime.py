@@ -526,7 +526,7 @@ def _load_wotb_binding(user_id: str) -> dict[str, Any] | None:
     try:
         if _WOTB_SERVICE is None:
             return None
-        item = _WOTB_SERVICE.binding_for_user(uid)
+        item = _WOTB_SERVICE.global_binding_for_user(uid)
         if isinstance(item, dict) and str(item.get('nickname') or '').strip():
             return item
     except Exception as exc:

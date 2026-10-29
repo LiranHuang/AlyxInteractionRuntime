@@ -49,12 +49,21 @@ class WotbRouteService:
         uid = str(user_id or '').strip()
         if not uid:
             return []
-        bindings = wotb_runtime._load_bindings()  # noqa: SLF001
+        bindings = wotb_runtime._load_json(wotb_runtime.BINDINGS_PATH, {})  # noqa: SLF001
         if not isinstance(bindings, dict):
             return []
         buckets = [bindings.get('global')] + [value for key, value in bindings.items() if key != 'global']
         return [row for bucket in buckets if isinstance(bucket, dict)
                 for row in [bucket.get(uid)] if isinstance(row, dict)]
+
+    def global_binding_for_user(self, user_id: str | None) -> dict[str, Any] | None:
+        uid = str(user_id or '').strip()
+        if not uid:
+            return None
+        bindings = wotb_runtime._load_json(wotb_runtime.BINDINGS_PATH, {})  # noqa: SLF001
+        bucket = bindings.get('global') if isinstance(bindings, dict) else None
+        item = bucket.get(uid) if isinstance(bucket, dict) else None
+        return item if isinstance(item, dict) else None
 
     def suggest_auto_bind_for_unbound(self, context: dict[str, Any], content: str = '') -> str:
         return wotb_runtime.suggest_auto_bind_for_unbound(context, content)

@@ -212,7 +212,7 @@ def configure_wotb_service(service: Any | None) -> None:
 def _bound_game_id_for_user(user_id: str) -> str:
     if _WOTB_SERVICE is None:
         raise RuntimeError('wotb_binding_service_unavailable')
-    record = _WOTB_SERVICE.binding_for_user(str(user_id or ''))
+    record = _WOTB_SERVICE.global_binding_for_user(str(user_id or ''))
     if not isinstance(record, dict):
         return ''
     return str(record.get('nickname') or '').strip()

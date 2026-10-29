@@ -16,7 +16,7 @@ def test_deer_uses_wotb_service_for_binding_and_suggestion():
     from plugins.deer import runtime as deer
 
     class Service:
-        def binding_for_user(self, user_id):
+        def global_binding_for_user(self, user_id):
             return {'nickname': 'Bound'} if user_id == '12345' else None
 
         def suggest_auto_bind_for_unbound(self, context, content):
@@ -57,9 +57,12 @@ def test_farm_reads_ordered_bindings_through_wotb_service(monkeypatch):
     from qqa_plugin_sdk import PluginServices
 
     records = {'global': {'12345': {'nickname': ''}}, 'other': {'12345': {'clan_tag': 'HHC-A'}}}
-    monkeypatch.setattr(wotb_runtime, '_load_bindings', lambda: records)
+    monkeypatch.setattr(wotb_runtime, '_load_json', lambda *_: records)
     service = wotb_plugin.WotbRouteService(PluginServices())
     assert service.bindings_for_user('12345') == [records['global']['12345'], records['other']['12345']]
+    assert service.global_binding_for_user('12345') == records['global']['12345']
+    records.pop('global')
+    assert service.global_binding_for_user('12345') is None
     previous = farm._WOTB_SERVICE
     try:
         farm.configure_wotb_service(service)
@@ -75,7 +78,7 @@ def test_group_card_audit_reads_wotb_service_and_fails_closed(monkeypatch):
     from plugins.group_card_audit import runtime
 
     class Service:
-        def binding_for_user(self, user_id):
+        def global_binding_for_user(self, user_id):
             return {'nickname': 'Player'} if user_id == '12345' else None
 
     previous = runtime._WOTB_SERVICE
