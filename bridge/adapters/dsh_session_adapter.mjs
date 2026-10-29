@@ -28,20 +28,21 @@ async function admit(controller, request, signal, llm) {
       !win32.isAbsolute(cwd) || !Array.isArray(content) || !content.length) {
     throw new TypeError('invalid DSH session request');
   }
-  let resolved = await controller.resolveAgent(sessionId);
+  const sessions = controller.agents;
+  if (typeof sessions?.resolveAgent !== 'function') throw new Error('DSH session resolution is unavailable');
+  let resolved = await sessions.resolveAgent(sessionId);
   if (resolved.error?.code === 'session/not-found') {
     const created = await controller.create({ sessionId, cwd, agentPreset: preset });
     if (created.sessionId !== sessionId || created.agentPreset !== preset) {
       throw new Error('DSH created a different session or preset');
     }
-    resolved = await controller.resolveAgent(sessionId);
+    resolved = await sessions.resolveAgent(sessionId);
   }
   if (resolved.error) throw resolved.error;
   const agent = resolved.agent;
   if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
-  const sessions = controller.agents;
   if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
     throw new Error('DSH session model selection is unavailable');
   }

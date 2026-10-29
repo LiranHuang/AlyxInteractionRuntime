@@ -7,7 +7,7 @@ const request = { sessionId: 'air-123', cwd: 'D:\\AlyxWorkspaces', preset: 'alyx
 function controller(header = { cwd: request.cwd, agentPreset: request.preset }, events = []) {
   const calls = [];
   const agent = { id: request.sessionId, session: { header, snapshotEvents: () => events } };
-  return { calls, llm: { async resolveCallConfig(x) { return x; } }, agents: { async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, value) { calls.push(value); } }, async resolveAgent() { calls.push('resolve'); return { agent }; },
+  return { calls, llm: { async resolveCallConfig(x) { return x; } }, agents: { async resolveAgent() { calls.push('resolve'); return { agent }; }, async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, value) { calls.push(value); } },
     async create() { calls.push('create'); throw new Error('unexpected create'); },
     async selectModel(value) { calls.push(value); },
     async prompt(value) { calls.push(value); return { accepted: true }; } };
@@ -31,23 +31,23 @@ test('rejects workspace and current preset mismatches before prompting', async (
 
 test('fails closed when session-only model selection is unavailable', async () => {
   const c = controller();
-  c.agents = {};
+  delete c.agents.selectForNextRequest;
   await assert.rejects(submitBoundSession(c, request), /model selection is unavailable/);
   assert.deepEqual(c.calls, ['resolve']);
 });
 
 test('rejects a silently substituted session identity', async () => {
   const c = controller();
-  c.resolveAgent = async () => ({ error: { code: 'session/not-found' } });
+  c.agents.resolveAgent = async () => ({ error: { code: 'session/not-found' } });
   c.create = async () => ({ sessionId: 'different', agentPreset: 'alyx' });
   await assert.rejects(submitBoundSession(c, request), /different session/);
 });
 
 test('creates a missing session with the requested workspace and preset', async () => {
   const c = controller();
-  const resolve = c.resolveAgent;
+  const resolve = c.agents.resolveAgent;
   let first = true;
-  c.resolveAgent = async () => {
+  c.agents.resolveAgent = async () => {
     if (first) { first = false; return { error: { code: 'session/not-found' } }; }
     return resolve();
   };
@@ -62,17 +62,17 @@ test('does not create a session when resolution fails for another reason', async
   const c = controller();
   const failure = new Error('session writer held');
   failure.code = 'session/writer-held';
-  c.resolveAgent = async () => ({ error: failure });
+  c.agents.resolveAgent = async () => ({ error: failure });
   await assert.rejects(submitBoundSession(c, request), error => error === failure);
   assert.deepEqual(c.calls, []);
 });
 
 test('concurrent submissions create the bound session only once', async () => {
   const c = controller();
-  const resolve = c.resolveAgent;
+  const resolve = c.agents.resolveAgent;
   let exists = false;
   let creations = 0;
-  c.resolveAgent = async () => exists ? resolve() : { error: { code: 'session/not-found' } };
+  c.agents.resolveAgent = async () => exists ? resolve() : { error: { code: 'session/not-found' } };
   c.create = async () => {
     creations++;
     await new Promise(resolve => setTimeout(resolve, 10));

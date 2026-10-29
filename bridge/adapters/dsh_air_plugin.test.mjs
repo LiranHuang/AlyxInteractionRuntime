@@ -18,7 +18,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     effect(fn) { return fn(); },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
     llm: { async resolveCallConfig(x) { return x; } },
-    sessionController: { agents: { async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, x) { calls.push(x); } }, async resolveAgent() { return { agent }; }, async prompt(x) { calls.push(x); return { accepted: true }; } },
+    sessionController: { agents: { async resolveAgent() { return { agent }; }, async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, x) { calls.push(x); } }, async prompt(x) { calls.push(x); return { accepted: true }; } },
   };
   try {
     apply(ctx, { accounts: {
