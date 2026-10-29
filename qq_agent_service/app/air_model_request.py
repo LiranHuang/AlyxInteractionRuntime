@@ -537,6 +537,7 @@ def build_model_request(
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
+        "model": str(payload.get("model") or ""),
         "content": content,
         "extra_system_prompt": extra_system_prompt,
         "response_contract": response_contract,

@@ -1,6 +1,7 @@
 """Durable task ownership for model adapters; transport and delivery stay separate."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -47,6 +48,14 @@ class AirTaskStore:
             backend_session_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
             PRIMARY KEY(account, session_id)
         )''')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS air_conversations (
+            account TEXT NOT NULL, conversation_id TEXT NOT NULL,
+            session_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            reset_revision INTEGER NOT NULL DEFAULT 0,
+            model_override TEXT, updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(account, conversation_id),
+            UNIQUE(account, session_id)
+        )''')
         self.db.execute("""UPDATE air_tasks SET delivery_state='pending'
                            WHERE state='completed' AND delivery_state='waiting_result'""")
         self.db.commit()
@@ -60,6 +69,196 @@ class AirTaskStore:
         if not isinstance(value, str) or not value.strip() or len(value) > 256 or any(ord(char) < 32 for char in value):
             raise ValueError(f'invalid {name}')
         return value.strip()
+
+    @staticmethod
+    def _rotated_session_id(conversation_id: str, generation: int) -> str:
+        suffix = f':v{generation}'
+        if len(conversation_id) + len(suffix) <= 256:
+            return f'{conversation_id}{suffix}'
+        digest = hashlib.sha256(conversation_id.encode('utf-8')).hexdigest()[:32]
+        return f'conversation:{digest}{suffix}'
+
+    def _ensure_conversation_locked(self, account: str, conversation_id: str) -> tuple[str, int, int, str]:
+        row = self.db.execute(
+            '''SELECT session_id,generation,reset_revision,model_override
+                 FROM air_conversations WHERE account=? AND conversation_id=?''',
+            (account, conversation_id),
+        ).fetchone()
+        if row is None:
+            now_ms = self._now_ms()
+            self.db.execute(
+                '''INSERT INTO air_conversations(
+                       account,conversation_id,session_id,generation,reset_revision,updated_at_ms
+                   ) VALUES(?,?,?,?,?,?)''',
+                (account, conversation_id, conversation_id, 1, 0, now_ms),
+            )
+            return conversation_id, 1, 0, ''
+        return str(row[0]), int(row[1]), int(row[2]), str(row[3] or '')
+
+    @staticmethod
+    def _conversation_result(
+        conversation_id: str,
+        session_id: str,
+        generation: int,
+        reset_revision: int,
+        model_override: str,
+    ) -> dict[str, Any]:
+        return {
+            'conversation_id': conversation_id,
+            'session_id': session_id,
+            'generation': generation,
+            'reset_revision': reset_revision,
+            'model_override': model_override,
+        }
+
+    def resolve_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            session_id, generation, reset_revision, model_override = self._ensure_conversation_locked(
+                account, conversation_id,
+            )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self._conversation_result(
+            conversation_id, session_id, generation, reset_revision, model_override,
+        )
+
+    def rotate_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            previous_session_id, generation, _reset_revision, model_override = self._ensure_conversation_locked(
+                account, conversation_id,
+            )
+            generation += 1
+            session_id = self._rotated_session_id(conversation_id, generation)
+            now_ms = self._now_ms()
+            self.db.execute(
+                '''UPDATE air_conversations
+                      SET session_id=?,generation=?,reset_revision=0,updated_at_ms=?
+                    WHERE account=? AND conversation_id=?''',
+                (session_id, generation, now_ms, account, conversation_id),
+            )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        result = self._conversation_result(conversation_id, session_id, generation, 0, model_override)
+        result['previous_session_id'] = previous_session_id
+        return result
+
+    def reset_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        """Reset backend context without changing AIR's logical session id."""
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            session_id, generation, reset_revision, model_override = self._ensure_conversation_locked(
+                account, conversation_id,
+            )
+            now_ms = self._now_ms()
+            cancelled = self.db.execute(
+                '''UPDATE air_tasks
+                      SET state='cancelled',owner=NULL,backend_session_id=NULL,updated_at_ms=?
+                    WHERE account=? AND session_id=?
+                      AND (state IN ('pending','claimed')
+                           OR (state='completed' AND delivery_state!='delivered'))''',
+                (now_ms, account, session_id),
+            ).rowcount
+            self.db.execute(
+                'DELETE FROM air_session_bindings WHERE account=? AND session_id=?',
+                (account, session_id),
+            )
+            reset_revision += 1
+            self.db.execute(
+                '''UPDATE air_conversations SET reset_revision=?,updated_at_ms=?
+                    WHERE account=? AND conversation_id=?''',
+                (reset_revision, now_ms, account, conversation_id),
+            )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        result = self._conversation_result(
+            conversation_id, session_id, generation, reset_revision, model_override,
+        )
+        result['cancelled_tasks'] = int(cancelled)
+        return result
+
+    def stop_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            session_id, generation, reset_revision, model_override = self._ensure_conversation_locked(
+                account, conversation_id,
+            )
+            now_ms = self._now_ms()
+            cancelled = self.db.execute(
+                '''UPDATE air_tasks SET state='cancelled',owner=NULL,updated_at_ms=?
+                    WHERE account=? AND session_id=?
+                      AND (state IN ('pending','claimed')
+                           OR (state='completed' AND delivery_state!='delivered'))''',
+                (now_ms, account, session_id),
+            ).rowcount
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        result = self._conversation_result(
+            conversation_id, session_id, generation, reset_revision, model_override,
+        )
+        result['cancelled_tasks'] = int(cancelled)
+        return result
+
+    def set_conversation_model(self, account: str, conversation_id: str, model_id: str) -> dict[str, Any]:
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        model_id = self._identifier(model_id, 'model')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            session_id, generation, reset_revision, _current_model = self._ensure_conversation_locked(
+                account, conversation_id,
+            )
+            self.db.execute(
+                '''UPDATE air_conversations SET model_override=?,updated_at_ms=?
+                    WHERE account=? AND conversation_id=?''',
+                (model_id, self._now_ms(), account, conversation_id),
+            )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self._conversation_result(
+            conversation_id, session_id, generation, reset_revision, model_id,
+        )
+
+    def conversation_status(self, account: str, conversation_id: str) -> dict[str, Any]:
+        account = self._identifier(account, 'account')
+        conversation_id = self._identifier(conversation_id, 'conversation')
+        status = self.resolve_conversation(account, conversation_id)
+        binding = self.db.execute(
+            '''SELECT owner,backend_session_id,updated_at_ms FROM air_session_bindings
+                WHERE account=? AND session_id=?''',
+            (account, status['session_id']),
+        ).fetchone()
+        active_tasks = self.db.execute(
+            '''SELECT COUNT(*) FROM air_tasks
+                WHERE account=? AND session_id=? AND state IN ('pending','claimed')''',
+            (account, status['session_id']),
+        ).fetchone()
+        status.update({
+            'adapter_id': str(binding[0] or '') if binding else '',
+            'backend_session_id': str(binding[1] or '') if binding else '',
+            'binding_updated_at_ms': int(binding[2] or 0) if binding else 0,
+            'active_tasks': int(active_tasks[0] or 0) if active_tasks else 0,
+        })
+        return status
 
     def submit(
         self,

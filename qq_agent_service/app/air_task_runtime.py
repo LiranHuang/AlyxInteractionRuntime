@@ -85,6 +85,30 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.bind_session(task_id, account, owner, backend_session_id)
 
+    def resolve_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.resolve_conversation(account, conversation_id)
+
+    def rotate_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.rotate_conversation(account, conversation_id)
+
+    def reset_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.reset_conversation(account, conversation_id)
+
+    def stop_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.stop_conversation(account, conversation_id)
+
+    def set_conversation_model(self, account: str, conversation_id: str, model_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.set_conversation_model(account, conversation_id, model_id)
+
+    def conversation_status(self, account: str, conversation_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.conversation_status(account, conversation_id)
+
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             response_contract = self._store.completion_response_contract(task_id, account, owner)

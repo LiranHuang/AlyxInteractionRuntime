@@ -127,7 +127,13 @@ def submit_air_model_task(
     if not current_text:
         raise ValueError('AIR plugin model task has no content')
     speaker = prepared.get('current_speaker') if isinstance(prepared.get('current_speaker'), dict) else {}
-    resolved_session_id = str(session_id or '').strip() or conversation_key(uid, gid)
+    conversation_id = str(session_id or '').strip() or conversation_key(uid, gid)
+    task_runtime = get_air_task_runtime()
+    session_state = task_runtime.resolve_conversation(resolved_account_id, conversation_id)
+    resolved_session_id = str(session_state['session_id'])
+    model_override = str(session_state.get('model_override') or '').strip()
+    if model_override:
+        prepared['model'] = model_override
     prepared['message_id'] = mid
     prepared['_air_session_id'] = resolved_session_id
     prepared['_openclaw_ingress'] = {
@@ -153,7 +159,7 @@ def submit_air_model_task(
         reply_to_bot_mention=False, delivery_state=delivery_state,
         task_type=str(prepared.get('task_type') or 'chat'),
     )
-    return get_air_task_runtime().submit_model_task(prepared, delivery_context)
+    return task_runtime.submit_model_task(prepared, delivery_context)
 
 
 def _build_qqma_prompt_payload(**kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:

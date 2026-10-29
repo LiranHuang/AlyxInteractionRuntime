@@ -174,32 +174,24 @@ def test_status_command_uses_current_session_status() -> None:
     status.assert_called_once_with('group', '534612161', 'group-1')
 
 
-def test_status_prefers_realtime_gateway_model_over_local_pin() -> None:
-    gateway_response = {'messages': [{'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'provider': 'openai', 'model': 'gpt-5.6-terra'}]}
+def test_status_reads_the_air_owned_session_without_worker_or_gateway() -> None:
+    session_runtime = SimpleNamespace(conversation_status=lambda account, conversation: {
+        'session_id': 'group:group-1:v2', 'generation': 2, 'reset_revision': 1,
+        'model_override': 'openai/gpt-6-luna', 'adapter_id': 'dsh-alyx',
+        'backend_session_id': 'backend-thread-1', 'active_tasks': 1,
+    })
     with (
-        patch.object(runtime, '_current_session_key', return_value='agent:qqmanageragent:conv:test'),
-        patch.object(runtime, '_read_json', return_value={'agent:qqmanageragent:conv:test': {'modelOverride': 'openai/gpt-5.5'}}),
-        patch.object(runtime, 'current_qqma_primary_model', return_value='openai/gpt-5.6-terra'),
-        patch.object(runtime, '_available_models', return_value=[]),
-        patch.object(runtime, '_probe_worker_health', return_value={'status': 'ok', 'gateway_client_ready': True}),
-        patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=json.dumps(gateway_response))),
+        patch.object(runtime, '_active_account_id', return_value='account-a'),
+        patch.object(runtime, 'get_air_task_runtime', return_value=session_runtime),
+        patch.object(runtime, '_available_models', return_value=['openai/gpt-6-luna']),
     ):
-        reply = runtime._status_reply('private', '534612161', '')
-    assert '当前会话实时模型: openai/gpt-5.6-terra' in reply
-    assert 'openai/gpt-5.5' not in reply
-
-
-def test_status_falls_back_to_local_pin_when_gateway_lookup_fails() -> None:
-    with (
-        patch.object(runtime, '_current_session_key', return_value='agent:qqmanageragent:conv:test'),
-        patch.object(runtime, '_read_json', return_value={'agent:qqmanageragent:conv:test': {'modelOverride': 'openai/gpt-5.5'}}),
-        patch.object(runtime, 'current_qqma_primary_model', return_value='openai/gpt-5.6-terra'),
-        patch.object(runtime, '_available_models', return_value=[]),
-        patch.object(runtime, '_probe_worker_health', return_value={'status': 'ok', 'gateway_client_ready': True}),
-        patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='{}')),
-    ):
-        reply = runtime._status_reply('private', '534612161', '')
-    assert '当前会话实时模型: openai/gpt-5.5' in reply
+        reply = runtime._status_reply('group', '534612161', 'group-1')
+    assert 'session: group:group-1:v2' in reply
+    assert '上下文重置次数: 1' in reply
+    assert '当前会话模型: openai/gpt-6-luna' in reply
+    assert '适配器: dsh-alyx' in reply
+    assert '后端会话: backend-thread-1' in reply
+    assert 'worker:' not in reply
 
 
 def test_pending_model_selection_updates_agent_default() -> None:
@@ -207,15 +199,14 @@ def test_pending_model_selection_updates_agent_default() -> None:
     with (
         patch.object(runtime, 'is_system_master', return_value=True),
         patch.object(runtime, '_pop_pending_models', return_value=pending),
-        patch.object(runtime, '_current_session_key', return_value='session-key'),
         patch.object(runtime, '_set_session_model', return_value=(True, '已触发 Gateway 重启喵。')) as switch,
     ):
         decision = _decision(scene='group', group_id='group-1', content='2')
     assert decision['outcome'] == 'handled'
     assert decision['reason'] == 'pending_model_selection'
-    assert 'QQMA 默认模型' in decision['reply']
+    assert 'AIR 会话模型' in decision['reply']
     assert 'openai/gpt-5.6-luna' in decision['reply']
-    switch.assert_called_once_with('session-key', 'openai/gpt-5.6-luna')
+    switch.assert_called_once_with('group:group-1', 'openai/gpt-5.6-luna')
 
 
 def test_unrecognized_ordinary_content_passes() -> None:
@@ -510,7 +501,6 @@ def test_native_framework_has_the_single_session_control_owner() -> None:
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     router_source = (SERVICE_ROOT / 'app/router.py').read_text(encoding='utf-8')
     native_source = (SERVICE_ROOT / 'app/qqma_session_control.py').read_text(encoding='utf-8')
-    worker_source = (SERVICE_ROOT / 'node_helpers/openclaw_gateway_worker_server.js').read_text(encoding='utf-8')
     assert not (ROOT / 'plugins/qqma_session_control/plugin.py').exists()
     assert not (ROOT / 'plugins/qqma_session_control/runtime.py').exists()
     assert 'qqma_session_control' not in (SERVICE_ROOT / 'config/plugins.yaml').read_text(encoding='utf-8')
@@ -523,8 +513,9 @@ def test_native_framework_has_the_single_session_control_owner() -> None:
     assert 'def handle_qqma_session_control' in native_source
     assert 'def _handle_command' in native_source
     assert 'qqma_session_control.handle_command.v1' not in native_source
-    assert "req.url === '/abort'" in worker_source
-    assert "callInternalGateway('chat.abort'" in worker_source
+    assert 'get_air_task_runtime' in native_source
+    assert 'openclaw_persistent_backend' not in native_source
+    assert '127.0.0.1:18916' not in native_source
 
 
 def main() -> None:
@@ -538,8 +529,7 @@ def main() -> None:
     test_rotate_session_delegates_to_canonical_backend_owner()
     test_models_command_lists_configured_candidates()
     test_status_command_uses_current_session_status()
-    test_status_prefers_realtime_gateway_model_over_local_pin()
-    test_status_falls_back_to_local_pin_when_gateway_lookup_fails()
+    test_status_reads_the_air_owned_session_without_worker_or_gateway()
     test_pending_model_selection_updates_agent_default()
     test_unrecognized_ordinary_content_passes()
     test_disabled_slash_is_suppressed_without_running_native_command()
@@ -554,7 +544,7 @@ def main() -> None:
     test_snowluma_non_mentioned_disabled_slash_is_accepted_without_delivery()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 26/26 passed')
+    print('qqma native session-control tests: 25/25 passed')
 
 
 if __name__ == '__main__':

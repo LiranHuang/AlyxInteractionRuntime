@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -14,21 +11,15 @@ from qqa_core import control_reservations
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app.config_service import (
-    active_agent_session_key,
     available_qqma_models,
     current_qqma_primary_model,
-    get_active_agent_sessions_path,
-    get_openclaw_cli_path,
-    set_qqma_primary_model,
-    set_session_model_override,
 )
+from qq_agent_service.app.air_task_runtime import get_air_task_runtime
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-QQAGENT_ROOT = SERVICE_ROOT.parent
 PENDING_MODEL_SELECTION_PATH = SERVICE_ROOT / 'state' / 'qqma_slash_pending.json'
-OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
-OPENCLAW_BIN = str(get_openclaw_cli_path())
 PENDING_TTL_SECONDS = 120
 
 SLASH_COMMANDS = frozenset({'/reset', '/new', '/models', '/status', '/stop', '/restart'})
@@ -68,32 +59,24 @@ def build_conversation_id(group_id: str | None, user_id: str | None, lane: str =
     return f'group:{group}{suffix}' if group else f'private:{user or "unknown"}{suffix}'
 
 
-def _legacy_session_function(name: str):
-    from qq_agent_service.app import openclaw_persistent_backend
-
-    return getattr(openclaw_persistent_backend, name)
-
-
-def _cfg() -> dict[str, Any]:
-    return dict(_legacy_session_function('_cfg')())
-
-
-def _probe_worker_health(worker_url: str, timeout_seconds: int = 5) -> dict[str, Any]:
-    return dict(_legacy_session_function('_probe_worker_health')(worker_url, timeout_seconds=timeout_seconds))
-
-
-def _session_key_for_conversation(conversation_id: str, group_id: str | None, user_id: str | None, lane: str = '') -> str:
-    return str(_legacy_session_function('_session_key_for_conversation')(conversation_id, group_id, user_id, lane))
+def _active_account_id() -> str:
+    account_id = str(active_snowluma_account_id() or '').strip()
+    if not account_id:
+        raise RuntimeError('AIR account identity is not ready')
+    return account_id
 
 
 def _reset_current_conversation(conversation_id: str, group_id: str | None, user_id: str | None) -> dict[str, Any]:
-    return dict(_legacy_session_function('_reset_current_conversation')(conversation_id, group_id, user_id))
+    del group_id, user_id
+    state = get_air_task_runtime().reset_conversation(_active_account_id(), conversation_id)
+    return {'ok': True, **state}
 
 
 def rotate_conversation_session(scene: str, user_id: str | None, group_id: str | None, lane: str = '', *, reset_reason: str) -> tuple[str, str]:
-    return tuple(_legacy_session_function('rotate_conversation_session')(
-        scene, user_id, group_id, lane, reset_reason=reset_reason,
-    ))
+    del scene, reset_reason
+    conversation_id = build_conversation_id(group_id, user_id, lane)
+    state = get_air_task_runtime().rotate_conversation(_active_account_id(), conversation_id)
+    return str(state.get('previous_session_id') or ''), str(state['session_id'])
 
 
 def _normalized_slash_command(content: str) -> str:
@@ -123,26 +106,16 @@ def _available_models() -> list[str]:
     return available_qqma_models()
 
 
-def _current_session_key(scene: str, user_id: str | None, group_id: str | None) -> str:
-    conversation_id = build_conversation_id(group_id, user_id)
-    try:
-        return _session_key_for_conversation(conversation_id, group_id, user_id, '')
-    except Exception:
-        return active_agent_session_key('main')
-
-
-def _set_session_model(session_key: str, model_id: str) -> tuple[bool, str]:
-    pin_ok = set_session_model_override(session_key, model_id, source='user')
-    primary_ok = set_qqma_primary_model(model_id)
-    restart_reply = _restart_gateway() if primary_ok else ''
+def _set_session_model(conversation_id: str, model_id: str) -> tuple[bool, str]:
+    state = get_air_task_runtime().set_conversation_model(
+        _active_account_id(), conversation_id, model_id,
+    )
     _log('qqma_slash_model_switched', {
-        'session_key': session_key,
+        'session_key': str(state['session_id']),
         'model': model_id,
-        'pin_ok': pin_ok,
-        'primary_ok': primary_ok,
-        'scope': 'qqmanageragent_default',
+        'scope': 'air_conversation',
     })
-    return bool(pin_ok and primary_ok), restart_reply
+    return True, ''
 
 
 def _rotate_session(scene: str, user_id: str | None, group_id: str | None, lane: str = '') -> tuple[str, str]:
@@ -169,111 +142,44 @@ def _pop_pending_models(conversation_id: str) -> dict[str, Any] | None:
     return entry if isinstance(entry, dict) else None
 
 
-def _gateway_session_model(session_key: str) -> str:
-    key = str(session_key or '').strip()
-    if not key:
-        return ''
-    try:
-        proc = subprocess.run(
-            [
-                OPENCLAW_BIN,
-                'gateway',
-                'call',
-                'sessions.get',
-                '--params',
-                json.dumps({'key': key, 'limit': 1}, separators=(',', ':')),
-                '--json',
-            ],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        response = json.loads(proc.stdout or '{}')
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        return ''
-    if proc.returncode != 0 or not isinstance(response, dict):
-        return ''
-    messages = response.get('messages')
-    if not isinstance(messages, list):
-        return ''
-    for message in reversed(messages):
-        if not isinstance(message, dict) or str(message.get('role') or '') != 'assistant':
-            continue
-        model = str(message.get('model') or '').strip()
-        provider = str(message.get('provider') or '').strip()
-        if model:
-            return f'{provider}/{model}' if provider else model
-    return ''
-
-
 def _status_reply(scene: str, user_id: str | None, group_id: str | None) -> str:
-    session_key = _current_session_key(scene, user_id, group_id)
-    sessions = _read_json(OPENCLAW_QQMA_SESSIONS_PATH)
-    entry = sessions.get(session_key) if isinstance(sessions.get(session_key), dict) else {}
-    current = current_qqma_primary_model()
-    session_pin = str(entry.get('modelOverride') or entry.get('model') or '')
-    realtime_model = _gateway_session_model(session_key)
-    worker_url = str((_cfg() or {}).get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916')
-    worker = _probe_worker_health(worker_url, timeout_seconds=4)
+    del scene
+    conversation_id = build_conversation_id(group_id, user_id)
+    status = get_air_task_runtime().conversation_status(_active_account_id(), conversation_id)
+    current = str(status.get('model_override') or current_qqma_primary_model() or '默认')
     lines = [
-        f'session: {session_key}',
-        f'当前QQMA默认模型: {current or "默认"}',
-        f'当前会话实时模型: {realtime_model or session_pin or "无"}',
+        f'session: {status["session_id"]}',
+        f'会话代次: {status["generation"]}',
+        f'上下文重置次数: {status["reset_revision"]}',
+        f'当前会话模型: {current}',
         f'可用模型: {", ".join(_available_models())}',
-        f'worker: {worker.get("status") or "unknown"}',
-        f'gateway_client_ready: {bool(worker.get("gateway_client_ready", False))}',
+        f'适配器: {status.get("adapter_id") or "未绑定"}',
+        f'后端会话: {status.get("backend_session_id") or "未绑定"}',
+        f'运行中任务: {status.get("active_tasks", 0)}',
     ]
-    if worker.get('last_error'):
-        lines.append(f'worker_error: {str(worker.get("last_error"))[:200]}')
     return '\n'.join(lines)
 
 
-def _restart_gateway() -> str:
-    try:
-        subprocess.Popen(
-            [OPENCLAW_BIN, 'gateway', 'restart'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        _log('qqma_slash_gateway_restart_triggered', {})
-        return '已触发 Gateway 重启喵。'
-    except Exception as exc:
-        _log('qqma_slash_gateway_restart_failed', {'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
-        return f'触发 Gateway 重启失败：{exc.__class__.__name__}: {str(exc)[:160]}'
+def _restart_adapter_notice() -> str:
+    _log('air_external_adapter_restart_not_owned', {})
+    return 'AIR 不直接重启外部模型适配器喵。'
 
 
 def _stop_current_session(scene: str, user_id: str | None, group_id: str | None) -> str:
-    session_key = _current_session_key(scene, user_id, group_id)
-    worker_url = str((_cfg() or {}).get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').rstrip('/')
-    payload = json.dumps({'session_key': session_key, 'reason': 'qqma_slash_stop'}, ensure_ascii=False).encode('utf-8')
-    request = urllib.request.Request(
-        f'{worker_url}/abort',
-        data=payload,
-        headers={'Content-Type': 'application/json'},
-        method='POST',
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=8) as response:
-            result = json.loads(response.read().decode('utf-8') or '{}')
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        _log('qqma_slash_stop_failed', {
-            'session_key': session_key,
-            'error_type': exc.__class__.__name__,
-            'error': str(exc)[:200],
-        })
-        return '停止失败，worker 没接住。'
-    aborted = bool(result.get('aborted', False))
+    del scene
+    conversation_id = build_conversation_id(group_id, user_id)
+    result = get_air_task_runtime().stop_conversation(_active_account_id(), conversation_id)
+    aborted = int(result.get('cancelled_tasks') or 0) > 0
     _log('qqma_slash_stop_completed', {
-        'session_key': session_key,
+        'session_key': str(result['session_id']),
         'aborted': aborted,
-        'run_ids': list(result.get('run_ids') or [])[:10],
+        'cancelled_tasks': int(result.get('cancelled_tasks') or 0),
     })
     return '已停止当前会话。' if aborted else '当前没有正在运行的任务。'
 
 
 def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | None, text: str) -> tuple[bool, str]:
+    del scene
     if not is_system_master(user_id):
         return False, ''
     if not re.fullmatch(r'\d{1,2}', str(text or '').strip()):
@@ -286,11 +192,11 @@ def _maybe_apply_pending_model(scene: str, user_id: str | None, group_id: str | 
     idx = int(text.strip()) - 1
     if idx < 0 or idx >= len(models):
         return True, '数字超出范围，请重新发送 /models 查看可用模型喵。'
-    session_key = _current_session_key(scene, user_id, group_id)
-    ok, restart_reply = _set_session_model(session_key, models[idx])
+    conversation_id = build_conversation_id(group_id, user_id)
+    ok, restart_reply = _set_session_model(conversation_id, models[idx])
     if ok:
-        suffix = 'Gateway 正在重启以应用新默认模型。' if restart_reply else '请稍后用 /restart 应用新默认模型。'
-        return True, f'已将 QQMA 默认模型切换为 {models[idx]} 喵。{suffix}'
+        suffix = restart_reply or '下一条消息起生效。'
+        return True, f'已将当前 AIR 会话模型切换为 {models[idx]} 喵。{suffix}'
     return True, '切换模型失败，请稍后重试喵。'
 
 
@@ -378,7 +284,7 @@ def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, co
     if cmd == '/stop':
         return True, _stop_current_session(scene, user_id, group_id), 'stop', None
     if cmd == '/restart':
-        return True, _restart_gateway(), 'restart', None
+        return True, _restart_adapter_notice(), 'restart', None
     return False, '', 'not_session_control'
 
 
