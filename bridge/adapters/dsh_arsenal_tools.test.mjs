@@ -61,6 +61,27 @@ test('partial registration is rolled back', () => {
   assert.equal(disposed, true);
 });
 
+test('only a successfully rendered terminal result concludes the DSH turn', async () => {
+  const tools = new Map();
+  const registry = { register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); } };
+  const agent = { id: 'business-session', ctx: { get: name => name === 'tools' ? registry : undefined } };
+  let terminal = false, rendered = true, conclusions = 0;
+  const dispose = installArsenalTools({ agent, contract, authorize: () => true,
+    execute: async () => ({ terminal }), renderResult: async () => rendered ? [{ type: 'text', text: 'ok' }] : [] });
+  const tool = tools.get('arsenal_catalog_action');
+  const args = { action: 'waiting', page_type: 'shop_page', reason: 'visible' };
+  const context = { agent, signal: new AbortController().signal, concludeTurn() { conclusions++; } };
+  await tool.execute(args, context);
+  assert.equal(conclusions, 0);
+  terminal = true; rendered = false;
+  await assert.rejects(tool.execute(args, context), /invalid Arsenal tool result/);
+  assert.equal(conclusions, 0);
+  rendered = true;
+  await tool.execute(args, context);
+  assert.equal(conclusions, 1);
+  dispose();
+});
+
 test('only the configured business tool is visible in its session', () => {
   const names = [];
   const registry = { register(tool) { names.push(tool.name); return () => {}; } };

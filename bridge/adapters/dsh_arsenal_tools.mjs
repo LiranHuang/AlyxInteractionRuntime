@@ -114,6 +114,11 @@ export function installArsenalTools({ agent, contract, authorize, execute, rende
           const result = await execute({ agent, name, args, context });
           const content = await renderResult({ agent, name, result, context });
           if (!Array.isArray(content) || !content.length) throw new Error('invalid Arsenal tool result');
+          context.signal?.throwIfAborted();
+          if (result?.terminal === true) {
+            if (typeof context.concludeTurn !== 'function') throw new Error('DSH terminal turn control unavailable');
+            context.concludeTurn();
+          }
           return { content };
         },
       });
