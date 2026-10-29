@@ -8,6 +8,7 @@ function controller(header = { cwd: request.cwd, agentPreset: request.preset }, 
   const calls = [];
   const agent = { id: request.sessionId, session: { header, snapshotEvents: () => events } };
   return { calls, llm: { async resolveCallConfig(x) { return x; } }, agents: { async resolveAgent() { calls.push('resolve'); return { agent }; }, async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, value) { calls.push(value); } },
+    workspaceController: { async create(value) { calls.push({ workspaceCreate: value }); return { workspace: { workspaceId: 'workspace-alyx', path: request.cwd } }; }, async insertSessionBefore(value) { calls.push({ workspaceInsert: value }); return { workspaceId: 'workspace-alyx', path: request.cwd, sessionIds: [value.sessionId] }; } },
     async create() { calls.push('create'); throw new Error('unexpected create'); },
     async selectModel(value) { calls.push(value); },
     async prompt(value) { calls.push(value); return { accepted: true }; } };
@@ -15,10 +16,12 @@ function controller(header = { cwd: request.cwd, agentPreset: request.preset }, 
 
 test('reuses the bound session and requests Luna', async () => {
   const c = controller();
-  assert.deepEqual(await submitBoundSession(c, request), { accepted: true });
-  assert.deepEqual(c.calls[1], { provider: 'codex', model: 'gpt-6-luna' });
-  assert.equal(c.calls[2].requestId, 'message-1');
-  assert.equal(c.calls[2].mode, 'queue');
+  assert.deepEqual(await submitBoundSession(c, request, undefined, c.llm, undefined, c.workspaceController), { accepted: true });
+  assert.deepEqual(c.calls[1], { workspaceCreate: { path: request.cwd } });
+  assert.deepEqual(c.calls[2], { workspaceInsert: { workspaceId: 'workspace-alyx', sessionId: request.sessionId } });
+  assert.deepEqual(c.calls[3], { provider: 'codex', model: 'gpt-6-luna' });
+  assert.equal(c.calls[4].requestId, 'message-1');
+  assert.equal(c.calls[4].mode, 'queue');
 });
 
 test('session preparation runs on the resolved bound agent before prompt', async () => {
@@ -41,7 +44,14 @@ test('fails closed when session-only model selection is unavailable', async () =
   const c = controller();
   delete c.agents.selectForNextRequest;
   await assert.rejects(submitBoundSession(c, request), /model selection is unavailable/);
-  assert.deepEqual(c.calls, ['resolve']);
+  assert.deepEqual(c.calls, ['resolve', { workspaceCreate: { path: request.cwd } }, { workspaceInsert: { workspaceId: 'workspace-alyx', sessionId: request.sessionId } }]);
+});
+
+test('fails closed when DSH resolves a different workspace registry entry', async () => {
+  const c = controller();
+  c.workspaceController.create = async () => ({ workspace: { workspaceId: 'workspace-leon', path: 'D:\\LeonYellowWorkspaces' } });
+  await assert.rejects(submitBoundSession(c, request), /returned a different workspace/);
+  assert.equal(c.calls.some(value => value?.requestId === request.requestId), false);
 });
 
 test('business instructions are scoped to one idle session and cannot change while busy', async () => {

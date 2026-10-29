@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createArsenalExecutor, createArsenalImageLoader, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
 
 export const name = 'air-session-adapter';
-export const inject = ['webServer', 'sessionController', 'llm'];
+export const inject = ['webServer', 'sessionController', 'workspaceController', 'llm'];
 const endpoint = '/air/v1/session';
 const maxBodyBytes = 32 * 1024 * 1024;
 const businessTools = new WeakMap();
@@ -192,7 +192,7 @@ export function apply(ctx, config) {
       const sessionId = sessionIdForAccount(account, payload.sessionId);
       const result = method === 'air.session.submit'
         ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, extraSystemPrompt: payload.extraSystemPrompt, cwd: profile.cwd, preset: profile.preset }, abort.signal, ctx.llm,
-            agent => prepareBusinessAgent(agent, payload.taskType ?? 'chat', payload.requestId, profile, ctx))
+            agent => prepareBusinessAgent(agent, payload.taskType ?? 'chat', payload.requestId, profile, ctx), ctx.workspaceController)
         : method === 'air.session.outputs'
           ? await readBoundOutputs(ctx.sessionController, { sessionId, afterSeq: payload.afterSeq, activeRequestIds: payload.activeRequestIds, cwd: profile.cwd, preset: profile.preset }, abort.signal)
           : method === 'air.session.requestStatus'

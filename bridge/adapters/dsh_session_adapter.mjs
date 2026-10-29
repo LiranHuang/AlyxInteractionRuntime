@@ -24,19 +24,35 @@ function assertProfile(header, events, cwd, preset) {
   }
 }
 
+// A Session's cwd is not its sidebar membership.  DSH deliberately keeps the
+// Workspace registry separate, so AIR must register the session after the
+// profile has been proven and before it can accept work.
+async function ensureWorkspaceMembership(workspaceController, cwd, sessionId) {
+  if (typeof workspaceController?.create !== 'function' || typeof workspaceController?.insertSessionBefore !== 'function') {
+    throw new Error('DSH workspace grouping is unavailable');
+  }
+  const resolved = await workspaceController.create({ path: cwd });
+  const workspace = resolved?.workspace;
+  if (typeof workspace?.workspaceId !== 'string' || !workspace.workspaceId ||
+      win32.normalize(workspace.path ?? '').toLowerCase() !== win32.normalize(cwd).toLowerCase()) {
+    throw new Error('DSH returned a different workspace');
+  }
+  await workspaceController.insertSessionBefore({ workspaceId: workspace.workspaceId, sessionId });
+}
+
 // DSH owns Session persistence; AIR supplies the already-bound identity.
-export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000), llm = controller.llm, prepareAgent) {
+export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000), llm = controller.llm, prepareAgent, workspaceController = controller.workspaceController) {
   let sessions = admissions.get(controller);
   if (!sessions) { sessions = new Map(); admissions.set(controller, sessions); }
   const key = request?.sessionId;
   const previous = sessions.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(() => admit(controller, request, signal, llm, prepareAgent));
+  const current = previous.catch(() => {}).then(() => admit(controller, request, signal, llm, prepareAgent, workspaceController));
   sessions.set(key, current);
   try { return await current; }
   finally { if (sessions.get(key) === current) sessions.delete(key); }
 }
 
-async function admit(controller, request, signal, llm, prepareAgent) {
+async function admit(controller, request, signal, llm, prepareAgent, workspaceController) {
   const { sessionId, cwd, preset, requestId, content } = request;
   const extraSystemPrompt = request.extraSystemPrompt ?? '';
   if (![sessionId, cwd, preset, requestId].every(x => typeof x === 'string' && x.trim()) ||
@@ -59,6 +75,7 @@ async function admit(controller, request, signal, llm, prepareAgent) {
   if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
+  await ensureWorkspaceMembership(workspaceController, cwd, sessionId);
   bindSystemPrompt(agent, extraSystemPrompt);
   if (prepareAgent) await prepareAgent(agent);
   if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
