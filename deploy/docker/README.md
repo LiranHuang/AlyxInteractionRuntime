@@ -14,6 +14,12 @@ It starts three containers from one pinned image:
   its current login and readiness to this instance's state volume. It exits
   without a probe when NapCat is selected.
 
+The three long-running processes use Docker's `restart: always` policy, matching
+the `Restart=always` supervision contract of the corresponding WSL systemd
+services. `docker compose down` remains the explicit operator stop boundary.
+AIR binds to `127.0.0.1` on the host by default; set `ALYX_AIR_BIND_HOST` only
+when an intentionally external MCP or health client must reach the instance.
+
 The package does not deploy or configure OpenClaw Gateway, NapCat, Codex,
 DeepSeek harness, WorkBuddy, or a generic API provider. Those selections remain
 governed by `release/alyx-runtime/capabilities.yaml`.
@@ -88,7 +94,9 @@ account probe reports ready.
 For a second SnowLuma or NapCat account, use a different environment file with a
 different `ALYX_INSTANCE`, `ALYX_AIR_PORT`, `ALYX_RUNTIME_ROOT_HOST`,
 `ALYX_OPENCLAW_CONFIG_HOST`, `ALYX_GATEWAY_URL`, gateway token, and Gateway
-state domain. Start it with the same commands and its own environment file.
+state domain. Keep `ALYX_AIR_BIND_HOST=127.0.0.1` unless that instance has a
+separately secured external listener. Start it with the same commands and its
+own environment file.
 
 ### SnowLuma file attachments
 

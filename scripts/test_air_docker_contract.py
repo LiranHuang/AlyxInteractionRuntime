@@ -20,6 +20,19 @@ def test_container_persists_the_canonical_audit_log_per_instance() -> None:
     assert '/opt/alyx/logs' in dockerfile.split('chown -R air:air', 1)[0]
 
 
+def test_container_supervision_matches_the_wsl_process_contract() -> None:
+    import yaml
+
+    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text(encoding='utf-8'))
+    services = compose['services']
+    assert services['air']['restart'] == 'always'
+    assert services['worker']['restart'] == 'always'
+    assert services['account_reconciler']['restart'] == 'always'
+    assert services['air']['ports'] == [
+        '${ALYX_AIR_BIND_HOST:-127.0.0.1}:${ALYX_AIR_PORT:-18910}:18910'
+    ]
+
+
 def test_release_memory_paths_are_persistent_and_instance_scoped(monkeypatch, tmp_path) -> None:
     import yaml
     from qq_agent_service.app import config_service
@@ -169,7 +182,7 @@ def main() -> None:
     assert 'exec python3 -m scripts.reconcile_snowluma_account --watch' in entrypoint
     assert 'container_name:' not in compose
     assert 'http://worker:18916' not in compose  # The selected runtime config owns this value.
-    assert '18910}:18910' in compose
+    assert '${ALYX_AIR_BIND_HOST:-127.0.0.1}:${ALYX_AIR_PORT:-18910}:18910' in compose
     assert '18916}:18916' not in compose
     assert 'OPENCLAW_WORKSPACE_ROOT: /opt' in compose
     assert 'QQAGENT_WORKSPACE_ROOT' not in compose
@@ -193,6 +206,7 @@ def main() -> None:
     assert 'inbound_adapter_required_or_unsupported' in entrypoint
     assert 'replace-with-secret-store-value' in example
     assert 'ALYX_INSTANCE=replace-with-unique-air-instance-name' in example
+    assert 'ALYX_AIR_BIND_HOST=127.0.0.1' in example
     assert 'ALYX_INBOUND_ADAPTER=snowluma' in example
     assert 'ALYX_RUNTIME_ROOT_HOST=/replace-with/this-instance/runtime' in example
     assert 'ALYX_OPENCLAW_CONFIG_HOST=/replace-with/this-instance/openclaw-config' in example
