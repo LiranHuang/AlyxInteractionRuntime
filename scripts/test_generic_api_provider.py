@@ -11,7 +11,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import generic_api_provider as provider
-from qq_agent_service.app import model_backend
 
 
 class FakeResponse:
@@ -68,16 +67,6 @@ def generic_request() -> dict:
 
 
 def main() -> None:
-    runtime_config = model_backend.load_config()
-    assert runtime_config['model_backend']['mode'] == 'persistent'
-    assert runtime_config['generic_api'] == {
-        'enabled': False,
-        'endpoint': '',
-        'model': '',
-        'api_key_env': '',
-        'timeout_seconds': 45,
-        'persona_path': 'state/persona/persona.md',
-    }
     original_root = provider.SERVICE_ROOT
     original_key = os.environ.get('ALYX_TEST_GENERIC_API_KEY')
     try:
@@ -133,33 +122,13 @@ def main() -> None:
             expect_provider_error(lambda: provider.generate_reply(generic_request(), config), 'generic_api_key_unavailable')
             os.environ['ALYX_TEST_GENERIC_API_KEY'] = 'not-returned-to-callers'
 
-            persistent_payload = {'content': 'hello'}
-            with patch.object(model_backend, 'load_config', return_value={'model_backend': {'mode': 'persistent'}}), patch.object(model_backend, 'generate_reply_via_persistent_session', return_value={'reply': 'persistent reply'}), patch('qq_agent_service.app.generic_api_provider.generate_reply', side_effect=AssertionError('generic provider must not run')):
-                persistent_result = model_backend.generate_reply(persistent_payload, 30)
-            assert persistent_result['reply'] == 'persistent reply'
-            assert persistent_result['backend_used'] == 'persistent_session'
-
-            model_config = {'model_backend': {'mode': 'generic_api'}, 'generic_api': config}
-            with patch.object(model_backend, 'load_config', return_value=model_config), patch('qq_agent_service.app.generic_api_provider.generate_reply', return_value='generic dispatch reply') as generic_call:
-                generic_result = model_backend.generate_reply({'content': 'hello', 'scene': 'group', 'recent': [{'role': 'user', 'content': 'before'}]}, 30)
-            assert generic_result['reply'] == 'generic dispatch reply'
-            assert generic_result['backend_used'] == 'generic_api'
-            request = generic_call.call_args.args[0]
-            assert '"message":"hello"' in request['user_prompt']
-            assert '"scene":"group"' in request['user_prompt']
-
-            with patch.object(model_backend, 'load_config', return_value={'model_backend': {'mode': 'generic_api'}}):
-                failed_result = model_backend.generate_reply({'content': 'hello'}, 30)
-            assert failed_result['reply_suppressed'] is True
-            assert failed_result['backend_used'] == 'generic_api'
-            assert failed_result['error_type'] == 'generic_api_disabled'
     finally:
         provider.SERVICE_ROOT = original_root
         if original_key is None:
             os.environ.pop('ALYX_TEST_GENERIC_API_KEY', None)
         else:
             os.environ['ALYX_TEST_GENERIC_API_KEY'] = original_key
-    print('OK: generic API provider is persona-injected, fail-closed, and opt-in')
+    print('OK: standalone generic API adapter provider is persona-injected, fail-closed, and opt-in')
 
 
 if __name__ == '__main__':

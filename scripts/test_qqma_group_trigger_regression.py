@@ -273,6 +273,12 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
     submitted: list[dict] = []
     prompt_contexts: list[dict] = []
     observations: list[tuple[str, dict]] = []
+    class SessionRuntime:
+        @staticmethod
+        def resolve_conversation(account_id, conversation_id):
+            assert account_id and conversation_id == 'group:g1'
+            return {'session_id': 'g:g1:u:u1', 'model_override': ''}
+
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     def collect_prompt(payload):
@@ -305,7 +311,11 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
         patch.object(router, '_resolve_quoted_message', lambda *args, **kwargs: (None, [], [])),
         patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}, create=True),
-        patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {'reply': 'QQMA回答'}, create=True),
+        patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: SessionRuntime()),
+        patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {
+            'reply': '', 'reply_suppressed': True, 'reason': 'air_task_pending',
+            'backend_used': 'air_mcp', 'task_id': 'task-1', 'session_key': 'g:g1:u:u1',
+        }, create=True),
     ]
     cases = [
         ('at', [{'type': 'at', 'data': {'qq': '2267236706'}}], False),
@@ -316,13 +326,17 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         with ExitStack() as stack:
             for patched in patches:
                 stack.enter_context(patched)
-            reply, _events = router.handle_message(
+            reply, events = router.handle_message(
                 'group', 'u1', 'g1', f'{label} 铁血 hello', message_id=inbound_id, raw_text=f'{label} 铁血 hello',
                 message_segments=segments, reply_to_bot_mention=reply_to_bot_mention,
+                account_id='2267236706',
             )
-        assert reply == 'QQMA回答'
+        assert reply == '__NO_REPLY__', (reply, events)
         assert submitted[-1]['payload']['content'] == f'{label} 铁血 hello'
         assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
+        assert submitted[-1]['payload']['_air_session_id'] == 'g:g1:u:u1'
+        assert submitted[-1]['payload']['_air_delivery_context']['request']['scene'] == 'group'
+        assert any(item['event_type'] == 'air_task_queued' for item in events)
         assert prompt_contexts[-1]['reply_delivery']['direct_bot_mention'] is True
         assert any(f['slot'] == 'reply_strategy' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
         assert observations[-1][0] == 'observed-conversation-message'

@@ -66,6 +66,21 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             runtime.close()
 
 
+def test_model_backend_rejects_every_parallel_backend_mode() -> None:
+    payload = {
+        'message_id': 'message-reject', 'task_type': 'chat', 'content': 'hello',
+        '_openclaw_ingress': {'account_id': 'alyx'},
+        '_air_session_id': 'private:1',
+        '_air_delivery_context': {'request': {'scene': 'private'}},
+    }
+    for mode in ('persistent', 'generic_api', 'direct_model', 'openclaw'):
+        with patch.dict(os.environ, {'ALYX_MODEL_BACKEND_MODE': mode}):
+            result = model_backend.generate_reply(payload, 1)
+        assert result['reply_suppressed'] is True
+        assert result['backend_used'] == 'air_mcp'
+        assert result['error_type'] == 'air_mcp_required'
+
+
 def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
     with tempfile.TemporaryDirectory() as td:
         runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
