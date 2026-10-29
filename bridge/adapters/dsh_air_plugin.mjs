@@ -12,6 +12,9 @@ const businessTools = new WeakMap();
 const taskTools = { qqma_recharge_dispatch: 'qqma_recharge_action', arsenal_catalog_update_dispatch: 'arsenal_catalog_action' };
 const MODEL_REQUEST_CONTRACT = 'air-model-request.v1';
 const MODEL_RESPONSE_CONTRACT = 'air-model-response.v1';
+const MAX_JSON_REPAIR_ATTEMPTS = 2;
+
+class ModelResponseContractError extends Error {}
 
 async function prepareBusinessAgent(agent, taskType, requestId, profile, ctx) {
   const toolName = Object.hasOwn(taskTools, taskType) ? taskTools[taskType] : '';
@@ -147,18 +150,34 @@ function parseModelResponse(text, responseContract) {
   try {
     response = JSON.parse(text.trim());
   } catch (error) {
-    throw new Error('DSH model did not return the required AIR JSON response', { cause: error });
+    throw new ModelResponseContractError('DSH model did not return the required AIR JSON response', { cause: error });
   }
-  if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('DSH model response is not a JSON object');
+  if (!response || typeof response !== 'object' || Array.isArray(response)) throw new ModelResponseContractError('DSH model response is not a JSON object');
   const schema = responseContract.schema;
   const allowed = new Set(Object.keys(schema.properties ?? {}));
   if (Object.keys(response).some(key => !allowed.has(key)) || response.contract !== MODEL_RESPONSE_CONTRACT ||
       typeof response.reply !== 'string' || !response.reply || !['ok', 'refused'].includes(response.safety) ||
       typeof response.reason !== 'string' || !response.metadata || typeof response.metadata !== 'object' || Array.isArray(response.metadata) ||
       (response.profile !== undefined && (!response.profile || typeof response.profile !== 'object' || Array.isArray(response.profile)))) {
-    throw new Error('DSH model response does not match the AIR JSON Schema');
+    throw new ModelResponseContractError('DSH model response does not match the AIR JSON Schema');
   }
   return response;
+}
+
+function jsonRepairContent(previousOutput, responseContract) {
+  const previous = String(previousOutput ?? '');
+  if (!previous.trim() || previous.length > 100_000) throw new Error('DSH model response cannot be repaired safely');
+  return [{
+    type: 'text',
+    text: [
+      'Your previous final response did not satisfy the AIR output contract.',
+      'Re-serialize that same answer only; do not continue the task and do not add new facts.',
+      'Return exactly one JSON object matching the schema below, with no Markdown or surrounding text.',
+      'Bare control words such as NO_REPLY or POKE must become the JSON reply field value.',
+      `Previous output (JSON string): ${JSON.stringify(previous)}`,
+      `Required JSON Schema: ${JSON.stringify(responseContract.schema)}`,
+    ].join('\n'),
+  }];
 }
 
 async function waitForOutput(ctx, profile, backendSessionId, requestId, signal) {
@@ -181,7 +200,17 @@ async function waitForOutput(ctx, profile, backendSessionId, requestId, signal) 
 
 export async function processClaimedTask(ctx, profile, client, task, signal = AbortSignal.timeout(profile.turnTimeoutMs)) {
   if (!task || typeof task.task_id !== 'string' || typeof task.session_id !== 'string') throw new Error('AIR claimed task is invalid');
-  const modelRequest = validateModelRequest(task);
+  let modelRequest;
+  try {
+    modelRequest = validateModelRequest(task);
+  } catch (error) {
+    return mcpValue(await client.callTool('air.task.fail', {
+      task_id: task.task_id,
+      account_id: profile.accountId,
+      adapter_id: profile.adapterId,
+      reason: 'model_request_contract_mismatch',
+    }));
+  }
   const backendSessionId = task.backend_session_id || sessionIdForAccount(profile.accountId, task.session_id);
   let shouldSubmit = !task.backend_session_id;
   if (!task.backend_session_id) {
@@ -215,10 +244,59 @@ export async function processClaimedTask(ctx, profile, client, task, signal = Ab
       preset: profile.preset,
     }, signal, ctx.llm, agent => prepareBusinessAgent(agent, modelRequest.task_type, task.task_id, profile, ctx), ctx.workspaceController);
   }
-  const output = await waitForOutput(ctx, profile, backendSessionId, task.task_id, signal);
+  let requestId = task.task_id;
+  let output = await waitForOutput(ctx, profile, backendSessionId, requestId, signal);
   if (output.status !== 'completed' || typeof output.text !== 'string' || !output.text.trim()) throw new Error(`DSH turn ended without a final reply: ${output.status}`);
-  const response = parseModelResponse(output.text, modelRequest.response_contract);
-  response.backend_used = 'dsh';
+  let response;
+  for (let attempt = 0; attempt <= MAX_JSON_REPAIR_ATTEMPTS; attempt += 1) {
+    try {
+      response = parseModelResponse(output.text, modelRequest.response_contract);
+      response.backend_used = 'dsh';
+      const validation = mcpValue(await client.callTool('air.task.validate', {
+        task_id: task.task_id,
+        account_id: profile.accountId,
+        adapter_id: profile.adapterId,
+        reply: response,
+      }));
+      if (validation.valid !== true) throw new ModelResponseContractError('AIR rejected the model response contract');
+      break;
+    } catch (error) {
+      if (!(error instanceof ModelResponseContractError)) throw error;
+      if (attempt === MAX_JSON_REPAIR_ATTEMPTS) {
+        return mcpValue(await client.callTool('air.task.fail', {
+          task_id: task.task_id,
+          account_id: profile.accountId,
+          adapter_id: profile.adapterId,
+          reason: 'model_response_contract_mismatch',
+        }));
+      }
+      requestId = `${task.task_id}:json-repair:${attempt + 1}`;
+      let repairState;
+      try {
+        repairState = await readBoundRequestStatus(ctx.sessionController, {
+          sessionId: backendSessionId,
+          cwd: profile.cwd,
+          preset: profile.preset,
+          requestId,
+        }, signal);
+      } catch (statusError) {
+        if (statusError?.code !== 'session/not-found') throw statusError;
+        repairState = { state: 'unknown' };
+      }
+      if (repairState.state === 'unknown') {
+        await submitBoundSession(ctx.sessionController, {
+          sessionId: backendSessionId,
+          requestId,
+          content: jsonRepairContent(output.text, modelRequest.response_contract),
+          extraSystemPrompt: modelRequest.extra_system_prompt,
+          cwd: profile.cwd,
+          preset: profile.preset,
+        }, signal, ctx.llm, undefined, ctx.workspaceController);
+      }
+      output = await waitForOutput(ctx, profile, backendSessionId, requestId, signal);
+      if (output.status !== 'completed' || typeof output.text !== 'string' || !output.text.trim()) throw new Error(`DSH JSON repair ended without a final reply: ${output.status}`);
+    }
+  }
   return mcpValue(await client.callTool('air.task.complete', {
     task_id: task.task_id,
     account_id: profile.accountId,

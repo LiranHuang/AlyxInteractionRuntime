@@ -96,6 +96,20 @@ def task_complete(task_id: str, account_id: str, adapter_id: str, reply: dict[st
     return get_air_task_runtime().complete(task_id, account, adapter_id, reply)
 
 
+@mcp.tool(name='air.task.fail')
+def task_fail(task_id: str, account_id: str, adapter_id: str, reason: str) -> dict[str, Any]:
+    """Terminally release one owned task whose model contract cannot be satisfied."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().fail(task_id, account, adapter_id, reason)
+
+
+@mcp.tool(name='air.task.validate')
+def task_validate(task_id: str, account_id: str, adapter_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+    """Validate a candidate reply against this task's exact dynamic schema."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().validate_completion(task_id, account, adapter_id, reply)
+
+
 @mcp.tool(name='air.task.result')
 def task_result(task_id: str, account_id: str) -> dict[str, Any]:
     """Read the durable result for an AIR-owned task without consuming it."""

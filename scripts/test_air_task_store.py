@@ -89,6 +89,23 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     assert store.result('t-next', 'alyx') == {'text': 'continued answer'}
 
 
+def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    for task_id in ('bad', 'next'):
+        store.submit(task_id, 'alyx', f'private:{task_id}', {'text': task_id})
+        store.activate(task_id, 'alyx', f'private:{task_id}')
+    assert store.claim('alyx', 'adapter')['task_id'] == 'bad'
+    store.fail('bad', 'alyx', 'adapter', 'model_response_contract_mismatch')
+    store.fail('bad', 'alyx', 'adapter', 'model_response_contract_mismatch')
+    status = store.status('bad', 'alyx')
+    assert status['state'] == 'failed'
+    assert status['failure_reason'] == 'model_response_contract_mismatch'
+    assert status['delivery_state'] == 'not_applicable'
+    with pytest.raises(TaskConflict):
+        store.fail('bad', 'alyx', 'adapter', 'different_reason')
+    assert store.claim('alyx', 'adapter')['task_id'] == 'next'
+
+
 def test_staged_recovery_across_connections():
     uri = 'file:air-task-recovery-test?mode=memory&cache=shared'
     first = sqlite3.connect(uri, uri=True)

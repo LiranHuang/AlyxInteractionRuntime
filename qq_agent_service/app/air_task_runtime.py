@@ -119,6 +119,24 @@ class AirTaskRuntime:
                 raise RuntimeError('AIR task disappeared after completion')
             return status
 
+    def fail(self, task_id: str, account: str, owner: str, reason: str) -> dict[str, Any]:
+        with self._lock:
+            self._store.fail(task_id, account, owner, reason)
+            status = self._store.status(task_id, account)
+            if status is None:
+                raise RuntimeError('AIR task disappeared after failure')
+            return status
+
+    def validate_completion(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Validate against the immutable task schema without changing task state."""
+        with self._lock:
+            response_contract = self._store.completion_response_contract(task_id, account, owner)
+            try:
+                validate_model_response(reply, response_contract)
+            except ValueError:
+                return {'valid': False, 'reason': 'model_response_contract_mismatch'}
+            return {'valid': True, 'reason': ''}
+
     def result(self, task_id: str, account: str) -> dict[str, Any] | None:
         with self._lock:
             return self._store.result(task_id, account)

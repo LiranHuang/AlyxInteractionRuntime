@@ -62,6 +62,9 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             assert '_air_session_id' not in claimed['payload']
             assert '_air_delivery_context' not in claimed['payload']
             assert claimed['payload']['content'] == 'hello'
+            text = claimed['payload']['model_request']['content'][0]['text']
+            assert 'AIR 输出格式提醒' in text
+            assert 'NO_REPLY' in text and 'JSON 的 reply 字段值' in text
         finally:
             runtime.close()
 
@@ -122,6 +125,52 @@ def test_air_mcp_completion_rejects_unversioned_reply() -> None:
         else:
             raise AssertionError('unversioned AIR completion was accepted')
         assert runtime.status('task-1', 'alyx')['state'] == 'claimed'
+        runtime.close()
+
+
+def test_failed_claim_is_terminal_and_releases_the_adapter_queue() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+        runtime.submit('bad-task', 'alyx', 'private:1', {'content': 'legacy'}, activate=True)
+        runtime.submit('next-task', 'alyx', 'private:2', {'content': 'next'}, activate=True)
+        assert runtime.claim('alyx', 'dsh')['task_id'] == 'bad-task'
+        failed = runtime.fail('bad-task', 'alyx', 'dsh', 'model_request_contract_mismatch')
+        assert failed['state'] == 'failed'
+        assert failed['failure_reason'] == 'model_request_contract_mismatch'
+        assert failed['delivery_state'] == 'not_applicable'
+        assert runtime.claim('alyx', 'dsh')['task_id'] == 'next-task'
+        runtime.close()
+
+
+def test_candidate_validation_uses_the_task_plugin_schema_without_completing() -> None:
+    fields = [{
+        'plugin': 'persona_progression', 'field': 'affinity',
+        'schema': {
+            'type': 'object', 'additionalProperties': False,
+            'required': ['delta_affinity'],
+            'properties': {'delta_affinity': {'type': 'integer', 'minimum': -3, 'maximum': 3}},
+        },
+    }]
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: fields)
+        submitted = runtime.submit_model_task({
+            'message_id': 'validate-task', 'task_type': 'chat', 'content': 'hello',
+            '_openclaw_ingress': {'account_id': 'alyx'}, '_air_session_id': 'private:1',
+        }, {'scene': 'private'})
+        runtime.claim('alyx', 'dsh')
+        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session')
+        invalid = _model_response('invalid')
+        invalid['metadata'] = {'affinity': {'delta_affinity': 9}}
+        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', invalid) == {
+            'valid': False, 'reason': 'model_response_contract_mismatch',
+        }
+        assert runtime.status(submitted['task_id'], 'alyx')['state'] == 'claimed'
+        valid = _model_response('valid')
+        valid['metadata'] = {'affinity': {'delta_affinity': 1}}
+        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', valid) == {
+            'valid': True, 'reason': '',
+        }
+        assert runtime.status(submitted['task_id'], 'alyx')['state'] == 'claimed'
         runtime.close()
 
 

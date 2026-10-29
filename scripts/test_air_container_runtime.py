@@ -179,7 +179,7 @@ async def check():
   async with Client(streamable_http_client("http://127.0.0.1:18911/mcp", http_client=http)) as client:
    tools = await client.list_tools()
    names = sorted(tool.name for tool in tools.tools)
-   expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.result", "air.task.status", "air.task.submit"]
+   expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.fail", "air.task.result", "air.task.status", "air.task.submit", "air.task.validate"]
    assert names == expected, names
    submitted = value(await client.call_tool("air.task.submit", {{"account_id":"{self_id}","session_id":"private:987654","scene":"private","user_id":"987654","message_id":"mcp-contract-probe","payload":{{"task_type":"chat","content":"hello","current_user_message":"hello","current_speaker":{{"user_id":"987654"}}}}}}))
    assert submitted["status"]["state"] == "pending"
@@ -351,6 +351,8 @@ async def connected():
     if not task.get('backend_session_id'):
      value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session}))
     result={'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','backend_used':'mock_mcp_adapter','metadata':{}}
+    validation=value(await client.call_tool('air.task.validate',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
+    assert validation=={'valid':True,'reason':''}
     value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
     print(json.dumps({'task_id':task['task_id'],'session_id':task['session_id'],'backend_session_id':session}),flush=True)
 async def main():

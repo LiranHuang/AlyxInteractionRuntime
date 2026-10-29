@@ -419,6 +419,15 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
     )
 
 
+def model_response_serialization_reminder() -> str:
+    """Keep the transport contract visible at the final user-message boundary."""
+    return (
+        "【AIR 输出格式提醒】本轮最终输出只能是符合已注入 AIR JSON Schema 的一个 JSON 对象；"
+        "不得输出 Markdown、解释或对象外文字。NO_REPLY、POKE 等控制词只能作为 JSON 的 reply 字段值，"
+        "不得裸输出。"
+    )
+
+
 def _validated_model_response_contract(response_contract: Any) -> dict[str, Any]:
     """Validate the closed contract envelope and its field ownership map."""
     if (
@@ -522,6 +531,7 @@ def build_model_request(
     attachments = attachments_for_model_direct(image_facts)
     if len(attachments) != len(image_facts):
         raise ValueError("AIR image attachment preparation was incomplete")
+    message = f"{message}\n\n{model_response_serialization_reminder()}"
     content: list[dict[str, Any]] = [{"type": "text", "text": message}]
     content.extend({
         "type": "image",

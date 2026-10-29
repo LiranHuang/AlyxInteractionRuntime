@@ -24,6 +24,7 @@ class AirTaskStore:
             delivery_state TEXT NOT NULL DEFAULT 'waiting_result',
             delivery_owner TEXT, delivery_payload TEXT,
             delivery_receipt TEXT, delivery_error TEXT,
+            failure_reason TEXT,
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
             delivery_updated_at_ms INTEGER NOT NULL DEFAULT 0
         )''')
@@ -38,6 +39,7 @@ class AirTaskStore:
             ('delivery_payload', 'TEXT'),
             ('delivery_receipt', 'TEXT'),
             ('delivery_error', 'TEXT'),
+            ('failure_reason', 'TEXT'),
             ('delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'),
             ('delivery_updated_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
         ):
@@ -407,7 +409,8 @@ class AirTaskStore:
         account = self._identifier(account, 'account')
         row = self.db.execute(
             '''SELECT session_id,state,owner,backend_session_id,created_at_ms,updated_at_ms,
-                      delivery_state,delivery_owner,delivery_attempts,delivery_updated_at_ms,delivery_error
+                      delivery_state,delivery_owner,delivery_attempts,delivery_updated_at_ms,delivery_error,
+                      failure_reason
                FROM air_tasks WHERE task_id=? AND account=?''',
             (task_id, account),
         ).fetchone()
@@ -420,6 +423,7 @@ class AirTaskStore:
             'delivery_state': str(row[6] or ''), 'delivery_owner': str(row[7] or ''),
             'delivery_attempts': int(row[8] or 0), 'delivery_updated_at_ms': int(row[9] or 0),
             'delivery_error': str(row[10] or ''),
+            'failure_reason': str(row[11] or ''),
         }
 
     def completion_response_contract(
@@ -467,6 +471,41 @@ class AirTaskStore:
                                delivery_state='pending',delivery_updated_at_ms=?,delivery_error=NULL
                        WHERE task_id=?""",
                     (encoded, now_ms, now_ms, task_id),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def fail(self, task_id: str, account: str, owner: str, reason: str) -> None:
+        """Terminally release one owned task that cannot satisfy its AIR contract."""
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 1024 or any(ord(char) < 32 for char in reason):
+            raise ValueError('invalid task failure reason')
+        reason = reason.strip()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                'SELECT state,owner,failure_reason FROM air_tasks WHERE task_id=? AND account=?',
+                (task_id, account),
+            ).fetchone()
+            if (
+                not row
+                or row[1] != owner
+                or row[0] not in ('claimed', 'failed')
+                or (row[0] == 'failed' and str(row[2] or '') != reason)
+            ):
+                raise TaskConflict('task ownership or failure mismatch')
+            if row[0] == 'claimed':
+                now_ms = self._now_ms()
+                self.db.execute(
+                    """UPDATE air_tasks
+                          SET state='failed',failure_reason=?,updated_at_ms=?,
+                              delivery_state='not_applicable',delivery_updated_at_ms=?,delivery_error=?
+                        WHERE task_id=?""",
+                    (reason, now_ms, now_ms, reason, task_id),
                 )
             self.db.commit()
         except BaseException:

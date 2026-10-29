@@ -293,7 +293,10 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
     request = task["payload"]["model_request"]
     assert request["contract"] == MODEL_REQUEST_CONTRACT
     assert request["task_type"] == "chat"
-    assert request["content"] == [{"type": "text", "text": "hello adapter"}]
+    assert len(request["content"]) == 1
+    assert request["content"][0]["type"] == "text"
+    assert request["content"][0]["text"].startswith("hello adapter\n\n【AIR 输出格式提醒】")
+    assert "NO_REPLY" in request["content"][0]["text"]
     assert request["extra_system_prompt"].startswith("【AIR 模型回复契约】")
     assert request["response_contract"] == model_response_contract(fields)
     assert request["prompt_plan"] == {}

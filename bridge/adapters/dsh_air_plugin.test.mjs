@@ -88,10 +88,12 @@ function contextFor(sessionId, answer = structuredReply('DSH reply')) {
       },
       async prompt(request) {
         calls.push(['prompt', request]);
+        const promptNumber = calls.filter(([kind]) => kind === 'prompt').length;
+        const resolvedAnswer = typeof answer === 'function' ? answer(request, promptNumber) : answer;
         events = [
           { seq: 1, type: 'turn/start', data: { turn: 1 } },
           { seq: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: request.requestId } } },
-          { seq: 3, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: answer }] } } },
+          { seq: 3, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: resolvedAnswer }] } } },
           { seq: 4, time: 100, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
         ];
         return { accepted: true };
@@ -129,18 +131,19 @@ test('claimed AIR task binds a DSH Session and returns the final reply through A
   const expectedSession = sessionIdForAccount('10001', 'g:100:u:42');
   const fixture = contextFor(expectedSession);
   const mcpCalls = [];
-  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.validate' ? { valid: true } : name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
 
   const completed = await processClaimedTask(fixture.ctx, profile(), client, task());
 
   assert.deepEqual(completed, { state: 'completed' });
   assert.equal(mcpCalls[0][0], 'air.session.bind');
   assert.equal(mcpCalls[0][1].backend_session_id, expectedSession);
-  assert.equal(mcpCalls[1][0], 'air.task.complete');
-  assert.equal(mcpCalls[1][1].reply.contract, 'air-model-response.v1');
-  assert.equal(mcpCalls[1][1].reply.reply, 'DSH reply');
-  assert.equal(mcpCalls[1][1].reply.backend_used, 'dsh');
-  assert.deepEqual(mcpCalls[1][1].reply.metadata, {});
+  assert.equal(mcpCalls[1][0], 'air.task.validate');
+  assert.equal(mcpCalls[2][0], 'air.task.complete');
+  assert.equal(mcpCalls[2][1].reply.contract, 'air-model-response.v1');
+  assert.equal(mcpCalls[2][1].reply.reply, 'DSH reply');
+  assert.equal(mcpCalls[2][1].reply.backend_used, 'dsh');
+  assert.deepEqual(mcpCalls[2][1].reply.metadata, {});
   assert.equal(fixture.calls.find(([kind]) => kind === 'prompt')[1].content[0].text, 'hello');
   assert.match(fixture.sections[0].text, /air-model-response\.v1/);
 });
@@ -155,12 +158,12 @@ test('adapter restart recovers a terminal bound DSH turn without submitting it a
     { seq: 13, time: 200, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
   ]);
   const mcpCalls = [];
-  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result({ state: 'completed' }); } };
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.validate' ? { valid: true } : { state: 'completed' }); } };
 
   await processClaimedTask(fixture.ctx, profile(), client, task({ backend_session_id: backendSession }));
 
-  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.task.complete']);
-  assert.equal(mcpCalls[0][1].reply.reply, 'Recovered reply');
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.task.validate', 'air.task.complete']);
+  assert.equal(mcpCalls[1][1].reply.reply, 'Recovered reply');
   assert.equal(fixture.calls.some(([kind]) => kind === 'prompt'), false);
 });
 
@@ -177,7 +180,7 @@ test('business task keeps its scoped DSH tool while task and reply ownership sta
       recordingProductUrl: 'http://127.0.0.1/record',
     },
   };
-  const client = { async callTool(name) { return result(name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
+  const client = { async callTool(name) { return result(name === 'air.task.validate' ? { valid: true } : name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
   const businessTask = task();
   businessTask.payload.model_request.task_type = 'arsenal_catalog_update_dispatch';
   businessTask.payload.model_request.content = [{ type: 'text', text: 'scan catalog' }];
@@ -187,23 +190,117 @@ test('business task keeps its scoped DSH tool while task and reply ownership sta
   assert.deepEqual([...fixture.registered.keys()], ['arsenal_catalog_action']);
 });
 
-test('malformed AIR model request is rejected before any DSH or MCP mutation', async () => {
+test('malformed claimed AIR task is terminally failed before any DSH mutation', async () => {
   const expectedSession = sessionIdForAccount('10001', 'g:100:u:42');
   const fixture = contextFor(expectedSession);
   const mcpCalls = [];
   const client = { async callTool(...args) { mcpCalls.push(args); return result({}); } };
   const bad = task({ payload: { model_request: { contract: 'old-contract', content: [] } } });
 
-  await assert.rejects(processClaimedTask(fixture.ctx, profile(), client, bad), /contract mismatch/);
-  assert.deepEqual(mcpCalls, []);
+  await processClaimedTask(fixture.ctx, profile(), client, bad);
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.task.fail']);
+  assert.equal(mcpCalls[0][1].reason, 'model_request_contract_mismatch');
   assert.deepEqual(fixture.calls, []);
 });
 
-test('plain-text model output is rejected before AIR completion', async () => {
-  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'), 'plain text');
+test('plain-text model output is repaired in the same bound Session before AIR completion', async () => {
+  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'), (request) =>
+    request.requestId.endsWith(':json-repair:1') ? structuredReply('plain text') : 'plain text');
   const mcpCalls = [];
-  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result({ ok: true }); } };
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.validate' ? { valid: true } : name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
 
-  await assert.rejects(processClaimedTask(fixture.ctx, profile(), client, task()), /required AIR JSON response/);
-  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.session.bind']);
+  await processClaimedTask(fixture.ctx, profile(), client, task());
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.session.bind', 'air.task.validate', 'air.task.complete']);
+  assert.equal(mcpCalls[2][1].reply.reply, 'plain text');
+  const prompts = fixture.calls.filter(([kind]) => kind === 'prompt').map(([, request]) => request);
+  assert.deepEqual(prompts.map(request => request.requestId), ['air-task-1', 'air-task-1:json-repair:1']);
+  assert.match(prompts[1].content[0].text, /Return exactly one JSON object/);
+  assert.match(prompts[1].content[0].text, /NO_REPLY or POKE/);
+});
+
+test('AIR task-schema rejection triggers JSON repair before dynamic plugin fields are consumed', async () => {
+  const invalid = JSON.stringify({
+    contract: 'air-model-response.v1', reply: 'answer', safety: 'ok', reason: '',
+    metadata: { affinity: { delta_affinity: 99 } },
+  });
+  const valid = JSON.stringify({
+    contract: 'air-model-response.v1', reply: 'answer', safety: 'ok', reason: '',
+    metadata: { affinity: { delta_affinity: 1 } },
+  });
+  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'), (request) =>
+    request.requestId.endsWith(':json-repair:1') ? valid : invalid);
+  const mcpCalls = [];
+  let validations = 0;
+  const client = { async callTool(name, args) {
+    mcpCalls.push([name, args]);
+    if (name === 'air.task.validate') return result({ valid: ++validations === 2 });
+    return result(name === 'air.task.complete' ? { state: 'completed' } : { ok: true });
+  } };
+
+  await processClaimedTask(fixture.ctx, profile(), client, task());
+
+  assert.deepEqual(mcpCalls.map(([name]) => name), [
+    'air.session.bind', 'air.task.validate', 'air.task.validate', 'air.task.complete',
+  ]);
+  assert.equal(mcpCalls[3][1].reply.metadata.affinity.delta_affinity, 1);
+  assert.deepEqual(
+    fixture.calls.filter(([kind]) => kind === 'prompt').map(([, request]) => request.requestId),
+    ['air-task-1', 'air-task-1:json-repair:1'],
+  );
+});
+
+test('AIR validation transport failure does not trigger a model repair or terminal task failure', async () => {
+  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'));
+  const mcpCalls = [];
+  const client = { async callTool(name, args) {
+    mcpCalls.push([name, args]);
+    if (name === 'air.task.validate') throw new Error('MCP disconnected');
+    return result({ ok: true });
+  } };
+
+  await assert.rejects(processClaimedTask(fixture.ctx, profile(), client, task()), /MCP disconnected/);
+
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.session.bind', 'air.task.validate']);
+  assert.deepEqual(
+    fixture.calls.filter(([kind]) => kind === 'prompt').map(([, request]) => request.requestId),
+    ['air-task-1'],
+  );
+});
+
+test('two invalid repair turns terminally fail the task and release the AIR queue', async () => {
+  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'), 'still plain');
+  const mcpCalls = [];
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.fail' ? { state: 'failed' } : { ok: true }); } };
+
+  const failed = await processClaimedTask(fixture.ctx, profile(), client, task());
+
+  assert.deepEqual(failed, { state: 'failed' });
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.session.bind', 'air.task.fail']);
+  assert.equal(mcpCalls[1][1].reason, 'model_response_contract_mismatch');
+  assert.deepEqual(
+    fixture.calls.filter(([kind]) => kind === 'prompt').map(([, request]) => request.requestId),
+    ['air-task-1', 'air-task-1:json-repair:1', 'air-task-1:json-repair:2'],
+  );
+});
+
+test('adapter restart reuses a terminal original turn and deterministically submits only its JSON repair', async () => {
+  const backendSession = sessionIdForAccount('10001', 'g:100:u:42');
+  const fixture = contextFor(backendSession, structuredReply('Recovered JSON'));
+  fixture.setEvents([
+    { seq: 10, type: 'turn/start', data: { turn: 2 } },
+    { seq: 11, type: 'user/message', data: { source: { kind: 'user', rpcId: 'air-task-1' } } },
+    { seq: 12, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: 'legacy plain output' }] } } },
+    { seq: 13, time: 200, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+  ]);
+  const mcpCalls = [];
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result(name === 'air.task.validate' ? { valid: true } : { state: 'completed' }); } };
+
+  await processClaimedTask(fixture.ctx, profile(), client, task({ backend_session_id: backendSession }));
+
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.task.validate', 'air.task.complete']);
+  assert.equal(mcpCalls[1][1].reply.reply, 'Recovered JSON');
+  assert.deepEqual(
+    fixture.calls.filter(([kind]) => kind === 'prompt').map(([, request]) => request.requestId),
+    ['air-task-1:json-repair:1'],
+  );
 });
