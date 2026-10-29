@@ -99,7 +99,7 @@ class AirTurnRuntime:
     def __init__(self, dependencies: AirTurnDependencies):
         self._deps = dependencies
 
-    def execute(self, request: AdapterTurnRequest) -> None:
+    def execute(self, request: AdapterTurnRequest) -> dict[str, Any]:
         deps = self._deps
         envelope = request.envelope
         metadata = envelope.get('metadata', {}) if isinstance(envelope.get('metadata'), dict) else {}
@@ -124,6 +124,19 @@ class AirTurnRuntime:
             account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
         )
         deps.audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id})
+        return self.deliver(request, reply, audit_events)
+
+    def deliver(
+        self,
+        request: AdapterTurnRequest,
+        reply: str,
+        audit_events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Run the one AIR-owned outbound path for a completed local or MCP turn."""
+        deps = self._deps
+        envelope = request.envelope
+        delivery_context = deps.adapter_runtime.inbound_delivery_projection(envelope)
+        inbound_message_id = str(envelope.get('message_id', '') or '')
         for event in audit_events:
             if isinstance(event, dict) and 'event_type' in event:
                 deps.audit(event.get('event_type', 'unknown'), event.get('payload', {}))
@@ -157,12 +170,12 @@ class AirTurnRuntime:
         if bool(normalized_reply.get('no_reply', False)):
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
-            return
+            return {'terminal': True, 'delivered': False, 'reason': 'no_reply', 'receipt': {}}
         raw_reply = str(normalized_reply.get('reply', '') or '').strip()
         if not raw_reply:
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
-            return
+            return {'terminal': True, 'delivered': False, 'reason': 'empty_reply', 'receipt': {}}
         final_reply = deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。'
         outbound_target_id = str(request.group_id or request.user_id)
         runtime = deps.runtime_from_events(audit_events, request.scene, deps.dry_run())
@@ -183,7 +196,7 @@ class AirTurnRuntime:
             deps.audit('outbound_dedupe_skipped', {'scene': request.scene, 'target_id': outbound_target_id, 'inbound_message_id': inbound_message_id, 'quoted_message_id': quoted_message_id, 'dedupe_key': dedupe_key, 'reply_preview': final_reply[:120]})
             release(False)
             deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
-            return
+            return {'terminal': True, 'delivered': False, 'reason': 'dedupe_suppressed', 'receipt': {}}
         envelope_out = {
             'message_id': f"reply-{int(time.time())}-1", 'direction': 'outbound',
             'channel': 'qq_group_default' if request.scene == 'group' else 'qq_friend_default',
@@ -199,7 +212,7 @@ class AirTurnRuntime:
             deps.audit('outbound_dry_run', {'message_id': envelope_out['message_id'], 'content_type': 'text', 'channel': envelope_out['channel'], 'would_send_payload': payload, 'dedupe_key': dedupe_key})
             release(False)
             deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
-            return
+            return {'terminal': True, 'delivered': False, 'reason': 'dry_run', 'receipt': {}}
         reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': request.user_id, 'display_name': request.display_name, 'sender_card': request.sender_card, 'nickname': request.nickname}
         reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
         if direct_reply:
@@ -251,6 +264,12 @@ class AirTurnRuntime:
                 })
         release(primary_delivered)
         deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
+        return {
+            'terminal': bool(primary_delivered),
+            'delivered': bool(primary_delivered),
+            'reason': 'delivered' if primary_delivered else 'delivery_failed',
+            'receipt': dict(result) if isinstance(result, dict) else {},
+        }
 
     def guarded(self, request: AdapterTurnRequest) -> None:
         try:
