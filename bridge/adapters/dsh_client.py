@@ -14,18 +14,23 @@ class DshProtocolError(RuntimeError):
     pass
 
 
-def worker_request_to_content(request: dict) -> list[dict]:
+def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dict]:
     """Convert the already-assembled AIR prompt and direct attachments to DSH blocks."""
     if not isinstance(request, dict):
         raise ValueError('invalid AIR worker request')
     if str(request.get('extra_system_prompt') or '').strip():
         raise ValueError('DSH system prompt injection is not configured')
-    if request.get('image_tool_sources'):
-        raise ValueError('AIR image sources require direct attachment preparation')
     message = request.get('message')
     if not isinstance(message, str) or not message.strip():
         raise ValueError('AIR worker message is empty')
     attachments = request.get('attachments') or []
+    sources = request.get('image_tool_sources') or []
+    if sources:
+        if not isinstance(sources, list) or attachments or not callable(prepare_images):
+            raise ValueError('AIR image sources require direct attachment preparation')
+        attachments = prepare_images(sources)
+        if not isinstance(attachments, list) or len(attachments) != len(sources):
+            raise ValueError('AIR image preparation was incomplete')
     if not isinstance(attachments, list) or len(attachments) > 10:
         raise ValueError('invalid AIR image attachments')
     blocks = [{'type': 'text', 'text': message}]

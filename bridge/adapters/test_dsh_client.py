@@ -73,6 +73,14 @@ class ClientTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 worker_request_to_content({'message': 'hello', **value})
 
+    def test_uses_existing_air_image_preparer_without_losing_sources(self):
+        sources = [{'path': f'image-{i}'} for i in range(10)]
+        image = {'type': 'image', 'mimeType': 'image/png', 'content': 'aGVsbG8='}
+        blocks = worker_request_to_content({'message': 'hello', 'image_tool_sources': sources}, prepare_images=lambda items: [image for _ in items])
+        self.assertEqual(len(blocks), 11)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            worker_request_to_content({'message': 'hello', 'image_tool_sources': sources}, prepare_images=lambda _items: [image])
+
 
 if __name__ == '__main__':
     unittest.main()

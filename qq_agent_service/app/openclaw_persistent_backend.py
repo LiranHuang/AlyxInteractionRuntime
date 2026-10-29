@@ -31,9 +31,8 @@ CONVERSATIONS_PATH = BASE / 'state/conversations.json'
 OPENCLAW_QQMA_SESSIONS_PATH = get_active_agent_sessions_path()
 _DIRECT_IMAGE_MODELS = {'gpt-5.5', 'gpt5.5'}
 _DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
-# Regular QQ image-tool sources may reach QQMA as local paths.  Direct model
-# attachments use a separate, deliberately smaller payload budget below.
-QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = 4
+# Image-tool sources and direct model attachments share the same ceiling.
+QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT = QQMA_IMAGE_TOOL_SOURCE_LIMIT
 _CONSECUTIVE_WORKER_FAILURES = 0
 _SESSION_MAPPING_LOCK = threading.RLock()
 QQMA_PLUGIN_PROMPT_CONTRACT_VERSION = 'plugin-prompt-contributions-v1'

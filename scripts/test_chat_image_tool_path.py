@@ -177,19 +177,23 @@ def test_regular_chat_image_sources_forward_up_to_ten_paths() -> None:
     assert 'current_image_10:' not in payload['current_user_message']
 
 
-def test_direct_model_image_attachment_selection_remains_limited_to_four() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        facts = []
-        for index in range(11):
-            image = Path(td) / f'direct-image-{index}.jpg'
-            image.write_bytes(f'direct-image-{index}'.encode())
-            facts.append({'type': 'qq_chat_image_path', 'path': str(image), 'mimeType': 'image/jpeg'})
-        selected = backend._image_facts_for_payload({'task_type': 'qqma_recharge_dispatch', 'source_facts': facts})
+def test_direct_model_image_attachment_selection_uses_ten_image_limit() -> None:
+    facts = [{'type': 'qq_chat_image_path', 'path': f'/tmp/direct-image-{index}.jpg', 'mimeType': 'image/jpeg'} for index in range(11)]
+    selected = backend._image_facts_for_payload({'task_type': 'qqma_recharge_dispatch', 'source_facts': facts})
+    with patch.object(backend, '_model_direct_image_bytes', side_effect=lambda path, mime: (b'image', mime, path.name)):
         attachments = backend._attachments_for_model_direct(selected)
-
     assert len(selected) == backend.QQMA_IMAGE_TOOL_SOURCE_LIMIT == 10
-    assert len(attachments) == backend.QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT == 4
-    assert [item['fileName'] for item in attachments] == [f'direct-image-{index}.jpg' for index in range(4)]
+    assert len(attachments) == backend.QQMA_DIRECT_MODEL_IMAGE_ATTACHMENT_LIMIT == 10
+    assert [item['fileName'] for item in attachments] == [f'direct-image-{index}.jpg' for index in range(10)]
+
+
+def test_dsh_reuses_ten_canonical_direct_image_attachments() -> None:
+    from bridge.adapters.dsh_client import worker_request_to_content
+    facts = [{'type': 'qq_chat_image_path', 'path': f'/tmp/direct-image-{index}.jpg', 'mimeType': 'image/jpeg'} for index in range(10)]
+    with patch.object(backend, '_model_direct_image_bytes', side_effect=lambda path, mime: (b'image', mime, path.name)):
+        blocks = worker_request_to_content({'message': '看图', 'image_tool_sources': facts}, prepare_images=backend._attachments_for_model_direct)
+    assert len(blocks) == 11
+    assert [block['name'] for block in blocks[1:]] == [f'direct-image-{index}.jpg' for index in range(10)]
 
 
 def test_regular_worker_request_forwards_ten_image_tool_sources() -> None:
