@@ -167,6 +167,12 @@ export function apply(ctx, config) {
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) throw new Error('AIR transport requires a loopback DSH listener');
   return ctx.effect(() => {
     const bridge = createWslBridge(config?.wslBridge, origin);
+    // Docker Desktop forwards host.docker.internal to the Windows loopback.
+    // Keep its stable endpoint separate from the WSL vNIC listener and admit
+    // only local peers; account authentication remains enforced upstream.
+    const dockerBridge = config?.wslBridge && config.wslBridge.host !== '127.0.0.1'
+      ? createWslBridge({ host: '127.0.0.1', port: config.wslBridge.port, allowedCidr: '127.0.0.1/32' }, origin)
+      : undefined;
     const unregister = ctx.webServer.register({ kind: 'exact', path: endpoint, async handler(req, res) {
     if (req.method !== 'POST' || req.headers.host !== origin.host || req.headers.origin !== undefined) return reply(res, 403, { ok: false });
     const account = req.headers['x-air-account'];
@@ -212,6 +218,7 @@ export function apply(ctx, config) {
     return () => {
       unregister();
       bridge?.close();
+      dockerBridge?.close();
     };
   });
 }
