@@ -5,6 +5,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bridge.adapters.dsh_client import DshClient, DshProtocolError, DshSubmissionUncertain, worker_request_to_content
@@ -130,6 +131,15 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(account, 'alyx')
         self.assertEqual(client._credential, 'c' * 32)
         lookup.assert_called_once_with('AIR_TEST_CLIENT_SECRET')
+
+    def test_windows_user_credential_uses_the_mounted_powershell_when_wsl_path_is_not_exported(self):
+        from bridge.adapters.dsh_client import _credential_from_windows_user_environment
+        with patch('bridge.adapters.dsh_client.os.name', 'posix'), \
+             patch('bridge.adapters.dsh_client.os.path.exists', return_value=True), \
+             patch('bridge.adapters.dsh_client.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=b'd' * 32)) as run:
+            self.assertEqual(_credential_from_windows_user_environment('AIR_TEST_CLIENT_SECRET'), 'd' * 32)
+        self.assertEqual(run.call_args.args[0][0], '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe')
+        self.assertIn("'AIR_TEST_CLIENT_SECRET'", run.call_args.args[0][-1])
 
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
         request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好', 'extra_system_prompt': 'business instructions'}

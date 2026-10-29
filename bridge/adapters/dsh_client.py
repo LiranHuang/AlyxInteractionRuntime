@@ -29,20 +29,29 @@ class DshSubmissionUncertain(RuntimeError):
 
 def _credential_from_windows_user_environment(name: str) -> str:
     """Read a named user secret without persisting it in the WSL service unit."""
-    if os.name == 'nt':
+    if os.name == 'nt' or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
         return ''
+    executable = 'powershell.exe'
+    mounted_windows_powershell = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+    if os.path.exists(mounted_windows_powershell):
+        executable = mounted_windows_powershell
+    command = f"[Console]::Out.Write([Environment]::GetEnvironmentVariable('{name}', [EnvironmentVariableTarget]::User))"
     try:
         result = subprocess.run(
-            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
-             "[Console]::Out.Write([Environment]::GetEnvironmentVariable($args[0], [EnvironmentVariableTarget]::User))", name],
+            [executable, '-NoProfile', '-NonInteractive', '-Command', command],
             check=False,
             capture_output=True,
-            text=True,
+            text=False,
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
         return ''
-    return result.stdout.strip() if result.returncode == 0 else ''
+    if result.returncode != 0 or not isinstance(result.stdout, bytes):
+        return ''
+    try:
+        return result.stdout.decode('ascii').strip()
+    except UnicodeDecodeError:
+        return ''
 
 
 def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dict]:
