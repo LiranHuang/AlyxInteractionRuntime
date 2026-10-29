@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import threading
 import unittest
@@ -100,6 +101,14 @@ class ClientTest(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises((ValueError, DshProtocolError)):
                 self.client.submit_worker_request('alyx', request)
         self.assertEqual(Handler.auth_count, 0)
+
+    def test_idempotency_identity_matches_existing_catalog_recovery_handle(self):
+        key = 'arsenal-catalog:run-1'
+        request = {'session_key': 'catalog', 'idempotency_key': key, 'submit_only': True, 'message': 'scan'}
+        expected = 'qqagent-' + hashlib.sha256(key.encode()).hexdigest()[:32]
+        self.assertEqual(self.client.submit_worker_request('alyx', request)['run_id'], expected)
+        self.assertEqual(self.client.submit_worker_request('alyx', request)['run_id'], expected)
+        self.assertEqual([item['payload']['requestId'] for item in Handler.requests], [expected, expected])
 
     def test_completed_turns_correlate_only_active_runs_without_advancing_cursor(self):
         outputs = [{'id': 'turn-1', 'seq': 5, 'timestampMs': 123, 'requestIds': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}]

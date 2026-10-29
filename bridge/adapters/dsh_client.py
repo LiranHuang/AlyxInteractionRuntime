@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import hashlib
 import base64
 import binascii
 import json
@@ -82,9 +83,10 @@ class DshClient:
         if not isinstance(request, dict) or request.get('submit_only') is not True:
             raise DshProtocolError('DSH synchronous worker requests are not supported yet')
         session_key = request.get('session_key')
-        identity = request.get('idempotency_key') or request.get('trace_id')
-        if account != self._account or not all(isinstance(value, str) and value.strip() for value in (account, session_key, identity)):
+        seed = request.get('idempotency_key') or request.get('trace_id')
+        if account != self._account or not all(isinstance(value, str) and value.strip() for value in (account, session_key, seed)):
             raise ValueError('AIR account, session and stable request identity are required')
+        identity = 'qqagent-' + hashlib.sha256(seed.encode('utf-8')).hexdigest()[:32] if request.get('idempotency_key') else seed
         extra = request.get('extra_system_prompt', '')
         if not isinstance(extra, str) or len(extra) > 200_000:
             raise ValueError('invalid AIR system prompt')
