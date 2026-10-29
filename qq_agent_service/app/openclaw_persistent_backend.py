@@ -1480,8 +1480,6 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
                 gateway_connection_generation=int(parsed.get('event_connection_generation') or 0),
             )
             _perf('activate_route_end', activate_route_started, run_id=run_id_for_turn)
-            from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated
-            notify_route_polling_activated()
         profile = parsed.get('profile', {}) if isinstance(parsed.get('profile'), dict) else {}
         result = {
             'reply': '',

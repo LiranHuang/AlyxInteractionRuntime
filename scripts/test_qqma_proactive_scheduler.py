@@ -508,7 +508,6 @@ def test_topic_delivery_policy_reaches_recorded_turn(monkeypatch) -> None:
     monkeypatch.setattr(openclaw_persistent_backend, 'record_turn', lambda **kwargs: recorded.append(kwargs))
     monkeypatch.setattr(openclaw_persistent_backend, 'ensure_bound_group_session_observed', lambda **_kwargs: None)
     monkeypatch.setattr(openclaw_persistent_backend, 'activate_route_polling', lambda **kwargs: activations.append(kwargs))
-    monkeypatch.setattr(qqma_session_mirror, 'notify_route_polling_activated', lambda: None)
     monkeypatch.setattr(openclaw_persistent_backend, '_log', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda *_args, **_kwargs: [])
     result = openclaw_persistent_backend.generate_reply_via_persistent_session(payload, 1)
