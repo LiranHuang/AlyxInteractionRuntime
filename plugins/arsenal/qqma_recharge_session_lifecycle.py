@@ -324,7 +324,7 @@ def bind_submission(
             if not submitted:
                 # Persistent transport reports cannot prove the Gateway did not
                 # accept the request. Retain the reserve for read-only recovery.
-                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error=f"submit_not_confirmed:{str(submission.get('reason') or '')[:180]}")
+                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', candidate_run_id=str(submission.get('candidate_run_id') or ''), last_error=f"submit_not_confirmed:{str(submission.get('reason') or '')[:180]}")
                 _write(record)
                 return {'ok': False, 'reason': 'submission_not_confirmed', 'record': record}
             if not run_id:

@@ -14,6 +14,17 @@ class DshProtocolError(RuntimeError):
     pass
 
 
+class DshSubmissionUncertain(RuntimeError):
+    """A submit may have been accepted; callers must not submit it again."""
+
+    error_type = 'dsh_submission_unconfirmed'
+
+    def __init__(self, session_key: str, request_id: str):
+        super().__init__('DSH submission outcome is unconfirmed')
+        self.session_key = session_key
+        self.candidate_run_id = request_id
+
+
 def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dict]:
     """Convert the already-assembled AIR prompt and direct attachments to DSH blocks."""
     if not isinstance(request, dict):
@@ -107,9 +118,9 @@ class DshClient:
             try:
                 status = self.request_status(account, session_key, identity)
             except Exception as status_error:
-                raise submit_error from status_error
+                raise DshSubmissionUncertain(session_key, identity) from status_error
             if status.get('state') not in {'queued', 'claimed', 'terminal'}:
-                raise
+                raise DshSubmissionUncertain(session_key, identity) from submit_error
             return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh',
                     'session_key': session_key, 'submit_receipt_recovered': True,
                     'profile': {'dsh_request_evidence': status['state']}}

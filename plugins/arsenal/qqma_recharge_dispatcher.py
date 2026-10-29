@@ -84,7 +84,7 @@ def _submit_to_recharge_session(
         result = model_backend.generate_reply(payload, timeout_seconds=timeout_seconds)
         reason = str(result.get('reason') or '')
         run_id = str(result.get('run_id') or '')
-        submitted = bool(run_id or result.get('reply_suppressed') or reason == 'submitted_to_qqma_session')
+        submitted = reason != 'dsh_submission_unconfirmed' and bool(run_id or result.get('reply_suppressed') or reason == 'submitted_to_qqma_session')
         if reason != 'persistent_unavailable' or submitted or attempts_remaining <= 0:
             break
         attempts_remaining -= 1
@@ -95,6 +95,7 @@ def _submit_to_recharge_session(
         'submitted': submitted,
         'session_key': str(result.get('session_key') or session_key),
         'run_id': str(result.get('run_id') or ''),
+        'candidate_run_id': str(result.get('candidate_run_id') or ''),
         'reason': str(result.get('reason') or ''),
     }
 

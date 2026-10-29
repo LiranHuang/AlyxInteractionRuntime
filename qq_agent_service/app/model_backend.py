@@ -162,4 +162,8 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
         _log('llm_call_failed', {'task_type': task_type, 'backend': 'persistent', 'reason': exc.__class__.__name__, 'error_type': error_type, 'error': error_message})
         ret = dict(FALLBACK_REPLY)
         ret.update({'error_type': error_type, 'error_message': error_message})
+        if error_type == 'dsh_submission_unconfirmed':
+            ret['reason'] = 'dsh_submission_unconfirmed'
+            ret['candidate_run_id'] = str(getattr(exc, 'candidate_run_id', '') or '')
+            ret['session_key'] = str(getattr(exc, 'session_key', '') or '')
         return ret

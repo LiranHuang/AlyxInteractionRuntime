@@ -4,9 +4,10 @@ import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
-from bridge.adapters.dsh_client import DshClient, DshProtocolError, worker_request_to_content
+from bridge.adapters.dsh_client import DshClient, DshProtocolError, DshSubmissionUncertain, worker_request_to_content
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -51,6 +52,33 @@ class ClientTest(unittest.TestCase):
         Handler.bad_identity = False
         Handler.requests = []
         self.client = DshClient('127.0.0.1', self.server.server_port, f'127.0.0.1:{self.server.server_port}', 'alyx', 'a' * 32)
+
+    def test_uncertain_submission_reaches_recharge_without_retry_or_false_receipt(self):
+        with patch.dict(os.environ, {'OPENCLAW_CONFIG_PATH': str(Path(__file__).resolve()), 'OPENCLAW_BIN': str(Path(__file__).resolve())}):
+            from plugins.arsenal.qqma_recharge_dispatcher import _submit_to_recharge_session
+            from qq_agent_service.app import config_service
+            with patch.object(config_service, 'get_active_agent_session_artifacts_dir', return_value=Path(__file__).parent), \
+                 patch.object(config_service, 'get_active_chat_agent_id', return_value='test'):
+                from qq_agent_service.app import model_backend
+
+        with patch.object(model_backend, 'load_config', return_value={}), \
+             patch.object(model_backend, '_log'), \
+             patch.object(model_backend, 'generate_reply_via_persistent_session', side_effect=DshSubmissionUncertain('lane', 'candidate')) as submit:
+            result = _submit_to_recharge_session('test', operator_user_id='1', source_order_id='order')
+        self.assertEqual(submit.call_count, 1)
+        self.assertFalse(result['submitted'])
+        self.assertEqual(result['reason'], 'dsh_submission_unconfirmed')
+        self.assertEqual(result['candidate_run_id'], 'candidate')
+        from contextlib import nullcontext
+        from plugins.arsenal import qqma_recharge_session_lifecycle as lifecycle
+        record = {'state': 'SUBMIT_IN_FLIGHT', 'task_id': 'task', 'order_id': 'order'}
+        with patch.object(lifecycle, '_lock', side_effect=nullcontext), \
+             patch.object(lifecycle, '_read', return_value=record), \
+             patch.object(lifecycle, '_write') as write:
+            outcome = lifecycle.bind_submission({'task_id': 'task', 'source_order_id': 'order'}, result, execution_owned=True)
+        self.assertFalse(outcome['ok'])
+        self.assertEqual(write.call_args.args[0]['state'], 'HOLD_SUBMISSION_UNCONFIRMED')
+        self.assertEqual(write.call_args.args[0]['candidate_run_id'], 'candidate')
 
     def test_account_scoped_rpc_does_not_exchange_owner_token(self):
         self.assertEqual(self.client.call('air.session.submit', {'account': 'alyx', 'requestId': '1'}), {'accepted': True})
@@ -158,17 +186,17 @@ class ClientTest(unittest.TestCase):
             self.assertEqual([item[0] for item in calls], ['air.session.submit', 'air.session.requestStatus'])
             self.assertEqual(calls[1][1]['requestId'], 'run')
         self.client.call = lambda method, payload: (_ for _ in ()).throw(ConnectionResetError('response lost')) if method == 'air.session.submit' else {'state': 'unknown'}
-        with self.assertRaises(ConnectionResetError):
+        with self.assertRaises(DshSubmissionUncertain):
             self.client.submit_worker_request('alyx', request)
         self.client.call = lambda method, payload: (_ for _ in ()).throw(ConnectionResetError('response lost')) if method == 'air.session.submit' else {'state': 'canceled', 'seq': 6}
-        with self.assertRaises(ConnectionResetError):
+        with self.assertRaises(DshSubmissionUncertain):
             self.client.submit_worker_request('alyx', request)
         def failed_lookup(method, payload):
             if method == 'air.session.submit':
                 raise ConnectionResetError('response lost')
             raise DshProtocolError('status unavailable')
         self.client.call = failed_lookup
-        with self.assertRaisesRegex(ConnectionResetError, 'response lost'):
+        with self.assertRaisesRegex(DshSubmissionUncertain, 'unconfirmed'):
             self.client.submit_worker_request('alyx', request)
         self.client.call = lambda method, payload: (_ for _ in ()).throw(DshProtocolError('rejected'))
         with self.assertRaises(DshProtocolError):
