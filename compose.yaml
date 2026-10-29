@@ -45,11 +45,11 @@ services:
       OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
       OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
-      ALYX_GATEWAY_URL: ${ALYX_GATEWAY_URL:?set ALYX_GATEWAY_URL}
-      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?set OPENCLAW_GATEWAY_TOKEN}
+      ALYX_GATEWAY_URL: ${ALYX_GATEWAY_URL:-}
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
       ALYX_WORKER_HOST: 0.0.0.0
       ALYX_WORKER_PORT: 18916
-      ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:?set ALYX_WORKER_SESSION_KEY}
+      ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:-}
     volumes:
       - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:rw
       - alyx-openclaw-media:/var/lib/alyx/openclaw/media

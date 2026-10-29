@@ -176,7 +176,11 @@ def main() -> None:
     assert 'ALYX_GATEWAY_URL' in compose
     assert 'OPENCLAW_GATEWAY_TOKEN' in compose
     assert 'ALYX_INBOUND_ADAPTER: ${ALYX_INBOUND_ADAPTER:?set ALYX_INBOUND_ADAPTER}' in compose
-    assert 'ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:?set ALYX_WORKER_SESSION_KEY}' in compose
+    assert 'ALYX_WORKER_SESSION_KEY: ${ALYX_WORKER_SESSION_KEY:-}' in compose
+    dsh_compose = (ROOT / 'compose.dsh.yaml').read_text(encoding='utf-8')
+    assert 'depends_on: !reset {}' in dsh_compose
+    assert 'AIR_DSH_TOKEN: ${AIR_DSH_TOKEN:?set AIR_DSH_TOKEN for this instance}' in dsh_compose
+    assert 'profiles: [openclaw-worker]' in dsh_compose
     assert 'ALYX_RUNTIME_ROOT_HOST' in compose
     assert 'ALYX_OPENCLAW_CONFIG_HOST' in compose
     assert 'OPENCLAW_BIN: /usr/local/bin/openclaw' in compose

@@ -1,0 +1,8 @@
+# Use alongside compose.yaml for an AIR instance configured with worker_mode: dsh.
+services:
+  air:
+    depends_on: !reset {}
+    environment:
+      AIR_DSH_TOKEN: ${AIR_DSH_TOKEN:?set AIR_DSH_TOKEN for this instance}
+  worker:
+    profiles: [openclaw-worker]
