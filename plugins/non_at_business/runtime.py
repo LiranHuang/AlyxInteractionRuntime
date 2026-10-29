@@ -61,11 +61,19 @@ def orchestrate_ingress(
     if str(ctx.get('scene') or '') != 'group':
         return None
     text = str(content or '')
-    image_decision = _named_operation('interaction_trigger', 'interaction_trigger.image_context.v1', {
-        'action': 'observe_only', 'content': text, 'media': ctx.get('media'),
-        'message_segments': ctx.get('message_segments'), 'user_id': ctx.get('user_id'),
-        'self_id': ctx.get('self_id'),
-    }, ctx)
+    try:
+        image_decision = _named_operation('interaction_trigger', 'interaction_trigger.image_context.v1', {
+            'action': 'observe_only', 'content': text, 'media': ctx.get('media'),
+            'message_segments': ctx.get('message_segments'), 'user_id': ctx.get('user_id'),
+            'self_id': ctx.get('self_id'),
+        }, ctx)
+    except Exception as exc:
+        _audit(ctx, 'interaction_image_observation_policy_failed', {
+            'group_id': str(ctx.get('group_id') or ''),
+            'message_id': str(ctx.get('message_id') or ''),
+            'error_type': type(exc).__name__,
+        })
+        image_decision = None
     if isinstance(image_decision, dict) and image_decision.get('observe_only') is True:
         return None
     try:

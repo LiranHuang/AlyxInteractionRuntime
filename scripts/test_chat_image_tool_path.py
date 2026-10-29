@@ -51,6 +51,12 @@ def test_observed_image_routing_is_owned_by_interaction_trigger() -> None:
     assert selected == ['我的农场']
     ctx['user_id'] = '456'
     assert orchestrate_ingress('[图片]', ctx, selector=selector)['result']['reply'] == 'command'
+    def broken_dispatch(name, content, ctx):
+        if name == 'interaction_trigger':
+            raise RuntimeError('image policy unavailable')
+        return None
+    ctx['_plugin_dispatch_named'] = broken_dispatch
+    assert orchestrate_ingress('我的农场', ctx, selector=selector)['result']['reply'] == 'command'
 
 
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
