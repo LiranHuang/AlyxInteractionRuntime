@@ -1,9 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import * as contract from '../../plugins/qqma-recharge-action/dist/tool-contract.js';
 import * as client from '../../plugins/qqma-recharge-action/dist/recharge-client.js';
 import * as projection from '../../plugins/qqma-recharge-action/dist/result-projection.js';
-import { createArsenalExecutor, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
+import { createArsenalExecutor, createArsenalImageLoader, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
+
+test('image loader admits only existing images below configured real roots', async () => {
+  const root = fileURLToPath(new URL('../../qq_agent_service/static/join/', import.meta.url));
+  const image = path.join(root, 'main_group_111840729_qr.jpg');
+  const load = createArsenalImageLoader({ roots: [root] });
+  const result = await load(image);
+  assert.equal(result.mediaType, 'image/jpeg');
+  assert.ok(result.data.byteLength > 0);
+  if (process.platform === 'win32') {
+    const wslPath = `/mnt/${image[0].toLowerCase()}/${image.slice(3).replaceAll('\\', '/')}`;
+    assert.deepEqual((await load(wslPath)).data, result.data);
+  }
+  await assert.rejects(load(fileURLToPath(new URL('../../sticker_contact.jpg', import.meta.url))), /outside configured roots/);
+  await assert.rejects(load('relative.jpg'), /absolute/);
+  await assert.rejects(createArsenalImageLoader({ roots: [root], maxBytes: 1 })(image), /size/);
+  const aborted = new AbortController(); aborted.abort();
+  await assert.rejects(load(image, { signal: aborted.signal }), { name: 'AbortError' });
+});
 
 test('scoped tools require canonical validation and authorization before execution', async () => {
   const tools = new Map();

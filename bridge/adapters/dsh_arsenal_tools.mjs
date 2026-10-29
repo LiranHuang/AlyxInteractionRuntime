@@ -1,3 +1,46 @@
+import { open, realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+export function createArsenalImageLoader({ roots, wslDistribution, maxBytes = 20 * 1024 * 1024 }) {
+  if (!Array.isArray(roots) || !roots.length || roots.some(root => typeof root !== 'string' || !path.isAbsolute(root)) ||
+      !Number.isSafeInteger(maxBytes) || maxBytes <= 0 ||
+      (wslDistribution !== undefined && (typeof wslDistribution !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(wslDistribution)))) {
+    throw new TypeError('invalid Arsenal image roots');
+  }
+  const nativePath = value => {
+    if (typeof value !== 'string' || !value || value.includes('\0')) throw new TypeError('invalid Arsenal image path');
+    if (process.platform === 'win32') {
+      const drive = /^\/mnt\/([a-zA-Z])\/(.+)$/.exec(value);
+      if (drive) return `${drive[1].toUpperCase()}:\\${drive[2].replaceAll('/', '\\')}`;
+      if (value.startsWith('/home/') && wslDistribution) return `\\\\wsl.localhost\\${wslDistribution}${value.replaceAll('/', '\\')}`;
+    }
+    return value;
+  };
+  return async (source, { signal } = {}) => {
+    signal?.throwIfAborted();
+    const requested = nativePath(source);
+    if (!path.isAbsolute(requested)) throw new TypeError('Arsenal image path must be absolute');
+    const target = await realpath(requested);
+    const realRoots = await Promise.all(roots.map(root => realpath(root)));
+    if (!realRoots.some(root => {
+      const relative = path.relative(root, target);
+      return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    })) throw new Error('Arsenal image outside configured roots');
+    const mediaType = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }[path.extname(target).toLowerCase()];
+    if (!mediaType) throw new TypeError('unsupported Arsenal image type');
+    const file = await open(target, 'r');
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size <= 0 || info.size > maxBytes) throw new Error('invalid Arsenal image size');
+      const data = await file.readFile({ signal });
+      if (data.byteLength !== info.size) throw new Error('Arsenal image changed during read');
+      return { data, mediaType, name: path.basename(target) };
+    } finally {
+      await file.close();
+    }
+  };
+}
+
 // Reuse the existing AIR client so routing, error handling and no-replay policy
 // remain owned by the same implementation as the OpenClaw adapter.
 export function createArsenalExecutor({ client, config, fetchImpl }) {
