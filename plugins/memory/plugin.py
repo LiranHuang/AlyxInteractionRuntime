@@ -773,11 +773,12 @@ class MemoryPlugin:
             )
             record_group_recent_context(group_id, user_id, role='assistant', text=text, message_id=message_id)
             return True
+        plugin_metadata = payload.get('plugin_metadata') if isinstance(payload.get('plugin_metadata'), dict) else {}
+        memory_metadata = plugin_metadata.get('memory') if isinstance(plugin_metadata.get('memory'), dict) else {}
         return bool(record_user_recent_context(
             user_id, group_id='', scene='private', role='assistant', text=text, message_id=message_id,
-            instruction_interaction=bool(payload.get('instruction_interaction')),
+            instruction_interaction=memory_metadata.get('instruction_interaction') is True,
         ))
-        return PluginResult.pass_(plugin=self.name)
 
     def on_tick(self) -> None:
         return None

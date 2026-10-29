@@ -766,7 +766,24 @@ def _prepend_quote_segment_if_needed(segments: list[dict[str, Any]], context: di
     return [{'type': 'reply', 'data': {'id': str(quote_id)}}] + list(segments or [])
 
 
-def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
+def _plugin_event_metadata(context: dict[str, Any] | None) -> dict[str, Any]:
+    raw = (context or {}).get('plugin_event_metadata')
+    if not isinstance(raw, dict) or len(raw) > 8:
+        return {}
+    try:
+        encoded = json.dumps(raw, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        return {}
+    if len(encoded.encode('utf-8')) > 8192:
+        return {}
+    return {
+        key: value
+        for key, value in raw.items()
+        if isinstance(key, str) and re.fullmatch(r'[a-z][a-z0-9_]{0,63}', key)
+    }
+
+
+def _emit_group_outbound_delivery(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
     gid = str(group_id or '').strip()
     clean = ' '.join(str(text or '').split()).strip()
     if not gid or not clean:
@@ -782,17 +799,21 @@ def _write_group_outbound_memory(group_id: str, text: str, *, body: dict[str, An
         audit('group_memory_outbound_write_skipped_no_bot_id', source=str(source or ''), group_id=safe_group_id(gid), message_preview=preview_text(clean, 120))
         return
     try:
-        emit_plugin_event('air.outbound_delivered.v1', {
+        event_payload = {
             'scene': 'group', 'group_id': gid, 'user_id': bot_user_id, 'text': clean,
             'message_id': _outbound_message_id(body), 'display_name': bot_name,
             'sender_card': bot_name, 'nickname': bot_name, 'source': str(source or ''),
-        })
+        }
+        plugin_metadata = _plugin_event_metadata(ctx)
+        if plugin_metadata:
+            event_payload['plugin_metadata'] = plugin_metadata
+        emit_plugin_event('air.outbound_delivered.v1', event_payload)
         audit('outbound_context_event_emitted', source=str(source or ''), scene='group', group_id=safe_group_id(gid), user_id=safe_user_id(bot_user_id), message_preview=preview_text(clean, 120))
     except Exception as exc:
         audit('outbound_context_event_failed', source=str(source or ''), scene='group', group_id=safe_group_id(gid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
 
 
-def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
+def _record_private_outbound_delivery(user_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
     uid = str(user_id or '').strip()
     clean = ' '.join(str(text or '').split()).strip()
     if not uid or not clean:
@@ -801,17 +822,21 @@ def _write_private_outbound_context(user_id: str, text: str, *, body: dict[str, 
     if any(marker.lower() in lowered for marker in PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS):
         audit('private_outbound_context_write_skipped_sensitive', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120))
         return
+    ctx = context or {}
     message_id = _outbound_message_id(body)
     try:
         append_turn(uid, '', 'assistant', clean)
     except Exception as exc:
         audit('private_conversation_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
     try:
-        emit_plugin_event('air.outbound_delivered.v1', {
+        event_payload = {
             'scene': 'private', 'group_id': '', 'user_id': uid, 'text': clean,
             'message_id': message_id, 'source': str(source or ''),
-            'instruction_interaction': str(source or '').strip().startswith('ironblood_arsenal'),
-        })
+        }
+        plugin_metadata = _plugin_event_metadata(ctx)
+        if plugin_metadata:
+            event_payload['plugin_metadata'] = plugin_metadata
+        emit_plugin_event('air.outbound_delivered.v1', event_payload)
         audit('outbound_context_event_emitted', source=str(source or ''), scene='private', user_id=safe_user_id(uid), message_preview=preview_text(clean, 120), message_id=message_id)
     except Exception as exc:
         audit('outbound_context_event_failed', source=str(source or ''), scene='private', user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
@@ -1070,12 +1095,12 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
         temp_ok = bool(temp_payload.get('success'))
         audit('outbound_temporary_private_segments_result' if temp_ok else 'outbound_temporary_private_segments_failed', **temp_payload)
         if temp_ok:
-            _write_private_outbound_context(user_id, _segments_text(normalized), body=temp_body, source=source, context=context)
+            _record_private_outbound_delivery(user_id, _segments_text(normalized), body=temp_body, source=source, context=context)
             return temp_payload
         temp_payload['direct_private_failure'] = payload
         return temp_payload
     if ok:
-        _write_private_outbound_context(user_id, _segments_text(normalized), body=body, source=source, context=context)
+        _record_private_outbound_delivery(user_id, _segments_text(normalized), body=body, source=source, context=context)
     return payload
 
 
@@ -1320,7 +1345,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
-        _write_group_outbound_memory(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
+        _emit_group_outbound_delivery(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload
@@ -1367,13 +1392,13 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         audit('outbound_temporary_private_result' if temp_ok else 'outbound_temporary_private_failed', **temp_payload)
         if temp_ok:
             _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(temp_body), is_group=False)
-            _write_private_outbound_context(user_id, prepared, body=temp_body, source=source, context=context)
+            _record_private_outbound_delivery(user_id, prepared, body=temp_body, source=source, context=context)
             return temp_payload
         temp_payload['direct_private_failure'] = payload
         payload = temp_payload
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
-        _write_private_outbound_context(user_id, prepared, body=body, source=source, context=context)
+        _record_private_outbound_delivery(user_id, prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return payload
@@ -1420,7 +1445,7 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if ok:
-        _write_group_outbound_memory(group_id, _segments_text(segments), body=body, source=source, context=context)
+        _emit_group_outbound_delivery(group_id, _segments_text(segments), body=body, source=source, context=context)
     return payload
 
 

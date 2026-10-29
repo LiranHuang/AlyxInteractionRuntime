@@ -81,12 +81,58 @@ def test_failed_group_text_emits_no_plugin_event():
 
 def test_private_text_emits_private_plugin_event():
     fake = FakeSnowluma(ok=True)
-    result, calls = _with_patches(fake, lambda: outbound.send_private_text('534612161', '私聊不写群记忆', source='router_reply'))
+    result, calls = _with_patches(fake, lambda: outbound.send_private_text('534612161', '私聊不写群记忆', source='ironblood_arsenal_user_notice'))
     assert result['success'] is True
     assert calls == [('air.outbound_delivered.v1', {
         'scene': 'private', 'group_id': '', 'user_id': '534612161', 'text': '私聊不写群记忆',
-        'message_id': '', 'source': 'router_reply', 'instruction_interaction': False,
+        'message_id': '', 'source': 'ironblood_arsenal_user_notice',
     })]
+
+
+def test_private_text_forwards_declared_plugin_metadata():
+    fake = FakeSnowluma(ok=True)
+    metadata = {'memory': {'instruction_interaction': True}}
+    result, calls = _with_patches(fake, lambda: outbound.send_private_text(
+        '534612161',
+        '军火库订单状态',
+        source='ironblood_arsenal_user_notice',
+        context={'plugin_event_metadata': metadata},
+    ))
+    assert result['success'] is True
+    assert calls[0][1]['plugin_metadata'] == metadata
+
+
+def test_memory_plugin_interprets_only_its_metadata_namespace():
+    import plugins.memory.plugin as memory_module
+
+    calls = []
+    original = memory_module.record_user_recent_context
+    memory_module.record_user_recent_context = lambda *args, **kwargs: calls.append(kwargs) or True
+    try:
+        plugin = memory_module.MemoryPlugin()
+        base = {
+            'scene': 'private', 'group_id': '', 'user_id': '534612161',
+            'text': '军火库订单状态', 'message_id': 'm1',
+            'source': 'ironblood_arsenal_user_notice',
+        }
+        assert plugin.record_outbound_context(base) is True
+        assert plugin.record_outbound_context({
+            **base,
+            'message_id': 'm2',
+            'plugin_metadata': {'memory': {'instruction_interaction': True}},
+        }) is True
+    finally:
+        memory_module.record_user_recent_context = original
+    assert [call['instruction_interaction'] for call in calls] == [False, True]
+
+
+def test_arsenal_declares_instruction_memory_metadata():
+    from plugins.arsenal.runtime import _instruction_notice_context
+
+    assert _instruction_notice_context(order_id='order-1') == {
+        'order_id': 'order-1',
+        'plugin_event_metadata': {'memory': {'instruction_interaction': True}},
+    }
 
 
 def test_successful_group_segments_text_emits_plugin_owned_memory_event():
@@ -115,5 +161,8 @@ if __name__ == '__main__':
     test_successful_group_text_emits_plugin_owned_memory_event()
     test_failed_group_text_emits_no_plugin_event()
     test_private_text_emits_private_plugin_event()
+    test_private_text_forwards_declared_plugin_metadata()
+    test_memory_plugin_interprets_only_its_metadata_namespace()
+    test_arsenal_declares_instruction_memory_metadata()
     test_successful_group_segments_text_emits_plugin_owned_memory_event()
     print('OK: outbound replies emit plugin-owned memory events')

@@ -1148,6 +1148,13 @@ def _order_detail(order: dict[str, Any], *, include_secret: bool = False, includ
     return '\n'.join(lines)
 
 
+def _instruction_notice_context(**values: Any) -> dict[str, Any]:
+    return {
+        **values,
+        'plugin_event_metadata': {'memory': {'instruction_interaction': True}},
+    }
+
+
 def _notify_master(
     order: dict[str, Any], *, dry_run: bool = False,
     status_text: str = '等待核验付款',
@@ -1163,7 +1170,12 @@ def _notify_master(
         if dry_run:
             sent.append({'success': True, 'dry_run': True, 'user_id': uid})
             continue
-        sent.append(send_private_reply(uid, text, source='ironblood_arsenal_master_notice', context={'order_id': order.get('order_id')}))
+        sent.append(send_private_reply(
+            uid,
+            text,
+            source='ironblood_arsenal_master_notice',
+            context=_instruction_notice_context(order_id=order.get('order_id')),
+        ))
     return {'sent': sent, 'target_count': len(masters)}
 
 
@@ -1182,14 +1194,24 @@ def _notify_master_launch(order: dict[str, Any], dispatch_text: str, *, dry_run:
         if dry_run:
             sent.append({'success': True, 'dry_run': True, 'user_id': uid})
             continue
-        sent.append(send_private_reply(uid, text, source='ironblood_arsenal_master_launch_notice', context={'order_id': order.get('order_id')}))
+        sent.append(send_private_reply(
+            uid,
+            text,
+            source='ironblood_arsenal_master_launch_notice',
+            context=_instruction_notice_context(order_id=order.get('order_id')),
+        ))
     return {'sent': sent, 'target_count': len(masters)}
 
 
 def _notify_user(user_id: str, text: str, *, dry_run: bool = False) -> dict[str, Any]:
     if dry_run:
         return {'success': True, 'dry_run': True}
-    return send_private_reply(user_id, text, source='ironblood_arsenal_user_notice')
+    return send_private_reply(
+        user_id,
+        text,
+        source='ironblood_arsenal_user_notice',
+        context=_instruction_notice_context(),
+    )
 
 
 def _auto_payment_confirm_window_open() -> bool:
