@@ -59,10 +59,7 @@ async function prepareBusinessAgent(agent, taskType, requestId, profile, ctx) {
 // AIR retains the binding; this deterministic namespace needs no second map.
 export function sessionIdForAccount(account, binding) {
   if (typeof account !== 'string' || !account.trim() || typeof binding !== 'string' || !binding.trim()) throw new TypeError('invalid AIR session identity');
-  // DSH's workspace sidebar recognizes its native session-UUID namespace.
-  // Keep AIR's account/binding identity deterministic while rendering a UUID.
-  const digest = createHash('sha256').update(JSON.stringify([account, binding])).digest('hex');
-  return `session-${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+  return 'air-' + createHash('sha256').update(JSON.stringify([account, binding])).digest('hex');
 }
 
 function reply(res, status, value) {

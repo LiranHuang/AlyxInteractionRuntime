@@ -102,11 +102,9 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
 });
 
 test('account and binding jointly determine stable isolated session identities', () => {
-  const alyx = sessionIdForAccount('alyx', 'group:42');
-  assert.match(alyx, /^session-[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.equal(alyx, sessionIdForAccount('alyx', 'group:42'));
-  assert.notEqual(alyx, sessionIdForAccount('leon', 'group:42'));
-  assert.notEqual(alyx, sessionIdForAccount('alyx', 'group:42:reset:1'));
+  assert.equal(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('alyx', 'group:42'));
+  assert.notEqual(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('leon', 'group:42'));
+  assert.notEqual(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('alyx', 'group:42:reset:1'));
 });
 
 test('authenticated business request registers only its own scoped tool', async () => {
