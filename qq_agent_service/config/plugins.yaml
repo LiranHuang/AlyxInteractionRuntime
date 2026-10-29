@@ -876,20 +876,6 @@ plugins:
         on_invalid: ignore
         on_failed: fatal
         on_dispatch_error: fatal
-- name: image_source_test
-  module: plugins.image_source_test.plugin
-  factory: create_plugin
-  priority: 48
-  enabled: true
-  permissions:
-  - diagnostics.image_source
-  state_dir: qq_agent_service/state/image_source_tests
-  config:
-    non_at_handler: {handler_id: image_source_test, order: 20, dispatch: message, source: image_source_test_non_at, reason: image_source_test, mention_sender: true, extract_leading_mentions: false, media_first: false}
-    scope:
-      default: enabled
-      enabled_groups: []
-      disabled_groups: []
 - name: all_members_counter
   module: plugins.all_members_counter.plugin
   factory: create_plugin

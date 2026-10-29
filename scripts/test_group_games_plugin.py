@@ -30,7 +30,6 @@ EXPECTED_ORDER = [
     'multimodal_companion',
     'meme_learning',
     'memory',
-    'image_source_test',
     'all_members_counter',
     'join_request_admin',
     'group_card_audit',

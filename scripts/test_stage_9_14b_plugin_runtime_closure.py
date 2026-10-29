@@ -572,7 +572,7 @@ def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -
     expected_scope = {'default': 'enabled', 'enabled_groups': [], 'disabled_groups': []}
     expected_names = {
         'wotb', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts',
-        'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
+        'all_members_counter', 'join_request_admin', 'group_card_audit',
         'ping', 'summarize', 'help', 'join_workflows',
         'non_at_business', 'interaction_trigger', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
     }

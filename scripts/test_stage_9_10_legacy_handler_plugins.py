@@ -11,7 +11,6 @@ sys.path.insert(0, str(ROOT))
 from qqa_core.plugin_host import build_default_plugin_host
 from qqa_plugin_sdk import PluginContext, PluginServices
 SPECS = [
-    ('image_source_test', 'ImageSourceTestPlugin'),
     ('all_members_counter', 'AllMembersCounterPlugin'),
     ('join_request_admin', 'JoinRequestAdminPlugin'),
     ('group_card_audit', 'GroupCardAuditPlugin'),
@@ -56,7 +55,6 @@ def test_each_plugin_claims_its_runtime_result() -> None:
 
 def test_state_paths_stay_under_original_service_tree() -> None:
     service_root = ROOT / 'qq_agent_service'
-    assert importlib.import_module('plugins.image_source_test.runtime').STATE_DIR == service_root / 'state' / 'image_source_tests'
     assert importlib.import_module('plugins.all_members_counter.runtime').STATE_DIR == service_root / 'state' / 'all_members_counter'
     assert importlib.import_module('plugins.join_workflows.review').STATE_DIR == service_root / 'state' / 'join_request'
     admin_source = (ROOT / 'plugins' / 'join_request_admin' / 'runtime.py').read_text(encoding='utf-8')

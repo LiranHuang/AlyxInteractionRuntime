@@ -63,21 +63,16 @@ def render_text_preserving_context_mentions(
     text: str,
     message_segments: list[dict] | None,
     self_id: str,
-    *,
-    self_label: str = 'Alyx',
 ) -> str:
-    sid = str(self_id or '').strip()
-    labels = {sid: str(self_label or 'Alyx').strip() or 'Alyx'} if sid else {}
-    rendered = render_text_with_at_mentions(
-        text,
-        message_segments,
-        user_id_labels=labels,
-    )
-    if not rendered:
-        return ''
-    if sid:
-        rendered = rendered.replace(f'@{sid}', f'@{labels[sid]}')
-    return re.sub(r'\s+', ' ', rendered).strip()
+    """Return the provider's original text without rewriting mention identity.
+
+    ``message_segments`` and ``self_id`` remain separate structured facts used
+    for trigger detection.  They must never be projected back into the user's
+    text with a fixed bot label: one AIR image can serve accounts with different
+    identities, and the SnowLuma field is the canonical representation.
+    """
+    del message_segments, self_id
+    return str(text or '')
 
 
 def render_group_observation_text(

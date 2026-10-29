@@ -16,7 +16,7 @@ from qq_agent_service.app import router as router  # noqa: E402
 EXPECTED_ORDER = [
     'wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou',
     'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory',
-    'image_source_test', 'all_members_counter', 'join_request_admin', 'group_card_audit',
+    'all_members_counter', 'join_request_admin', 'group_card_audit',
     'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
 ]
 

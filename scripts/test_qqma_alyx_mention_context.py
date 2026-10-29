@@ -22,13 +22,15 @@ def main() -> None:
         {'type': 'text', 'data': {'text': ' 今天来不来'}},
     ]
 
-    rendered = render_text_preserving_context_mentions('@2267236706 帮我问问 @目标用户 今天来不来', segments, bot_id)
-    assert '@Alyx' in rendered, rendered
-    assert '@2267236706' not in rendered, rendered
+    original_text = '@2267236706 帮我问问 @目标用户 今天来不来'
+    rendered = render_text_preserving_context_mentions(original_text, segments, bot_id)
+    assert rendered == original_text, rendered
+    assert '@Alyx' not in rendered, rendered
+    assert '@2267236706' in rendered, rendered
     assert '@目标用户' in rendered, rendered
     assert '帮我问问' in rendered and '今天来不来' in rendered, rendered
 
-    router_text = router._text_with_non_bot_at_mentions('@2267236706 帮我问问 @目标用户 今天来不来', segments, bot_id)
+    router_text = router._text_with_non_bot_at_mentions(original_text, segments, bot_id)
     assert router_text == rendered, router_text
 
     envelope = normalize_snowluma_event(
@@ -62,7 +64,32 @@ def main() -> None:
 
     at_only = [{'type': 'at', 'data': {'qq': bot_id}}]
     at_only_rendered = render_text_preserving_context_mentions('@2267236706', at_only, bot_id)
-    assert at_only_rendered == '@Alyx', at_only_rendered
+    assert at_only_rendered == '@2267236706', at_only_rendered
+
+    leon_id = '534612161'
+    leon_segments = [
+        {'type': 'at', 'data': {'qq': leon_id, 'name': 'LeonYellow'}},
+        {'type': 'text', 'data': {'text': ' JSON验收-L'}},
+    ]
+    leon_envelope = normalize_snowluma_event(
+        {
+            'post_type': 'message',
+            'message_type': 'group',
+            'group_id': 1072756612,
+            'user_id': 2728549930,
+            'self_id': int(leon_id),
+            'message_id': 987654321,
+            'message': leon_segments,
+            'sender': {'nickname': 'LeonFreeman', 'card': 'LeonFreeman'},
+        },
+        'group',
+    )
+    leon_turn = build_inbound_turn(leon_envelope, {'message': leon_segments}, {'trigger': {'self_id': leon_id}})
+    assert leon_turn['mentioned'] is True
+    assert leon_turn['raw_text'] == '@LeonYellow JSON验收-L', leon_turn['raw_text']
+    assert leon_turn['clean_content'] == leon_turn['raw_text'], leon_turn['clean_content']
+    assert leon_turn['message_segments'] == leon_segments, leon_turn['message_segments']
+    assert '@Alyx' not in leon_turn['clean_content'], leon_turn['clean_content']
 
 
 if __name__ == '__main__':
