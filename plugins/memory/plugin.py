@@ -676,7 +676,7 @@ class MemoryPlugin:
         if not isinstance(evidence, dict) or payload.get('output_is_interim') is True:
             return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_absent')
         turn = payload.get('turn') if isinstance(payload.get('turn'), dict) else {}
-        origin = str(payload.get('origin') or '')
+        origin = str(payload.get('origin') or '').strip()
         task_type = str(turn.get('task_type') or '').strip()
         if task_type == 'group_proactive_topic':
             return PluginResult.pass_(plugin=self.name, reason='model_final_proactive_topic_excluded')
@@ -684,18 +684,17 @@ class MemoryPlugin:
         group_id = ''
         user_id = ''
         route_key = ''
-        if origin == 'persistent_backend':
+        route = turn.get('route') if isinstance(turn.get('route'), dict) else {}
+        route_scene = str(route.get('scene') or '').strip()
+        group_id = str(route.get('group_id') or '').strip()
+        user_id = str(route.get('user_id') or '').strip()
+        route_key = str(route.get('route_key') or '').strip()
+        if not route_scene:
             speaker = turn.get('current_speaker') if isinstance(turn.get('current_speaker'), dict) else {}
             group = turn.get('group') if isinstance(turn.get('group'), dict) else {}
             group_id = str(speaker.get('group_id') or group.get('group_id') or '').strip()
             user_id = str(speaker.get('user_id') or turn.get('speaker_user_id') or '').strip()
             route_scene = 'group' if group_id else 'private'
-        elif origin == 'session_mirror':
-            route = turn.get('route') if isinstance(turn.get('route'), dict) else {}
-            route_scene = str(route.get('scene') or '').strip()
-            group_id = str(route.get('group_id') or '').strip()
-            user_id = str(route.get('user_id') or '').strip()
-            route_key = str(route.get('route_key') or '').strip()
         if route_scene != 'private' or group_id:
             return PluginResult.pass_(plugin=self.name, reason='model_final_memory_not_eligible')
         normalized = memory_runtime.normalize_evidence(evidence)
@@ -716,7 +715,7 @@ class MemoryPlugin:
             or not re.fullmatch(r'\d{1,20}', inbound_id)
             or not isinstance(raw_ids, list)
             or [str(item).strip() for item in raw_ids] != [inbound_id]
-            or (origin == 'session_mirror' and user_id != speaker)
+            or user_id != speaker
         ):
             return PluginResult.pass_(plugin=self.name, reason='model_final_memory_provenance_mismatch')
         if not self._scope_enabled(group_id):

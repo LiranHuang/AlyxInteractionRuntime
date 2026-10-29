@@ -322,7 +322,7 @@ def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
 
     assert [args[1] for args, _kwargs in calls['group_sends']] == ['formatted:hello', 'first follow-up', 'second follow-up']
     for key, (_args, kwargs) in zip((DELIVERY_KEY_A, DELIVERY_KEY_B), calls['group_sends'][1:]):
-        assert kwargs['source'] == f'qqma_output_delivery_effect:{key}'
+        assert kwargs['source'] == f'router_reply:effect:{key}'
         assert kwargs['context']['qqma_reply'] is False
         assert kwargs['context']['qqma_output_delivery_effect_key'] == key
         assert kwargs['dedupe_ttl_seconds'] == 3600
@@ -331,7 +331,7 @@ def test_delivery_effects_follow_confirmed_primary_in_declared_order() -> None:
     private_runtime, private_calls = _runtime(events=effects)
     private_runtime.execute(_request(scene='private'))
     assert [args[1] for args, _kwargs in private_calls['private_sends']] == ['formatted:hello', 'first follow-up', 'second follow-up']
-    assert private_calls['private_sends'][1][1]['source'] == f'qqma_output_delivery_effect:{DELIVERY_KEY_A}'
+    assert private_calls['private_sends'][1][1]['source'] == f'router_reply:effect:{DELIVERY_KEY_A}'
 
 
 def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_run() -> None:

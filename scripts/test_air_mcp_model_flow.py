@@ -56,12 +56,18 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
 def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:
     turns: list[tuple] = []
     events: list[dict] = []
+    emitted: list[tuple[str, dict]] = []
+
+    def emit(event_type: str, payload: dict, audit: list[dict]) -> None:
+        emitted.append((event_type, payload))
+        audit.append({'event_type': 'plugin_seen', 'payload': {'event_type': event_type}})
+
     with patch.object(
         router, '_apply_qqma_turn_entitlement',
         lambda **kwargs: (True, None, kwargs['delivery_state']),
     ), patch.object(
         router, '_emit_plugin_event',
-        lambda _event, _payload, audit: audit.append({'event_type': 'plugin_seen', 'payload': {}}),
+        emit,
     ), patch.object(
         router, '_postprocess_qqma_output',
         lambda **kwargs: (kwargs['reply'] + '-processed', kwargs['metadata'], []),
@@ -73,7 +79,14 @@ def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:
             message_id='message-1', current_text='hello',
             delivery_state={'prompt_context': {}, 'delivery_effect': None},
             audit_events=events,
+            model_final_origin='air_mcp',
         )
     assert reply == 'answer-processed'
     assert turns[-1][2:] == ('assistant', 'answer-processed')
     assert any(item['event_type'] == 'qqma_direct_reply_ready' for item in observed)
+    event = next(payload for event_type, payload in emitted if event_type == 'air.model_final.v1')
+    assert event['origin'] == 'air_mcp'
+    assert event['reply_text'] == 'answer-processed'
+    assert event['turn']['route'] == {
+        'scene': 'group', 'group_id': 'group-1', 'user_id': 'user-1',
+    }

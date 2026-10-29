@@ -448,6 +448,7 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(router_data.get('delivery_state'), dict) else None
             ),
             audit_events=[],
+            model_final_origin='air_mcp',
         )
         prepared = get_air_task_runtime().prepare_delivery(
             task_id, account_id, owner,

@@ -179,7 +179,7 @@ def test_memory_plugin_owns_lifecycle_and_model_final_event() -> None:
         result = plugin.on_event({
             'event_type': 'air.model_final.v1',
             'payload': {
-                'origin': 'session_mirror',
+                'origin': 'air_mcp',
                 'reply_text': '记住了',
                 'metadata': {'memory_build_evidence': {
                     'subject_user_id': '10001', 'evidence_message_ids': ['9001'], 'confidence': 0.9,

@@ -226,6 +226,7 @@ def finalize_model_result(
     current_text: str,
     delivery_state: dict[str, Any] | None,
     audit_events: list[dict[str, Any]] | None = None,
+    model_final_origin: str = '',
 ) -> tuple[str, list[dict[str, Any]]]:
     """Finalize one backend result before the single AIR outbound path owns it."""
     events = audit_events if isinstance(audit_events, list) else []
@@ -275,6 +276,25 @@ def finalize_model_result(
         task_type=str(payload.get('task_type') or ''), audit_events=events,
         current_text=current_text,
     )
+    origin = str(model_final_origin or '').strip()
+    if origin:
+        _emit_plugin_event('air.model_final.v1', {
+            'origin': origin,
+            'metadata': metadata,
+            'reply_text': reply,
+            'output_is_interim': False,
+            'turn': {
+                'reply_delivery': dict(payload.get('reply_delivery') or {}) if isinstance(payload.get('reply_delivery'), dict) else {},
+                'task_type': str(payload.get('task_type') or ''),
+                'inbound_message_id': str(message_id or ''),
+                'speaker_user_id': str(user_id or ''),
+                'route': {
+                    'scene': str(scene or ''),
+                    'group_id': str(group_id or ''),
+                    'user_id': str(user_id or ''),
+                },
+            },
+        }, events)
     manager_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
     if manager_tools:
         events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})
@@ -1855,7 +1875,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         result = generate_model_reply(payload, int(cfg.get('manager', {}).get('timeout_seconds', 45) or 45))
         if bool(result.get('reply_suppressed', False)):
             reply = '__NO_REPLY__'
-            suppressed_event = 'air_task_queued' if str(result.get('reason') or '') == 'air_task_pending' else 'qqma_submit_suppressed_for_mirror_delivery'
+            suppressed_event = 'air_task_queued' if str(result.get('reason') or '') == 'air_task_pending' else 'model_reply_deferred'
             audit_events.append({'event_type': suppressed_event, 'payload': {
                 'message_id': str(message_id or ''),
                 'session_key': str(result.get('session_key') or ''),
