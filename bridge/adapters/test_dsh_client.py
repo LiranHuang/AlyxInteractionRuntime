@@ -23,7 +23,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         type(self).requests.append(request)
-        self.send_response(200 if self.headers.get('Cookie') == 'dsh_test=signed' else 401)
+        self.send_response(200 if self.path == '/air/v1/session' and self.headers.get('X-Air-Account') == 'alyx' and self.headers.get('Authorization') == 'Bearer ' + 'a' * 32 else 401)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
         result = {'type': 'server-response', 'rpcId': 'wrong' if type(self).bad_identity else request['rpcId'], 'result': {'ok': True, 'value': {'accepted': True}}}
@@ -47,22 +47,27 @@ class ClientTest(unittest.TestCase):
         Handler.auth_count = 0
         Handler.bad_identity = False
         Handler.requests = []
-        self.client = DshClient('127.0.0.1', self.server.server_port, f'127.0.0.1:{self.server.server_port}', 'test-token')
+        self.client = DshClient('127.0.0.1', self.server.server_port, f'127.0.0.1:{self.server.server_port}', 'alyx', 'a' * 32)
 
-    def test_cookie_reused_for_rpc(self):
-        self.assertEqual(self.client.call('air.session.submit', {'requestId': '1'}), {'accepted': True})
-        self.assertEqual(self.client.call('air.session.outputs', {'afterSeq': 0}), {'accepted': True})
-        self.assertEqual(Handler.auth_count, 1)
+    def test_account_scoped_rpc_does_not_exchange_owner_token(self):
+        self.assertEqual(self.client.call('air.session.submit', {'account': 'alyx', 'requestId': '1'}), {'accepted': True})
+        self.assertEqual(self.client.call('air.session.outputs', {'account': 'alyx', 'afterSeq': 0}), {'accepted': True})
+        self.assertEqual(Handler.auth_count, 0)
 
     def test_rejects_wrong_rpc_identity(self):
         Handler.bad_identity = True
         with self.assertRaisesRegex(DshProtocolError, 'response identity'):
-            self.client.call('air.session.submit', {})
+            self.client.call('air.session.submit', {'account': 'alyx'})
 
     def test_unknown_method_fails_before_authentication(self):
         with self.assertRaises(ValueError):
             self.client.call('session.delete', {})
         self.assertEqual(Handler.auth_count, 0)
+
+    def test_rejects_other_account_before_transmission(self):
+        with self.assertRaises(ValueError):
+            self.client.call('air.session.submit', {'account': 'leon'})
+        self.assertEqual(Handler.requests, [])
 
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
         request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好'}

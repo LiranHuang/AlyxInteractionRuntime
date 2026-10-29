@@ -4,10 +4,8 @@ import http.client
 import base64
 import binascii
 import json
-import threading
+import re
 import uuid
-from http.cookies import SimpleCookie
-from urllib.parse import urlencode
 
 
 class DshProtocolError(RuntimeError):
@@ -54,41 +52,16 @@ def worker_request_to_content(request: dict, *, prepare_images=None) -> list[dic
 
 
 class DshClient:
-    """Use DSH's process token to establish its native in-memory API peer."""
+    """Use one account-scoped AIR credential; never use a DSH owner token."""
 
-    def __init__(self, host: str, port: int, authority: str, launch_token: str, *, timeout: float = 20):
-        if not host or not authority or not launch_token or not 0 < int(port) < 65536:
+    def __init__(self, host: str, port: int, authority: str, account: str, credential: str, *, timeout: float = 20):
+        if not host or not authority or not account or not isinstance(credential, str) or not re.fullmatch(r'[A-Za-z0-9_-]{32,}', credential) or not 0 < int(port) < 65536:
             raise ValueError('invalid DSH connection configuration')
         self._host, self._port, self._authority = host, int(port), authority
-        self._token, self._timeout = launch_token, timeout
-        self._cookie = ''
-        self._auth_lock = threading.Lock()
+        self._account, self._credential, self._timeout = account, credential, timeout
 
     def _connection(self):
         return http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
-
-    def _authenticate(self):
-        with self._auth_lock:
-            if self._cookie:
-                return self._cookie
-            connection = self._connection()
-            try:
-                path = '/connect?' + urlencode({'token': self._token, 'interactions': 'none'})
-                connection.request('GET', path, headers={'Host': self._authority})
-                response = connection.getresponse()
-                raw_cookie = response.getheader('Set-Cookie', '')
-                response.read()
-                if response.status != 302 or not raw_cookie:
-                    raise DshProtocolError(f'DSH authentication rejected: HTTP {response.status}')
-                parsed = SimpleCookie()
-                parsed.load(raw_cookie)
-                if len(parsed) != 1:
-                    raise DshProtocolError('DSH authentication returned an invalid cookie')
-                item = next(iter(parsed.values()))
-                self._cookie = f'{item.key}={item.value}'
-                return self._cookie
-            finally:
-                connection.close()
 
     def submit_worker_request(self, account: str, request: dict, *, prepare_images=None) -> dict:
         """Submit one AIR request and return the existing asynchronous worker receipt."""
@@ -96,7 +69,7 @@ class DshClient:
             raise DshProtocolError('DSH synchronous worker requests are not supported yet')
         session_key = request.get('session_key')
         identity = request.get('idempotency_key') or request.get('trace_id')
-        if not all(isinstance(value, str) and value.strip() for value in (account, session_key, identity)):
+        if account != self._account or not all(isinstance(value, str) and value.strip() for value in (account, session_key, identity)):
             raise ValueError('AIR account, session and stable request identity are required')
         value = self.call('air.session.submit', {
             'account': account,
@@ -109,23 +82,19 @@ class DshClient:
         return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh', 'session_key': session_key}
 
     def call(self, method: str, payload: dict) -> dict:
-        if method not in {'air.session.submit', 'air.session.outputs'} or not isinstance(payload, dict):
+        if method not in {'air.session.submit', 'air.session.outputs'} or not isinstance(payload, dict) or payload.get('account') != self._account:
             raise ValueError('unsupported DSH RPC')
         rpc_id = str(uuid.uuid4())
         body = json.dumps({'type': 'client-request', 'rpcId': rpc_id, 'method': method, 'payload': payload}, ensure_ascii=False).encode('utf-8')
-        cookie = self._authenticate()
         connection = self._connection()
         try:
-            connection.request('POST', '/api/' + method, body=body, headers={
-                'Host': self._authority, 'Cookie': cookie, 'Content-Type': 'application/json',
+            connection.request('POST', '/air/v1/session', body=body, headers={
+                'Host': self._authority, 'X-Air-Account': self._account,
+                'Authorization': 'Bearer ' + self._credential, 'Content-Type': 'application/json',
             })
             response = connection.getresponse()
             raw = response.read(2_000_001)
             if response.status != 200:
-                if response.status == 401:
-                    with self._auth_lock:
-                        if self._cookie == cookie:
-                            self._cookie = ''
                 raise DshProtocolError(f'DSH RPC rejected: HTTP {response.status}')
             if len(raw) > 2_000_000:
                 raise DshProtocolError('DSH RPC response too large')
