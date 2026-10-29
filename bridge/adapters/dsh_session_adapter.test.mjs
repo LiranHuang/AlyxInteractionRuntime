@@ -96,7 +96,7 @@ test('completed turn binds all queued request IDs and excludes incomplete output
     { seq: 8, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: 'unfinished' }] } } },
   ];
   const c = { async inspect() { return { meta: { cwd: request.cwd, agentPreset: 'alyx' }, events }; } };
-  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0 };
+  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0, activeRequestIds: ['r1', 'r2', 'r3'] };
   assert.deepEqual((await readBoundOutputs(c, params)).outputs, [{ id: 'air-123:5', turn: 1, seq: 5, timestampMs: 1700000000123, requestIds: ['r1', 'r2'], status: 'completed', text: 'done' }]);
   assert.deepEqual((await readBoundOutputs(c, { ...params, afterSeq: 5 })).outputs, []);
   await assert.rejects(readBoundOutputs(c, { ...params, preset: 'leon' }), /workspace or preset mismatch/);
@@ -122,10 +122,12 @@ test('replays durable inbox claims including failures before user message persis
     { seq: 13, time: 1700000000003, type: 'turn/end', data: { turn: 3, reason: { kind: 'blocked' } } },
   ];
   const c = { async inspect() { return { meta: { cwd: request.cwd, agentPreset: 'alyx' }, events }; } };
-  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0 };
+  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0, activeRequestIds: ['r1', 'r2', 'canceled'] };
   const { outputs } = await readBoundOutputs(c, params);
   assert.deepEqual(outputs.map(x => [x.requestIds, x.status, x.text]), [[['r1'], 'completed', 'done'], [['r2'], 'blocked', '']]);
   assert.deepEqual((await readBoundOutputs(c, { ...params, afterSeq: 6 })).outputs.map(x => x.requestIds), [['r2']]);
+  assert.deepEqual((await readBoundOutputs(c, { ...params, activeRequestIds: ['r2'] })).outputs.map(x => x.requestIds), [['r2']]);
+  await assert.rejects(readBoundOutputs(c, { ...params, activeRequestIds: [''] }), /invalid DSH output request/);
   events[2].data.removedCount = 3;
   await assert.rejects(readBoundOutputs(c, params), /invalid DSH inbox history/);
 });

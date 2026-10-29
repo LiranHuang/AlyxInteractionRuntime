@@ -107,7 +107,7 @@ class DshClient:
             raise ValueError('invalid AIR active runs')
         if not active_run_ids:
             return []
-        value = self.call('air.session.outputs', {'account': account, 'sessionId': session_key, 'afterSeq': after_seq})
+        value = self.call('air.session.outputs', {'account': account, 'sessionId': session_key, 'afterSeq': after_seq, 'activeRequestIds': active_run_ids})
         raw = value.get('outputs')
         if not isinstance(raw, list):
             raise DshProtocolError('invalid DSH turn outputs')

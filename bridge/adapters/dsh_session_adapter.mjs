@@ -55,10 +55,12 @@ async function admit(controller, request, signal, llm) {
 }
 
 // Derive completed turns from DSH's durable log; AIR owns delivery cursors.
-export async function readBoundOutputs(controller, { sessionId, cwd, preset, afterSeq }, signal) {
-  if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+export async function readBoundOutputs(controller, { sessionId, cwd, preset, afterSeq, activeRequestIds }, signal) {
+  if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(afterSeq) || afterSeq < 0 ||
+      !Array.isArray(activeRequestIds) || activeRequestIds.some(id => typeof id !== 'string' || !id)) {
     throw new TypeError('invalid DSH output request');
   }
+  const activeRequests = new Set(activeRequestIds);
   const snapshot = await controller.inspect(sessionId, signal);
   if (!snapshot || !Array.isArray(snapshot.events)) throw new Error('DSH session history unavailable');
   assertProfile(snapshot.meta, snapshot.events, cwd, preset);
@@ -91,7 +93,7 @@ export async function readBoundOutputs(controller, { sessionId, cwd, preset, aft
         active.text = blocks.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
       }
     } else if (active && event.type === 'turn/end' && data.turn === active.turn) {
-      if (Number.isSafeInteger(event.seq) && event.seq > afterSeq && active.requestIds.length) {
+      if (Number.isSafeInteger(event.seq) && event.seq > afterSeq && active.requestIds.some(id => activeRequests.has(id))) {
         if (!Number.isSafeInteger(event.time) || event.time <= 0) throw new Error('DSH terminal event timestamp unavailable');
         const status = data.reason?.kind ?? 'unknown';
         outputs.push({ id: `${sessionId}:${event.seq}`, turn: active.turn, seq: event.seq, timestampMs: event.time, requestIds: active.requestIds, status, text: status === 'completed' ? active.text : '' });

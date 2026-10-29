@@ -101,7 +101,11 @@ class ClientTest(unittest.TestCase):
 
     def test_completed_turns_correlate_only_active_runs_without_advancing_cursor(self):
         outputs = [{'id': 'turn-1', 'seq': 5, 'timestampMs': 123, 'requestIds': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}]
-        self.client.call = lambda method, payload: {'outputs': outputs}
+        def read(method, payload):
+            self.assertEqual(method, 'air.session.outputs')
+            self.assertIn('activeRequestIds', payload)
+            return {'outputs': outputs}
+        self.client.call = read
         self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['a', 'b']), [
             {'id': 'turn-1', 'seq': 5, 'timestamp_ms': 123, 'run_ids': ['a', 'b'], 'request_ids': ['a', 'b', 'foreign'], 'status': 'completed', 'text': 'reply'}])
         self.assertEqual(self.client.completed_turns('alyx', 's', 0, ['other']), [])

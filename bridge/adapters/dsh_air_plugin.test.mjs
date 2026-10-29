@@ -37,6 +37,18 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).result, { ok: true, value: { accepted: true } });
     assert.equal(calls[1].mode, 'queue');
+    ctx.sessionController.inspect = async () => ({ meta: agent.session.header, events: [
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r' } } },
+      { seq: 3, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'ok' }] } } },
+      { seq: 4, time: 100, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ] });
+    const outputRequest = { ...envelope, method: 'air.session.outputs', payload: { account: 'alyx', sessionId: 's', afterSeq: 0, activeRequestIds: ['other'] } };
+    const filtered = await send('alyx', 'a'.repeat(32), outputRequest);
+    assert.deepEqual((await filtered.json()).result.value.outputs, []);
+    outputRequest.payload.activeRequestIds = ['r'];
+    const found = await send('alyx', 'a'.repeat(32), outputRequest);
+    assert.equal((await found.json()).result.value.outputs[0].text, 'ok');
   } finally {
     if (previousA === undefined) delete process.env.AIR_TEST_ALYX_TOKEN; else process.env.AIR_TEST_ALYX_TOKEN = previousA;
     if (previousB === undefined) delete process.env.AIR_TEST_LEON_TOKEN; else process.env.AIR_TEST_LEON_TOKEN = previousB;
