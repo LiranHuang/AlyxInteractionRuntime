@@ -1,0 +1,4 @@
+- insert:
+    - id: air-session-adapter
+      name: '@alyx/air-dsh-adapter'
+      disabled: true

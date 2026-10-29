@@ -1,0 +1,78 @@
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from bridge.adapters.dsh_client import DshClient, DshProtocolError, worker_request_to_content
+
+
+class Handler(BaseHTTPRequestHandler):
+    auth_count = 0
+    bad_identity = False
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        type(self).auth_count += 1
+        self.send_response(302)
+        self.send_header('Set-Cookie', 'dsh_test=signed; HttpOnly; Path=/')
+        self.end_headers()
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.send_response(200 if self.headers.get('Cookie') == 'dsh_test=signed' else 401)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        result = {'type': 'server-response', 'rpcId': 'wrong' if type(self).bad_identity else request['rpcId'], 'result': {'ok': True, 'value': {'accepted': True}}}
+        self.wfile.write(json.dumps(result).encode())
+
+
+class ClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+
+    def setUp(self):
+        Handler.auth_count = 0
+        Handler.bad_identity = False
+        self.client = DshClient('127.0.0.1', self.server.server_port, f'127.0.0.1:{self.server.server_port}', 'test-token')
+
+    def test_cookie_reused_for_rpc(self):
+        self.assertEqual(self.client.call('air.session.submit', {'requestId': '1'}), {'accepted': True})
+        self.assertEqual(self.client.call('air.session.outputs', {'afterSeq': 0}), {'accepted': True})
+        self.assertEqual(Handler.auth_count, 1)
+
+    def test_rejects_wrong_rpc_identity(self):
+        Handler.bad_identity = True
+        with self.assertRaisesRegex(DshProtocolError, 'response identity'):
+            self.client.call('air.session.submit', {})
+
+    def test_unknown_method_fails_before_authentication(self):
+        with self.assertRaises(ValueError):
+            self.client.call('session.delete', {})
+        self.assertEqual(Handler.auth_count, 0)
+
+    def test_worker_prompt_and_ten_images_are_preserved(self):
+        image = {'type': 'image', 'mimeType': 'image/png', 'fileName': 'image.png', 'content': 'aGVsbG8='}
+        blocks = worker_request_to_content({'message': '【插件板块】\nhello', 'attachments': [image] * 10})
+        self.assertEqual(blocks[0], {'type': 'text', 'text': '【插件板块】\nhello'})
+        self.assertEqual(len(blocks), 11)
+        self.assertEqual(blocks[1], {'type': 'image', 'mediaType': 'image/png', 'data': 'aGVsbG8=', 'name': 'image.png'})
+
+    def test_unconverted_context_and_images_fail_closed(self):
+        for value in [{'extra_system_prompt': 'instruction'}, {'image_tool_sources': [{'path': 'image'}]}, {'attachments': [{'type': 'image', 'mimeType': 'image/png', 'content': '?'}]}]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                worker_request_to_content({'message': 'hello', **value})
+
+
+if __name__ == '__main__':
+    unittest.main()

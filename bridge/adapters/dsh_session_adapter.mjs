@@ -1,0 +1,78 @@
+import { win32 } from 'node:path';
+
+const admissions = new WeakMap();
+
+function assertProfile(header, events, cwd, preset) {
+  const selected = [...events].reverse().find(e => e.type === 'agent-preset/selected');
+  const actualPreset = selected?.data?.agentPreset ?? header?.agentPreset;
+  if (win32.normalize(header?.cwd ?? '').toLowerCase() !== win32.normalize(cwd).toLowerCase() || actualPreset !== preset) {
+    throw new Error('DSH session workspace or preset mismatch');
+  }
+}
+
+// DSH owns Session persistence; AIR supplies the already-bound identity.
+export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000)) {
+  let sessions = admissions.get(controller);
+  if (!sessions) { sessions = new Map(); admissions.set(controller, sessions); }
+  const key = request?.sessionId;
+  const previous = sessions.get(key) ?? Promise.resolve();
+  const current = previous.catch(() => {}).then(() => admit(controller, request, signal));
+  sessions.set(key, current);
+  try { return await current; }
+  finally { if (sessions.get(key) === current) sessions.delete(key); }
+}
+
+async function admit(controller, request, signal) {
+  const { sessionId, cwd, preset, requestId, content } = request;
+  if (![sessionId, cwd, preset, requestId].every(x => typeof x === 'string' && x.trim()) ||
+      !win32.isAbsolute(cwd) || !Array.isArray(content) || !content.length) {
+    throw new TypeError('invalid DSH session request');
+  }
+  let resolved = await controller.resolveAgent(sessionId);
+  if (resolved.error?.code === 'session/not-found') {
+    const created = await controller.create({ sessionId, cwd, agentPreset: preset });
+    if (created.sessionId !== sessionId || created.agentPreset !== preset) {
+      throw new Error('DSH created a different session or preset');
+    }
+    resolved = await controller.resolveAgent(sessionId);
+  }
+  if (resolved.error) throw resolved.error;
+  const agent = resolved.agent;
+  if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
+  const events = agent.session.snapshotEvents();
+  assertProfile(agent.session.header, events, cwd, preset);
+  await controller.selectModel({ sessionId, provider: 'codex', model: 'gpt-6-luna' });
+  return controller.prompt({ sessionId, requestId, mode: 'queue', content }, signal);
+}
+
+// Derive completed turns from DSH's durable log; AIR owns delivery cursors.
+export async function readBoundOutputs(controller, { sessionId, cwd, preset, afterSeq }, signal) {
+  if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+    throw new TypeError('invalid DSH output request');
+  }
+  const snapshot = await controller.inspect(sessionId, signal);
+  if (!snapshot || !Array.isArray(snapshot.events)) throw new Error('DSH session history unavailable');
+  assertProfile(snapshot.meta, snapshot.events, cwd, preset);
+  const outputs = [];
+  let active;
+  for (const event of snapshot.events) {
+    const data = event.data ?? {};
+    if (event.type === 'turn/start') {
+      active = { turn: data.turn, requestIds: [], text: '' };
+    } else if (active && event.type === 'user/message' && data.source?.kind === 'user' && typeof data.source.rpcId === 'string') {
+      if (!active.requestIds.includes(data.source.rpcId)) active.requestIds.push(data.source.rpcId);
+    } else if (active && event.type === 'assistant/message' && data.turn === active.turn && !data.interrupted && Array.isArray(data.message?.content)) {
+      const blocks = data.message.content;
+      if (!blocks.some(block => block.type === 'tool-call')) {
+        active.text = blocks.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
+      }
+    } else if (active && event.type === 'turn/end' && data.turn === active.turn) {
+      if (Number.isSafeInteger(event.seq) && event.seq > afterSeq && active.requestIds.length) {
+        const status = data.reason?.kind ?? 'unknown';
+        outputs.push({ turn: active.turn, seq: event.seq, requestIds: active.requestIds, status, text: status === 'completed' ? active.text : '' });
+      }
+      active = undefined;
+    }
+  }
+  return { outputs };
+}
