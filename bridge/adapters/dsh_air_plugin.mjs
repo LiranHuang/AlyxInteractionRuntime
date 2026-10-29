@@ -2,7 +2,7 @@ import { readBoundOutputs, submitBoundSession } from './dsh_session_adapter.mjs'
 import { createHash } from 'node:crypto';
 
 export const name = 'air-session-adapter';
-export const inject = ['connection', 'sessionController'];
+export const inject = ['connection', 'sessionController', 'llm'];
 const submitEndpoint = 'air.session.submit';
 const outputsEndpoint = 'air.session.outputs';
 
@@ -37,7 +37,7 @@ export function apply(ctx, config) {
       const profile = accounts[payload.account];
       const sessionId = sessionIdForAccount(payload.account, payload.sessionId);
       const result = endpoint === submitEndpoint
-        ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, ...profile }, signal)
+        ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, ...profile }, signal, ctx.llm)
         : await readBoundOutputs(ctx.sessionController, { sessionId, afterSeq: payload.afterSeq, ...profile }, signal);
       return { ok: true, value: result };
     } catch {

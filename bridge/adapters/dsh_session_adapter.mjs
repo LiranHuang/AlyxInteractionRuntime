@@ -11,18 +11,18 @@ function assertProfile(header, events, cwd, preset) {
 }
 
 // DSH owns Session persistence; AIR supplies the already-bound identity.
-export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000)) {
+export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000), llm = controller.llm) {
   let sessions = admissions.get(controller);
   if (!sessions) { sessions = new Map(); admissions.set(controller, sessions); }
   const key = request?.sessionId;
   const previous = sessions.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(() => admit(controller, request, signal));
+  const current = previous.catch(() => {}).then(() => admit(controller, request, signal, llm));
   sessions.set(key, current);
   try { return await current; }
   finally { if (sessions.get(key) === current) sessions.delete(key); }
 }
 
-async function admit(controller, request, signal) {
+async function admit(controller, request, signal, llm) {
   const { sessionId, cwd, preset, requestId, content } = request;
   if (![sessionId, cwd, preset, requestId].every(x => typeof x === 'string' && x.trim()) ||
       !win32.isAbsolute(cwd) || !Array.isArray(content) || !content.length) {
@@ -41,7 +41,15 @@ async function admit(controller, request, signal) {
   if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
-  await controller.selectModel({ sessionId, provider: 'codex', model: 'gpt-6-luna' });
+  const sessions = controller.agents;
+  if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
+    throw new Error('DSH session model selection is unavailable');
+  }
+  await sessions.serializeImageAdmission(agent, async () => {
+    const selected = await llm.resolveCallConfig({ provider: 'codex', model: 'gpt-6-luna' });
+    if (selected.provider !== 'codex' || selected.model !== 'gpt-6-luna') throw new Error('DSH model route mismatch');
+    sessions.selectForNextRequest(agent, { provider: selected.provider, model: selected.model, ...(selected.reasoningEffort === undefined ? {} : { reasoningEffort: selected.reasoningEffort }) });
+  });
   return controller.prompt({ sessionId, requestId, mode: 'queue', content }, signal);
 }
 

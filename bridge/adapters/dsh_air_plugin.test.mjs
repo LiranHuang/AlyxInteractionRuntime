@@ -7,7 +7,8 @@ test('the authenticated endpoint pins account workspace and preset', async () =>
   const calls = [];
   const agent = { id: sessionIdForAccount('alyx', 's'), session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
   const ctx = { connection: { rpc: { intercept(channel, match, fn) { assert.equal(channel, '/api'); matcher = match; handler = fn; } } },
-    sessionController: { async resolveAgent() { return { agent }; }, async selectModel(x) { calls.push(x); }, async prompt(x) { calls.push(x); return { accepted: true }; } } };
+    llm: { async resolveCallConfig(x) { return x; } },
+    sessionController: { agents: { async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, x) { calls.push(x); } }, async resolveAgent() { return { agent }; }, async prompt(x) { calls.push(x); return { accepted: true }; } } };
   apply(ctx, { accounts: { alyx: { cwd: 'D:\\AlyxWorkspaces', preset: 'alyx' } } });
   assert.equal(matcher('air.session.submit'), true);
   const payload = { account: 'alyx', sessionId: 's', requestId: 'r', content: [{ type: 'text', text: 'hi' }] };

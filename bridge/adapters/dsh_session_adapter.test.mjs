@@ -7,7 +7,7 @@ const request = { sessionId: 'air-123', cwd: 'D:\\AlyxWorkspaces', preset: 'alyx
 function controller(header = { cwd: request.cwd, agentPreset: request.preset }, events = []) {
   const calls = [];
   const agent = { id: request.sessionId, session: { header, snapshotEvents: () => events } };
-  return { calls, async resolveAgent() { calls.push('resolve'); return { agent }; },
+  return { calls, llm: { async resolveCallConfig(x) { return x; } }, agents: { async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, value) { calls.push(value); } }, async resolveAgent() { calls.push('resolve'); return { agent }; },
     async create() { calls.push('create'); throw new Error('unexpected create'); },
     async selectModel(value) { calls.push(value); },
     async prompt(value) { calls.push(value); return { accepted: true }; } };
@@ -16,7 +16,7 @@ function controller(header = { cwd: request.cwd, agentPreset: request.preset }, 
 test('reuses the bound session and requests Luna', async () => {
   const c = controller();
   assert.deepEqual(await submitBoundSession(c, request), { accepted: true });
-  assert.deepEqual(c.calls[1], { sessionId: 'air-123', provider: 'codex', model: 'gpt-6-luna' });
+  assert.deepEqual(c.calls[1], { provider: 'codex', model: 'gpt-6-luna' });
   assert.equal(c.calls[2].requestId, 'message-1');
   assert.equal(c.calls[2].mode, 'queue');
 });
@@ -27,6 +27,13 @@ test('rejects workspace and current preset mismatches before prompting', async (
   assert.deepEqual(c.calls, ['resolve']);
   const changed = controller(undefined, [{ type: 'agent-preset/selected', data: { agentPreset: 'leon' } }]);
   await assert.rejects(submitBoundSession(changed, request), /workspace or preset mismatch/);
+});
+
+test('fails closed when session-only model selection is unavailable', async () => {
+  const c = controller();
+  c.agents = {};
+  await assert.rejects(submitBoundSession(c, request), /model selection is unavailable/);
+  assert.deepEqual(c.calls, ['resolve']);
 });
 
 test('rejects a silently substituted session identity', async () => {
