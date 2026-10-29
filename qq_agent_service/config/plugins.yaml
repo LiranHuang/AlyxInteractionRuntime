@@ -1060,6 +1060,11 @@ plugins:
   enabled: true
   depends_on:
   - comfyui_wai
+  qqma_output_postprocessors:
+  - name: alyx_daily_welfare
+    operation: alyx_daily_welfare.qqma_output.v1
+    order: 3
+    metadata_keys: [air_output_disposition]
   permissions:
   - alyx_daily_welfare.schedule
   - alyx_daily_welfare.generate

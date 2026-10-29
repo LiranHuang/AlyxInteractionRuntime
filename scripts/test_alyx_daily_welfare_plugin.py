@@ -4,14 +4,35 @@ from __future__ import annotations
 import contextlib
 import asyncio
 import copy
+import os
 import threading
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 import yaml
 
+_TEST_RUNTIME = tempfile.TemporaryDirectory(prefix='alyx-daily-welfare-')
+_RUNTIME_ROOT = Path(_TEST_RUNTIME.name) / 'runtime'
+_RUNTIME_ROOT.mkdir()
+for _name, _content in {
+    'alyx-runtime.runtime-config.yaml': 'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    'alyx-runtime.bridge.yaml': 'trigger: {self_id: ""}\n',
+    'snowluma.yaml': 'snowluma: {}\n',
+    'plugins.yaml': 'plugins: []\n',
+}.items():
+    (_RUNTIME_ROOT / _name).write_text(_content, encoding='utf-8')
+_OPENCLAW_CONFIG = Path(_TEST_RUNTIME.name) / 'openclaw.json'
+_OPENCLAW_BIN = Path(_TEST_RUNTIME.name) / 'openclaw'
+_OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG),
+    'OPENCLAW_BIN': str(_OPENCLAW_BIN),
+})
+
 from plugins.alyx_daily_welfare import runtime
-from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION, AlyxDailyWelfarePlugin
+from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_OUTPUT_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION, AlyxDailyWelfarePlugin
 from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
@@ -40,7 +61,7 @@ def _cfg() -> dict:
     }
 
 
-def _services(group_reply_sender=None, service_lookup=None) -> PluginServices:
+def _services(group_reply_sender=None, service_lookup=None, air_submitter=None, state_dir=None) -> PluginServices:
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=Path(__file__).resolve().parents[1],
@@ -50,11 +71,14 @@ def _services(group_reply_sender=None, service_lookup=None) -> PluginServices:
         preview_text=lambda value, _limit: value,
         safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {},
+        air_model_task_submitter=air_submitter or (lambda payload, scene, user_id, group_id, message_id, session_id: {
+            'task_id': f'air-{message_id}', 'session_id': session_id, 'status': {'state': 'queued'},
+        }),
         send_group_text=lambda *_args, **_kwargs: {},
         mark_group_essence=lambda _message_id: {},
         group_reply_sender=group_reply_sender,
     )
-    return PluginServices(framework=bridge, service_lookup=service_lookup)
+    return PluginServices(framework=bridge, service_lookup=service_lookup, state_dir=state_dir)
 
 
 def test_whitelist_and_morning_evening_slots_claim_once() -> None:
@@ -95,8 +119,13 @@ def test_admin_schema_exposes_only_morning_and_evening_schedule() -> None:
 def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
     with Patch(runtime, '_recent_context', lambda group_id: {'entries': [{'text': '今天继续加油'}]}):
         payload = runtime._payload({'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
-    assert payload['persistent_session_key'].endswith(':alyx-daily-welfare')
-    assert payload['disable_route_polling'] is True
+    assert payload['plugin_completion'] == {
+        'plugin': 'alyx_daily_welfare',
+        'operation': runtime.WELFARE_COMPLETION_OPERATION,
+        'job_key': '',
+    }
+    assert 'persistent_session_key' not in payload
+    assert 'disable_route_polling' not in payload
     assert payload['group']['group_id'] == '111840729'
     assert 'WAI_PROMPT:' in payload['content']
     assert 'MEDIA:' not in payload['content']
@@ -139,9 +168,10 @@ def test_recent_context_resolves_enabled_memory_or_empty_when_disabled(monkeypat
             assert host.get_plugin('memory') is None
 
 
-def test_execute_submits_validated_media_and_group_caption() -> None:
+def test_air_mcp_submission_completes_validated_media_and_group_caption() -> None:
     sent: list[tuple[str, str, dict]] = []
     requests: list[dict] = []
+    submitted: list[dict] = []
     runtime.ALLOWED_MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=runtime.ALLOWED_MEDIA_ROOT) as td:
         image = Path(td) / 'fresh.png'
@@ -162,18 +192,42 @@ def test_execute_submits_validated_media_and_group_caption() -> None:
             sent.append((group_id, text, kwargs))
             return {'success': True, 'message_id': '9001'}
 
+        def submit(payload, scene, user_id, group_id, message_id, session_id):
+            submitted.append({'payload': dict(payload), 'scene': scene, 'user_id': user_id, 'group_id': group_id, 'message_id': message_id, 'session_id': session_id})
+            return {'task_id': 'air-welfare-1', 'session_id': session_id, 'status': {'state': 'queued'}}
+
         try:
             with contextlib.ExitStack() as stack:
-                AlyxDailyWelfarePlugin(config=_cfg()).setup(_services(sender, lambda name: FakeWAI() if name == 'comfyui_wai' else None))
-                stack.enter_context(Patch(runtime, 'generate_model_reply', lambda payload, timeout_seconds=30: {'reply_suppressed': True, 'session_key': 'agent:qqmanageragent:alyx-daily-welfare', 'run_id': 'run-1'}))
-                stack.enter_context(Patch(runtime, '_wait_for_generation_plan', lambda result, timeout_seconds: plan))
-                result = runtime._execute({'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}, _cfg())
+                plugin = AlyxDailyWelfarePlugin(config=_cfg())
+                plugin.setup(_services(sender, lambda name: FakeWAI() if name == 'comfyui_wai' else None, submit, Path(td)))
+                job = {'key': 'k', 'date': '2026-10-04', 'slot': 'morning', 'group_id': '111840729', 'attempts': 1}
+                runtime._write_state({'jobs': {'k': {**job, 'status': 'claimed'}}})
+                runtime._run_job(job, _cfg())
+                assert sent == []
+                completion = submitted[0]['payload']['plugin_completion']
+                output_state = {'reply': plan, 'metadata': {}, 'audit_events': []}
+                plugin_result = plugin.on_message(PluginContext(content='', extras={
+                    '_qqa_internal_operation': ALYX_DAILY_WELFARE_OUTPUT_OPERATION,
+                    '_qqa_internal_payload': {
+                        'state': output_state,
+                        'context': {
+                            'task_type': 'alyx_daily_welfare_generate',
+                            'raw_output_text': plan,
+                            'turn_context': {'plugin_completion': completion},
+                        },
+                    },
+                }))
+                result = runtime._read_state()['jobs']['k']
+                processed_state = plugin_result.payload['decision']['state']
         finally:
             runtime.configure_framework_bridge(old_bridge)
             runtime._WAI_SERVICE = old_wai_service
             runtime._WAI_SERVICE_PROVIDER = old_wai_service_provider
-    assert result['sent'] is True
-    assert result['wai_prompt_id'] == 'wai-1'
+    assert result['status'] == 'sent'
+    assert result['result']['wai_prompt_id'] == 'wai-1'
+    assert processed_state['reply'] == ''
+    assert processed_state['metadata']['air_output_disposition'] == 'handled'
+    assert submitted[0]['session_id'] == 'business:alyx-daily-welfare:111840729'
     assert requests[0]['contract'] == 'alyx_daily_welfare'
     assert requests[0]['profile'] == 'alyx_sfw'
     assert requests[0]['prompt'] == 'adult Alyx by the sunny window'
@@ -182,7 +236,7 @@ def test_execute_submits_validated_media_and_group_caption() -> None:
         expected,
         {
             'source': 'alyx_daily_welfare',
-            'context': {'job_key': 'k', 'slot': 'morning', 'run_id': 'run-1'},
+            'context': {'job_key': 'k', 'slot': 'morning', 'task_id': 'air-welfare-1'},
             'dedupe_ttl_seconds': 86400,
             'mention_user_ids': None,
             'mention_sender': False,
@@ -235,7 +289,7 @@ def test_wai_service_provider_failure_is_retryable_dependency_wait() -> None:
 def test_dependency_wait_does_not_consume_business_attempt() -> None:
     job = {'key': '2026-10-12:morning:111840729', 'group_id': '111840729', 'slot': 'morning', 'attempts': 1}
     with tempfile.TemporaryDirectory() as td:
-        with Patch(runtime, '_STATE_DIR', Path(td)), Patch(runtime, '_CONFIG', _cfg()), Patch(runtime, '_WORKERS', {}), Patch(runtime, 'audit', lambda *args, **kwargs: None):
+        with Patch(runtime, '_STATE_DIR', Path(td)), Patch(runtime, '_CONFIG', _cfg()), Patch(runtime, 'audit', lambda *args, **kwargs: None):
             runtime._write_state({'jobs': {job['key']: {**job, 'status': 'running'}}})
             runtime._finish(job, error=runtime.WelfareDependencyUnavailable('comfyui_wai_plugin_unavailable'))
             item = runtime._read_state()['jobs'][job['key']]
@@ -292,21 +346,23 @@ def test_manifest_lifecycle_runs_only_the_enabled_plugin() -> None:
         assert not called.is_set()
 
 
-def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:
+def test_manual_test_uses_same_air_mcp_path_and_requires_whitelist() -> None:
     called: list[dict] = []
-    runtime.configure(_cfg())
-    with Patch(runtime, '_execute', lambda job, cfg: called.append(job) or {'sent': True, 'run_id': 'run-test'}):
-        result = runtime.run_test('1072756612')
-    assert result['ok'] is True
-    assert called[0]['slot'] in {'morning', 'noon', 'evening'}
-    assert called[0]['is_test'] is True
-    assert called[0]['group_id'] == '1072756612'
-    try:
-        runtime.run_test('999999999')
-    except ValueError as exc:
-        assert str(exc) == 'group_not_whitelisted'
-    else:
-        raise AssertionError('manual test must reject groups outside the whitelist')
+    with tempfile.TemporaryDirectory() as td:
+        runtime.configure(_cfg(), state_dir=td)
+        with Patch(runtime, '_submit_model_task', lambda job, cfg: called.append(job) or {'task_id': 'air-test', 'session_id': 'business:test'}):
+            result = runtime.run_test('1072756612')
+        assert result['ok'] is True
+        assert result['result']['status'] == 'model_pending'
+        assert called[0]['slot'] in {'morning', 'noon', 'evening'}
+        assert called[0]['is_test'] is True
+        assert called[0]['group_id'] == '1072756612'
+        try:
+            runtime.run_test('999999999')
+        except ValueError as exc:
+            assert str(exc) == 'group_not_whitelisted'
+        else:
+            raise AssertionError('manual test must reject groups outside the whitelist')
 
 
 def test_encouragement_caption_requires_an_explicit_audience() -> None:

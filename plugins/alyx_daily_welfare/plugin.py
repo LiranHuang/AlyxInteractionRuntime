@@ -9,6 +9,7 @@ from plugins.alyx_daily_welfare import runtime
 
 ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION = 'alyx_daily_welfare.scheduler_start.v1'
 ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION = 'alyx_daily_welfare.scheduler_stop.v1'
+ALYX_DAILY_WELFARE_OUTPUT_OPERATION = 'alyx_daily_welfare.qqma_output.v1'
 SCHEDULER_INTERVAL_SECONDS = 15
 
 
@@ -38,6 +39,30 @@ class AlyxDailyWelfarePlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
+        payload = context.extras.get('_qqa_internal_payload')
+        payload = payload if isinstance(payload, dict) else {}
+        if operation == ALYX_DAILY_WELFARE_OUTPUT_OPERATION:
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
+                return PluginResult.pass_(plugin=self.name, reason='welfare_output_state_invalid')
+            if str(output_context.get('task_type') or '') != 'alyx_daily_welfare_generate':
+                return PluginResult.pass_(plugin=self.name, reason='welfare_output_not_applicable')
+            raw_output = str(output_context.get('raw_output_text') or state.get('reply') or '')
+            turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            try:
+                outcome = runtime.complete_generation(completion, raw_output)
+            except Exception as exc:
+                outcome = {'status': 'completion_failed'}
+                self.services.audit('alyx_daily_welfare_output_failed', error_type=exc.__class__.__name__)
+            state['reply'] = ''
+            state['metadata']['air_output_disposition'] = 'handled'
+            state['audit_events'].append({
+                'event_type': 'alyx_daily_welfare_output_completed',
+                'payload': {'status': str(outcome.get('status') or '')},
+            })
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation in {ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION}:
             try:
                 if operation == ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION:
