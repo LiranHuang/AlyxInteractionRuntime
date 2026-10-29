@@ -28,6 +28,21 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             json.dumps({'version': 2, 'users': {'user': {'streak': 3}}}),
             encoding='utf-8',
         )
+        (source / 'merit').mkdir(parents=True, exist_ok=True)
+        (source / 'merit/assets.json').write_text(
+            json.dumps({'version': 1, 'users': {'old-user': {'merit': 7}}, 'transactions': []}),
+            encoding='utf-8',
+        )
+        (source / 'merit/economy_accounts.json').write_text(
+            json.dumps({
+                'version': 1,
+                'fund': {'balance': 470, 'initial_balance': 500, 'total_in': 500, 'total_out': 30},
+                'subgroups': {},
+                'weeks': {},
+                'transactions': [{'tx_id': 'econ_00000001', 'amount': 30}],
+            }),
+            encoding='utf-8',
+        )
         (wotb / 'bindings.json').write_text(
             json.dumps({'global': {'old-user': {'nickname': 'old'}}}),
             encoding='utf-8',
@@ -41,6 +56,17 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             json.dumps({'new-group:new-user': {'candidate': 'new'}}),
             encoding='utf-8',
         )
+        (target / 'merit').mkdir(parents=True, exist_ok=True)
+        (target / 'merit/economy_accounts.json').write_text(
+            json.dumps({
+                'version': 1,
+                'fund': {'balance': 500, 'initial_balance': 500, 'total_in': 500, 'total_out': 0},
+                'subgroups': {},
+                'weeks': {},
+                'transactions': [],
+            }),
+            encoding='utf-8',
+        )
         external_roots = {'wotb': wotb}
 
         before = {(item['plugin'], item['target']): item['status'] for item in plan(
@@ -52,6 +78,8 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         assert before[('farm', 'plugins/farm/ironblood_farm.json')] == 'source_missing'
         assert before[('wotb', 'plugins/wotb/bindings.json')] == 'copy'
         assert before[('wotb', 'plugins/wotb/auto_bind_suggestions.json')] == 'merge'
+        assert before[('economy', 'merit/assets.json')] == 'copy'
+        assert before[('economy', 'merit/economy_accounts.json')] == 'replace_empty'
 
         migrated = {(item['plugin'], item['target']): item['status'] for item in apply(
             source,
@@ -62,9 +90,14 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
         assert migrated[('deer', 'plugins/deer/deer_checkin.json')] == 'identical'
         assert migrated[('wotb', 'plugins/wotb/bindings.json')] == 'identical'
         assert migrated[('wotb', 'plugins/wotb/auto_bind_suggestions.json')] == 'identical'
+        assert migrated[('economy', 'merit/assets.json')] == 'identical'
+        assert migrated[('economy', 'merit/economy_accounts.json')] == 'identical'
         assert json.loads((target / 'plugins/deer/deer_checkin.json').read_text(encoding='utf-8'))['users']['user']['streak'] == 3
         suggestions = json.loads((target / 'plugins/wotb/auto_bind_suggestions.json').read_text(encoding='utf-8'))
         assert set(suggestions) == {'old-group:old-user', 'new-group:new-user'}
+        economy = json.loads((target / 'merit/economy_accounts.json').read_text(encoding='utf-8'))
+        assert economy['fund']['balance'] == 470
+        assert len(economy['transactions']) == 1
 
         apply(source, target, expected_account_id='alyx-account', external_source_roots=external_roots)
         (target / 'plugins/deer/deer_checkin.json').write_text('{}', encoding='utf-8')
@@ -74,6 +107,27 @@ def test_plugin_state_migration_is_idempotent_and_fail_closed() -> None:
             assert 'deer' in str(exc)
         else:
             raise AssertionError('migration must reject a divergent target')
+
+        (target / 'plugins/deer/deer_checkin.json').write_text(
+            (source / 'deer_checkin.json').read_text(encoding='utf-8'),
+            encoding='utf-8',
+        )
+        (target / 'merit/economy_accounts.json').write_text(
+            json.dumps({
+                'version': 1,
+                'fund': {'balance': 499, 'initial_balance': 500, 'total_in': 500, 'total_out': 1},
+                'subgroups': {},
+                'weeks': {},
+                'transactions': [{'tx_id': 'new-target-tx'}],
+            }),
+            encoding='utf-8',
+        )
+        try:
+            apply(source, target, expected_account_id='alyx-account', external_source_roots=external_roots)
+        except MigrationConflict as exc:
+            assert 'economy' in str(exc)
+        else:
+            raise AssertionError('migration must reject a non-empty financial target')
 
         try:
             validate_target_account(target, 'other-account')

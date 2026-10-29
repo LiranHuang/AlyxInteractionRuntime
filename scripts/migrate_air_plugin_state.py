@@ -20,6 +20,7 @@ class Dataset:
     source_domain: str = 'legacy_state'
     strategy: str = 'copy'
     required: bool = False
+    empty_kind: str = ''
 
 
 DATASETS = (
@@ -41,6 +42,18 @@ DATASETS = (
     Dataset('wotb', 'clan_changes.json', 'plugins/wotb/clan_changes.json', 'wotb'),
     Dataset('wotb', 'tankopedia.json', 'plugins/wotb/tankopedia.json', 'wotb'),
     Dataset('wotb', 'seen_bind_messages.json', 'plugins/wotb/seen_bind_messages.json', 'wotb'),
+    Dataset('economy', 'merit/assets.json', 'merit/assets.json', required=True),
+    Dataset('economy', 'merit/economy_accounts.json', 'merit/economy_accounts.json', strategy='replace_empty', required=True, empty_kind='economy_accounts'),
+    Dataset('economy', 'merit/ledger.jsonl', 'merit/ledger.jsonl'),
+    Dataset('economy', 'merit/audit.jsonl', 'merit/audit.jsonl'),
+    Dataset('economy', 'merit/products.json', 'merit/products.json'),
+    Dataset('economy', 'merit/qqma_daily_access.json', 'merit/qqma_daily_access.json'),
+    Dataset('title', 'merit/title_customizations.json', 'merit/title_customizations.json', strategy='replace_empty', empty_kind='title_customizations'),
+    Dataset('arsenal', 'merit/arsenal/orders.json', 'merit/arsenal/orders.json'),
+    Dataset('arsenal', 'merit/arsenal/user_sessions.json', 'merit/arsenal/user_sessions.json', strategy='replace_empty', empty_kind='arsenal_sessions'),
+    Dataset('arsenal', 'merit/arsenal/audit.jsonl', 'merit/arsenal/audit.jsonl'),
+    Dataset('arsenal', 'merit/arsenal/qqma_dispatches.jsonl', 'merit/arsenal/qqma_dispatches.jsonl'),
+    Dataset('arsenal', 'merit/arsenal/giftcard_market.json', 'merit/arsenal/giftcard_market.json'),
 )
 
 
@@ -92,6 +105,31 @@ def _merged_mapping_bytes(source_path: Path, target_path: Path) -> bytes:
     return (json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
 
 
+def _target_is_empty(path: Path, kind: str) -> bool:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    if not isinstance(value, dict):
+        return False
+    if kind == 'economy_accounts':
+        fund = value.get('fund')
+        return (
+            isinstance(fund, dict)
+            and int(fund.get('balance') or 0) == int(fund.get('initial_balance') or 0)
+            and int(fund.get('total_in') or 0) == int(fund.get('initial_balance') or 0)
+            and int(fund.get('total_out') or 0) == 0
+            and not value.get('transactions')
+            and not value.get('subgroups')
+            and not value.get('weeks')
+        )
+    if kind == 'title_customizations':
+        return not value.get('active') and not value.get('pending')
+    if kind == 'arsenal_sessions':
+        return not value.get('sessions')
+    return False
+
+
 def validate_target_account(target_root: str | Path, expected_account_id: str) -> None:
     expected = str(expected_account_id or '').strip()
     if not expected:
@@ -133,6 +171,8 @@ def plan(
             elif dataset.strategy == 'merge_mapping':
                 merged = _merged_mapping_bytes(source_path, target_path)
                 status = 'identical' if hashlib.sha256(merged).hexdigest() == _sha256(target_path) else 'merge'
+            elif dataset.strategy == 'replace_empty' and _target_is_empty(target_path, dataset.empty_kind):
+                status = 'replace_empty'
             else:
                 status = 'conflict'
         result.append({
@@ -162,7 +202,7 @@ def apply(
     if missing:
         raise MigrationConflict('required source state is missing: ' + ','.join(missing))
     for item in migration_plan:
-        if item['status'] not in {'copy', 'merge'}:
+        if item['status'] not in {'copy', 'merge', 'replace_empty'}:
             continue
         source_path = roots[item['source_domain']] / item['source']
         target_path = target / item['target']
@@ -178,7 +218,7 @@ def apply(
                 temporary_path.write_bytes(_merged_mapping_bytes(source_path, target_path))
             else:
                 shutil.copy2(source_path, temporary_path)
-            if item['status'] == 'copy' and _sha256(temporary_path) != item['source_sha256']:
+            if item['status'] in {'copy', 'replace_empty'} and _sha256(temporary_path) != item['source_sha256']:
                 raise RuntimeError(f"migration checksum mismatch: {item['plugin']}")
             os.replace(temporary_path, target_path)
         finally:
