@@ -110,9 +110,10 @@ def main() -> None:
     assert '刚才那个话题还没说完' in packet['topic_query']
     assert '时间' in packet['recall_query']
     assert '【证据】' not in prompt
-    assert prompt.count('【临时记忆】') == 1
+    assert '【临时记忆】' not in prompt
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1
+    assert prompt == recall_prompt
     assert '【临时记忆】' not in recall_prompt
     assert recall_prompt.count('【稳定记忆】') == 1
     assert recall_prompt.count('【长期记忆】') == 1
@@ -120,18 +121,19 @@ def main() -> None:
     assert '【临时记忆】' not in empty_recall
     assert '当前未结束情景:' not in prompt
     assert '记忆使用规则:' not in prompt
-    assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
+    assert prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert ('相关近期' + '上下文:') not in prompt
     assert 'user_id=1001' in prompt
-    assert '配图里那个车' in prompt
+    assert '配图里那个车' in packet['topic_query']
     assert '图片:[media_ref=' not in prompt
     assert 'qq_image:' not in prompt
     assert 'M41.2025' not in prompt
     assert 'kg_knowledge_base' not in prompt
-    assert 'subject_user_id=1002' not in _temporary_memory_block(prompt)
     assert 'candidate_user_recent_context' not in prompt
-    assert packet['sections']['temporary_memory']['source'] == 'group_recent_context'
-    assert 'candidate_user_recent_items' not in packet['sections']['temporary_memory']
+    assert 'temporary_memory' not in packet['sections']
+    assert 'l1_injected_message_ids' not in packet
+    assert 'l1_injected_message_refs' not in packet
+    assert 'l1_image_source_facts' not in packet
     assert '出战 @帕佬用户' not in prompt
     assert '其它群内容不能进入 tick' not in prompt
     assert '私聊内容不能进入群 tick' not in prompt
@@ -146,13 +148,5 @@ def main() -> None:
     assert group_l2_calls[0]['query'] == packet['topic_query']
     assert any(call['layer'] == 'group_l3' and call['seed_l2_count'] >= 1 for call in calls), 'tick group L3 should receive L2 seed items'
     assert any(call['layer'] == 'l3' and call['user_id'] == '1002' and call['seed_l2_count'] >= 1 for call in calls), 'candidate L3 should receive same-user L2 seed items'
-
-
-def _temporary_memory_block(prompt: str) -> str:
-    start = prompt.index('【临时记忆】')
-    end = prompt.index('【稳定记忆】')
-    return prompt[start:end]
-
-
 if __name__ == '__main__':
     main()

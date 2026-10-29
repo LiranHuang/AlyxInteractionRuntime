@@ -331,15 +331,6 @@ class MemoryPlugin:
                 task_type=task_type,
                 batch_message_ids=payload.get('batch_message_ids') if isinstance(payload.get('batch_message_ids'), list) else None,
             )
-            injected_refs = packet.get('l1_injected_message_refs')
-            if not isinstance(injected_refs, list):
-                injected_refs = packet.get('l1_injected_message_ids') if isinstance(packet.get('l1_injected_message_ids'), list) else []
-            if injected_refs:
-                self._memory_service().mark_l1_prompt_injected(
-                    user_id='',
-                    group_id=group_id,
-                    injected_refs={'group_recent_context': injected_refs},
-                )
             prompt_text = str(packet.get('recall_prompt_text') or '').strip()
             result: dict[str, Any] = {'outcome': 'available', 'fragments': []}
             if prompt_text:
@@ -353,7 +344,6 @@ class MemoryPlugin:
         if not self._scope_enabled(group_id):
             return {'outcome': 'available', 'fragments': []}
         fragments: list[dict[str, Any]] = []
-        source_facts: list[dict[str, Any]] = []
         if user_id:
             try:
                 lookup = getattr(self.services.framework, 'self_user_ids', None)
@@ -373,25 +363,15 @@ class MemoryPlugin:
                     recalled_l3=payload.get('recalled_l3_user_profile') if isinstance(payload.get('recalled_l3_user_profile'), list) else None,
                     assistant_user_id=assistant_user_id,
                 )
-                front_prompt = packet.get('front_prompt') if isinstance(packet.get('front_prompt'), dict) else {}
-                injected = front_prompt.get('l1_injected_message_refs') if isinstance(front_prompt.get('l1_injected_message_refs'), dict) else {}
-                if not injected:
-                    injected = front_prompt.get('l1_injected_message_ids') if isinstance(front_prompt.get('l1_injected_message_ids'), dict) else {}
-                if isinstance(injected, dict) and any(isinstance(injected.get(key), list) and injected.get(key) for key in ('user_recent_context', 'group_recent_context')):
-                    self._memory_service().mark_l1_prompt_injected(user_id=user_id, group_id=group_id, injected_refs=injected)
-                prompt_text = str(packet.get('prompt_text') or '').strip()
+                prompt_text = str(packet.get('recall_prompt_text') or '').strip()
                 if prompt_text:
-                    fragments.append({'slot': 'memory_l1_l2_l3', 'priority': 20, 'lines': prompt_text.splitlines()})
-                source_facts = [dict(item) for item in (front_prompt.get('l1_image_source_facts') or []) if isinstance(item, dict)]
+                    fragments.append({'slot': 'memory_l2_l3', 'priority': 20, 'lines': prompt_text.splitlines()})
             except Exception as exc:
                 self.services.audit('memory_front_prompt_contribution_failed', user_id=user_id, group_id=group_id, error_type=exc.__class__.__name__)
         build_lines = self._memory_build_lines(payload, speaker)
         if build_lines:
             fragments.append({'slot': 'memory_build', 'priority': 75, 'lines': build_lines})
-        result: dict[str, Any] = {'outcome': 'available', 'fragments': fragments}
-        if source_facts:
-            result['source_facts'] = source_facts
-        return result
+        return {'outcome': 'available', 'fragments': fragments}
 
     def record_router_turn_context(self, payload: dict[str, Any]) -> bool:
         """Persist one normalized framework turn with the prior best-effort semantics."""

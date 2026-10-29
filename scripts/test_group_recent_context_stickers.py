@@ -209,14 +209,14 @@ def test_memory_scope_controls_observation_turns_and_prompt(monkeypatch) -> None
             return {'prompt_text': 'tick evidence', 'recall_prompt_text': 'stable tick evidence'}
         def assemble_front_prompt(self, **kwargs):
             calls.append(('front', kwargs['group_id']))
-            return {'prompt_text': 'front evidence'}
+            return {'prompt_text': 'internal L1 evidence', 'recall_prompt_text': 'stable front evidence'}
     monkeypatch.setattr(plugin, '_memory_service', lambda: MemoryService())
     for group_id in ('blocked', 'other'):
         assert plugin.qqma_prompt_contributions({'task_type': 'group_proactive_topic', 'group_id': group_id}) == {'outcome': 'available', 'fragments': []}
         assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': group_id}}) == {'outcome': 'available', 'fragments': []}
     assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': 'private'}}) == {'outcome': 'available', 'fragments': []}
     assert plugin.qqma_prompt_contributions({'task_type': 'group_proactive_topic', 'group_id': 'enabled'})['fragments'][0]['slot'] == 'memory_tick'
-    assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': 'enabled'}})['fragments'][0]['slot'] == 'memory_l1_l2_l3'
+    assert plugin.qqma_prompt_contributions({'current_speaker': {'user_id': 'u1', 'group_id': 'enabled'}})['fragments'][0]['slot'] == 'memory_l2_l3'
     assert calls[-2:] == [('tick', 'enabled'), ('front', 'enabled')]
 
 

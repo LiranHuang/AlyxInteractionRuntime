@@ -38,10 +38,6 @@ class MemoryService(Protocol):
 
     def process_reliability(self, data: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]: ...
 
-    def assemble_unread_instruction_prompt(self, *, user_id: str) -> dict[str, Any]: ...
-
-    def consume_instruction_prompt(self, *, user_id: str, packet: dict[str, Any]) -> dict[str, int]: ...
-
     def status(self) -> dict[str, Any]: ...
 
     def inspect_l2(
@@ -112,14 +108,5 @@ class MemoryService(Protocol):
         task_type: str = 'group_proactive_topic',
         batch_message_ids: list[str] | None = None,
     ) -> dict[str, Any]: ...
-
-    def mark_l1_prompt_injected(
-        self,
-        *,
-        user_id: str,
-        group_id: str,
-        injected_ids: dict[str, Any] | None = None,
-        injected_refs: dict[str, Any] | None = None,
-    ) -> dict[str, int]: ...
 
     def daily_audit(self, *, now: float) -> dict[str, Any]: ...

@@ -123,15 +123,12 @@ def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
             assert kwargs['user_id'] == '42'
             return {
                 'prompt_text': '【临时记忆】\n- remembered',
-                'front_prompt': {
-                    'l1_injected_message_refs': {'user_recent_context': ['100']},
-                    'l1_image_source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}],
-                },
+                'recall_prompt_text': '【稳定记忆】\n- stable\n【长期记忆】\n- long term',
+                'front_prompt': {},
             }
 
         def mark_l1_prompt_injected(self, **kwargs):
-            assert kwargs['injected_refs'] == {'user_recent_context': ['100']}
-            return {'user': 1, 'group': 0}
+            raise AssertionError('L1 must remain internal to the memory plugin')
 
     plugin = MemoryPlugin(services=PluginServices(memory=PromptMemoryService()))
     result = plugin.on_message(PluginContext.from_legacy('', {
@@ -142,8 +139,8 @@ def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
         },
     })).to_legacy()
     decision = result['decision']
-    assert [item['slot'] for item in decision['fragments']] == ['memory_l1_l2_l3', 'memory_build']
-    assert decision['source_facts'] == [{'type': 'qq_chat_image_path', 'path': '/tmp/recalled.jpg'}]
+    assert [item['slot'] for item in decision['fragments']] == ['memory_l2_l3', 'memory_build']
+    assert 'source_facts' not in decision
 
 
 def test_memory_query_addressee_tracks_active_adapter_without_local_fallback(tmp_path) -> None:
@@ -174,18 +171,12 @@ def test_memory_plugin_adds_optional_tick_recall_without_owning_batch_context() 
             assert kwargs['task_type'] == 'group_proactive_topic'
             assert kwargs['batch_message_ids'] == ['100']
             return {
-                'prompt_text': '【临时记忆】\n- tick context',
+                'prompt_text': '【稳定记忆】\n- recalled context\n【长期记忆】\n- 无',
                 'recall_prompt_text': '【稳定记忆】\n- recalled context\n【长期记忆】\n- 无',
-                'l1_injected_message_refs': ['100'],
-                'l1_image_source_facts': [{'type': 'qq_chat_image_path', 'path': '/tmp/tick.jpg'}],
             }
 
         def mark_l1_prompt_injected(self, **kwargs):
-            assert kwargs == {
-                'user_id': '', 'group_id': '314',
-                'injected_refs': {'group_recent_context': ['100']},
-            }
-            return {'user': 0, 'group': 1}
+            raise AssertionError('tick recall must not claim sealed batch L1 injection')
 
     plugin = MemoryPlugin(services=PluginServices(memory=TickMemoryService()))
     decision = plugin.on_message(PluginContext.from_legacy('', {

@@ -13,7 +13,7 @@ from plugins.memory.assemble_qqma_memory_prompt import assemble_front_prompt
 from plugins.memory.build_l1_packet import build_l1_packet_from_contexts
 
 
-OLD_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
+MODEL_TITLES = ('【稳定记忆】', '【长期记忆】')
 
 
 def main() -> None:
@@ -29,13 +29,13 @@ def main() -> None:
     prompt = packet['prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_front_prompt_v1'
     assert packet['front_prompt']['owner'] == 'assemble_front_prompt'
-    assert prompt.count('【临时记忆】') == 1
+    assert '【临时记忆】' not in prompt
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1
-    assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
+    assert prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
     assert '长期偏好：直接给结论' in prompt
     assert '当前用户喜欢短回复' in prompt
-    assert packet['front_prompt']['front_title_counts'] == {title: 1 for title in OLD_TITLES}
+    assert packet['front_prompt']['front_title_counts'] == {title: 1 for title in MODEL_TITLES}
 
     threshold_packet = assemble_front_prompt(
         user_id='u1',
@@ -60,12 +60,12 @@ def main() -> None:
         use_llm_query_rewrite=False,
     )
     threshold_prompt = threshold_packet['prompt_text']
-    assert 'selector 已准入的临时记忆应注入' in threshold_prompt
+    assert 'selector 已准入的临时记忆应注入' not in threshold_prompt
     assert '高语义低 scope 稳定记忆应注入' in threshold_prompt
     assert '低语义高 scope 稳定记忆不应注入' not in threshold_prompt
     assert '旧格式低 scope 稳定记忆不应注入' not in threshold_prompt
     assert '低分长期记忆不应注入' not in threshold_prompt
-    assert '边界临时记忆应注入' in threshold_prompt
+    assert '边界临时记忆应注入' not in threshold_prompt
     assert '边界稳定记忆应注入' in threshold_prompt
     assert '边界长期记忆应注入' in threshold_prompt
     assert threshold_packet['front_prompt']['sections']['stable_memory']['items'] == 2
@@ -108,7 +108,7 @@ def main() -> None:
             ],
         },
     )
-    bad_prompt = assemble_front_prompt(
+    bad_packet = assemble_front_prompt(
         user_id='3168571359',
         group_id='111840729',
         current_text='@Alyx ？你穿越到哪一天了',
@@ -116,11 +116,12 @@ def main() -> None:
         recalled_l2=[],
         recalled_l3=[],
         use_llm_query_rewrite=False,
-    )['prompt_text']
+    )
+    bad_prompt = bad_packet['prompt_text']
     assert '新的废土活动是什么' not in bad_prompt
     assert '-3d加强什么时候实装' not in bad_prompt
-    assert '废土活动我这边没看到完整规则图' in bad_prompt, 'latest group recent rows should be injected without TTL/relevance filtering'
-    assert bad_prompt.count('\n- ') <= 14
+    assert '废土活动我这边没看到完整规则图' not in bad_prompt
+    assert bad_packet['candidate_counts']['l1'] > 0
 
     relevant_l1_packet = build_l1_packet_from_contexts(
         user_id='3168571359',
@@ -134,7 +135,7 @@ def main() -> None:
         },
         group_recent_context={'entries': []},
     )
-    relevant_prompt = assemble_front_prompt(
+    relevant_packet = assemble_front_prompt(
         user_id='3168571359',
         group_id='111840729',
         current_text='@Alyx 新的废土活动怎么参与',
@@ -142,9 +143,11 @@ def main() -> None:
         recalled_l2=[],
         recalled_l3=[],
         use_llm_query_rewrite=False,
-    )['prompt_text']
-    assert '新的废土活动是什么' in relevant_prompt
-    assert '怎么参与' in relevant_prompt
+    )
+    relevant_prompt = relevant_packet['prompt_text']
+    assert '新的废土活动是什么' not in relevant_prompt
+    assert '怎么参与' not in relevant_prompt
+    assert relevant_packet['candidate_counts']['l1'] > 0
 
 
 

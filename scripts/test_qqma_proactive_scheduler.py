@@ -937,7 +937,11 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
 
     def fake_assemble(**kwargs):
         captured.update(kwargs)
-        return {'prompt_text': '【临时记忆】\n- 无\n【稳定记忆】\n- 无\n【长期记忆】\n- z', 'front_prompt': {'owner': 'assemble_front_prompt'}}
+        return {
+            'prompt_text': '【临时记忆】\n- internal only',
+            'recall_prompt_text': '【稳定记忆】\n- 无\n【长期记忆】\n- z',
+            'front_prompt': {'owner': 'assemble_front_prompt'},
+        }
 
     payload = {
         'current_speaker': {'user_id': '534612161', 'group_id': ''},
@@ -955,7 +959,7 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
     assert captured['group_id'] == ''
     assert captured['recalled_l3'] is None
     assert '【证据】' not in lines
-    assert lines.count('【临时记忆】') == 1
+    assert '【临时记忆】' not in lines
     assert lines.count('【稳定记忆】') == 1
     assert lines.count('【长期记忆】') == 1
 

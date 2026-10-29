@@ -605,7 +605,6 @@ def test_concurrent_dispatcher_calls_submit_exactly_once(monkeypatch: pytest.Mon
             return dict(reads.pop(0))
 
     monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', describe)
-    monkeypatch.setattr(recharge_dispatcher, '_unread_instruction_memory_packet', lambda _user_id: {'prompt_text': '', 'front_prompt': {}})
     submit_entered = threading.Event()
     release_submit = threading.Event()
     submit_calls: list[object] = []

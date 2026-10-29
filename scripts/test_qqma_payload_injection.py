@@ -174,10 +174,9 @@ def build_payload(*, group_id: str) -> dict:
 
 def _memory_fragment_fixture() -> dict:
     return {
-        'slot': 'memory_l1_l2_l3',
+        'slot': 'memory_l2_l3',
         'priority': 20,
         'lines': [
-            '【临时记忆】', '- L1 fixture',
             '【稳定记忆】', '- L2 fixture',
             '【长期记忆】', '- L3 fixture',
         ],
@@ -192,7 +191,7 @@ def test_framework_renders_only_explicit_memory_fragment() -> None:
     assert '【临时记忆】' not in without_memory
     payload['plugin_prompt_fragments'].append(_memory_fragment_fixture())
     with_memory = _message_text_for_payload(payload)
-    assert with_memory.count('【临时记忆】') == 1
+    assert '【临时记忆】' not in with_memory
     assert with_memory.count('【稳定记忆】') == 1
     assert with_memory.count('【长期记忆】') == 1
 
@@ -459,7 +458,6 @@ def main() -> None:
     assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
     assert (
         group_message.index('【QQMA群管上下文】')
-        < group_message.index('【临时记忆】')
         < group_message.index('【稳定记忆】')
         < group_message.index('【长期记忆】')
         < group_message.index('【当前发言人】')
@@ -949,9 +947,9 @@ def test_image_tool_input_dedupes_plugin_and_ingress_source_facts() -> None:
 
 
 def test_prompt_plan_scene_contracts() -> None:
-    memory_text = '【临时记忆】\n- L1完整\n【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
+    memory_text = '【稳定记忆】\n- L2完整\n【长期记忆】\n- L3完整'
     memory_fragment = {
-        'slot': 'memory_l1_l2_l3', 'priority': 20, 'lines': memory_text.splitlines(),
+        'slot': 'memory_l2_l3', 'priority': 20, 'lines': memory_text.splitlines(),
         'owner': 'memory', 'manifest_position': 15,
     }
     memory_build_fragment = {
@@ -964,9 +962,10 @@ def test_prompt_plan_scene_contracts() -> None:
     group['current_user_message'] = '唯一当前消息-9241'
     group_message = _message_text_for_payload(group)
     assert group['_prompt_plan']['scene'] == 'group_chat'
-    assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('plugin:memory_l1_l2_l3') == 1
-    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】', '【QQMA群管上下文】'):
+    assert [row['block_id'] for row in group['_prompt_plan']['blocks']].count('plugin:memory_l2_l3') == 1
+    for heading in ('【稳定记忆】', '【长期记忆】', '【QQMA群管上下文】'):
         assert group_message.count(heading) == 1
+    assert '【临时记忆】' not in group_message
     assert '【猫娘道具库存】' not in group_message, 'cat inventory must stay folded into the relationship block'
     assert group_message.count('小鱼干×2') == 1
     assert group_message.count('唯一当前消息-9241') == 1
@@ -981,8 +980,9 @@ def test_prompt_plan_scene_contracts() -> None:
     memory_build['current_user_message'] = '请记住我以后偏好短回复'
     memory_build['message_id'] = '123456'
     memory_build_message = _message_text_for_payload(memory_build)
-    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
-        assert memory_build_message.count(heading) == 1, 'memory-build direct @ must retain all three memory layers'
+    for heading in ('【稳定记忆】', '【长期记忆】'):
+        assert memory_build_message.count(heading) == 1
+    assert '【临时记忆】' not in memory_build_message
     assert memory_build_message.count('【记忆构建】') == 1, 'memory trigger rule should have one canonical owner'
 
     private = build_payload(group_id='')
@@ -990,8 +990,9 @@ def test_prompt_plan_scene_contracts() -> None:
     private_message = _message_text_for_payload(private)
     assert private['_prompt_plan']['scene'] == 'private_chat'
     assert private_message.count('【QQMA群管上下文】') == 0
-    for heading in ('【临时记忆】', '【稳定记忆】', '【长期记忆】'):
+    for heading in ('【稳定记忆】', '【长期记忆】'):
         assert private_message.count(heading) == 1
+    assert '【临时记忆】' not in private_message
     assert '【猫娘道具库存】' not in private_message, 'private cat inventory must stay folded into the relationship block'
     for forbidden in ('gid=', 'card=', 'title=', 'grole='):
         assert forbidden not in private_message
@@ -1005,7 +1006,7 @@ def test_prompt_plan_scene_contracts() -> None:
     }
     tick['plugin_prompt_fragments'] = [{
         'slot': 'memory_tick', 'priority': 30,
-        'lines': ['【临时记忆】', '- tick fixture', '【稳定记忆】', '- tick fixture', '【长期记忆】', '- tick fixture'],
+        'lines': ['【稳定记忆】', '- tick fixture', '【长期记忆】', '- tick fixture'],
         'owner': 'memory', 'manifest_position': 15,
     }, {
         'slot': 'group_moderation', 'priority': 20,
@@ -1016,6 +1017,7 @@ def test_prompt_plan_scene_contracts() -> None:
     assert tick['_prompt_plan']['scene'] == 'task'
     assert [row['block_id'] for row in tick['_prompt_plan']['blocks']].count('plugin:memory_tick') == 1
     assert tick_message.count('【QQMA群管上下文】') == 1
+    assert '【临时记忆】' not in tick_message
     assert '【猫娘道具库存】' not in tick_message
     assert '【用户好感度】' not in tick_message
     assert 'chapter_progress_delta≤' not in tick_message, 'group tick without a speaker must not receive user-specific affinity policy'

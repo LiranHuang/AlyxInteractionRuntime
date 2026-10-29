@@ -63,13 +63,6 @@ def assemble_qqma_tick_memory_prompt(
         *_candidate_l3(candidates, query=topic_query, seed_l2_items=candidate_l2),
     ], text_key='text', limit=6)
     stable, long_term = _fair_allocate_recall_candidates(stable, long_term, total=6)
-    temporary = _temporary_candidates_from_selected_l1(selected_group_entries, current_group_id=gid, limit=(len(explicit_ids) if explicit_batch else 4))
-    prompt_text = render_front_memory_sections(
-        l1_candidates=temporary,
-        l2_candidates=stable,
-        l3_candidates=long_term,
-        current_group_id=gid,
-    )
     recall_prompt_text = render_front_memory_sections(
         l2_candidates=stable,
         l3_candidates=long_term,
@@ -85,11 +78,6 @@ def assemble_qqma_tick_memory_prompt(
         'recall_query': recall_query,
         'l2_query_rewrite': {'enabled': True, 'query': recall_query},
         'sections': {
-            'temporary_memory': {
-                'source': 'group_recent_context',
-                'items': len(temporary),
-                'group_recent_items': len(selected_group_entries),
-            },
             'stable_memory': {
                 'source': 'recall_l2_front_rollout',
                 'items': len(stable),
@@ -98,27 +86,12 @@ def assemble_qqma_tick_memory_prompt(
             'long_term_memory': {'source': 'recall_l3_group_profile_plus_candidate_user_profile', 'items': len(long_term)},
         },
         'batch_message_ids': explicit_ids,
-        'l1_injected_message_ids': [str(item.get('message_id') or '') for item in temporary if str(item.get('message_id') or '')],
-        'l1_injected_message_refs': [
-            {
-                'message_id': str(item.get('message_id') or '').strip(),
-                'ts': str(item.get('ts') or '').strip(),
-                'role': str(item.get('role') or '').strip(),
-                'user_id': str(item.get('user_id') or '').strip(),
-                'group_id': str(item.get('group_id') or '').strip(),
-                'text': str(item.get('text') or '').strip(),
-            }
-            for item in temporary
-            if isinstance(item, dict)
-        ],
-        'l1_image_source_facts': _l1_image_source_facts(temporary),
-        'prompt_text': prompt_text,
+        'prompt_text': recall_prompt_text,
         'recall_prompt_text': recall_prompt_text,
     }
 
 
 def _empty_packet(*, task_type: str) -> dict[str, Any]:
-    prompt_text = render_front_memory_sections()
     recall_prompt_text = render_front_memory_sections(include_temporary=False)
     return {
         'schema_version': 'qqma_memory_v2_tick_prompt_v1',
@@ -127,11 +100,10 @@ def _empty_packet(*, task_type: str) -> dict[str, Any]:
         'candidate_user_ids': [],
         'topic_query': '',
         'sections': {
-            'temporary_memory': {'source': 'none', 'group_recent_items': 0},
             'stable_memory': {'source': 'none', 'items': 0},
             'long_term_memory': {'source': 'none', 'items': 0},
         },
-        'prompt_text': prompt_text,
+        'prompt_text': recall_prompt_text,
         'recall_prompt_text': recall_prompt_text,
     }
 
@@ -263,54 +235,6 @@ def _is_global_knowledge_item(item: dict[str, Any]) -> bool:
         or str(item.get('source') or '') == 'recall_l3_knowledge_base'
         or str(item.get('subject_type') or '') == 'knowledge'
     )
-
-
-def _temporary_candidates_from_selected_l1(
-    group_entries: list[dict[str, Any]],
-    *,
-    current_group_id: str,
-    limit: int = 4,
-) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for entry in group_entries[:max(0, int(limit or 0))]:
-        if not isinstance(entry, dict):
-            continue
-        out.append({
-            'source': 'group_recent_context',
-            'content': entry.get('text'),
-            'role': entry.get('role') or 'user',
-            'user_id': entry.get('user_id'),
-            'group_id': entry.get('group_id') or current_group_id,
-            'message_id': entry.get('message_id'),
-            'age_minutes': entry.get('age_minutes'),
-            'l1_bucket': entry.get('l1_bucket'),
-            'confidence': 0.52,
-            'score': entry.get('l1_score') or 0.52,
-            'source_facts': entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else [],
-        })
-    return out
-
-
-def _l1_image_source_facts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items:
-        facts = item.get('source_facts') if isinstance(item.get('source_facts'), list) else []
-        for raw in facts:
-            if not isinstance(raw, dict):
-                continue
-            path = str(raw.get('path') or '').strip()
-            media_ref = str(raw.get('media_ref') or '').strip()
-            if not path:
-                continue
-            key = (path, media_ref)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(dict(raw))
-            if len(out) >= 4:
-                return out
-    return out
 
 
 def _clean_image_source_facts(value: Any, *, message_id: str = '') -> list[dict[str, Any]]:

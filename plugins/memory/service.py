@@ -44,14 +44,6 @@ class MemoryPluginService:
         from plugins.memory.l3_maintenance import L3Maintenance
         return L3Maintenance(excluded_user_ids).process_drain(data, now)
 
-    def assemble_unread_instruction_prompt(self, *, user_id: str) -> dict[str, Any]:
-        from plugins.memory.assemble_qqma_memory_prompt import assemble_unread_instruction_temporary_memory_prompt
-        return assemble_unread_instruction_temporary_memory_prompt(user_id=user_id)
-
-    def consume_instruction_prompt(self, *, user_id: str, packet: dict[str, Any]) -> dict[str, int]:
-        from plugins.memory.prompt_injection_consumption import mark_front_prompt_packet_injected
-        return mark_front_prompt_packet_injected(user_id=user_id, group_id='', packet=packet)
-
     def build_group_batch_l2(self, *, batch: dict[str, Any]) -> dict[str, Any]:
         from plugins.memory.build_l2_memory import build_l2_memory
         return build_l2_memory(
@@ -136,10 +128,6 @@ class MemoryPluginService:
             current_text=current_text, task_type=task_type,
             batch_message_ids=batch_message_ids or ((group_recent_context or {}).get('batch_message_ids') if isinstance(group_recent_context, dict) else None),
         )
-
-    def mark_l1_prompt_injected(self, *, user_id: str, group_id: str, injected_ids: dict[str, Any] | None = None, injected_refs: dict[str, Any] | None = None) -> dict[str, int]:
-        from plugins.memory.prompt_injection_consumption import mark_l1_prompt_injected_everywhere
-        return mark_l1_prompt_injected_everywhere(user_id=user_id, group_id=group_id, injected_ids=injected_ids, injected_refs=injected_refs)
 
     def daily_audit(self, *, now: float) -> dict[str, Any]:
         from plugins.memory.reliability_controls import collect_daily_audit

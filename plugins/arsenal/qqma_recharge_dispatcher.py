@@ -108,24 +108,6 @@ def _lines(*items: object) -> str:
     return '\n'.join(str(item).rstrip() for item in items if str(item).strip()) + '\n'
 
 
-def _unread_instruction_memory_packet(user_id: str) -> dict[str, Any]:
-    try:
-        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
-        return configured_plugin_service('memory').assemble_unread_instruction_prompt(user_id=user_id)
-    except Exception:
-        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt'}}
-
-
-def _consume_instruction_memory_packet(user_id: str, packet: dict[str, Any]) -> None:
-    try:
-        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
-        configured_plugin_service('memory').consume_instruction_prompt(user_id=user_id, packet=packet)
-    except Exception:
-        # A memory-write failure must not turn an accepted model run into an
-        # unknown submission.  The unread rows can safely be retried later.
-        pass
-
-
 def _product_family_line(dispatch: dict[str, Any]) -> str:
     family = dispatch.get('product_family') if isinstance(dispatch.get('product_family'), dict) else {}
     members = family.get('members') if isinstance(family.get('members'), list) else []
@@ -288,10 +270,7 @@ def submit_recharge_dispatch(
     )
     initial_screenshot_fact = _main_control_initial_screenshot_source_fact(dispatch) if main_control else {}
     initial_screenshot_handoff = _main_control_initial_handoff_text(initial_screenshot_fact) if main_control else ''
-    customer_user_id = str(dispatch.get('user_id') or '').strip()
-    instruction_memory = _unread_instruction_memory_packet(customer_user_id)
     message = _lines(
-        str(instruction_memory.get('prompt_text') or ''),
         *(qqma_main_control_dispatch_header(
             dispatch,
             runner_started=runner_started,
@@ -366,8 +345,6 @@ def submit_recharge_dispatch(
                 message,
                 **submit_kwargs,
             )
-            if bool(result.get('submitted')) and str(instruction_memory.get('prompt_text') or '').strip():
-                _consume_instruction_memory_packet(customer_user_id, instruction_memory)
         except Exception as exc:
             qqma_recharge_session_lifecycle.mark_submission_unknown(dispatch, error=exc)
             raise

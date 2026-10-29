@@ -4,7 +4,6 @@ import importlib.util
 from pathlib import Path
 from typing import Any, Iterable
 
-from plugins.arsenal import arsenal_orders
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
@@ -82,33 +81,4 @@ def run_recharge_tool_action(action: str, payload: dict[str, Any]) -> dict[str, 
     result = module.run(normalized_action, normalized_payload)
     if not isinstance(result, dict):
         raise RuntimeError('qqma_recharge_tool returned non-dict result')
-    _attach_unread_instruction_temporary_memory(result)
     return result
-
-
-def _attach_unread_instruction_temporary_memory(result: dict[str, Any]) -> None:
-    """Attach unread QQA command context to this same-turn tool response."""
-    try:
-        bridge = result.get('_openclaw_tool_result_bridge')
-        if not isinstance(bridge, dict):
-            return
-        meta = result.get('meta') if isinstance(result.get('meta'), dict) else {}
-        order_id = str(meta.get('order_id') or '').strip()
-        order = arsenal_orders.get_order(order_id) if order_id else None
-        user_id = str((order or {}).get('user_id') or '').strip()
-        if not user_id:
-            return
-        from qq_agent_service.app.plugin_dispatch import configured_plugin_service
-        memory = configured_plugin_service('memory')
-        packet = memory.assemble_unread_instruction_prompt(user_id=user_id)
-        prompt_text = str(packet.get('prompt_text') or '').strip()
-        if not prompt_text:
-            return
-        text_payload = bridge.get('text_payload') if isinstance(bridge.get('text_payload'), dict) else {}
-        text_payload = dict(text_payload)
-        text_payload['temporary_memory_prompt'] = prompt_text
-        bridge['text_payload'] = text_payload
-        memory.consume_instruction_prompt(user_id=user_id, packet=packet)
-    except Exception:
-        # Memory enrichment must never block the already-completed desktop action.
-        return

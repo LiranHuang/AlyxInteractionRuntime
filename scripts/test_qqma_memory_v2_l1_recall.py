@@ -186,11 +186,11 @@ def test_l1_front_prompt_trusts_selected_ambient_context() -> None:
         recalled_l2=[],
         recalled_l3=[],
     )['prompt_text']
-    assert '一分钟前路过' in prompt, 'selected ambient L1 context must survive front rendering'
-    assert '【临时记忆】\n- 无' not in prompt
+    assert '一分钟前路过' not in prompt
+    assert '【临时记忆】' not in prompt
 
 
-def test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time() -> None:
+def test_l1_front_prompt_does_not_mark_recent_context_injected() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         original_user_root = user_recent_context.get_qqmanager_memory_root
@@ -217,27 +217,24 @@ def test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time() -> Non
                 user_id='u1', group_id='g1', current_text='换个新话题',
                 l1_packet=first, recalled_l2=[], recalled_l3=[],
             )
-            injected = prompt['front_prompt']['l1_injected_message_ids']
-            assert injected == {'user_recent_context': ['7001'], 'group_recent_context': ['7002']}
-            injected_refs = prompt['front_prompt']['l1_injected_message_refs']
-            assert injected_refs['user_recent_context'][0]['text'] == '私聊里刚说过只注入一次'
-            assert injected_refs['group_recent_context'][0]['text'] == '群聊里刚说过也只注入一次'
-            user_recent_context.mark_user_recent_context_prompt_injected('u1', injected_refs['user_recent_context'])
-            group_recent_context.mark_group_recent_context_prompt_injected('g1', injected_refs['group_recent_context'])
+            assert 'l1_injected_message_ids' not in prompt['front_prompt']
+            assert 'l1_injected_message_refs' not in prompt['front_prompt']
+            assert '私聊里刚说过只注入一次' not in prompt['prompt_text']
+            assert '群聊里刚说过也只注入一次' not in prompt['prompt_text']
             second = build_l1_packet_from_contexts(
                 user_id='u1', group_id='g1', current_text='下一轮新消息',
                 user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
                 group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
             )
             second_texts = [str(item.get('text') or '') for item in second['prompt_messages']]
-            assert '私聊里刚说过只注入一次' not in second_texts
-            assert '群聊里刚说过也只注入一次' not in second_texts
+            assert '私聊里刚说过只注入一次' in second_texts
+            assert '群聊里刚说过也只注入一次' in second_texts
         finally:
             user_recent_context.get_qqmanager_memory_root = original_user_root
             group_recent_context.get_qqmanager_memory_root = original_group_root
 
 
-def test_l1_marks_prompt_injected_recent_context_without_message_id() -> None:
+def test_l1_without_message_id_stays_internal_and_unmarked() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         original_user_root = user_recent_context.get_qqmanager_memory_root
@@ -262,26 +259,23 @@ def test_l1_marks_prompt_injected_recent_context_without_message_id() -> None:
                 user_id='u1', group_id='g1', current_text='新话题',
                 l1_packet=first, recalled_l2=[], recalled_l3=[],
             )
-            assert prompt['front_prompt']['l1_injected_message_ids'] == {'user_recent_context': [], 'group_recent_context': []}
-            refs = prompt['front_prompt']['l1_injected_message_refs']
-            assert refs['user_recent_context'][0]['text'] == '没有短数字id也只注入一次'
-            assert refs['group_recent_context'][0]['text'].startswith('群聊无短数字id也只注入一次')
-            assert user_recent_context.mark_user_recent_context_prompt_injected('u1', refs['user_recent_context'])['marked'] == 1
-            assert group_recent_context.mark_group_recent_context_prompt_injected('g1', refs['group_recent_context'])['marked'] == 1
+            assert 'l1_injected_message_ids' not in prompt['front_prompt']
+            assert 'l1_injected_message_refs' not in prompt['front_prompt']
+            assert '没有短数字id也只注入一次' not in prompt['prompt_text']
             second = build_l1_packet_from_contexts(
                 user_id='u1', group_id='g1', current_text='下一轮新消息',
                 user_recent_context=user_recent_context.get_user_recent_context('u1', limit=8),
                 group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
             )
             second_texts = [str(item.get('text') or '') for item in second['prompt_messages']]
-            assert '没有短数字id也只注入一次' not in second_texts
-            assert not any('群聊无短数字id也只注入一次' in text for text in second_texts)
+            assert '没有短数字id也只注入一次' in second_texts
+            assert any('群聊无短数字id也只注入一次' in text for text in second_texts)
         finally:
             user_recent_context.get_qqmanager_memory_root = original_user_root
             group_recent_context.get_qqmanager_memory_root = original_group_root
 
 
-def test_l1_injects_recent_context_image_refs_and_source_facts_once() -> None:
+def test_l1_recent_context_images_stay_internal() -> None:
     image_fact = {
         'type': 'qq_chat_image_path',
         'index': 0,
@@ -310,18 +304,17 @@ def test_l1_injects_recent_context_image_refs_and_source_facts_once() -> None:
         l1_packet=packet, recalled_l2=[], recalled_l3=[],
     )
     prompt = assembled['prompt_text']
-    assert '刚才的话题别忘了' in prompt
-    assert '[图片 media_ref=qq_image:8101:0 source_message_id=8101]' in prompt
-    assert '[图片 media_ref=qq_image:8102:0 source_message_id=8102]' in prompt
+    assert '刚才的话题别忘了' not in prompt
+    assert '[图片 media_ref=qq_image:8101:0 source_message_id=8101]' not in prompt
+    assert '[图片 media_ref=qq_image:8102:0 source_message_id=8102]' not in prompt
     assert '图片:[media_ref=' not in prompt
     assert '/tmp/old-context-image.jpg' not in prompt
     assert any(item.get('source_facts') for item in packet['group_recent_context'])
-    facts = assembled['front_prompt']['l1_image_source_facts']
-    assert [item['media_ref'] for item in facts] == ['qq_image:8101:0', 'qq_image:8102:0']
-    assert assembled['front_prompt']['l1_injected_message_refs']['group_recent_context'][0]['text'] == '[图片 media_ref=qq_image:8101:0 source_message_id=8101]'
+    assert 'l1_image_source_facts' not in assembled['front_prompt']
+    assert 'l1_injected_message_refs' not in assembled['front_prompt']
 
 
-def test_l1_marks_recent_context_image_refs_and_skips_them_next_time() -> None:
+def test_l1_recent_context_image_refs_are_not_marked_by_front_prompt() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         original_group_root = group_recent_context.get_qqmanager_memory_root
@@ -344,15 +337,14 @@ def test_l1_marks_recent_context_image_refs_and_skips_them_next_time() -> None:
                 user_id='u1', group_id='g1', current_text='换个话题',
                 l1_packet=first, recalled_l2=[], recalled_l3=[],
             )
-            assert '[图片 media_ref=qq_image:8201:0 source_message_id=8201]' in assembled['prompt_text']
-            refs = assembled['front_prompt']['l1_injected_message_refs']['group_recent_context']
-            assert group_recent_context.mark_group_recent_context_prompt_injected('g1', refs)['marked'] == 1
+            assert '[图片 media_ref=qq_image:8201:0 source_message_id=8201]' not in assembled['prompt_text']
+            assert 'l1_injected_message_refs' not in assembled['front_prompt']
             second = build_l1_packet_from_contexts(
                 user_id='u1', group_id='g1', current_text='下一轮',
                 user_recent_context={'entries': []},
                 group_recent_context=group_recent_context.get_group_recent_context('g1', limit=16),
             )
-            assert second['prompt_messages'] == []
+            assert second['prompt_messages']
         finally:
             group_recent_context.get_qqmanager_memory_root = original_group_root
 
@@ -384,7 +376,7 @@ def test_possible_scene_persists_replaces_and_expires_inside_l1() -> None:
             prompt = assemble_front_prompt(user_id='u1', group_id='', current_text='回来哪里呀', l1_packet=packet, recalled_l2=[], recalled_l3=[])['prompt_text']
             assert 'possible_scene #1' not in prompt
             assert 'possible_scene #2' not in prompt
-            assert prompt.count('【临时记忆】') == 1
+            assert '【临时记忆】' not in prompt
             after_first_expiry = get_possible_scenes(user_id='u1', group_id='', now=started + timedelta(hours=13))
             assert after_first_expiry[0]['number'] == 1 and after_first_expiry[0]['text'] == '主人今晚回家'
             assert get_possible_scenes(user_id='u1', group_id='', now=started + timedelta(hours=15)) == []
@@ -402,10 +394,10 @@ def main() -> None:
     test_l1_user_recent_assistant_history_only_enters_on_direct_followup()
     test_l1_group_recent_assistant_history_is_kept_in_latest_window()
     test_l1_front_prompt_trusts_selected_ambient_context()
-    test_l1_marks_prompt_injected_recent_context_and_skips_it_next_time()
-    test_l1_marks_prompt_injected_recent_context_without_message_id()
-    test_l1_injects_recent_context_image_refs_and_source_facts_once()
-    test_l1_marks_recent_context_image_refs_and_skips_them_next_time()
+    test_l1_front_prompt_does_not_mark_recent_context_injected()
+    test_l1_without_message_id_stays_internal_and_unmarked()
+    test_l1_recent_context_images_stay_internal()
+    test_l1_recent_context_image_refs_are_not_marked_by_front_prompt()
     test_possible_scene_persists_replaces_and_expires_inside_l1()
     print('ok')
 

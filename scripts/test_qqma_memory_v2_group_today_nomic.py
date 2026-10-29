@@ -85,7 +85,7 @@ def test_threshold_top_k_and_prompt_budget(monkeypatch, tmp_path):
     assert len(result['items']) <= 1
 
 
-def test_today_group_is_only_l1_and_not_recent_consumption(monkeypatch, tmp_path):
+def test_today_group_l1_is_internal_and_not_model_facing(monkeypatch, tmp_path):
     monkeypatch.setattr(recall, 'datetime', _FixedRecallClock)
     day = '2026-09-21'
     path = tmp_path / f'group_memory_g1_{day}.md'
@@ -95,8 +95,9 @@ def test_today_group_is_only_l1_and_not_recent_consumption(monkeypatch, tmp_path
     packet = build_l1_packet_from_contexts(user_id='u1', group_id='g1', current_text='新问题', user_recent_context={'entries': []}, group_recent_context={'entries': []})
     assembled = assemble_front_prompt(user_id='u1', group_id='g1', current_text='新问题', l1_packet=packet, recalled_l2=[], recalled_l3=[])
     assert any(item.get('source') == 'group_memory_today_nomic' for item in packet['prompt_messages'])
-    assert '【临时记忆】' in assembled['prompt_text'] and '群里的 Nomic 话题' in assembled['prompt_text']
-    assert assembled['front_prompt']['l1_injected_message_ids']['group_recent_context'] == []
+    assert '【临时记忆】' not in assembled['prompt_text']
+    assert '群里的 Nomic 话题' not in assembled['prompt_text']
+    assert 'l1_injected_message_ids' not in assembled['front_prompt']
     assert assembled['candidate_counts']['l2'] == assembled['candidate_counts']['l3'] == 0
     assert '【短期记忆】' not in assembled['prompt_text']
 

@@ -164,7 +164,9 @@ def main() -> None:
         assert packet['prompt_text'].count('两人在群中发生互动') == 1
         assert 'u3' not in packet['prompt_text']
         assert 'subject_user_ids' in packet['prompt_text']
-        assert packet['l1_injected_message_ids'] == ['12345678']
+        assert packet['batch_message_ids'] == ['12345678']
+        assert 'l1_injected_message_ids' not in packet
+        assert '【临时记忆】' not in packet['prompt_text']
     finally:
         l2.connect_l2, l2._embed_query_text, hybrid._local_model = old_connect, old_embed, old_model
         tick.build_memory_recall_query, tick.recall_l3_group_profile, tick.recall_l3_user_profile = old_query, old_group, old_user

@@ -607,9 +607,9 @@ def test_prompt_exact_10_bypasses_old_limit_ttl_and_injected_skip() -> None:
     ctx = {'entries': [{'message_id': mid, 'user_id': '1001', 'role': 'user', 'text': f'turn {mid}', 'ts': mid, 'qqma_prompt_injected_at': 'old'} for mid in ids]}
     with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
         packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
-    assert packet['l1_injected_message_ids'] == ids
     assert packet['batch_message_ids'] == ids
-    assert '【临时记忆】' in packet['prompt_text']
+    assert 'l1_injected_message_ids' not in packet
+    assert '【临时记忆】' not in packet['prompt_text']
     assert '【短期记忆】' not in packet['prompt_text']
 
 
@@ -642,7 +642,8 @@ def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
         ctx = {'entries': [{**row, 'role': 'user', 'qqma_prompt_injected_at': 'old'} for row in messages]}
         with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
             packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
-        assert packet['l1_injected_message_ids'] == ids
+        assert packet['batch_message_ids'] == ids
+        assert 'l1_injected_message_ids' not in packet
 
 
 def test_l2_exact_batch_exposes_validated_image_paths_to_summarizer(tmp_path: Path) -> None:

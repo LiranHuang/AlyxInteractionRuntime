@@ -55,8 +55,9 @@ def test_pluginization_completion_gate() -> None:
     ):
         assert not alias.exists(), alias
 
-    assert 'MemoryService().assemble_tick_prompt' in backend_source
-    assert 'MemoryService().mark_l1_prompt_injected' in backend_source
+    memory_service_source = (ROOT / 'plugins/memory/service.py').read_text(encoding='utf-8')
+    assert 'mark_l1_prompt_injected' not in memory_service_source
+    assert 'assemble_unread_instruction_prompt' not in memory_service_source
 
     assert callable(importlib.import_module('plugins.weekly_legion_report.runtime').start_background_workflows)
     assert callable(importlib.import_module('plugins.wotb.runtime').start_news_watcher)

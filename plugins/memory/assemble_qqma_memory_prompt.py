@@ -14,8 +14,8 @@ from typing import Any, Iterable
 
 from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, active_agent_session_key
 from plugins.memory.build_l3_user_profile import user_profile_path, user_profile_root
-from plugins.memory.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from plugins.memory.forward_incident_index import is_forward_incident_history_query, recall_forward_incidents
+from plugins.memory.build_l1_packet import build_l1_packet, resolve_user_qq_nickname
 from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env, pin_session_model
 from plugins.memory.recall_l2_memory import recall_l2_memory
 from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
@@ -84,7 +84,6 @@ _PROFILE_TERM_HINTS = {
     '身份', '用户身份', '称呼', '昵称', 'qq号', '绑定名', 'leonyellow', 'system', 'master',
     'wotb', '绑定', '年龄', '年纪', '岁数', '几岁', '多少岁', '自称年龄', '自称', '中考', '高考', '未成年', '成年',
 }
-OLD_FRONT_MEMORY_TITLES = ('【临时记忆】', '【稳定记忆】', '【长期记忆】')
 PROMPT_MEMORY_MIN_SCORE = 0.40
 L2_RECALL_BACKEND_LOCAL = 'hybrid_local_rerank'
 RECALL_COMBINED_TOP_K = 6
@@ -140,24 +139,21 @@ def assemble_front_prompt(
             ),
             *recall_l3_group_profile(group_id=group_id, query=relevance_query, top_k=3, prompt_budget_chars=500, seed_l2_items=stable, current_user_id=user_id, resolved_subject_user_ids=list(recall_plan.get('resolved_subject_user_ids') or [])),
         ]
-    # L1 prompt_messages have already passed the canonical TTL/relevance/role
-    # selector. Do not apply the L2/L3 semantic threshold a second time here.
+    # L1 remains internal evidence for recall planning and memory construction.
+    # It is never rendered into a model-facing prompt block.
     l1_candidates = _l1_prompt_candidates(l1_packet)
     if is_forward_incident_history_query(current_text):
         for subject_user_id in list(recall_plan.get('resolved_subject_user_ids') or [])[:4]:
-            l1_candidates.extend(recall_forward_incidents(
+            stable.extend(recall_forward_incidents(
                 user_id=subject_user_id,
                 group_id=group_id,
                 query=current_text,
                 limit=8,
             ))
-    l1_injected_message_ids = _l1_prompt_message_ids(l1_candidates)
-    l1_injected_message_refs = _l1_prompt_message_refs(l1_candidates)
-    l1_image_source_facts = _l1_prompt_image_source_facts(l1_candidates)
     stable_prompt_candidates = _filter_prompt_section_items(stable)
     long_term_prompt_candidates = _filter_prompt_section_items(long_term)
-    l1_candidates, stable_prompt_candidates, long_term_prompt_candidates = dedupe_front_memory_layers(
-        l1_candidates=l1_candidates,
+    _, stable_prompt_candidates, long_term_prompt_candidates = dedupe_front_memory_layers(
+        l1_candidates=[],
         l2_candidates=stable_prompt_candidates,
         l3_candidates=long_term_prompt_candidates,
     )
@@ -165,11 +161,11 @@ def assemble_front_prompt(
         stable_prompt_candidates, long_term_prompt_candidates, total=RECALL_COMBINED_TOP_K,
     )
     prompt_text = render_front_memory_sections(
-        l1_candidates=l1_candidates,
         l2_candidates=stable_prompt_candidates,
         l3_candidates=long_term_prompt_candidates,
         current_user_id=user_id,
         current_group_id=group_id,
+        include_temporary=False,
     )
     return {
         'schema_version': 'qqma_memory_v2_front_prompt_v1',
@@ -181,14 +177,10 @@ def assemble_front_prompt(
         'front_prompt': {
             'owner': 'assemble_front_prompt',
             'sections': {
-                'temporary_memory': {'title': '【临时记忆】', 'items': len(l1_candidates)},
                 'stable_memory': {'title': '【稳定记忆】', 'items': len(stable_prompt_candidates)},
                 'long_term_memory': {'title': '【长期记忆】', 'items': len(long_term_prompt_candidates)},
             },
-            'front_title_counts': {title: prompt_text.count(title) for title in OLD_FRONT_MEMORY_TITLES},
-            'l1_injected_message_ids': l1_injected_message_ids,
-            'l1_injected_message_refs': l1_injected_message_refs,
-            'l1_image_source_facts': l1_image_source_facts,
+            'front_title_counts': {title: prompt_text.count(title) for title in ('【稳定记忆】', '【长期记忆】')},
         },
         'candidate_counts': {
             'l1': len(l1_candidates),
@@ -197,47 +189,7 @@ def assemble_front_prompt(
         },
         'l3_subject_user_ids': l3_subject_user_ids,
         'prompt_text': prompt_text,
-    }
-
-
-def assemble_unread_instruction_temporary_memory_prompt(*, user_id: str | None) -> dict[str, Any]:
-    """Render unread instruction interactions through the canonical L1 owner."""
-    uid = _safe_id(user_id)
-    if not uid:
-        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
-    from plugins.memory.build_l1_packet import build_l1_packet_from_contexts
-    from plugins.memory.user_recent_context import get_user_recent_context
-
-    user_context = get_user_recent_context(uid, limit=80)
-    instruction_entries = [
-        dict(item)
-        for item in list(user_context.get('entries') or [])
-        if isinstance(item, dict)
-        and item.get('instruction_interaction') is True
-        and not item.get('qqma_prompt_injected_at')
-    ]
-    if not instruction_entries:
-        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
-    filtered_context = {**user_context, 'entries': instruction_entries}
-    l1_packet = build_l1_packet_from_contexts(
-        user_id=uid,
-        group_id='',
-        current_text='军火库代充指令交互',
-        user_recent_context=filtered_context,
-        group_recent_context={'enabled': False, 'group_id': '', 'path': '', 'entries': []},
-        possible_scene=[],
-    )
-    candidates = _l1_prompt_candidates(l1_packet)
-    if not candidates:
-        return {'prompt_text': '', 'front_prompt': {'owner': 'assemble_front_prompt', 'l1_injected_message_refs': {}}}
-    return {
-        'prompt_text': _render_section('【临时记忆】', candidates, current_user_id=uid, current_group_id=''),
-        'front_prompt': {
-            'owner': 'assemble_front_prompt',
-            'sections': {'temporary_memory': {'title': '【临时记忆】', 'items': len(candidates)}},
-            'l1_injected_message_ids': _l1_prompt_message_ids(candidates),
-            'l1_injected_message_refs': _l1_prompt_message_refs(candidates),
-        },
+        'recall_prompt_text': prompt_text,
     }
 
 
@@ -270,69 +222,6 @@ def _recall_l3_subject_profiles(
             prompt_budget_chars=per_subject_budget,
             seed_l2_items=seed_l2_items,
         ))
-    return out
-
-
-def _l1_prompt_message_ids(items: list[dict[str, Any]]) -> dict[str, list[str]]:
-    out = {'user_recent_context': [], 'group_recent_context': []}
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        source = str(item.get('source') or '')
-        if source not in out:
-            continue
-        mid = str(item.get('message_id') or '').strip()
-        if mid and mid not in out[source]:
-            out[source].append(mid)
-    return out
-
-
-def _l1_prompt_message_refs(items: list[dict[str, Any]]) -> dict[str, list[dict[str, str]]]:
-    out: dict[str, list[dict[str, str]]] = {'user_recent_context': [], 'group_recent_context': []}
-    seen: set[tuple[str, str, str, str, str, str, str]] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        source = str(item.get('source') or '')
-        if source not in out:
-            continue
-        ref = {
-            'message_id': str(item.get('message_id') or '').strip(),
-            'ts': str(item.get('ts') or '').strip(),
-            'role': str(item.get('role') or '').strip(),
-            'user_id': str(item.get('user_id') or '').strip(),
-            'group_id': str(item.get('group_id') or '').strip(),
-            'text': str(item.get('text') or item.get('content') or '').strip(),
-        }
-        key = (source, ref['message_id'], ref['ts'], ref['role'], ref['user_id'], ref['group_id'], ref['text'])
-        if key in seen:
-            continue
-        seen.add(key)
-        out[source].append(ref)
-    return out
-
-
-def _l1_prompt_image_source_facts(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        facts = item.get('source_facts') if isinstance(item.get('source_facts'), list) else []
-        for raw in facts:
-            if not isinstance(raw, dict):
-                continue
-            path = str(raw.get('path') or '').strip()
-            media_ref = str(raw.get('media_ref') or '').strip()
-            if not path:
-                continue
-            key = (path, media_ref)
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(dict(raw))
-            if len(out) >= 4:
-                return out
     return out
 
 
