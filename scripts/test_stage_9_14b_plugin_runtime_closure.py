@@ -3111,15 +3111,22 @@ def test_model_final_event_preserves_correlated_ingress_provenance(monkeypatch) 
     events = []
     monkeypatch.setattr(plugin_dispatch, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
     monkeypatch.setattr(mirror, 'emit_plugin_event', lambda name, payload: events.append((name, payload)))
-    backend._enqueue_memory_build_from_metadata({}, {
+    backend._emit_model_final_event({}, {
         'message_id': '123456', 'current_speaker': {'user_id': '10001'},
     }, reply_text='direct')
-    mirror._enqueue_memory_build_from_output({}, {'user_id': '20002', 'scene': 'private'}, {
+    mirror._emit_model_final_event({}, {'user_id': '20002', 'scene': 'private'}, {
         'inbound_message_id': '654321', 'speaker_user_id': '10001',
     }, reply_text='mirror', output_is_interim=False)
     assert [event[1]['turn']['inbound_message_id'] for event in events] == ['123456', '654321']
     assert [event[1]['turn']['speaker_user_id'] for event in events] == ['10001', '10001']
     assert events[1][1]['turn']['route']['user_id'] == '20002'
+    for path in (
+        ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
+        ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
+    ):
+        source = path.read_text(encoding='utf-8')
+        assert '_enqueue_memory_build' not in source
+        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
 def test_memory_model_final_build_is_plugin_owned() -> None:

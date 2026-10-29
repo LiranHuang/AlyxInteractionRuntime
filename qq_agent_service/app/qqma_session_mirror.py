@@ -280,7 +280,7 @@ def _deliver_postprocessor_effects(
         audit('qqma_mirror_output_delivery_effect_sent', session_id=session_id, output_id=output_id, group_id=safe_group_id(group_id), user_id=safe_user_id(user_id), send_success=bool(sent.get('success', False)) if isinstance(sent, dict) else False)
 
 
-def _enqueue_memory_build_from_output(
+def _emit_model_final_event(
     metadata: dict[str, Any],
     route: dict[str, Any],
     turn_context: dict[str, Any],
@@ -943,7 +943,7 @@ def _scan_route(
             audit('qqma_mirror_machine_review_output_suppressed', route_key=route_key, session_id=session_id, output_id=output_id, timestamp_ms=ts, run_id=terminal_run_id, task_type=task_type, suppress_reason='delivery_policy', reply_preview=preview_text(raw_text, 120))
             continue
         if not text:
-            _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
+            _emit_model_final_event(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             speaker_user_id = _speaker_user_id(output, route, metadata, turn_context) or str(route.get('user_id') or '').strip()
             moderation_results = []
             if scene == 'group' and not output_is_interim:
@@ -989,7 +989,7 @@ def _scan_route(
         elif scene == 'group':
             group_id = str(route.get('group_id') or '').strip()
             metadata_message_id = str(metadata.get('message_id') or '').strip()
-            _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
+            _emit_model_final_event(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             action = metadata.get('air_output_action') if not output_is_interim else None
             if action is not None:
                 valid_action = (isinstance(action, dict) and set(action) == {'type', 'target_id', 'reason', 'requested_target_id'}
@@ -1130,7 +1130,7 @@ def _scan_route(
                 release_route_delivery_signature(route_key, delivery_signature)
         else:
             user_id = str(route.get('user_id') or '').strip()
-            _enqueue_memory_build_from_output(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
+            _emit_model_final_event(metadata, route, turn_context, reply_text=text, output_is_interim=output_is_interim)
             if not output_is_interim:
                 text = _append_turn_delivery_effect(text, turn_context, metadata)
             delivery_signature = _private_delivery_signature(user_id, text)

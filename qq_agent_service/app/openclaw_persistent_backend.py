@@ -242,7 +242,7 @@ def _plugin_worker_context(payload: dict[str, Any]) -> dict[str, Any]:
     return accepted
 
 
-def _enqueue_memory_build_from_metadata(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
+def _emit_model_final_event(metadata: dict[str, Any], payload: dict[str, Any], *, reply_text: str) -> None:
     try:
         from qq_agent_service.app.plugin_dispatch import emit_plugin_event
         emit_plugin_event('air.model_final.v1', {
@@ -1832,7 +1832,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     normalized_reply_obj = normalize_model_reply_with_metadata(parsed.get('reply_raw', parsed.get('reply', '')))
     reply = normalize_model_reply(normalized_reply_obj.get('reply', ''))
     metadata = (normalized_reply_obj.get('metadata') or {}) if isinstance(normalized_reply_obj.get('metadata'), dict) else {}
-    _enqueue_memory_build_from_metadata(metadata, payload, reply_text=reply)
+    _emit_model_final_event(metadata, payload, reply_text=reply)
     _, nested_depth, blocked = _extract_clean_reply(parsed.get('reply', ''))
     if nested_depth > 0:
         _log('reply_json_shell_unwrapped', {'request_id': str(req.get('request_id', '') or ''), 'input_type': type(parsed.get('reply')).__name__, 'nested_depth': nested_depth, 'final_chars': len(reply), 'blocked': blocked, 'preview': str(reply or '')[:80]})
