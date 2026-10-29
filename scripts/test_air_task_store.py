@@ -5,7 +5,19 @@ from pathlib import Path
 import pytest
 
 from qq_agent_service.app.air_task_store import AirTaskStore, TaskConflict
+from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+
+
+def _model_response(reply: str) -> dict:
+    return {
+        'contract': MODEL_RESPONSE_CONTRACT,
+        'reply': reply,
+        'safety': 'ok',
+        'reason': '',
+        'metadata': {},
+        'backend_used': 'dsh',
+    }
 
 
 def test_task_identity_account_isolation_and_reply_idempotency():
@@ -105,8 +117,9 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
 
         recovered = AirTaskRuntime(path)
         assert recovered.claim('alyx', 'dsh')['backend_session_id'] == 'dsh-session-1'
-        recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'answer'})
-        assert recovered.result('run-1', 'alyx') == {'reply': 'answer'}
+        response = _model_response('answer')
+        recovered.complete('run-1', 'alyx', 'dsh', response)
+        assert recovered.result('run-1', 'alyx') == response
         assert recovered.status('run-1', 'alyx')['state'] == 'completed'
         first_delivery = recovered.claim_delivery('alyx', 'air-outbound')
         assert first_delivery and first_delivery['delivery_attempt'] == 1
@@ -124,6 +137,6 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
         assert delivered['delivery_attempts'] == 2
         assert delivered['delivery_error'] == ''
         with pytest.raises(TaskConflict):
-            recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'different'})
+            recovered.complete('run-1', 'alyx', 'dsh', _model_response('different'))
         assert recovered.claim('leon', 'dsh') is None
         recovered.close()

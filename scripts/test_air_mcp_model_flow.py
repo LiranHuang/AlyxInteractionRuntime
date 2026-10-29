@@ -25,7 +25,19 @@ os.environ.update({
 })
 
 from qq_agent_service.app import framework_bridge, model_backend, router
+from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+
+
+def _model_response(reply: str) -> dict:
+    return {
+        'contract': MODEL_RESPONSE_CONTRACT,
+        'reply': reply,
+        'safety': 'ok',
+        'reason': '',
+        'metadata': {},
+        'backend_used': 'dsh',
+    }
 
 
 def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
@@ -72,13 +84,29 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
             assert claimed is not None and claimed['task_id'] == submitted['task_id']
             assert claimed['payload']['_openclaw_ingress']['transport'] == 'plugin'
             runtime.bind_session(claimed['task_id'], '10001', 'dsh', 'backend-session')
-            runtime.complete(claimed['task_id'], '10001', 'dsh', {'reply': 'hello'})
+            runtime.complete(claimed['task_id'], '10001', 'dsh', _model_response('hello'))
             delivery = runtime.claim_delivery('10001', 'air-outbound')
             assert delivery is not None
             assert delivery['delivery_context']['request']['scene'] == 'group'
             assert delivery['delivery_context']['router']['message_id'] == 'notice-1'
         finally:
             runtime.close()
+
+
+def test_air_mcp_completion_rejects_unversioned_reply() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        runtime.submit('task-1', 'alyx', 'private:1', {'content': 'hello'}, activate=True)
+        assert runtime.claim('alyx', 'dsh') is not None
+        runtime.bind_session('task-1', 'alyx', 'dsh', 'backend-session')
+        try:
+            runtime.complete('task-1', 'alyx', 'dsh', {'reply': 'legacy reply'})
+        except ValueError as exc:
+            assert 'AIR model response schema mismatch' in str(exc)
+        else:
+            raise AssertionError('unversioned AIR completion was accepted')
+        assert runtime.status('task-1', 'alyx')['state'] == 'claimed'
+        runtime.close()
 
 
 def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:

@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.air_model_request import build_model_request
+from qq_agent_service.app.air_model_request import build_model_request, validate_model_response
 from qq_agent_service.app.air_task_store import AirTaskStore
 
 
@@ -74,6 +74,7 @@ class AirTaskRuntime:
             return self._store.bind_session(task_id, account, owner, backend_session_id)
 
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
+        validate_model_response(reply)
         with self._lock:
             self._store.complete(task_id, account, owner, reply)
             status = self._store.status(task_id, account)

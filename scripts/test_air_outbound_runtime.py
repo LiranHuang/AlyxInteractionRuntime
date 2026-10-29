@@ -4,6 +4,7 @@ import asyncio
 import tempfile
 from pathlib import Path
 
+from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from qq_agent_service.app.air_outbound_runtime import run_air_outbound_delivery
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
@@ -15,7 +16,14 @@ def _completed(runtime: AirTaskRuntime) -> None:
     )
     assert runtime.claim('alyx', 'dsh') is not None
     runtime.bind_session('task-1', 'alyx', 'dsh', 'dsh-session')
-    runtime.complete('task-1', 'alyx', 'dsh', {'reply': 'answer'})
+    runtime.complete('task-1', 'alyx', 'dsh', {
+        'contract': MODEL_RESPONSE_CONTRACT,
+        'reply': 'answer',
+        'safety': 'ok',
+        'reason': '',
+        'metadata': {},
+        'backend_used': 'dsh',
+    })
 
 
 def test_outbound_pump_marks_terminal_delivery() -> None:

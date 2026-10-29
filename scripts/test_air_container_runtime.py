@@ -308,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
   if self.path == '/generate':
    session = body['session_key']; run = 'mock-run-' + account
    print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only'), 'strategy_present': '【本轮回复策略】' in str(body.get('message') or '')}), flush=True)
-   output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': json.dumps({'reply': 'MOCK_MODEL_' + account})}
+   output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': json.dumps({'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','metadata':{}})}
    events.append({'kind': 'output', 'session_key': session, 'run_id': run, 'cursor': 1, 'event_id': 'mock-event-' + account, 'output': output})
    data = {'ok': True, 'reply_suppressed': True, 'run_id': run, 'event_stream_id': 'mock-stream-' + account, 'event_connection_generation': 1}
    raw = json.dumps(data).encode(); self.send_response(200); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
@@ -343,10 +343,14 @@ async def connected():
     task=value(await client.call_tool('air.task.claim',{'account_id':account,'adapter_id':adapter}))['task']
     if task is None:
      await anyio.sleep(0.1); continue
+    request=task['payload']['model_request']; response_contract=request['response_contract']
+    assert request['contract']=='air-model-request.v1' and response_contract['contract']=='air-model-response.v1'
+    assert response_contract['format']=='json_schema' and response_contract['strict'] is True
+    assert 'air-model-response.v1' in request['extra_system_prompt']
     session=task.get('backend_session_id') or ('mock-session-'+task['session_id'])
     if not task.get('backend_session_id'):
      value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session}))
-    result={'reply':'MOCK_MODEL_'+account,'backend_used':'mock_mcp_adapter','metadata':{}}
+    result={'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','backend_used':'mock_mcp_adapter','metadata':{}}
     value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
     print(json.dumps({'task_id':task['task_id'],'session_id':task['session_id'],'backend_session_id':session}),flush=True)
 async def main():

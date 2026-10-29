@@ -11,6 +11,7 @@ export const inject = ['sessionController', 'workspaceController', 'llm'];
 const businessTools = new WeakMap();
 const taskTools = { qqma_recharge_dispatch: 'qqma_recharge_action', arsenal_catalog_update_dispatch: 'arsenal_catalog_action' };
 const MODEL_REQUEST_CONTRACT = 'air-model-request.v1';
+const MODEL_RESPONSE_CONTRACT = 'air-model-response.v1';
 
 async function prepareBusinessAgent(agent, taskType, requestId, profile, ctx) {
   const toolName = Object.hasOwn(taskTools, taskType) ? taskTools[taskType] : '';
@@ -119,8 +120,17 @@ function sleep(milliseconds, signal) {
 function validateModelRequest(task) {
   const request = task?.payload?.model_request;
   if (!request || request.contract !== MODEL_REQUEST_CONTRACT || !Array.isArray(request.content) || !request.content.length ||
-      typeof request.extra_system_prompt !== 'string' || typeof request.task_type !== 'string') {
+      typeof request.extra_system_prompt !== 'string' || !request.extra_system_prompt.includes(MODEL_RESPONSE_CONTRACT) ||
+      typeof request.task_type !== 'string') {
     throw new Error('AIR model request contract mismatch');
+  }
+  const response = request.response_contract;
+  const schema = response?.schema;
+  if (!response || response.contract !== MODEL_RESPONSE_CONTRACT || response.format !== 'json_schema' || response.strict !== true ||
+      !schema || schema.type !== 'object' || schema.additionalProperties !== false ||
+      schema.properties?.contract?.const !== MODEL_RESPONSE_CONTRACT || !Array.isArray(schema.required) ||
+      !['contract', 'reply', 'safety', 'reason', 'metadata'].every(name => schema.required.includes(name))) {
+    throw new Error('AIR model response contract mismatch');
   }
   const textBlocks = request.content.filter(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim());
   const images = request.content.filter(block => block?.type === 'image');
@@ -129,6 +139,25 @@ function validateModelRequest(task) {
     throw new Error('AIR model request content is invalid');
   }
   return request;
+}
+
+function parseModelResponse(text, responseContract) {
+  let response;
+  try {
+    response = JSON.parse(text.trim());
+  } catch (error) {
+    throw new Error('DSH model did not return the required AIR JSON response', { cause: error });
+  }
+  if (!response || typeof response !== 'object' || Array.isArray(response)) throw new Error('DSH model response is not a JSON object');
+  const schema = responseContract.schema;
+  const allowed = new Set(Object.keys(schema.properties ?? {}));
+  if (Object.keys(response).some(key => !allowed.has(key)) || response.contract !== MODEL_RESPONSE_CONTRACT ||
+      typeof response.reply !== 'string' || !response.reply || !['ok', 'refused'].includes(response.safety) ||
+      typeof response.reason !== 'string' || !response.metadata || typeof response.metadata !== 'object' || Array.isArray(response.metadata) ||
+      (response.profile !== undefined && (!response.profile || typeof response.profile !== 'object' || Array.isArray(response.profile)))) {
+    throw new Error('DSH model response does not match the AIR JSON Schema');
+  }
+  return response;
 }
 
 async function waitForOutput(ctx, profile, backendSessionId, requestId, signal) {
@@ -187,17 +216,14 @@ export async function processClaimedTask(ctx, profile, client, task, signal = Ab
   }
   const output = await waitForOutput(ctx, profile, backendSessionId, task.task_id, signal);
   if (output.status !== 'completed' || typeof output.text !== 'string' || !output.text.trim()) throw new Error(`DSH turn ended without a final reply: ${output.status}`);
+  const response = parseModelResponse(output.text, modelRequest.response_contract);
+  response.backend_used = 'dsh';
+  response.metadata = { ...response.metadata, backend_session_id: backendSessionId, event_seq: output.seq };
   return mcpValue(await client.callTool('air.task.complete', {
     task_id: task.task_id,
     account_id: profile.accountId,
     adapter_id: profile.adapterId,
-    reply: {
-      reply: output.text,
-      safety: 'ok',
-      reason: '',
-      backend_used: 'dsh',
-      metadata: { backend_session_id: backendSessionId, event_seq: output.seq },
-    },
+    reply: response,
   }));
 }
 

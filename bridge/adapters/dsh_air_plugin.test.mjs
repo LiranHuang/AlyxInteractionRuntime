@@ -5,6 +5,23 @@ import { fileURLToPath } from 'node:url';
 import { createStatelessMcpClient, processClaimedTask, sessionIdForAccount } from './dsh_air_plugin.mjs';
 
 const result = value => ({ structuredContent: value, content: [] });
+const RESPONSE_CONTRACT = {
+  contract: 'air-model-response.v1',
+  format: 'json_schema',
+  strict: true,
+  schema: {
+    type: 'object', additionalProperties: false,
+    required: ['contract', 'reply', 'safety', 'reason', 'metadata'],
+    properties: {
+      contract: { const: 'air-model-response.v1' }, reply: { type: 'string' },
+      safety: { type: 'string' }, reason: { type: 'string' }, metadata: { type: 'object' },
+      profile: { type: 'object' }, backend_used: { type: 'string' },
+    },
+  },
+};
+const structuredReply = reply => JSON.stringify({
+  contract: 'air-model-response.v1', reply, safety: 'ok', reason: '', metadata: {},
+});
 
 function profile(overrides = {}) {
   return {
@@ -29,7 +46,8 @@ function task(overrides = {}) {
         contract: 'air-model-request.v1',
         task_type: 'chat',
         content: [{ type: 'text', text: 'hello' }],
-        extra_system_prompt: 'Alyx system section',
+        extra_system_prompt: 'Alyx system section\n\nair-model-response.v1',
+        response_contract: RESPONSE_CONTRACT,
         prompt_plan: {},
       },
     },
@@ -37,7 +55,7 @@ function task(overrides = {}) {
   };
 }
 
-function contextFor(sessionId, answer = 'DSH reply') {
+function contextFor(sessionId, answer = structuredReply('DSH reply')) {
   const calls = [];
   const sections = [];
   let events = [];
@@ -114,10 +132,11 @@ test('claimed AIR task binds a DSH Session and returns the final reply through A
   assert.equal(mcpCalls[0][0], 'air.session.bind');
   assert.equal(mcpCalls[0][1].backend_session_id, expectedSession);
   assert.equal(mcpCalls[1][0], 'air.task.complete');
+  assert.equal(mcpCalls[1][1].reply.contract, 'air-model-response.v1');
   assert.equal(mcpCalls[1][1].reply.reply, 'DSH reply');
   assert.equal(mcpCalls[1][1].reply.backend_used, 'dsh');
   assert.equal(fixture.calls.find(([kind]) => kind === 'prompt')[1].content[0].text, 'hello');
-  assert.equal(fixture.sections[0].text, 'Alyx system section');
+  assert.match(fixture.sections[0].text, /air-model-response\.v1/);
 });
 
 test('adapter restart recovers a terminal bound DSH turn without submitting it again', async () => {
@@ -126,7 +145,7 @@ test('adapter restart recovers a terminal bound DSH turn without submitting it a
   fixture.setEvents([
     { seq: 10, type: 'turn/start', data: { turn: 2 } },
     { seq: 11, type: 'user/message', data: { source: { kind: 'user', rpcId: 'air-task-1' } } },
-    { seq: 12, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: 'Recovered reply' }] } } },
+    { seq: 12, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: structuredReply('Recovered reply') }] } } },
     { seq: 13, time: 200, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
   ]);
   const mcpCalls = [];
@@ -141,7 +160,7 @@ test('adapter restart recovers a terminal bound DSH turn without submitting it a
 
 test('business task keeps its scoped DSH tool while task and reply ownership stay in AIR', async () => {
   const expectedSession = sessionIdForAccount('10001', 'g:100:u:42');
-  const fixture = contextFor(expectedSession, 'business complete');
+  const fixture = contextFor(expectedSession, structuredReply('business complete'));
   const business = {
     tasks: ['arsenal_catalog_update_dispatch'],
     moduleRoot: fileURLToPath(new URL('../../plugins/qqma-recharge-action/dist/', import.meta.url)),
@@ -153,10 +172,9 @@ test('business task keeps its scoped DSH tool while task and reply ownership sta
     },
   };
   const client = { async callTool(name) { return result(name === 'air.task.complete' ? { state: 'completed' } : { ok: true }); } };
-  const businessTask = task({ payload: { model_request: {
-    contract: 'air-model-request.v1', task_type: 'arsenal_catalog_update_dispatch',
-    content: [{ type: 'text', text: 'scan catalog' }], extra_system_prompt: 'business instructions', prompt_plan: {},
-  } } });
+  const businessTask = task();
+  businessTask.payload.model_request.task_type = 'arsenal_catalog_update_dispatch';
+  businessTask.payload.model_request.content = [{ type: 'text', text: 'scan catalog' }];
 
   await processClaimedTask(fixture.ctx, profile({ business }), client, businessTask);
 
@@ -173,4 +191,13 @@ test('malformed AIR model request is rejected before any DSH or MCP mutation', a
   await assert.rejects(processClaimedTask(fixture.ctx, profile(), client, bad), /contract mismatch/);
   assert.deepEqual(mcpCalls, []);
   assert.deepEqual(fixture.calls, []);
+});
+
+test('plain-text model output is rejected before AIR completion', async () => {
+  const fixture = contextFor(sessionIdForAccount('10001', 'g:100:u:42'), 'plain text');
+  const mcpCalls = [];
+  const client = { async callTool(name, args) { mcpCalls.push([name, args]); return result({ ok: true }); } };
+
+  await assert.rejects(processClaimedTask(fixture.ctx, profile(), client, task()), /required AIR JSON response/);
+  assert.deepEqual(mcpCalls.map(([name]) => name), ['air.session.bind']);
 });

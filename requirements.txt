@@ -11,6 +11,7 @@ dxcam>=0.0.5; sys_platform == "win32"
 opencv-python-headless>=4.10,<5; sys_platform == "win32"
 filelock>=3,<4
 requests>=2,<3
+jsonschema>=4.23,<5
 playwright>=1.45,<2
 numpy==2.2.6
 sqlite-vec==0.1.9

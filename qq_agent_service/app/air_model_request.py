@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -11,12 +12,34 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
+
 from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 
 
 LOG_PATH = Path(__file__).resolve().parents[1] / "logs/qqagent.log"
 DIRECT_IMAGE_INLINE_MAX_BYTES = 1_900_000
 MODEL_REQUEST_CONTRACT = "air-model-request.v1"
+MODEL_RESPONSE_CONTRACT = "air-model-response.v1"
+MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:alyx:air:model-response:v1",
+    "title": "AIR model response v1",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["contract", "reply", "safety", "reason", "metadata"],
+    "properties": {
+        "contract": {"const": MODEL_RESPONSE_CONTRACT},
+        "reply": {"type": "string", "minLength": 1, "maxLength": 100_000},
+        "safety": {"type": "string", "enum": ["ok", "refused"]},
+        "reason": {"type": "string", "maxLength": 2_000},
+        "metadata": {"type": "object"},
+        "profile": {"type": "object"},
+        "backend_used": {"type": "string", "minLength": 1, "maxLength": 128},
+    },
+}
+_MODEL_RESPONSE_VALIDATOR = Draft202012Validator(MODEL_RESPONSE_SCHEMA)
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -343,6 +366,38 @@ def extra_system_prompt_for_payload(payload: dict[str, Any]) -> str:
     return str(execution_profile_for_payload(payload).get("extra_system_prompt") or "")
 
 
+def model_response_contract() -> dict[str, Any]:
+    """Return the one backend-neutral structured response contract owned by AIR."""
+    return {
+        "contract": MODEL_RESPONSE_CONTRACT,
+        "format": "json_schema",
+        "strict": True,
+        "schema": copy.deepcopy(MODEL_RESPONSE_SCHEMA),
+    }
+
+
+def model_response_system_prompt() -> str:
+    schema = json.dumps(MODEL_RESPONSE_SCHEMA, ensure_ascii=False, separators=(",", ":"))
+    return (
+        "【AIR 模型回复契约】\n"
+        "本轮最终回复必须只包含一个 JSON 对象，不得添加 Markdown 代码围栏、解释或前后文字。"
+        "对象必须严格匹配以下 JSON Schema；即使拒绝回答也必须返回合法对象。\n"
+        f"{schema}"
+    )
+
+
+def validate_model_response(reply: Any) -> dict[str, Any]:
+    """Reject any adapter completion that does not match AIR's canonical schema."""
+    if not isinstance(reply, dict):
+        raise ValueError("AIR model response must be a JSON object")
+    try:
+        _MODEL_RESPONSE_VALIDATOR.validate(reply)
+    except ValidationError as exc:
+        location = ".".join(str(part) for part in exc.absolute_path) or "$"
+        raise ValueError(f"AIR model response schema mismatch at {location}") from exc
+    return reply
+
+
 def direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
     out = dict(payload)
     out["model_direct_image_read"] = True
@@ -378,10 +433,15 @@ def build_model_request(payload: dict[str, Any]) -> dict[str, Any]:
         "data": item["content"],
         "name": item["fileName"],
     } for item in attachments)
+    extra_system_prompt = "\n\n".join(filter(None, (
+        extra_system_prompt_for_payload(prompt_payload).strip(),
+        model_response_system_prompt(),
+    )))
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
         "content": content,
-        "extra_system_prompt": extra_system_prompt_for_payload(prompt_payload),
+        "extra_system_prompt": extra_system_prompt,
+        "response_contract": model_response_contract(),
         "prompt_plan": dict(prompt_payload.get("_prompt_plan") or {}) if isinstance(prompt_payload.get("_prompt_plan"), dict) else {},
     }

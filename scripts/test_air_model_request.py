@@ -3,7 +3,13 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from qq_agent_service.app.air_model_request import MODEL_REQUEST_CONTRACT, build_model_request
+from qq_agent_service.app.air_model_request import (
+    MODEL_REQUEST_CONTRACT,
+    MODEL_RESPONSE_CONTRACT,
+    build_model_request,
+    model_response_contract,
+    validate_model_response,
+)
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
 
@@ -32,7 +38,9 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
 
     assert request["contract"] == MODEL_REQUEST_CONTRACT
     assert request["task_type"] == "chat"
-    assert request["extra_system_prompt"] == "只输出最终回复"
+    assert request["extra_system_prompt"].startswith("只输出最终回复\n\n【AIR 模型回复契约】")
+    assert MODEL_RESPONSE_CONTRACT in request["extra_system_prompt"]
+    assert request["response_contract"] == model_response_contract()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
     assert text.index("【记忆】") < text.index("【被引用内容】") < text.index("【当前发言人】") < text.index("【当前用户消息】")
@@ -81,6 +89,29 @@ def test_model_request_fails_closed_when_declared_image_is_unreadable(tmp_path: 
         raise AssertionError("unreadable AIR image was silently dropped")
 
 
+def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
+    valid = {
+        "contract": MODEL_RESPONSE_CONTRACT,
+        "reply": "结构化回复",
+        "safety": "ok",
+        "reason": "",
+        "metadata": {},
+    }
+    assert validate_model_response(valid) is valid
+
+    for invalid in (
+        {key: value for key, value in valid.items() if key != "metadata"},
+        {**valid, "unexpected": True},
+        {**valid, "safety": "unknown"},
+    ):
+        try:
+            validate_model_response(invalid)
+        except ValueError as exc:
+            assert "AIR model response schema mismatch" in str(exc)
+        else:
+            raise AssertionError("invalid AIR model response was accepted")
+
+
 def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_path: Path) -> None:
     runtime = AirTaskRuntime(tmp_path / "tasks.sqlite3")
     try:
@@ -98,10 +129,10 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
 
     assert task is not None
     assert task["task_id"] == submitted["task_id"]
-    assert task["payload"]["model_request"] == {
-        "contract": MODEL_REQUEST_CONTRACT,
-        "task_type": "chat",
-        "content": [{"type": "text", "text": "hello adapter"}],
-        "extra_system_prompt": "",
-        "prompt_plan": {},
-    }
+    request = task["payload"]["model_request"]
+    assert request["contract"] == MODEL_REQUEST_CONTRACT
+    assert request["task_type"] == "chat"
+    assert request["content"] == [{"type": "text", "text": "hello adapter"}]
+    assert request["extra_system_prompt"].startswith("【AIR 模型回复契约】")
+    assert request["response_contract"] == model_response_contract()
+    assert request["prompt_plan"] == {}
