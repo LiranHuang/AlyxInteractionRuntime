@@ -38,7 +38,9 @@ def test_one_air_service_exposes_exactly_two_listeners() -> None:
     assert air["restart"] == "always"
     assert air["command"] == ["air"]
     assert air["environment"]["ALYX_MODEL_BACKEND_MODE"] == "air_mcp"
-    assert air["environment"]["ALYX_SNOWLUMA_TOKEN"] == "${ALYX_SNOWLUMA_TOKEN:?set ALYX_SNOWLUMA_TOKEN for this AIR instance}"
+    assert air["environment"]["ALYX_SNOWLUMA_WEBHOOK_TOKEN"] == "${ALYX_SNOWLUMA_WEBHOOK_TOKEN:?set ALYX_SNOWLUMA_WEBHOOK_TOKEN for this AIR instance}"
+    assert air["environment"]["ALYX_SNOWLUMA_API_TOKEN"] == "${ALYX_SNOWLUMA_API_TOKEN:?set ALYX_SNOWLUMA_API_TOKEN for this AIR instance}"
+    assert "ALYX_SNOWLUMA_TOKEN" not in air["environment"]
     assert air["ports"] == [
         "${ALYX_INGRESS_BIND_HOST:-127.0.0.1}:${ALYX_INGRESS_HOST_PORT:-18910}:18910",
         "${ALYX_MCP_BIND_HOST:-127.0.0.1}:${ALYX_MCP_HOST_PORT:-18911}:18911",

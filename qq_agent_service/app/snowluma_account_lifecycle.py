@@ -30,14 +30,13 @@ def _load_adapter_config() -> dict[str, Any]:
 def snowluma_connection() -> dict[str, str]:
     root = _load_adapter_config()
     cfg = root.get("snowluma") if isinstance(root.get("snowluma"), dict) else root
-    auth = cfg.get("auth") if isinstance(cfg.get("auth"), dict) else {}
     accounts = cfg.get("accounts") if isinstance(cfg.get("accounts"), dict) else {}
     default_account = accounts.get("default") if isinstance(accounts.get("default"), dict) else {}
     return {
         "webui_base": str(cfg.get("webui_base") or "http://127.0.0.1:6099/api").rstrip("/"),
         "onebot_base": str(cfg.get("onebot_base") or default_account.get("api_base") or cfg.get("api_base") or "http://127.0.0.1:3001").rstrip("/"),
         "configured_account_id": str(cfg.get("account_id") or default_account.get("self_id") or "").strip(),
-        "access_token": str(os.environ.get("ALYX_SNOWLUMA_TOKEN") or cfg.get("access_token") or default_account.get("token") or auth.get("token") or "").strip(),
+        "access_token": str(os.environ.get("ALYX_SNOWLUMA_API_TOKEN") or cfg.get("access_token") or default_account.get("token") or "").strip(),
     }
 
 

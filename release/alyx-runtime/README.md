@@ -80,9 +80,11 @@ log in, contact a provider, or write credentials.
 ./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm deepseek_harness --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --ingress-port 18912 --mcp-port 18911
 ```
 
-Complete the generated `runtime/` files, then provide `ALYX_MCP_TOKEN` and
-`ALYX_SNOWLUMA_TOKEN` through the deployment process environment. Neither
-secret is written into the instance files. Port A
+Complete the generated `runtime/` files, then provide `ALYX_MCP_TOKEN`,
+`ALYX_SNOWLUMA_WEBHOOK_TOKEN`, and `ALYX_SNOWLUMA_API_TOKEN` through the
+deployment process environment. The webhook token authenticates SnowLuma's
+inbound POST; the API token authenticates AIR's outbound OneBot calls. None of
+these secrets is written into the instance files. Port A
 accepts the selected account's SnowLuma events. Port B is the sole model-client
 interface. Reply delivery is not a third listener: the AIR container owns a
 durable outbound pump that calls the configured SnowLuma API.

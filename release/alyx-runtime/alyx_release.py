@@ -277,7 +277,8 @@ def provision_instance(
         (target / 'NEXT_STEPS.txt').write_text(
             'This is provisioned external instance input, not a deployed service.\n'
             f'Fill runtime/{_inbound_config_filename(inbound_id)}, runtime/alyx-runtime.runtime-config.yaml,\n'
-            'runtime/plugins.yaml outside Git, then supply ALYX_MCP_TOKEN and ALYX_SNOWLUMA_TOKEN in the process environment.\n'
+            'runtime/plugins.yaml outside Git, then supply ALYX_MCP_TOKEN, ALYX_SNOWLUMA_WEBHOOK_TOKEN,\n'
+            'and ALYX_SNOWLUMA_API_TOKEN in the process environment.\n'
             'Port A receives inbound events; port B is the sole model-platform MCP interface.\n', encoding='utf-8')
     except Exception:
         if created and target.exists():
@@ -355,8 +356,10 @@ def _validated_deploy_instance(
     mcp_token = str(secrets.get('ALYX_MCP_TOKEN') or '').strip()
     if len(mcp_token) < 24:
         raise ReleaseContractError('secret_environment_mcp_token_too_short')
-    if not str(secrets.get('ALYX_SNOWLUMA_TOKEN') or '').strip():
-        raise ReleaseContractError('secret_environment_snowluma_token_missing')
+    if not str(secrets.get('ALYX_SNOWLUMA_WEBHOOK_TOKEN') or '').strip():
+        raise ReleaseContractError('secret_environment_snowluma_webhook_token_missing')
+    if not str(secrets.get('ALYX_SNOWLUMA_API_TOKEN') or '').strip():
+        raise ReleaseContractError('secret_environment_snowluma_api_token_missing')
     expected_paths = {
         'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
         'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',

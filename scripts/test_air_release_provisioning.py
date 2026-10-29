@@ -26,7 +26,8 @@ def expect_error(callback, expected: str) -> None:
 def main() -> None:
     os.environ.update({
         'ALYX_MCP_TOKEN': '0123456789abcdef01234567',
-        'ALYX_SNOWLUMA_TOKEN': 'snowluma-test-token',
+        'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'snowluma-webhook-test-token',
+        'ALYX_SNOWLUMA_API_TOKEN': 'snowluma-api-test-token',
     })
     capabilities = release.load_capabilities()
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -42,7 +43,7 @@ def main() -> None:
         env = (target / 'compose.env').read_text(encoding='utf-8')
         assert 'ALYX_INSTANCE=alpha_1' in env
         assert 'ALYX_INGRESS_HOST_PORT=18910' in env and 'ALYX_MCP_HOST_PORT=18911' in env
-        assert all(key not in env for key in ('ALYX_AIR_PORT=', 'ALYX_GATEWAY_URL=', 'OPENCLAW_GATEWAY_TOKEN=', 'ALYX_WORKER_SESSION_KEY=', 'ALYX_MCP_TOKEN=', 'ALYX_SNOWLUMA_TOKEN='))
+        assert all(key not in env for key in ('ALYX_AIR_PORT=', 'ALYX_GATEWAY_URL=', 'OPENCLAW_GATEWAY_TOKEN=', 'ALYX_WORKER_SESSION_KEY=', 'ALYX_MCP_TOKEN=', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN=', 'ALYX_SNOWLUMA_API_TOKEN=', 'ALYX_SNOWLUMA_TOKEN='))
         assert 'QQAGENT_' not in env
         assert 'docker ' not in env.lower()
         napcat_target = base / 'napcat'
@@ -140,7 +141,7 @@ def main() -> None:
             lambda: release.deploy_instance(
                 capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
                 command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
-                secret_environment={'ALYX_MCP_TOKEN': 'short', 'ALYX_SNOWLUMA_TOKEN': 'present'},
+                secret_environment={'ALYX_MCP_TOKEN': 'short', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'webhook', 'ALYX_SNOWLUMA_API_TOKEN': 'api'},
             ),
             'secret_environment_mcp_token_too_short',
         )
@@ -148,9 +149,17 @@ def main() -> None:
             lambda: release.deploy_instance(
                 capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
                 command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
-                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567'},
+                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567', 'ALYX_SNOWLUMA_API_TOKEN': 'api'},
             ),
-            'secret_environment_snowluma_token_missing',
+            'secret_environment_snowluma_webhook_token_missing',
+        )
+        expect_error(
+            lambda: release.deploy_instance(
+                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
+                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
+                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'webhook'},
+            ),
+            'secret_environment_snowluma_api_token_missing',
         )
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
         expect_error(
