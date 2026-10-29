@@ -9,6 +9,7 @@ from bridge.adapters.dsh_client import DshClient, DshProtocolError, worker_reque
 class Handler(BaseHTTPRequestHandler):
     auth_count = 0
     bad_identity = False
+    requests = []
 
     def log_message(self, *_args):
         pass
@@ -21,6 +22,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        type(self).requests.append(request)
         self.send_response(200 if self.headers.get('Cookie') == 'dsh_test=signed' else 401)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -44,6 +46,7 @@ class ClientTest(unittest.TestCase):
     def setUp(self):
         Handler.auth_count = 0
         Handler.bad_identity = False
+        Handler.requests = []
         self.client = DshClient('127.0.0.1', self.server.server_port, f'127.0.0.1:{self.server.server_port}', 'test-token')
 
     def test_cookie_reused_for_rpc(self):
@@ -59,6 +62,22 @@ class ClientTest(unittest.TestCase):
     def test_unknown_method_fails_before_authentication(self):
         with self.assertRaises(ValueError):
             self.client.call('session.delete', {})
+        self.assertEqual(Handler.auth_count, 0)
+
+    def test_worker_submission_preserves_stable_identity_and_prompt(self):
+        request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好'}
+        receipt = self.client.submit_worker_request('alyx', request)
+        self.assertEqual(receipt['run_id'], 'trace-1')
+        self.assertTrue(receipt['reply_suppressed'])
+        payload = Handler.requests[0]['payload']
+        self.assertEqual(payload['requestId'], 'trace-1')
+        self.assertEqual(payload['sessionId'], request['session_key'])
+        self.assertEqual(payload['content'][0]['text'], request['message'])
+
+    def test_worker_submission_rejects_unsupported_or_unidentified_requests(self):
+        for request in [{'session_key': 's', 'message': 'hi', 'submit_only': True}, {'session_key': 's', 'trace_id': 't', 'message': 'hi', 'submit_only': False}]:
+            with self.subTest(request=request), self.assertRaises((ValueError, DshProtocolError)):
+                self.client.submit_worker_request('alyx', request)
         self.assertEqual(Handler.auth_count, 0)
 
     def test_worker_prompt_and_ten_images_are_preserved(self):

@@ -90,6 +90,24 @@ class DshClient:
             finally:
                 connection.close()
 
+    def submit_worker_request(self, account: str, request: dict, *, prepare_images=None) -> dict:
+        """Submit one AIR request and return the existing asynchronous worker receipt."""
+        if not isinstance(request, dict) or request.get('submit_only') is not True:
+            raise DshProtocolError('DSH synchronous worker requests are not supported yet')
+        session_key = request.get('session_key')
+        identity = request.get('idempotency_key') or request.get('trace_id')
+        if not all(isinstance(value, str) and value.strip() for value in (account, session_key, identity)):
+            raise ValueError('AIR account, session and stable request identity are required')
+        value = self.call('air.session.submit', {
+            'account': account,
+            'sessionId': session_key,
+            'requestId': identity,
+            'content': worker_request_to_content(request, prepare_images=prepare_images),
+        })
+        if value.get('accepted') is not True:
+            raise DshProtocolError('DSH did not accept the AIR request')
+        return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh', 'session_key': session_key}
+
     def call(self, method: str, payload: dict) -> dict:
         if method not in {'air.session.submit', 'air.session.outputs'} or not isinstance(payload, dict):
             raise ValueError('unsupported DSH RPC')
