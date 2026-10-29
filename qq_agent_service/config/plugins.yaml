@@ -6,6 +6,11 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: wotb.qqma_prompt_fragments.v1
+  qqma_output_postprocessors:
+  - name: wotb_news_review
+    operation: wotb.news_review_output.v1
+    order: 2
+    metadata_keys: [air_output_disposition]
   permissions:
   - wotb.query
   - wotb.binding

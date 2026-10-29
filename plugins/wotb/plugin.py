@@ -6,6 +6,7 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.wotb.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
+from plugins.wotb import news_watcher
 
 
 WOTB_HANDLER_KEY = 'plugins.wotb.runtime.try_handle'
@@ -21,6 +22,7 @@ WOTB_CHAT_GATE_DECISION_OPERATION = 'wotb.chat_gate_decision.v1'
 WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates.v1'
 WOTB_NEWS_WATCHER_START_OPERATION = 'wotb.news_watcher_start.v1'
 WOTB_NEWS_WATCHER_STOP_OPERATION = 'wotb.news_watcher_stop.v1'
+WOTB_NEWS_REVIEW_OUTPUT_OPERATION = 'wotb.news_review_output.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -200,6 +202,29 @@ class WotbPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation == WOTB_NEWS_REVIEW_OUTPUT_OPERATION:
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
+                return PluginResult.pass_(plugin=self.name, reason='news_review_output_state_invalid')
+            task_type = str(output_context.get('task_type') or '').strip()
+            if task_type != 'wotb_news_review':
+                return PluginResult.pass_(plugin=self.name, reason='news_review_output_not_applicable')
+            raw_output = str(output_context.get('raw_output_text') or state.get('reply') or '')
+            turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            try:
+                outcome = news_watcher.complete_news_review(completion, raw_output)
+            except Exception as exc:
+                outcome = {'status': 'completion_failed'}
+                self.services.audit('wotb_news_review_output_failed', error_type=exc.__class__.__name__)
+            state['reply'] = ''
+            state['metadata']['air_output_disposition'] = 'handled'
+            state['audit_events'].append({
+                'event_type': 'wotb_news_review_output_completed',
+                'payload': {'status': str(outcome.get('status') or ''), 'sent': int(outcome.get('sent') or 0)},
+            })
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == WOTB_NEWS_WATCHER_START_OPERATION:
             try:
                 result = self.service.start_news_watcher(self.services.framework_bridge().feature_config('wotb_news'))

@@ -24,8 +24,8 @@ DEFAULT_COMMUNITY_SOURCES = [
     {'id': 'wotblitzgoose_youtube', 'url': 'https://www.youtube.com/@WotBlitzGoose/posts', 'label': 'WoTBlitzGoose YouTube 社区动态'},
 ]
 DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
-DEFAULT_WORKER_ENDPOINT = 'http://127.0.0.1:18916/generate'
 USER_AGENT = 'QQAgent-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
+NEWS_REVIEW_COMPLETION_OPERATION = 'wotb_news_review.complete.v1'
 _LOCK = threading.RLock()
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 
@@ -115,10 +115,8 @@ def _cfg() -> dict[str, Any]:
         'community_enabled': bool(cfg.get('community_enabled', True)),
         'community_sources': _community_sources(cfg.get('community_sources')),
         'target_group_ids': [str(x).strip() for x in (cfg.get('target_group_ids') if isinstance(cfg.get('target_group_ids'), list) else DEFAULT_TARGET_GROUPS) if str(x).strip()],
-        'worker_endpoint': str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT).strip(),
         'min_confidence': float(cfg.get('min_confidence') or 0.75),
         'max_new_items_per_run': max(1, int(cfg.get('max_new_items_per_run') or 1)),
-        'review_retry_max_attempts': max(1, int(cfg.get('review_retry_max_attempts') or 3)),
         'only_publish_date_today': bool(cfg.get('only_publish_date_today', True)),
         'poll_interval_seconds': max(60, int(cfg.get('poll_interval_seconds') or 300)),
         'initial_delay_seconds': max(0, int(cfg.get('initial_delay_seconds') or 30)),
@@ -761,21 +759,40 @@ def _parse_qqma_json_reply(reply: str) -> dict[str, Any]:
             return {}
 
 
-def _evaluate_with_qqma(article: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+def _queue_news_review(article: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    article_id = str(article.get('id') or '').strip()
+    target_groups = [str(value).strip() for value in cfg.get('target_group_ids', []) if str(value).strip()]
+    if not article_id:
+        raise ValueError('wotb_news_article_id_missing')
+    if not target_groups:
+        raise ValueError('wotb_news_target_group_missing')
+    prompt = _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75))
     payload = {
-        'current_user_message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
-        'message': _qqma_prompt(article, min_confidence=float(cfg.get('min_confidence') or 0.75)),
+        'content': prompt,
+        'current_user_message': prompt,
+        'message': prompt,
         'task_type': 'wotb_news_review',
-        'session_key': _bridge().session_key('main'),
         'conversation_context': {'recent': []},
-        'current_speaker': {'user_id': 'system:wotb_news_watcher', 'display_name': 'WoT Blitz News Watcher'},
-        'submit_only': False,
+        'current_speaker': {
+            'user_id': 'system:wotb_news_watcher',
+            'display_name': 'WoT Blitz News Watcher',
+            'roles': ['system'],
+        },
+        'plugin_completion': {
+            'plugin': 'wotb',
+            'operation': NEWS_REVIEW_COMPLETION_OPERATION,
+            'article_id': article_id,
+        },
+        '_ingress_started_at': time.time(),
     }
-    response = _bridge().worker_post_json(str(cfg.get('worker_endpoint') or DEFAULT_WORKER_ENDPOINT), payload, 90, USER_AGENT)
-    reply = str(response.get('reply') or '')
-    data = _parse_qqma_json_reply(reply)
-    data['_worker_ok'] = bool(response.get('ok'))
-    return data
+    return _bridge().submit_air_model_task(
+        payload,
+        scene='group',
+        user_id='system:wotb_news_watcher',
+        group_id=target_groups[0],
+        message_id=article_id,
+        session_id='business:wotb_news_review',
+    )
 
 
 def _should_deliver(review: dict[str, Any], min_confidence: float) -> bool:
@@ -838,6 +855,60 @@ def _deliver_to_groups(message: str, group_ids: list[str], *, article: dict[str,
     return results
 
 
+def complete_news_review(completion: dict[str, Any], raw_output: str) -> dict[str, Any]:
+    """Finalize one durable AIR MCP review through the watcher-owned state and output path."""
+    article_id = str(completion.get('article_id') or '').strip()
+    if completion.get('operation') != NEWS_REVIEW_COMPLETION_OPERATION or not article_id:
+        return {'status': 'invalid_completion', 'sent': 0}
+    cfg = _cfg()
+    state_path = cfg['state_path'] if isinstance(cfg.get('state_path'), Path) else STATE_PATH
+    with _LOCK:
+        state = _read_json(state_path, {'seen_ids': [], 'sent_ids': [], 'items': {}})
+        items = state.get('items') if isinstance(state.get('items'), dict) else {}
+        row = items.get(article_id) if isinstance(items.get(article_id), dict) else None
+        if row is None:
+            _bridge().audit('wotb_news_review_completion_missing', article_id=article_id)
+            return {'status': 'missing_pending_review', 'sent': 0}
+        if str(row.get('status') or '') != 'review_pending':
+            return {'status': 'already_completed', 'sent': 0}
+        article = row.get('article') if isinstance(row.get('article'), dict) else {}
+        item = row.get('item') if isinstance(row.get('item'), dict) else article
+        review = _parse_qqma_json_reply(raw_output)
+        delivered: list[dict[str, Any]] = []
+        status = 'review_rejected'
+        if not review:
+            status = 'review_invalid'
+        elif _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
+            message = _build_forward_message(article, review)
+            delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article=article)
+            status = 'delivered' if any(result.get('success') for result in delivered) else 'delivery_failed'
+            if any(result.get('success') for result in delivered):
+                sent_ids = state.setdefault('sent_ids', [])
+                if article_id not in sent_ids:
+                    sent_ids.append(article_id)
+        row.update({
+            'item': item,
+            'article': article,
+            'review': review,
+            'delivered': delivered,
+            'status': status,
+            'completed_at': int(time.time()),
+        })
+        state['last_review_completed_at'] = int(time.time())
+        _write_json(state_path, state)
+        sent = sum(1 for result in delivered if result.get('success'))
+        _bridge().audit(
+            'wotb_news_review_completed',
+            article_id=article_id,
+            source=str(item.get('source') or ''),
+            confidence=str(review.get('confidence') or ''),
+            status=status,
+            sent=sent,
+            target_groups=[_bridge().safe_group_id(value) for value in list(cfg.get('target_group_ids') or [])],
+        )
+        return {'status': status, 'sent': sent, 'delivered': delivered}
+
+
 def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
     cfg = _cfg()
     if not cfg.get('enabled'):
@@ -847,23 +918,8 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
         state = _read_json(state_path, {'seen_ids': [], 'sent_ids': [], 'items': {}})
         seen = set(str(x) for x in (state.get('seen_ids') if isinstance(state.get('seen_ids'), list) else []))
         seen_keys = set(str(x) for x in (state.get('seen_keys') if isinstance(state.get('seen_keys'), list) else []))
-        review_retry_counts = state.get('review_retry_counts') if isinstance(state.get('review_retry_counts'), dict) else {}
-        state['review_retry_counts'] = review_retry_counts
+        state.pop('review_retry_counts', None)
         _rebuild_seen_keys_from_state(state, seen_keys)
-        for failed_id, failed_row in (state.get('items') if isinstance(state.get('items'), dict) else {}).items():
-            if not isinstance(failed_row, dict):
-                continue
-            failed_item = failed_row.get('item') if isinstance(failed_row.get('item'), dict) else {}
-            failed_review = failed_row.get('review') if isinstance(failed_row.get('review'), dict) else {}
-            retry_count = int(review_retry_counts.get(str(failed_id)) or 0)
-            if (
-                failed_item
-                and failed_review.get('_worker_ok') is False
-                and retry_count < int(cfg['review_retry_max_attempts'])
-                and (not cfg.get('only_publish_date_today') or _is_today_item(failed_item))
-            ):
-                seen.discard(str(failed_id))
-                seen_keys.discard(str(failed_item.get('dedupe_key') or _item_dedupe_key(failed_item)))
         items = _collect_items(cfg)
         new_items = [item for item in items if str(item.get('id') or '') not in seen and str(item.get('dedupe_key') or _item_dedupe_key(item)) not in seen_keys]
         if bootstrap:
@@ -896,30 +952,33 @@ def check_once(*, bootstrap: bool = False) -> dict[str, Any]:
                 continue
             try:
                 article = _extract_article(item)
-                review = _evaluate_with_qqma(article, cfg)
-                delivered: list[dict[str, Any]] = []
-                if review.get('_worker_ok') is False:
-                    retry_count = int(review_retry_counts.get(iid) or 0) + 1
-                    review_retry_counts[iid] = retry_count
-                    state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
-                    if retry_count < int(cfg['review_retry_max_attempts']):
-                        processed.append({'id': iid, 'forwarded': False, 'retry_pending': True, 'review_attempt': retry_count, 'title': item.get('title')})
-                        _bridge().audit('wotb_news_review_retry_scheduled', article_id=iid, source=str(item.get('source') or ''), attempt=retry_count, max_attempts=int(cfg['review_retry_max_attempts']), error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=_bridge().preview_text(str(review.get('error_message') or ''), 200))
-                        continue
-                    _mark_seen_item(state, seen, seen_keys, item, reason=f'review_worker_retry_exhausted:{retry_count}')
-                    _bridge().audit('wotb_news_review_retry_exhausted', article_id=iid, source=str(item.get('source') or ''), attempts=retry_count, error_type=str(review.get('error_type') or 'worker_response_not_ok'), error=_bridge().preview_text(str(review.get('error_message') or ''), 200))
-                    continue
-                review_retry_counts.pop(iid, None)
-                if _should_deliver(review, float(cfg.get('min_confidence') or 0.75)):
-                    message = _build_forward_message(article, review)
-                    delivered = _deliver_to_groups(message, list(cfg.get('target_group_ids') or []), article=article)
-                    sent += sum(1 for x in delivered if x.get('success'))
-                    state.setdefault('sent_ids', []).append(iid)
-                state.setdefault('items', {})[iid] = {'item': item, 'review': review, 'delivered': delivered, 'ts': int(time.time())}
+                queued = _queue_news_review(article, cfg)
+                queue_failures = state.get('queue_failures') if isinstance(state.get('queue_failures'), dict) else {}
+                queue_failures.pop(iid, None)
+                if queue_failures:
+                    state['queue_failures'] = queue_failures
+                else:
+                    state.pop('queue_failures', None)
+                state.setdefault('items', {})[iid] = {
+                    'item': item,
+                    'article': article,
+                    'review': {},
+                    'delivered': [],
+                    'status': 'review_pending',
+                    'task_id': str(queued.get('task_id') or ''),
+                    'session_id': str(queued.get('session_id') or ''),
+                    'ts': int(time.time()),
+                }
                 _mark_seen_item(state, seen, seen_keys, item)
-                processed.append({'id': iid, 'forwarded': bool(delivered), 'confidence': review.get('confidence'), 'title': item.get('title')})
-                _bridge().audit('wotb_news_item_processed', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=_bridge().preview_text(str(item.get('title') or ''), 120), confidence=str(review.get('confidence') or ''), forwarded=bool(delivered), target_groups=[_bridge().safe_group_id(x) for x in list(cfg.get('target_group_ids') or [])])
+                processed.append({'id': iid, 'queued': True, 'task_id': str(queued.get('task_id') or ''), 'title': item.get('title')})
+                _bridge().audit('wotb_news_review_queued', article_id=iid, source=str(item.get('source') or ''), dedupe_key=str(item.get('dedupe_key') or ''), title=_bridge().preview_text(str(item.get('title') or ''), 120), task_id=str(queued.get('task_id') or ''), session_id=str(queued.get('session_id') or ''))
             except Exception as exc:
+                state.setdefault('queue_failures', {})[iid] = {
+                    'error_type': exc.__class__.__name__,
+                    'error': _bridge().preview_text(str(exc), 200),
+                    'ts': int(time.time()),
+                }
+                processed.append({'id': iid, 'queued': False, 'retry_pending': True, 'title': item.get('title')})
                 _bridge().audit('wotb_news_item_failed', article_id=iid, title=_bridge().preview_text(str(item.get('title') or ''), 120), error_type=exc.__class__.__name__, error=_bridge().preview_text(str(exc), 200))
         state['seen_ids'] = sorted(seen)
         state['seen_keys'] = sorted(seen_keys)

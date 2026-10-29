@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -11,8 +13,40 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+_TEST_RUNTIME = tempfile.TemporaryDirectory(prefix='wotb-news-watcher-')
+_RUNTIME_ROOT = Path(_TEST_RUNTIME.name) / 'runtime'
+_RUNTIME_ROOT.mkdir()
+for _name, _content in {
+    'alyx-runtime.runtime-config.yaml': 'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    'alyx-runtime.bridge.yaml': 'trigger: {self_id: ""}\n',
+    'snowluma.yaml': 'snowluma: {}\n',
+    'plugins.yaml': 'plugins: []\n',
+}.items():
+    (_RUNTIME_ROOT / _name).write_text(_content, encoding='utf-8')
+_OPENCLAW_CONFIG = Path(_TEST_RUNTIME.name) / 'openclaw.json'
+_OPENCLAW_BIN = Path(_TEST_RUNTIME.name) / 'openclaw'
+_OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
+_OPENCLAW_BIN.write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG),
+    'OPENCLAW_BIN': str(_OPENCLAW_BIN),
+})
+
 from plugins.wotb import news_watcher as watcher
-from qqa_plugin_sdk import FrameworkBridge
+from plugins.wotb.plugin import WOTB_NEWS_REVIEW_OUTPUT_OPERATION, WotbPlugin
+from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+
+
+SUBMITTED_TASKS: list[dict] = []
+
+
+def _submit_air_task(payload, scene, user_id, group_id, message_id, session_id):
+    SUBMITTED_TASKS.append({
+        'payload': dict(payload), 'scene': scene, 'user_id': user_id,
+        'group_id': group_id, 'message_id': message_id, 'session_id': session_id,
+    })
+    return {'task_id': f'air-{message_id}', 'session_id': session_id, 'status': {'state': 'queued'}}
 
 
 watcher.configure_framework_bridge(FrameworkBridge(
@@ -23,7 +57,8 @@ watcher.configure_framework_bridge(FrameworkBridge(
     audit_event=lambda _event, _payload: None,
     preview_text=lambda text, limit: str(text)[:limit],
     safe_group_id=lambda value: str(value),
-    worker_post_json=lambda _url, _payload, _timeout, _agent: {},
+    worker_post_json=lambda *_args: {},
+    air_model_task_submitter=_submit_air_task,
     send_group_text=lambda *_args, **_kwargs: {'success': False},
     mark_group_essence=lambda _message_id: {'ok': False},
 ))
@@ -196,7 +231,7 @@ def test_dedupe_items_collapses_cross_source_football_festival_event() -> None:
 
 def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
     sent: list[tuple[str, str, dict]] = []
-    evaluated: list[str] = []
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         state_path.write_text(
@@ -222,7 +257,6 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
         )
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -235,19 +269,12 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
                 'community_enabled': True,
                 'community_sources': [{'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'}],
                 'target_group_ids': ['1072756612'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: FOOTBALL_COMMUNITY_HTML if 't.me' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
-            watcher._evaluate_with_qqma = lambda article, cfg: evaluated.append(str(article.get('id'))) or {
-                'should_forward': True,
-                'confidence': 0.95,
-                'reason': 'would forward',
-                'message_zh': 'would send',
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9401'}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
@@ -255,13 +282,12 @@ def test_check_once_rebuilds_event_seen_keys_from_legacy_state_items() -> None:
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
     assert result['new_items'] == 0
     assert result['sent'] == 0
-    assert evaluated == []
+    assert SUBMITTED_TASKS == []
     assert sent == []
     assert 'event:football-festival' in state_after['seen_keys']
 
@@ -288,14 +314,14 @@ def test_build_forward_message_uses_watcher_owned_source_title() -> None:
     assert 't.me/Channel_GSN/1084' in message
 
 
-def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
+def test_check_once_queues_air_review_before_group_send() -> None:
     sent: list[tuple[str, str]] = []
     essences: list[str] = []
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -308,30 +334,33 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
                 'community_enabled': False,
                 'community_sources': [],
                 'target_group_ids': ['111840729', '894271601'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: ARTICLE_HTML if 'preview-weekend-guide' in url else FEED_HTML
-            watcher._evaluate_with_qqma = lambda article, cfg: {
-                'should_forward': True,
-                'confidence': 0.93,
-                'reason': '官网新闻',
-                'message_zh': f"【WoT Blitz 新闻】{article['title']}\n来源：{article['url']}",
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text)) or {'success': True, 'message_id': str(9000 + len(sent))}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}})()
             result = watcher.check_once()
+            assert sent == []
+            completion = SUBMITTED_TASKS[-1]['payload']['plugin_completion']
+            completed = watcher.complete_news_review(completion, json.dumps({
+                'should_forward': True,
+                'confidence': 0.93,
+                'reason': '官网新闻',
+                'message_zh': '要点：预览周末开放并提供奖励。\n原文链接：https://wotblitz.com/en/news/common/preview-weekend-guide/',
+            }, ensure_ascii=False))
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
-    assert result['sent'] == 2
+    assert result['sent'] == 0
+    assert result['processed'][0]['queued'] is True
+    assert completed['sent'] == 2
+    assert SUBMITTED_TASKS[0]['session_id'] == 'business:wotb_news_review'
     assert [gid for gid, _text in sent] == ['111840729', '894271601']
     assert essences == ['9001', '9002']
     assert 'Preview Weekend' in sent[0][1]
@@ -340,11 +369,11 @@ def test_check_once_routes_new_item_through_qqma_before_group_send() -> None:
 def test_check_once_routes_configured_official_article_url_through_same_path() -> None:
     sent: list[tuple[str, str, dict]] = []
     essences: list[str] = []
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -358,32 +387,32 @@ def test_check_once_routes_configured_official_article_url_through_same_path() -
                 'community_enabled': False,
                 'community_sources': [],
                 'target_group_ids': ['1072756612'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: CONFIGURED_ARTICLE_HTML if 'preview/2730' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
-            watcher._evaluate_with_qqma = lambda article, cfg: {
-                'should_forward': True,
-                'confidence': 0.96,
-                'reason': '官网配置公告',
-                'message_zh': f"要点：重铸版不再于 6 月 17 日发布。\n原文链接：{article['url']}",
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9201'}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essences.append(str(mid)) or {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
+            completion = SUBMITTED_TASKS[-1]['payload']['plugin_completion']
+            completed = watcher.complete_news_review(completion, json.dumps({
+                'should_forward': True,
+                'confidence': 0.96,
+                'reason': '官网配置公告',
+                'message_zh': '要点：重铸版不再于 6 月 17 日发布。\n原文链接：https://eu.wotblitz.com/en/news/preview/2730/',
+            }, ensure_ascii=False))
             state_after = watcher._read_json(state_path, {})
             second = watcher.check_once()
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
-    assert result['sent'] == 1
+    assert result['sent'] == 0
+    assert completed['sent'] == 1
     assert second['sent'] == 0
     assert sent[0][0] == '1072756612'
     assert sent[0][1].startswith('【WoT Blitz 官网公告】World of Tanks Blitz Reforged Update Release Is Postponed')
@@ -396,11 +425,11 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
     sent: list[tuple[str, str, dict]] = []
     essence_calls: list[str] = []
     state_after: dict = {}
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -413,32 +442,32 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
                 'community_enabled': True,
                 'community_sources': [{'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'}],
                 'target_group_ids': ['111840729'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: COMMUNITY_HTML if 't.me' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
-            watcher._evaluate_with_qqma = lambda article, cfg: {
-                'should_forward': True,
-                'confidence': 0.95,
-                'reason': '社区爆料',
-                'message_zh': f"【WoT Blitz 新闻】{article['title']}\n要点：Type 5 Heavy Zetsu / O-Ho / Type 4 Heavy\n来源：{article['url']}",
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: essence_calls.append(str(mid)) or {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
+            completion = SUBMITTED_TASKS[-1]['payload']['plugin_completion']
+            completed = watcher.complete_news_review(completion, json.dumps({
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': '社区爆料',
+                'message_zh': '要点：Type 5 Heavy Zetsu / O-Ho / Type 4 Heavy\n来源：https://t.me/Channel_GSN/1084',
+            }, ensure_ascii=False))
             state_after = watcher._read_json(state_path, {})
             second = watcher.check_once()
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
-    assert result['sent'] == 1
+    assert result['sent'] == 0
+    assert completed['sent'] == 1
     assert second['sent'] == 0
     assert len(sent) == 1
     assert sent[0][0] == '111840729'
@@ -453,11 +482,11 @@ def test_check_once_routes_community_item_through_same_qqma_and_send_path() -> N
 
 def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -> None:
     sent: list[tuple[str, str, dict]] = []
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -478,35 +507,41 @@ def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -
                     }
                 ],
                 'target_group_ids': ['111840729'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
                 'state_path': state_path,
             }
             watcher._fetch_url = lambda url, timeout=20: YOUTUBE_POSTS_HTML if 'youtube.com/@WotBlitzGoose/posts' in url else FEED_HTML.replace('widgets', 'widgets_empty').replace('"widgets_empty":[', '"widgets":[],"unused":[')
-            watcher._evaluate_with_qqma = lambda article, cfg: {
-                'should_forward': True,
-                'confidence': 0.95,
-                'reason': 'YouTube 社区爆料',
-                'message_zh': f"要点：12周年奖励箱包含高级账号、金币、全局经验和证书选择。\n原文链接：{article['url']}",
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9301'}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
+            first_completed = watcher.complete_news_review(SUBMITTED_TASKS[-1]['payload']['plugin_completion'], json.dumps({
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': 'YouTube 社区爆料',
+                'message_zh': '要点：12周年奖励箱包含高级账号、金币、全局经验和证书选择。\n原文链接：https://www.youtube.com/post/Ugkxpeg4NzrTRwE9Cmv_MT1CyHdqlQm0VQpq',
+            }, ensure_ascii=False))
             second = watcher.check_once()
+            second_completed = watcher.complete_news_review(SUBMITTED_TASKS[-1]['payload']['plugin_completion'], json.dumps({
+                'should_forward': True,
+                'confidence': 0.95,
+                'reason': 'YouTube 社区爆料',
+                'message_zh': '要点：本周新增坦克与周年奖励内容。\n原文链接：https://www.youtube.com/post/Ugkx75sQr4VUps3r7yiRsZ2BGlMS3cshrm54',
+            }, ensure_ascii=False))
             third = watcher.check_once()
             state_after = watcher._read_json(state_path, {})
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
             watcher._now_dt = original_now
-    assert result['sent'] == 1
-    assert second['sent'] == 1
+    assert result['sent'] == 0
+    assert second['sent'] == 0
+    assert first_completed['sent'] == 1
+    assert second_completed['sent'] == 1
     assert third['sent'] == 0
     assert len(sent) == 2
     assert sent[0][0] == '111840729'
@@ -520,12 +555,11 @@ def test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once() -
 
 def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
     sent: list[tuple[str, str, dict]] = []
-    evaluated: list[str] = []
+    SUBMITTED_TASKS.clear()
     with tempfile.TemporaryDirectory() as tmp:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_fetch = watcher._fetch_url
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
         original_client = watcher.get_snowluma_client
         original_today = watcher._today_date_key
@@ -538,7 +572,6 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
                 'community_enabled': True,
                 'community_sources': [{'id': 'gsn', 'url': 'https://t.me/s/Channel_GSN', 'label': 'GSN Telegram 社区爆料'}],
                 'target_group_ids': ['1072756612'],
-                'worker_endpoint': 'http://127.0.0.1:18916/generate',
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
                 'only_publish_date_today': True,
@@ -546,12 +579,6 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
             }
             old_community_html = COMMUNITY_HTML.replace('2026-06-02T13:35:02+00:00', '2026-05-22T13:35:02+00:00')
             watcher._fetch_url = lambda url, timeout=20: old_community_html if 't.me' in url else FEED_HTML
-            watcher._evaluate_with_qqma = lambda article, cfg: evaluated.append(str(article.get('id'))) or {
-                'should_forward': True,
-                'confidence': 0.95,
-                'reason': 'would forward',
-                'message_zh': 'would send',
-            }
             watcher.send_group_text = lambda gid, text, **kwargs: sent.append((gid, text, kwargs)) or {'success': True, 'message_id': '9101'}
             watcher.get_snowluma_client = lambda: type('Client', (), {'set_essence_msg': lambda _self, mid: {'ok': True, 'status_code': 200}})()
             result = watcher.check_once()
@@ -559,7 +586,6 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
         finally:
             watcher._cfg = original_cfg
             watcher._fetch_url = original_fetch
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
             watcher.get_snowluma_client = original_client
             watcher._today_date_key = original_today
@@ -567,14 +593,15 @@ def test_check_once_skips_non_today_items_before_qqma_and_send() -> None:
     assert result['date_eligible_items'] == 0
     assert result['date_skipped_items'] == 3
     assert sent == []
-    assert evaluated == []
+    assert SUBMITTED_TASKS == []
     skipped = state.get('items', {})
     assert skipped['community:gsn:1084']['skipped_reason'] == 'publish_date_not_today:2026-05-22'
 
 
-def test_check_once_retries_worker_failure_before_marking_item_seen() -> None:
+def test_check_once_retries_air_queue_failure_before_marking_item_seen() -> None:
     sent: list[str] = []
-    evaluations: list[str] = []
+    submissions: list[str] = []
+    SUBMITTED_TASKS.clear()
     item = {
         'id': 'community:gsn:retryable',
         'source': 'community_bulletin',
@@ -588,45 +615,118 @@ def test_check_once_retries_worker_failure_before_marking_item_seen() -> None:
         state_path = Path(tmp) / 'state.json'
         original_cfg = watcher._cfg
         original_collect = watcher._collect_items
-        original_eval = watcher._evaluate_with_qqma
         original_send = watcher.send_group_text
+        bridge = watcher._bridge()
         try:
             watcher._cfg = lambda: {
                 'enabled': True,
                 'target_group_ids': ['1072756612', '1051881741'],
                 'min_confidence': 0.75,
                 'max_new_items_per_run': 1,
-                'review_retry_max_attempts': 3,
                 'only_publish_date_today': False,
                 'state_path': state_path,
             }
             watcher._collect_items = lambda _cfg: [item]
 
-            def evaluate(_article, _cfg):
-                evaluations.append('called')
-                if len(evaluations) == 1:
-                    return {'_worker_ok': False, 'error_type': 'TemporaryWorkerError', 'error_message': 'retry me'}
-                return {'_worker_ok': True, 'should_forward': True, 'confidence': 0.95, 'message_zh': 'worker recovered'}
+            def submit(payload, scene, user_id, group_id, message_id, session_id):
+                submissions.append(message_id)
+                if len(submissions) == 1:
+                    raise RuntimeError('temporary AIR queue failure')
+                return _submit_air_task(payload, scene, user_id, group_id, message_id, session_id)
 
-            watcher._evaluate_with_qqma = evaluate
+            watcher.configure_framework_bridge(replace(bridge, air_model_task_submitter=submit))
             watcher.send_group_text = lambda gid, *_args, **_kwargs: sent.append(gid) or {'success': True, 'message_id': f'msg-{gid}'}
             first = watcher.check_once()
             after_first = watcher._read_json(state_path, {})
             second = watcher.check_once()
+            completed = watcher.complete_news_review(SUBMITTED_TASKS[-1]['payload']['plugin_completion'], json.dumps({
+                'should_forward': True,
+                'confidence': 0.95,
+                'message_zh': 'AIR MCP recovered',
+            }))
             after_second = watcher._read_json(state_path, {})
         finally:
             watcher._cfg = original_cfg
             watcher._collect_items = original_collect
-            watcher._evaluate_with_qqma = original_eval
             watcher.send_group_text = original_send
+            watcher.configure_framework_bridge(bridge)
     assert first['sent'] == 0
     assert first['processed'][0]['retry_pending'] is True
     assert 'community:gsn:retryable' not in after_first.get('seen_ids', [])
-    assert after_first['review_retry_counts']['community:gsn:retryable'] == 1
-    assert second['sent'] == 2
+    assert after_first['queue_failures']['community:gsn:retryable']['error_type'] == 'RuntimeError'
+    assert second['sent'] == 0
+    assert completed['sent'] == 2
     assert sent == ['1072756612', '1051881741']
     assert 'community:gsn:retryable' in after_second.get('seen_ids', [])
-    assert 'community:gsn:retryable' not in after_second.get('review_retry_counts', {})
+    assert 'queue_failures' not in after_second
+    assert 'review_retry_counts' not in after_second
+
+
+def test_wotb_output_postprocessor_completes_and_suppresses_model_json() -> None:
+    sent: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'state.json'
+        article = {
+            'id': 'community:gsn:postprocessor',
+            'source': 'community_bulletin',
+            'title': 'Postprocessor bulletin',
+            'url': 'https://t.me/Channel_GSN/postprocessor',
+        }
+        watcher._write_json(state_path, {
+            'seen_ids': [article['id']],
+            'seen_keys': [watcher._item_dedupe_key(article)],
+            'sent_ids': [],
+            'items': {article['id']: {
+                'item': article,
+                'article': article,
+                'review': {},
+                'delivered': [],
+                'status': 'review_pending',
+            }},
+        })
+        original_cfg = watcher._cfg
+        original_send = watcher.send_group_text
+        try:
+            watcher._cfg = lambda: {
+                'enabled': True,
+                'target_group_ids': ['1072756612'],
+                'min_confidence': 0.75,
+                'state_path': state_path,
+            }
+            watcher.send_group_text = lambda gid, *_args, **_kwargs: sent.append(gid) or {'success': True, 'message_id': 'postprocessor-msg'}
+            raw_output = json.dumps({
+                'should_forward': True,
+                'confidence': 0.97,
+                'message_zh': '要点：插件完成回调已接管。',
+            }, ensure_ascii=False)
+            plugin = WotbPlugin(services=PluginServices(framework=watcher._bridge()))
+            state = {'reply': raw_output, 'metadata': {}, 'audit_events': []}
+            result = plugin.on_message(PluginContext(
+                content='',
+                extras={
+                    '_qqa_internal_operation': WOTB_NEWS_REVIEW_OUTPUT_OPERATION,
+                    '_qqa_internal_payload': {
+                        'state': state,
+                        'context': {
+                            'task_type': 'wotb_news_review',
+                            'raw_output_text': raw_output,
+                            'turn_context': {'plugin_completion': {
+                                'plugin': 'wotb',
+                                'operation': watcher.NEWS_REVIEW_COMPLETION_OPERATION,
+                                'article_id': article['id'],
+                            }},
+                        },
+                    },
+                },
+            ))
+            result_state = result.payload['decision']['state']
+        finally:
+            watcher._cfg = original_cfg
+            watcher.send_group_text = original_send
+    assert result_state['reply'] == ''
+    assert result_state['metadata']['air_output_disposition'] == 'handled'
+    assert result_state['audit_events'][-1]['payload']['status'] == 'delivered'
+    assert sent == ['1072756612']
 
 
 def run() -> dict:
@@ -639,11 +739,12 @@ def run() -> dict:
     test_check_once_rebuilds_event_seen_keys_from_legacy_state_items()
     test_qqma_prompt_has_single_source_semantic_owner()
     test_build_forward_message_uses_watcher_owned_source_title()
-    test_check_once_routes_new_item_through_qqma_before_group_send()
+    test_check_once_queues_air_review_before_group_send()
     test_check_once_routes_community_item_through_same_qqma_and_send_path()
     test_check_once_routes_youtube_post_through_same_qqma_and_send_path_once()
     test_check_once_skips_non_today_items_before_qqma_and_send()
-    test_check_once_retries_worker_failure_before_marking_item_seen()
+    test_check_once_retries_air_queue_failure_before_marking_item_seen()
+    test_wotb_output_postprocessor_completes_and_suppresses_model_json()
     return {'passed': True}
 
 
