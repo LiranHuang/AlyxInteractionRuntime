@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -48,7 +49,8 @@ class SnowlumaClientService:
         ).rstrip('/')
         self.snowluma_account_id = str(snowluma.get('account_id') or default_account.get('self_id') or '').strip()
         self.snowluma_access_token = str(
-            snowluma.get('access_token')
+            os.environ.get('ALYX_SNOWLUMA_TOKEN')
+            or snowluma.get('access_token')
             or default_account.get('token')
             or auth.get('token')
             or ''

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import tempfile
 from pathlib import Path
 
@@ -23,6 +24,10 @@ def expect_error(callback, expected: str) -> None:
 
 
 def main() -> None:
+    os.environ.update({
+        'ALYX_MCP_TOKEN': '0123456789abcdef01234567',
+        'ALYX_SNOWLUMA_TOKEN': 'snowluma-test-token',
+    })
     capabilities = release.load_capabilities()
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
@@ -35,8 +40,7 @@ def main() -> None:
         env = (target / 'compose.env').read_text(encoding='utf-8')
         assert 'ALYX_INSTANCE=alpha_1' in env
         assert 'ALYX_INGRESS_HOST_PORT=18910' in env and 'ALYX_MCP_HOST_PORT=18911' in env
-        assert 'ALYX_MCP_TOKEN=replace-with-at-least-24-character-secret' in env
-        assert all(key not in env for key in ('ALYX_AIR_PORT=', 'ALYX_GATEWAY_URL=', 'OPENCLAW_GATEWAY_TOKEN=', 'ALYX_WORKER_SESSION_KEY='))
+        assert all(key not in env for key in ('ALYX_AIR_PORT=', 'ALYX_GATEWAY_URL=', 'OPENCLAW_GATEWAY_TOKEN=', 'ALYX_WORKER_SESSION_KEY=', 'ALYX_MCP_TOKEN=', 'ALYX_SNOWLUMA_TOKEN='))
         assert 'QQAGENT_' not in env
         assert 'docker ' not in env.lower()
         napcat_target = base / 'napcat'
@@ -99,11 +103,10 @@ def main() -> None:
         runtime = target / 'runtime'
         (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\n', encoding='utf-8')
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "1"\n', encoding='utf-8')
-        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    token: auth\n  accounts:\n    default:\n      self_id: "1"\n      token: account\n  onebot_base: http://snowluma\n', encoding='utf-8')
+        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "1"\n      token: ""\n  onebot_base: http://snowluma\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         environment = (target / 'compose.env').read_text(encoding='utf-8')
-        environment = environment.replace('replace-with-at-least-24-character-secret', '0123456789abcdef01234567')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         malformed = (
             ('alyx-runtime.runtime-config.yaml', 'acl: 7\n'),
@@ -118,7 +121,6 @@ def main() -> None:
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         environment = (target / 'compose.env').read_text(encoding='utf-8')
-        environment = environment.replace('replace-with-at-least-24-character-secret', '0123456789abcdef01234567')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         commands: list[list[str]] = []
         class Result:
@@ -131,10 +133,23 @@ def main() -> None:
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_inbound_mismatch')
         (runtime / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
-        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    token: auth\n  accounts:\n    default:\n      self_id: "1"\n      token: account\n  onebot_base: http://snowluma\n', encoding='utf-8')
-        (target / 'compose.env').write_text(environment.replace('0123456789abcdef01234567', 'short'), encoding='utf-8')
-        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_mcp_token_too_short')
-        (target / 'compose.env').write_text(environment, encoding='utf-8')
+        (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "1"\n      token: ""\n  onebot_base: http://snowluma\n', encoding='utf-8')
+        expect_error(
+            lambda: release.deploy_instance(
+                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
+                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
+                secret_environment={'ALYX_MCP_TOKEN': 'short', 'ALYX_SNOWLUMA_TOKEN': 'present'},
+            ),
+            'secret_environment_mcp_token_too_short',
+        )
+        expect_error(
+            lambda: release.deploy_instance(
+                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
+                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
+                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567'},
+            ),
+            'secret_environment_snowluma_token_missing',
+        )
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
         expect_error(
             lambda: release.deploy_instance(
@@ -165,7 +180,7 @@ def main() -> None:
         (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: outbound\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
-        environment = (target / 'compose.env').read_text(encoding='utf-8').replace('replace-with-at-least-24-character-secret', '0123456789abcdef01234567')
+        environment = (target / 'compose.env').read_text(encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         commands: list[list[str]] = []
         class Result:
@@ -184,23 +199,22 @@ def main() -> None:
         alpha, beta = base / 'alpha', base / 'beta'
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='alpha_1', instance_root=alpha, ingress_port=18930, mcp_port=18931)
         release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='beta_2', instance_root=beta, ingress_port=18932, mcp_port=18933)
-        for root, self_id, token in (
-            (alpha, '10001', 'alpha-token-0123456789abcd'),
-            (beta, '10002', 'beta-token-0123456789abcde'),
+        for root, self_id in (
+            (alpha, '10001'),
+            (beta, '10002'),
         ):
             runtime = root / 'runtime'
             (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\n', encoding='utf-8')
             (runtime / 'alyx-runtime.bridge.yaml').write_text(f'trigger:\n  self_id: "{self_id}"\n', encoding='utf-8')
-            (runtime / 'snowluma.yaml').write_text(f'snowluma:\n  auth:\n    token: auth-{self_id}\n  accounts:\n    default:\n      self_id: "{self_id}"\n      token: account-{self_id}\n  onebot_base: http://snowluma-{self_id}\n', encoding='utf-8')
+            (runtime / 'snowluma.yaml').write_text(f'snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "{self_id}"\n      token: ""\n  onebot_base: http://snowluma-{self_id}\n', encoding='utf-8')
             (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
             (root / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
             env = (root / 'compose.env').read_text(encoding='utf-8')
-            env = env.replace('replace-with-at-least-24-character-secret', token)
             (root / 'compose.env').write_text(env, encoding='utf-8')
         alpha_root, alpha_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=alpha)
         beta_root, beta_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=beta)
         assert alpha_root != beta_root
-        for key in ('ALYX_INSTANCE', 'ALYX_INGRESS_HOST_PORT', 'ALYX_MCP_HOST_PORT', 'ALYX_RUNTIME_ROOT_HOST', 'ALYX_OPENCLAW_CONFIG_HOST', 'ALYX_MCP_TOKEN'):
+        for key in ('ALYX_INSTANCE', 'ALYX_INGRESS_HOST_PORT', 'ALYX_MCP_HOST_PORT', 'ALYX_RUNTIME_ROOT_HOST', 'ALYX_OPENCLAW_CONFIG_HOST'):
             assert alpha_values[key] != beta_values[key]
     for wrapper in ('provision-air-instance.ps1', 'provision-air-instance.sh'):
         text = (ROOT / 'release' / 'alyx-runtime' / wrapper).read_text(encoding='utf-8').lower()

@@ -222,7 +222,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     header_name = auth_config.get('header_name')
     if not isinstance(header_name, str) or not _HTTP_FIELD_NAME_RE.fullmatch(header_name):
         raise RuntimeError('adapter_runtime_snowluma_auth_header_invalid')
-    token = auth_config.get('token')
+    token = os.getenv('ALYX_SNOWLUMA_TOKEN') or auth_config.get('token')
     if not isinstance(token, str) or (enabled and not token.strip()):
         raise RuntimeError('adapter_runtime_snowluma_auth_token_invalid')
     client = get_snowluma_client()

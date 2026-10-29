@@ -40,6 +40,7 @@ os.environ.update({
     'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG),
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
+os.environ.pop('ALYX_SNOWLUMA_TOKEN', None)
 os.environ.pop('ALYX_RUNTIME_SNOWLUMA_CONFIG_PATH', None)
 
 from app.adapter_runtime import (
@@ -149,6 +150,29 @@ def test_invalid_auth_configuration_fails_closed() -> None:
         _SNOWLUMA_CONFIG_PATH.write_text(original_text, encoding='utf-8')
 
 
+def test_instance_environment_owns_snowluma_credential() -> None:
+    original_text = _SNOWLUMA_CONFIG_PATH.read_text(encoding='utf-8')
+    os.environ['ALYX_SNOWLUMA_TOKEN'] = 'instance-only-token'
+    try:
+        _SNOWLUMA_CONFIG_PATH.write_text(
+            'snowluma:\n'
+            '  onebot_base: http://snowluma.invalid\n'
+            '  auth: {enabled: true, header_name: Authorization, token: ""}\n'
+            '  mapping: {group_scene_route: qq_group_default, private_scene_route: qq_friend_default}\n'
+            '  accounts: {default: {self_id: "2267236706", token: ""}}\n',
+            encoding='utf-8',
+        )
+        runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None)
+        from qq_agent_service.app.snowluma_client import SnowlumaClientService
+        from qq_agent_service.app.snowluma_account_lifecycle import snowluma_connection
+        assert runtime.auth.token == 'instance-only-token'
+        assert SnowlumaClientService().snowluma_access_token == 'instance-only-token'
+        assert snowluma_connection()['access_token'] == 'instance-only-token'
+    finally:
+        os.environ.pop('ALYX_SNOWLUMA_TOKEN', None)
+        _SNOWLUMA_CONFIG_PATH.write_text(original_text, encoding='utf-8')
+
+
 def test_runtime_replacements_are_immutable_projections() -> None:
     runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='snowluma')
     disabled = runtime.with_auth_enabled(False)
@@ -182,6 +206,7 @@ if __name__ == '__main__':
     test_adapter_identity_tracks_active_account_without_local_fallback()
     test_unconfigured_napcat_selection_fails_closed()
     test_invalid_auth_configuration_fails_closed()
+    test_instance_environment_owns_snowluma_credential()
     test_runtime_replacements_are_immutable_projections()
     test_snowluma_actions_keep_delivery_generation_and_fail_closed()
     print('OK: adapter runtime composition verified')

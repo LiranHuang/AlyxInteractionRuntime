@@ -37,7 +37,7 @@ def snowluma_connection() -> dict[str, str]:
         "webui_base": str(cfg.get("webui_base") or "http://127.0.0.1:6099/api").rstrip("/"),
         "onebot_base": str(cfg.get("onebot_base") or default_account.get("api_base") or cfg.get("api_base") or "http://127.0.0.1:3001").rstrip("/"),
         "configured_account_id": str(cfg.get("account_id") or default_account.get("self_id") or "").strip(),
-        "access_token": str(cfg.get("access_token") or default_account.get("token") or auth.get("token") or "").strip(),
+        "access_token": str(os.environ.get("ALYX_SNOWLUMA_TOKEN") or cfg.get("access_token") or default_account.get("token") or auth.get("token") or "").strip(),
     }
 
 
