@@ -250,6 +250,11 @@ def provision_instance(
         runtime_root = target / 'runtime'
         runtime_root.mkdir()
         (target / 'openclaw').mkdir()
+        (target / 'state').mkdir()
+        (target / 'logs').mkdir()
+        (target / 'logs' / 'service').mkdir()
+        (target / 'logs' / 'audit').mkdir()
+        (target / 'media').mkdir()
         rendered = render_release_plan(plan, runtime_root)
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {}}\n', encoding='utf-8')
         environment = '\n'.join((
@@ -257,6 +262,10 @@ def provision_instance(
             f'ALYX_INBOUND_ADAPTER={inbound_id}',
             f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
             f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
+            f'ALYX_STATE_ROOT_HOST={target / "state"}',
+            f'ALYX_SERVICE_LOG_ROOT_HOST={target / "logs" / "service"}',
+            f'ALYX_AUDIT_LOG_ROOT_HOST={target / "logs" / "audit"}',
+            f'ALYX_MEDIA_ROOT_HOST={target / "media"}',
             f'ALYX_INGRESS_HOST_PORT={ports[0]}',
             f'ALYX_MCP_HOST_PORT={ports[1]}',
             'ALYX_IMAGE_TAG=local',
@@ -351,11 +360,17 @@ def _validated_deploy_instance(
     expected_paths = {
         'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
         'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',
+        'ALYX_STATE_ROOT_HOST': root / 'state',
+        'ALYX_SERVICE_LOG_ROOT_HOST': root / 'logs' / 'service',
+        'ALYX_AUDIT_LOG_ROOT_HOST': root / 'logs' / 'audit',
+        'ALYX_MEDIA_ROOT_HOST': root / 'media',
     }
     for key, expected in expected_paths.items():
         configured = Path(_require_real_environment_value(values, key)).expanduser().resolve()
         if configured != expected.resolve():
             raise ReleaseContractError(f'compose_environment_cross_instance_path:{key}')
+        if not configured.is_dir():
+            raise ReleaseContractError(f'compose_environment_mount_missing:{key}')
     runtime = root / 'runtime'
     inbound_config_filename = _inbound_config_filename(inbound_id)
     for name in (RUNTIME_CONFIG_FILENAME, BRIDGE_CONFIG_FILENAME, inbound_config_filename, PLUGIN_CONFIG_FILENAME):

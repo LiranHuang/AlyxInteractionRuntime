@@ -35,6 +35,8 @@ def main() -> None:
         receipt = release.provision_instance(capabilities, inbound_id='snowluma', llm_id='deepseek_harness', instance_name='alpha_1', instance_root=target, ingress_port=18910, mcp_port=18911)
         assert receipt['provisioned'] is True and receipt['deployed'] is False
         assert (target / 'openclaw').is_dir()
+        for directory in ('state', 'logs/service', 'logs/audit', 'media'):
+            assert (target / directory).is_dir()
         for name in ('alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
             assert (target / 'runtime' / name).is_file()
         env = (target / 'compose.env').read_text(encoding='utf-8')
@@ -214,7 +216,12 @@ def main() -> None:
         alpha_root, alpha_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=alpha)
         beta_root, beta_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=beta)
         assert alpha_root != beta_root
-        for key in ('ALYX_INSTANCE', 'ALYX_INGRESS_HOST_PORT', 'ALYX_MCP_HOST_PORT', 'ALYX_RUNTIME_ROOT_HOST', 'ALYX_OPENCLAW_CONFIG_HOST'):
+        for key in (
+            'ALYX_INSTANCE', 'ALYX_INGRESS_HOST_PORT', 'ALYX_MCP_HOST_PORT',
+            'ALYX_RUNTIME_ROOT_HOST', 'ALYX_OPENCLAW_CONFIG_HOST',
+            'ALYX_STATE_ROOT_HOST', 'ALYX_SERVICE_LOG_ROOT_HOST',
+            'ALYX_AUDIT_LOG_ROOT_HOST', 'ALYX_MEDIA_ROOT_HOST',
+        ):
             assert alpha_values[key] != beta_values[key]
     for wrapper in ('provision-air-instance.ps1', 'provision-air-instance.sh'):
         text = (ROOT / 'release' / 'alyx-runtime' / wrapper).read_text(encoding='utf-8').lower()

@@ -27,11 +27,11 @@ services:
       OPENCLAW_WORKSPACE_ROOT: /opt
     volumes:
       - ${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/run/alyx/runtime:ro
-      - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:rw
-      - alyx-state:/opt/alyx/qq_agent_service/state
-      - alyx-logs:/opt/alyx/qq_agent_service/logs
-      - alyx-audit-logs:/opt/alyx/logs
-      - alyx-openclaw-media:/var/lib/alyx/openclaw/media
+      - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:ro
+      - ${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state
+      - ${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs
+      - ${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/opt/alyx/logs
+      - ${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media
     ports:
       - "${ALYX_INGRESS_BIND_HOST:-127.0.0.1}:${ALYX_INGRESS_HOST_PORT:-18910}:18910"
       - "${ALYX_MCP_BIND_HOST:-127.0.0.1}:${ALYX_MCP_HOST_PORT:-18911}:18911"
@@ -40,9 +40,3 @@ services:
       interval: 10s
       timeout: 4s
       retries: 12
-
-volumes:
-  alyx-state: {}
-  alyx-logs: {}
-  alyx-audit-logs: {}
-  alyx-openclaw-media: {}

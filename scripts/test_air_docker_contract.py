@@ -64,12 +64,12 @@ def test_container_persists_instance_state_and_logs() -> None:
 
     compose = _compose()
     mounts = compose["services"]["air"]["volumes"]
-    assert "alyx-state:/opt/alyx/qq_agent_service/state" in mounts
-    assert "alyx-logs:/opt/alyx/qq_agent_service/logs" in mounts
-    assert "alyx-audit-logs:/opt/alyx/logs" in mounts
-    assert "alyx-openclaw-media:/var/lib/alyx/openclaw/media" in mounts
+    assert "${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state" in mounts
+    assert "${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs" in mounts
+    assert "${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/opt/alyx/logs" in mounts
+    assert "${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media" in mounts
     assert AUDIT_PATH.relative_to(ROOT).as_posix() == "logs/audit.jsonl"
-    assert all("name" not in value for value in compose["volumes"].values())
+    assert "volumes" not in compose
 
 
 def test_mcp_is_official_authenticated_and_not_a_private_dsh_protocol() -> None:
