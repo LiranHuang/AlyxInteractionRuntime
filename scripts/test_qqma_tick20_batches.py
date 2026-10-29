@@ -150,10 +150,7 @@ def test_disabled_memory_skips_all_memory_maintenance(tmp_path: Path) -> None:
          patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
          patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')), \
          patch.object(scheduler, '_run_plugin_maintenance', return_value={}), \
-         patch.object(scheduler, '_process_arsenal_catalog_update', side_effect=lambda data, _now: data), \
-         patch.object(scheduler, '_process_farm_crop_reminders', side_effect=lambda data: data), \
-         patch.object(scheduler, '_process_pocket_palou_work', side_effect=lambda data: data), \
-         patch.object(scheduler, '_process_pocket_palou_legendary', side_effect=lambda data: data):
+         patch.object(scheduler, '_process_arsenal_catalog_update', side_effect=lambda data, _now: data):
         result = scheduler.run_once()
     assert result['memory_build']['reason'] == 'memory_service_disabled'
     assert result['l3_build']['reason'] == 'memory_service_disabled'
@@ -483,10 +480,7 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
          patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
          patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}), \
          patch.object(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}), \
-         patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data), \
-         patch.object(scheduler, '_process_farm_crop_reminders', lambda data: data), \
-         patch.object(scheduler, '_process_pocket_palou_work', lambda data: data), \
-         patch.object(scheduler, '_process_pocket_palou_legendary', lambda data: data):
+         patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data):
         worker = threading.Thread(target=lambda: completed.append(scheduler.run_once()), daemon=True)
         worker.start()
         assert entered.wait(1), 'maintenance did not begin'

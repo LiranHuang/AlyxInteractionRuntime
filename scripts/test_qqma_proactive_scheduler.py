@@ -16,7 +16,6 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
-from qqa_core import build_default_plugin_host
 from plugins.interaction_trigger import runtime as scheduler
 
 
@@ -73,25 +72,7 @@ scheduler.arsenal_catalog_update_flow = _ArsenalCatalogTestService()
 scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
 
 
-class _PocketPalouTestService:
-    """Plugin service fixture for proactive scheduler tests."""
-
-    @staticmethod
-    def legendary_announcement_tick() -> dict:
-        return {'sent': 0}
-
-    def process_legendary_announcement(self) -> dict:
-        return self.legendary_announcement_tick()
-
-
-_TEST_POCKET_PALOU_SERVICE = _PocketPalouTestService()
-scheduler._POCKET_PALOU_SERVICE = _TEST_POCKET_PALOU_SERVICE
-
-
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
-    stack.enter_context(Patch(scheduler, '_process_farm_crop_reminders', lambda data: data))
-    stack.enter_context(Patch(scheduler, '_process_pocket_palou_work', lambda data: data))
-    stack.enter_context(Patch(scheduler, '_process_pocket_palou_legendary', lambda data: data))
     stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
 
 
@@ -148,22 +129,6 @@ def test_proactive_tick_uses_single_3_minute_window() -> None:
     assert L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
 
 
-def test_pocket_palou_automatic_announcements_can_be_disabled() -> None:
-    calls: list[dict] = []
-    scheduler._POCKET_PALOU_SERVICE = _TEST_POCKET_PALOU_SERVICE
-    original_tick = _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick
-    try:
-        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
-        scheduler.configure({'pocket_palou_legendary_announcements_enabled': False})
-        data: dict = {}
-        assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
-        assert calls == []
-        assert 'pocket_palou_legendary' not in data
-    finally:
-        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = original_tick
-        scheduler.configure({})
-
-
 def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     startup_start = source.index("async def _startup_plugin_lifecycle_coordinator()")
@@ -172,22 +137,6 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
     assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup_source
     shutdown_source = source[source.index("async def _shutdown_plugin_lifecycle_coordinator()"):]
     assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
-
-
-def test_proactive_plugin_manifest_disables_pocket_palou_announcements() -> None:
-    calls: list[dict] = []
-    original_tick = _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick
-    try:
-        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = lambda: calls.append({}) or {'sent': 1}
-        host = build_default_plugin_host()
-        assert host.get_service('interaction_trigger') is not None
-        data: dict = {}
-        assert scheduler._process_pocket_palou_legendary(data, now=10_000.0) is data
-        assert calls == []
-        assert 'pocket_palou_legendary' not in data
-    finally:
-        _TEST_POCKET_PALOU_SERVICE.legendary_announcement_tick = original_tick
-        scheduler.configure({})
 
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
@@ -642,45 +591,6 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert rendered.index('【QQA主动协作任务】') < rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】')
 
 
-def test_weekly_user_asset_tax_runs_once_per_week_without_model_submit() -> None:
-    calls: list[str] = []
-
-    class FakeEconomy:
-        def __init__(self) -> None:
-            self.last_week_id = ''
-
-        @staticmethod
-        def current_user_asset_tax_week_id():
-            return '2026-W28'
-
-        @staticmethod
-        def settle_weekly_user_asset_tax(week_id):
-            calls.append(week_id)
-            return {'ok': True, 'week_id': week_id, 'taxed_count': 2, 'skipped_count': 0, 'total_tax': 15}
-
-        def run_weekly_user_asset_tax(self):
-            week_id = self.current_user_asset_tax_week_id()
-            if self.last_week_id == week_id:
-                return {'ok': True, 'week_id': week_id, 'skipped': True}
-            result = self.settle_weekly_user_asset_tax(week_id)
-            if result.get('ok'):
-                self.last_week_id = week_id
-            return result
-
-    fake_economy = FakeEconomy()
-    with Patch(scheduler, '_ECONOMY_SERVICE', fake_economy):
-        first = scheduler._run_plugin_maintenance(
-            'economy.weekly_user_asset_tax.v1', scheduler._economy_service().run_weekly_user_asset_tax
-        )
-        second = scheduler._run_plugin_maintenance(
-            'economy.weekly_user_asset_tax.v1', scheduler._economy_service().run_weekly_user_asset_tax
-        )
-
-    assert calls == ['2026-W28']
-    assert first['total_tax'] == 15
-    assert second['skipped'] is True
-
-
 def test_mirror_ignores_reply_delivery_mentions_without_json_user() -> None:
     mention_ids = qqma_session_mirror._mention_user_ids(
         {'id': 'out1'},
@@ -1089,8 +999,7 @@ def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
     })
     for name in (
         '_MEMORY_SERVICE_PROVIDER', '_PROMPT_FRAGMENT_COLLECTOR', '_ARSENAL_CATALOG_SERVICE',
-        '_ARSENAL_RECHARGE_SERVICE', '_ECONOMY_SERVICE', '_FARM_SERVICE', '_POCKET_PALOU_SERVICE',
-        '_DAILY_WELFARE_SERVICE', '_MODERATION_SERVICE', '_POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED',
+        '_ARSENAL_RECHARGE_SERVICE', '_MODERATION_SERVICE',
     ):
         monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
     dependencies = object()
@@ -1803,7 +1712,6 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
 
 if __name__ == '__main__':
     test_proactive_tick_uses_single_3_minute_window()
-    test_pocket_palou_automatic_announcements_can_be_disabled()
     test_arsenal_catalog_update_runs_once_at_beijing_1510()
     test_arsenal_catalog_update_accepts_each_calendar_day()
     test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day()
@@ -1816,7 +1724,6 @@ if __name__ == '__main__':
     test_obsolete_user_followup_state_is_purged_without_submit()
     test_group_tick_payload_exposes_selected_recent_context_image_refs()
     test_topic_payload_uses_stable_sealed_batch_random_gate()
-    test_weekly_user_asset_tax_runs_once_per_week_without_model_submit()
     test_mirror_ignores_reply_delivery_mentions_without_json_user()
     test_mirror_accepts_only_allowed_proactive_poke_candidate()
     test_preferred_poke_user_weights_latest_speaker()

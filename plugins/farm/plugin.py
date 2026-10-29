@@ -3,10 +3,13 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.farm import runtime as ironblood_farm
 
 
 FARM_HANDLER_KEY = 'plugins.farm.runtime.try_handle'
+FARM_MAINTENANCE_START_OPERATION = 'farm.maintenance_start.v1'
+FARM_MAINTENANCE_STOP_OPERATION = 'farm.maintenance_stop.v1'
 
 
 class FarmPlugin:
@@ -16,6 +19,16 @@ class FarmPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
+        self._maintenance = PeriodicTaskGroup(
+            owner=self.name,
+            jobs=(PeriodicJob(
+                name='crop_completion',
+                interval_seconds=max(1, int(maintenance.get('crop_reminder_interval_seconds') or 60)),
+                callback=lambda: self.process_crop_completion(),
+            ),),
+            audit=lambda event, **payload: self.services.audit(event, **payload),
+        )
         self._configure_optional_services()
 
     def setup(self, services: PluginServices) -> None:
@@ -40,6 +53,18 @@ class FarmPlugin:
         return ironblood_farm.crop_completion_tick(now=now)
 
     def on_message(self, context: PluginContext) -> PluginResult:
+        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation in {FARM_MAINTENANCE_START_OPERATION, FARM_MAINTENANCE_STOP_OPERATION}:
+            try:
+                status = (
+                    self._maintenance.start()
+                    if operation == FARM_MAINTENANCE_START_OPERATION
+                    else self._maintenance.stop()
+                )
+                decision = {'outcome': str(status.pop('outcome')), 'result': status}
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__}
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()
         if not text:
@@ -82,7 +107,7 @@ class FarmPlugin:
         return None
 
     def shutdown(self) -> None:
-        return None
+        self._maintenance.stop()
 
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}

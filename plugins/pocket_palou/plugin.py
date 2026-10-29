@@ -3,10 +3,13 @@ from __future__ import annotations
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.pocket_palou import runtime as pocket_palou
 
 
 POCKET_PALOU_HANDLER_KEY = 'plugins.pocket_palou.runtime.try_handle'
+POCKET_PALOU_MAINTENANCE_START_OPERATION = 'pocket_palou.maintenance_start.v1'
+POCKET_PALOU_MAINTENANCE_STOP_OPERATION = 'pocket_palou.maintenance_stop.v1'
 
 
 def _looks_like_pocket_palou(text: str, context: dict[str, Any]) -> bool:
@@ -22,6 +25,24 @@ class PocketPalouPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
+        maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
+        self._maintenance = PeriodicTaskGroup(
+            owner=self.name,
+            jobs=(
+                PeriodicJob(
+                    name='work_completion',
+                    interval_seconds=max(1, int(maintenance.get('work_interval_seconds') or 60)),
+                    callback=lambda: self.process_work_completion(),
+                ),
+                PeriodicJob(
+                    name='legendary_announcement',
+                    interval_seconds=max(1, int(maintenance.get('legendary_interval_seconds') or 900)),
+                    callback=lambda: self.process_legendary_announcement(),
+                    enabled=bool(maintenance.get('legendary_announcements_enabled', False)),
+                ),
+            ),
+            audit=lambda event, **payload: self.services.audit(event, **payload),
+        )
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
@@ -36,6 +57,17 @@ class PocketPalouPlugin:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
+        if operation in {POCKET_PALOU_MAINTENANCE_START_OPERATION, POCKET_PALOU_MAINTENANCE_STOP_OPERATION}:
+            try:
+                status = (
+                    self._maintenance.start()
+                    if operation == POCKET_PALOU_MAINTENANCE_START_OPERATION
+                    else self._maintenance.stop()
+                )
+                decision = {'outcome': str(status.pop('outcome')), 'result': status}
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__}
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': decision})
         if operation == 'pocket_palou.purchase_spend.v1':
             try:
                 wallet, tx = self.spend_palou_coins_for_purchase(
@@ -98,7 +130,7 @@ class PocketPalouPlugin:
         return None
 
     def shutdown(self) -> None:
-        return None
+        self._maintenance.stop()
 
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}

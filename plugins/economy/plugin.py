@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from qqa_plugin_sdk.economy import EconomyInsufficientFunds
+from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.economy.qqma_quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
@@ -28,6 +29,8 @@ QQMA_CAT_ITEM_CHANGES_OPERATION = 'economy.qqma_cat_item_changes.v1'
 QQMA_PROMPT_CONTEXT_OPERATION = 'economy.qqma_prompt_context.v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'economy.qqma_prompt_fragments.v1'
 QQMA_OUTPUT_CAT_ITEMS_OPERATION = 'economy.qqma_output_cat_items.v1'
+ECONOMY_MAINTENANCE_START_OPERATION = 'economy.maintenance_start.v1'
+ECONOMY_MAINTENANCE_STOP_OPERATION = 'economy.maintenance_stop.v1'
 _QQMA_QUOTA_EXEMPT_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 
 Handler = Callable[[str, dict[str, Any] | None], Any]
@@ -92,6 +95,16 @@ class EconomyPlugin:
         self.config = config or {}
         self.services = services or PluginServices()
         self._weekly_user_asset_tax_week_id = ''
+        maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
+        self._maintenance = PeriodicTaskGroup(
+            owner=self.name,
+            jobs=(PeriodicJob(
+                name='weekly_user_asset_tax',
+                interval_seconds=max(1, int(maintenance.get('weekly_tax_poll_seconds') or 15)),
+                callback=lambda: self.run_weekly_user_asset_tax(),
+            ),),
+            audit=lambda event, **payload: self.services.audit(event, **payload),
+        )
         group_level_quota.configure(framework=self.services.framework)
 
     def setup(self, services: PluginServices) -> None:
@@ -697,7 +710,17 @@ class EconomyPlugin:
             return None
         payload = context.extras.get('_qqa_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
-        if operation == QQMA_TURN_ENTITLEMENT_OPERATION:
+        if operation in {ECONOMY_MAINTENANCE_START_OPERATION, ECONOMY_MAINTENANCE_STOP_OPERATION}:
+            try:
+                status = (
+                    self._maintenance.start()
+                    if operation == ECONOMY_MAINTENANCE_START_OPERATION
+                    else self._maintenance.stop()
+                )
+                decision = {'outcome': str(status.pop('outcome')), 'result': status}
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': str(exc)[:300] or exc.__class__.__name__}
+        elif operation == QQMA_TURN_ENTITLEMENT_OPERATION:
             phase = str(payload.get('phase') or '')
             scene = str(payload.get('scene') or '')
             if phase == 'admission' and scene == 'group':
@@ -802,7 +825,7 @@ class EconomyPlugin:
         return None
 
     def shutdown(self) -> None:
-        return None
+        self._maintenance.stop()
 
     def admin_schema(self) -> dict[str, Any]:
         scope = self.config.get('scope') or {}

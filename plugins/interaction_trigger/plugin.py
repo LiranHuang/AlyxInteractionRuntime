@@ -187,7 +187,7 @@ def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: d
 
 
 class InteractionTriggerPlugin:
-    """Canonical owner for proactive scheduling and maintenance lifecycle."""
+    """Canonical owner for conversation triggers and proactive interaction ticks."""
 
     name = 'interaction_trigger'
     priority = 59
@@ -222,9 +222,6 @@ class InteractionTriggerPlugin:
             memory_service_provider=services.optional_memory_service,
             arsenal_catalog_service=optional_service('arsenal'),
             arsenal_recharge_service=optional_service('arsenal'),
-            economy_service=optional_service('economy'),
-            farm_service=optional_service('farm'),
-            pocket_palou_service=optional_service('pocket_palou'),
             moderation_service=optional_service('moderation'),
         )
 

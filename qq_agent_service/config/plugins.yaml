@@ -111,6 +111,31 @@ plugins:
     handlers:
       merit: plugins.economy.runtime_merit.try_handle
       item_usage: plugins.economy.runtime_item_usage.try_handle
+    maintenance:
+      weekly_tax_poll_seconds: 15
+    lifecycle:
+      startup:
+        checkpoint: startup.pre_mirror
+        order: 30
+        operation: economy.maintenance_start.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [started, already_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 30
+        operation: economy.maintenance_stop.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [stopped, not_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: arsenal
   module: plugins.arsenal.plugin
   factory: create_plugin
@@ -291,6 +316,33 @@ plugins:
     balance:
       capture_mode: legacy
       duel_mode: legacy
+    maintenance:
+      work_interval_seconds: 60
+      legendary_interval_seconds: 900
+      legendary_announcements_enabled: false
+    lifecycle:
+      startup:
+        checkpoint: startup.pre_mirror
+        order: 40
+        operation: pocket_palou.maintenance_start.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [started, already_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 40
+        operation: pocket_palou.maintenance_stop.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [stopped, not_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: zombie
   module: plugins.zombie.plugin
   factory: create_plugin
@@ -332,6 +384,31 @@ plugins:
       energy_mode: legacy
     rendering:
       status_card_mode: legacy
+    maintenance:
+      crop_reminder_interval_seconds: 60
+    lifecycle:
+      startup:
+        checkpoint: startup.pre_mirror
+        order: 50
+        operation: farm.maintenance_start.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [started, already_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_history_stop
+        order: 50
+        operation: farm.maintenance_stop.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [stopped, not_running], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: team_match
   module: plugins.team_match.plugin
   factory: create_plugin
@@ -921,7 +998,6 @@ plugins:
       default: enabled
       enabled_groups: []
       disabled_groups: []
-    pocket_palou_legendary_announcements_enabled: false
     lifecycle:
       startup:
         checkpoint: startup.post_mirror

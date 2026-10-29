@@ -131,7 +131,7 @@ def test_mirror_uses_only_generic_output_stages_for_arsenal_machine_output() -> 
     assert "from plugins.arsenal import qqma_output" in arsenal
 
 
-def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -> None:
+def test_interaction_trigger_retains_only_unmigrated_arsenal_maintenance_boundary() -> None:
     proactive_plugin = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
     proactive_runtime = (ROOT / 'plugins/interaction_trigger/runtime.py').read_text(encoding='utf-8')
     arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
@@ -142,22 +142,26 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     ):
         assert forbidden not in proactive_runtime
     assert "optional_service('arsenal')" in proactive_plugin
-    assert "optional_service('economy')" in proactive_plugin
-    assert "optional_service('farm')" in proactive_plugin
-    assert "optional_service('pocket_palou')" in proactive_plugin
+    assert "optional_service('economy')" not in proactive_plugin
+    assert "optional_service('farm')" not in proactive_plugin
+    assert "optional_service('pocket_palou')" not in proactive_plugin
     assert "optional_service('alyx_daily_welfare')" not in proactive_plugin
     assert "optional_service('moderation')" in proactive_plugin
     assert 'def _arsenal_catalog_service(' in proactive_runtime
     assert 'def _arsenal_recharge_service(' in proactive_runtime
-    assert 'def _economy_service(' in proactive_runtime
-    assert 'def _farm_service(' in proactive_runtime
-    assert 'def _pocket_palou_service(' in proactive_runtime
+    assert 'def _economy_service(' not in proactive_runtime
+    assert 'def _farm_service(' not in proactive_runtime
+    assert 'def _pocket_palou_service(' not in proactive_runtime
     assert 'def _daily_welfare_service(' not in proactive_runtime
     assert 'def _moderation_service(' in proactive_runtime
     assert 'def start_scheduled_catalog_update(' in arsenal
     assert 'def run_recharge_watchdog(' in arsenal
-    trigger = next(item for item in yaml.safe_load(manifest)['plugins'] if item.get('name') == 'interaction_trigger')
+    plugins = {item.get('name'): item for item in yaml.safe_load(manifest)['plugins']}
+    trigger = plugins['interaction_trigger']
     assert trigger['module'] == 'plugins.interaction_trigger.plugin' and trigger['enabled'] is True
+    assert plugins['economy']['config']['lifecycle']['startup']['operation'] == 'economy.maintenance_start.v1'
+    assert plugins['farm']['config']['lifecycle']['startup']['operation'] == 'farm.maintenance_start.v1'
+    assert plugins['pocket_palou']['config']['lifecycle']['startup']['operation'] == 'pocket_palou.maintenance_start.v1'
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:

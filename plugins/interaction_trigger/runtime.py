@@ -27,18 +27,11 @@ _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _ARSENAL_CATALOG_SERVICE: Any | None = None
 _ARSENAL_RECHARGE_SERVICE: Any | None = None
-_ECONOMY_SERVICE: Any | None = None
-_FARM_SERVICE: Any | None = None
-_POCKET_PALOU_SERVICE: Any | None = None
 _MODERATION_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
 TICK_SECONDS = 15
-POCKET_PALOU_WORK_TICK_SECONDS = 60
-FARM_CROP_REMINDER_TICK_SECONDS = 60
-POCKET_PALOU_LEGENDARY_TICK_SECONDS = 900
-_POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = True
 MEMORY_BUILD_ACTIVE_MENTION_THRESHOLD = 0.78
 MEMORY_BUILD_TICK_THRESHOLD = 0.84
 MEMORY_BUILD_DRAIN_STEP_SECONDS = 60
@@ -1337,18 +1330,6 @@ def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[st
     return data
 
 
-def _checked_recently(state: dict[str, Any], now: float, min_interval_seconds: int) -> bool:
-    last = float(state.get('last_checked_epoch') or 0)
-    return last > 0 and now - last < max(1, int(min_interval_seconds or 1))
-
-
-def _mark_checked(state: dict[str, Any], now: float) -> str:
-    checked_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
-    state['last_checked_epoch'] = now
-    state['last_checked_at'] = checked_at
-    return checked_at
-
-
 def configure(
     config: dict[str, Any] | None = None,
     *,
@@ -1357,28 +1338,17 @@ def configure(
     memory_service_provider: Callable[[], Any] | None = None,
     arsenal_catalog_service: Any | None = None,
     arsenal_recharge_service: Any | None = None,
-    economy_service: Any | None = None,
-    farm_service: Any | None = None,
-    pocket_palou_service: Any | None = None,
     moderation_service: Any | None = None,
 ) -> None:
-    """Apply the proactive scheduler's single runtime configuration."""
-    global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
+    """Apply the interaction scheduler's single runtime configuration."""
+    global _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
     global _SELF_USER_IDS_PROVIDER
-    global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
-    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _MODERATION_SERVICE
-    values = config if isinstance(config, dict) else {}
-    _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
-        values.get('pocket_palou_legendary_announcements_enabled', True)
-    )
+    global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _MODERATION_SERVICE
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _SELF_USER_IDS_PROVIDER = self_user_ids_provider
     _MEMORY_SERVICE_PROVIDER = memory_service_provider
     _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
     _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
-    _ECONOMY_SERVICE = economy_service
-    _FARM_SERVICE = farm_service
-    _POCKET_PALOU_SERVICE = pocket_palou_service
     _MODERATION_SERVICE = moderation_service
 
 
@@ -1393,27 +1363,6 @@ def _arsenal_recharge_service() -> Any:
     service = _ARSENAL_RECHARGE_SERVICE
     if service is None:
         raise RuntimeError('arsenal_recharge_service_unavailable')
-    return service
-
-
-def _economy_service() -> Any:
-    service = _ECONOMY_SERVICE
-    if service is None:
-        raise RuntimeError('economy_service_unavailable')
-    return service
-
-
-def _farm_service() -> Any:
-    service = _FARM_SERVICE
-    if service is None:
-        raise RuntimeError('farm_service_unavailable')
-    return service
-
-
-def _pocket_palou_service() -> Any:
-    service = _POCKET_PALOU_SERVICE
-    if service is None:
-        raise RuntimeError('pocket_palou_service_unavailable')
     return service
 
 
@@ -1435,74 +1384,6 @@ def _run_plugin_maintenance(name: str, operation: Callable[[], Any]) -> dict[str
         audit('plugin_maintenance_invalid_result', plugin_operation=name, result_type=type(result).__name__)
         return {'ok': False, 'plugin_operation': name, 'error': 'invalid_plugin_maintenance_result'}
     return dict(result)
-
-
-def _process_pocket_palou_legendary(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
-    if not _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED:
-        return data
-    current = _now() if now is None else float(now)
-    state = data.setdefault('pocket_palou_legendary', {})
-    if not isinstance(state, dict):
-        state = {}
-        data['pocket_palou_legendary'] = state
-    if _checked_recently(state, current, POCKET_PALOU_LEGENDARY_TICK_SECONDS):
-        return data
-    try:
-        result = _pocket_palou_service().process_legendary_announcement()
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        _mark_checked(state, current)
-        audit('pocket_palou_legendary_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        return data
-    state['last_result'] = result
-    checked_at = _mark_checked(state, current)
-    if int(result.get('sent') or 0) > 0:
-        state['last_sent_at'] = checked_at
-    return data
-
-
-def _process_pocket_palou_work(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
-    current = _now() if now is None else float(now)
-    state = data.setdefault('pocket_palou_work', {})
-    if not isinstance(state, dict):
-        state = {}
-        data['pocket_palou_work'] = state
-    if _checked_recently(state, current, POCKET_PALOU_WORK_TICK_SECONDS):
-        return data
-    try:
-        result = _pocket_palou_service().process_work_completion()
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        _mark_checked(state, current)
-        audit('pocket_palou_work_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        return data
-    state['last_result'] = result
-    checked_at = _mark_checked(state, current)
-    if int(result.get('sent') or 0) > 0:
-        state['last_sent_at'] = checked_at
-    return data
-
-
-def _process_farm_crop_reminders(data: dict[str, Any], now: float | None = None) -> dict[str, Any]:
-    current = _now() if now is None else float(now)
-    state = data.setdefault('farm_crop_reminders', {})
-    if not isinstance(state, dict):
-        state = {}
-        data['farm_crop_reminders'] = state
-    if _checked_recently(state, current, FARM_CROP_REMINDER_TICK_SECONDS):
-        return data
-    try:
-        result = _farm_service().process_crop_completion()
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        _mark_checked(state, current)
-        audit('farm_crop_reminder_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        return data
-    state['last_result'] = result
-    checked_at = _mark_checked(state, current)
-    if int(result.get('sent') or 0) > 0:
-        state['last_sent_at'] = checked_at
-    return data
 
 
 def _run_triggered_memory_build(item: dict[str, Any]) -> dict[str, Any]:
@@ -1724,10 +1605,6 @@ def run_once() -> dict[str, Any]:
             'arsenal.recharge_watchdog.v1',
             lambda: _arsenal_recharge_service().run_recharge_watchdog(now=now),
         )
-        economy_maintenance = _run_plugin_maintenance(
-            'economy.weekly_user_asset_tax.v1',
-            lambda: _economy_service().run_weekly_user_asset_tax(),
-        )
         with _LOCK:
             data = _merge_processed_group_batches(_read_state(), batch_work)
             data = _merge_maintenance_state(maintenance_base, maintenance_work, data)
@@ -1735,9 +1612,6 @@ def run_once() -> dict[str, Any]:
             data.pop('activity', None)
             data.pop('groups', None)
             data = _process_arsenal_catalog_update(data, now)
-            data = _process_farm_crop_reminders(data)
-            data = _process_pocket_palou_work(data)
-            data = _process_pocket_palou_legendary(data)
             data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
             _write_state(data)
     return {
@@ -1750,7 +1624,6 @@ def run_once() -> dict[str, Any]:
         **recharge_watchdog,
         'plugin_maintenance': {
             'arsenal_recharge_watchdog': recharge_watchdog,
-            'economy_weekly_user_asset_tax': economy_maintenance,
         },
     }
 
