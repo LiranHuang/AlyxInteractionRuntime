@@ -17,6 +17,9 @@ class Dataset:
     plugin: str
     source: str
     target: str
+    source_domain: str = 'legacy_state'
+    strategy: str = 'copy'
+    required: bool = False
 
 
 DATASETS = (
@@ -25,6 +28,19 @@ DATASETS = (
     Dataset('niuniu', 'niuniu_duel.json', 'plugins/niuniu/niuniu_duel.json'),
     Dataset('pocket_palou', 'pocket_palou.json', 'plugins/pocket_palou/pocket_palou.json'),
     Dataset('zombie', 'zombie_base.json', 'plugins/zombie/zombie_base.json'),
+    Dataset('wotb', 'bindings.json', 'plugins/wotb/bindings.json', 'wotb', required=True),
+    Dataset('wotb', 'auto_bind_suggestions.json', 'plugins/wotb/auto_bind_suggestions.json', 'wotb', 'merge_mapping'),
+    Dataset('wotb', 'pending_auto_bindings.json', 'plugins/wotb/pending_auto_bindings.json', 'wotb', 'merge_mapping'),
+    Dataset('wotb', 'pending_bindings.json', 'plugins/wotb/pending_bindings.json', 'wotb'),
+    Dataset('wotb', 'pending_queries.json', 'plugins/wotb/pending_queries.json', 'wotb'),
+    Dataset('wotb', 'pending_clan_queries.json', 'plugins/wotb/pending_clan_queries.json', 'wotb'),
+    Dataset('wotb', 'pending_detail_queries.json', 'plugins/wotb/pending_detail_queries.json', 'wotb'),
+    Dataset('wotb', 'pending_delegate_bindings.json', 'plugins/wotb/pending_delegate_bindings.json', 'wotb'),
+    Dataset('wotb', 'player_id_cache.json', 'plugins/wotb/player_id_cache.json', 'wotb'),
+    Dataset('wotb', 'clan_cache.json', 'plugins/wotb/clan_cache.json', 'wotb'),
+    Dataset('wotb', 'clan_changes.json', 'plugins/wotb/clan_changes.json', 'wotb'),
+    Dataset('wotb', 'tankopedia.json', 'plugins/wotb/tankopedia.json', 'wotb'),
+    Dataset('wotb', 'seen_bind_messages.json', 'plugins/wotb/seen_bind_messages.json', 'wotb'),
 )
 
 
@@ -50,6 +66,32 @@ def _resolved_roots(source_root: str | Path, target_root: str | Path) -> tuple[P
     return source, target
 
 
+def _source_roots(
+    source_root: Path,
+    external_source_roots: dict[str, str | Path] | None,
+) -> dict[str, Path]:
+    roots = {'legacy_state': source_root}
+    for name, value in (external_source_roots or {}).items():
+        root = Path(value).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f'external source root is unavailable: {name}')
+        roots[str(name)] = root
+    return roots
+
+
+def _merged_mapping_bytes(source_path: Path, target_path: Path) -> bytes:
+    try:
+        source_value = json.loads(source_path.read_text(encoding='utf-8'))
+        target_value = json.loads(target_path.read_text(encoding='utf-8'))
+    except Exception as exc:
+        raise MigrationConflict('mapping merge input is invalid') from exc
+    if not isinstance(source_value, dict) or not isinstance(target_value, dict):
+        raise MigrationConflict('mapping merge input must be an object')
+    merged = dict(source_value)
+    merged.update(target_value)
+    return (json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
 def validate_target_account(target_root: str | Path, expected_account_id: str) -> None:
     expected = str(expected_account_id or '').strip()
     if not expected:
@@ -68,14 +110,17 @@ def plan(
     target_root: str | Path,
     *,
     datasets: Iterable[Dataset] = DATASETS,
+    external_source_roots: dict[str, str | Path] | None = None,
 ) -> list[dict[str, str]]:
     source, target = _resolved_roots(source_root, target_root)
+    roots = _source_roots(source, external_source_roots)
     result: list[dict[str, str]] = []
     for dataset in datasets:
-        source_path = source / dataset.source
+        domain_root = roots.get(dataset.source_domain)
+        source_path = domain_root / dataset.source if domain_root is not None else None
         target_path = target / dataset.target
-        if not source_path.is_file():
-            status = 'source_missing'
+        if source_path is None or not source_path.is_file():
+            status = 'required_source_missing' if dataset.required else 'source_missing'
             digest = ''
         else:
             digest = _sha256(source_path)
@@ -83,8 +128,13 @@ def plan(
                 status = 'copy'
             elif not target_path.is_file():
                 status = 'conflict'
+            elif _sha256(target_path) == digest:
+                status = 'identical'
+            elif dataset.strategy == 'merge_mapping':
+                merged = _merged_mapping_bytes(source_path, target_path)
+                status = 'identical' if hashlib.sha256(merged).hexdigest() == _sha256(target_path) else 'merge'
             else:
-                status = 'identical' if _sha256(target_path) == digest else 'conflict'
+                status = 'conflict'
         result.append({
             **asdict(dataset),
             'status': status,
@@ -99,17 +149,22 @@ def apply(
     *,
     expected_account_id: str,
     datasets: Iterable[Dataset] = DATASETS,
+    external_source_roots: dict[str, str | Path] | None = None,
 ) -> list[dict[str, str]]:
     source, target = _resolved_roots(source_root, target_root)
+    roots = _source_roots(source, external_source_roots)
     validate_target_account(target, expected_account_id)
-    migration_plan = plan(source, target, datasets=datasets)
+    migration_plan = plan(source, target, datasets=datasets, external_source_roots=external_source_roots)
     conflicts = [item['plugin'] for item in migration_plan if item['status'] == 'conflict']
     if conflicts:
         raise MigrationConflict('target state conflict: ' + ','.join(conflicts))
+    missing = [item['plugin'] for item in migration_plan if item['status'] == 'required_source_missing']
+    if missing:
+        raise MigrationConflict('required source state is missing: ' + ','.join(missing))
     for item in migration_plan:
-        if item['status'] != 'copy':
+        if item['status'] not in {'copy', 'merge'}:
             continue
-        source_path = source / item['source']
+        source_path = roots[item['source_domain']] / item['source']
         target_path = target / item['target']
         target_path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary_name = tempfile.mkstemp(
@@ -119,31 +174,37 @@ def apply(
         os.close(descriptor)
         temporary_path = Path(temporary_name)
         try:
-            shutil.copy2(source_path, temporary_path)
-            if _sha256(temporary_path) != item['source_sha256']:
+            if item['status'] == 'merge':
+                temporary_path.write_bytes(_merged_mapping_bytes(source_path, target_path))
+            else:
+                shutil.copy2(source_path, temporary_path)
+            if item['status'] == 'copy' and _sha256(temporary_path) != item['source_sha256']:
                 raise RuntimeError(f"migration checksum mismatch: {item['plugin']}")
             os.replace(temporary_path, target_path)
         finally:
             temporary_path.unlink(missing_ok=True)
-    return plan(source, target, datasets=datasets)
+    return plan(source, target, datasets=datasets, external_source_roots=external_source_roots)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Migrate legacy plugin user state into one AIR account state root.')
     parser.add_argument('--source-root', required=True)
+    parser.add_argument('--wotb-source-root', required=True)
     parser.add_argument('--target-root', required=True)
     parser.add_argument('--expected-account-id', required=True)
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     validate_target_account(args.target_root, args.expected_account_id)
+    external_source_roots = {'wotb': args.wotb_source_root}
     result = (
         apply(
             args.source_root,
             args.target_root,
             expected_account_id=args.expected_account_id,
+            external_source_roots=external_source_roots,
         )
         if args.apply
-        else plan(args.source_root, args.target_root)
+        else plan(args.source_root, args.target_root, external_source_roots=external_source_roots)
     )
     print(json.dumps({'applied': bool(args.apply), 'datasets': result}, ensure_ascii=False, indent=2))
     return 0
