@@ -63,11 +63,26 @@ export async function readBoundOutputs(controller, { sessionId, cwd, preset, aft
   if (!snapshot || !Array.isArray(snapshot.events)) throw new Error('DSH session history unavailable');
   assertProfile(snapshot.meta, snapshot.events, cwd, preset);
   const outputs = [];
+  const inbox = { 'next-turn': [], 'next-step': [] };
   let active;
   for (const event of snapshot.events) {
     const data = event.data ?? {};
     if (event.type === 'turn/start') {
       active = { turn: data.turn, requestIds: [], text: '' };
+    } else if (event.type === 'agent/inbox/spliced') {
+      const queue = inbox[data.target];
+      const removedCount = data.removedCount ?? 0;
+      if (!Array.isArray(queue) || !Number.isSafeInteger(data.start) || data.start < 0 || data.start > queue.length ||
+          !Number.isSafeInteger(removedCount) || removedCount < 0 || data.start + removedCount > queue.length || !Array.isArray(data.inserted)) {
+        throw new Error('invalid DSH inbox history');
+      }
+      const removed = queue.splice(data.start, removedCount, ...data.inserted);
+      if (active && data.outcome !== 'canceled') for (const message of removed) {
+        const source = message?.source;
+        if (source?.kind === 'user' && typeof source.rpcId === 'string' && source.rpcId && !active.requestIds.includes(source.rpcId)) {
+          active.requestIds.push(source.rpcId);
+        }
+      }
     } else if (active && event.type === 'user/message' && data.source?.kind === 'user' && typeof data.source.rpcId === 'string') {
       if (!active.requestIds.includes(data.source.rpcId)) active.requestIds.push(data.source.rpcId);
     } else if (active && event.type === 'assistant/message' && data.turn === active.turn && !data.interrupted && Array.isArray(data.message?.content)) {

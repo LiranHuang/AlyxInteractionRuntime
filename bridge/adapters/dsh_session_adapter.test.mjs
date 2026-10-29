@@ -103,3 +103,29 @@ test('completed turn binds all queued request IDs and excludes incomplete output
   delete events[4].time;
   await assert.rejects(readBoundOutputs(c, params), /timestamp unavailable/);
 });
+
+test('replays durable inbox claims including failures before user message persistence', async () => {
+  const user = rpcId => ({ id: rpcId, source: { kind: 'user', rpcId }, content: [{ type: 'text', text: rpcId }] });
+  const events = [
+    { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('r1'), user('r2')] } },
+    { seq: 2, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r1' } } },
+    { seq: 5, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'done' }] } } },
+    { seq: 6, time: 1700000000001, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 7, type: 'turn/start', data: { turn: 2 } },
+    { seq: 8, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 9, time: 1700000000002, type: 'turn/end', data: { turn: 2, reason: { kind: 'blocked' } } },
+    { seq: 10, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('canceled')] } },
+    { seq: 11, type: 'turn/start', data: { turn: 3 } },
+    { seq: 12, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } },
+    { seq: 13, time: 1700000000003, type: 'turn/end', data: { turn: 3, reason: { kind: 'blocked' } } },
+  ];
+  const c = { async inspect() { return { meta: { cwd: request.cwd, agentPreset: 'alyx' }, events }; } };
+  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0 };
+  const { outputs } = await readBoundOutputs(c, params);
+  assert.deepEqual(outputs.map(x => [x.requestIds, x.status, x.text]), [[['r1'], 'completed', 'done'], [['r2'], 'blocked', '']]);
+  assert.deepEqual((await readBoundOutputs(c, { ...params, afterSeq: 6 })).outputs.map(x => x.requestIds), [['r2']]);
+  events[2].data.removedCount = 3;
+  await assert.rejects(readBoundOutputs(c, params), /invalid DSH inbox history/);
+});
