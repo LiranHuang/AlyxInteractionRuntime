@@ -4,11 +4,15 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from qq_agent_service.app.config_service import (
+    PROJECT_ROOT, _resolve_configured_path, get_active_chat_agent_id, load_runtime_config,
+)
 from plugins.wotb import resolver as wotb_resolver
 
 _ENV: dict[str, Any] = {}
 _OWN_NAMES = {
     'configure', '_inject', '_ENV', '_OWN_NAMES',
+    'get_wotb_state_root', 'get_wotb_bindings_path',
     '_load_bindings', '_save_bindings', '_get_scope_bindings', 'has_user_binding', '_bind_account',
     '_unbind_self', '_unbind_target', '_finalize_bind_candidate',
     '_select_unambiguous_bind_candidate',
@@ -19,6 +23,24 @@ _OWN_NAMES = {
     'maybe_handle_auto_bind_confirmation', 'suggest_auto_bind_for_unbound',
     '_auto_grant_role_after_bind', 'sync_permissions_from_wotb_profile',
 }
+
+def get_wotb_state_root():
+    cfg = load_runtime_config()
+    external = cfg.get('external_dependencies', {}) if isinstance(cfg, dict) else {}
+    agent_id = get_active_chat_agent_id()
+    agent = external.get(agent_id, {}) if isinstance(external, dict) else {}
+    agent = agent if isinstance(agent, dict) else {}
+    workspace_name = 'QQManagerAgent' if agent_id == 'qqmanageragent' else 'Leon'
+    fallback = PROJECT_ROOT.parent / workspace_name / 'memory' / 'wotb'
+    return _resolve_configured_path(str(agent.get('wotb_state_root', '') or ''), fallback)
+
+
+def get_wotb_bindings_path():
+    cfg = load_runtime_config()
+    section = cfg.get('wotb', {}) if isinstance(cfg, dict) else {}
+    raw = str(section.get('bindings_path', '') or '').strip() if isinstance(section, dict) else ''
+    return _resolve_configured_path(raw, get_wotb_state_root() / 'bindings.json')
+
 
 def configure(env: dict[str, Any]) -> None:
     _ENV.clear(); _ENV.update(env or {})

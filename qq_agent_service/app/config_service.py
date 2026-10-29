@@ -435,14 +435,12 @@ def get_external_dependency_roots() -> dict[str, Path]:
     project_root = _resolve_configured_path(str(agent_cfg.get('project_root', '') or ''), project_fallback)
     memory_root = _resolve_configured_path(str(agent_cfg.get('memory_root', '') or ''), memory_fallback)
     knowledge_root = _resolve_configured_path(str(agent_cfg.get('knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
-    wotb_state_root = _resolve_configured_path(str(agent_cfg.get('wotb_state_root', '') or ''), memory_fallback / 'wotb')
     memory_knowledge_root = _resolve_configured_path(str(agent_cfg.get('memory_knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
     group_memory_root = _resolve_configured_path(str(agent_cfg.get('group_memory_root', '') or ''), memory_root / 'group_memory')
     return {
         'project_root': project_root,
         'memory_root': memory_root,
         'knowledge_root': knowledge_root,
-        'wotb_state_root': wotb_state_root,
         'memory_knowledge_root': memory_knowledge_root,
         'group_memory_root': group_memory_root,
     }
@@ -458,10 +456,6 @@ def get_qqmanager_memory_root() -> Path:
 
 def get_qqmanager_knowledge_root() -> Path:
     return get_external_dependency_roots()['knowledge_root']
-
-
-def get_qqmanager_wotb_state_root() -> Path:
-    return get_external_dependency_roots()['wotb_state_root']
 
 
 def get_qqmanager_memory_knowledge_root() -> Path:
@@ -495,13 +489,3 @@ def get_bot_identity() -> dict[str, str]:
         except Exception:
             continue
     return {'self_id': '', 'name': 'Alyx'}
-
-
-def get_wotb_bindings_path() -> Path:
-    cfg = load_runtime_config()
-    wotb_cfg = cfg.get('wotb', {}) if isinstance(cfg, dict) else {}
-    if isinstance(wotb_cfg, dict):
-        raw = str(wotb_cfg.get('bindings_path', '') or '').strip()
-        if raw:
-            return _resolve_configured_path(raw, get_qqmanager_wotb_state_root() / 'bindings.json')
-    return get_qqmanager_wotb_state_root() / 'bindings.json'

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_wotb_bindings_path
+from plugins.wotb.binding import get_wotb_bindings_path
 
 # This is a WoTB policy module, but its persisted cache and audit stream retain
 # their existing service-owned locations across the source relocation.

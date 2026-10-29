@@ -18,7 +18,7 @@ from typing import Any
 
 from qqa_plugin_sdk.economy import EconomyInsufficientFunds
 from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
-from qq_agent_service.app.config_service import get_qqmanager_wotb_state_root, get_wotb_bindings_path
+from plugins.wotb.binding import get_wotb_state_root, get_wotb_bindings_path
 from plugins.wotb.group_identity_gate import build_group_card_identity_index, identity_gate_check
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.time_service import beijing_date_str
@@ -46,7 +46,7 @@ from plugins.wotb.blitzstars_client import (
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 LEGACY_STATE_DIR = SERVICE_ROOT / 'state' / 'wotb'
-STATE_DIR = get_qqmanager_wotb_state_root()
+STATE_DIR = get_wotb_state_root()
 LOG_PATH = SERVICE_ROOT / 'logs' / 'qqagent.log'
 BINDINGS_PATH = get_wotb_bindings_path()
 PENDING_BIND_PATH = STATE_DIR / 'pending_bindings.json'

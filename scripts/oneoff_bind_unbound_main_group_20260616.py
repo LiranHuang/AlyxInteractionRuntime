@@ -14,7 +14,7 @@ QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
 if str(QQAGENT_ROOT) not in sys.path:
     sys.path.insert(0, str(QQAGENT_ROOT))
 
-from qq_agent_service.app.config_service import get_wotb_bindings_path  # noqa: E402
+from plugins.wotb.binding import get_wotb_bindings_path  # noqa: E402
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 from plugins.group_card_audit.runtime import _list_group_members, parse_group_card  # noqa: E402
 

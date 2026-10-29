@@ -97,6 +97,25 @@ def test_group_card_audit_reads_wotb_service_and_fails_closed(monkeypatch):
         runtime.configure_wotb_service(previous)
 
 
+def test_wotb_paths_keep_existing_configuration_semantics(monkeypatch, tmp_path):
+    from plugins.wotb import binding
+    from qq_agent_service.app import config_service
+
+    monkeypatch.setattr(binding, 'get_active_chat_agent_id', lambda: 'qqmanageragent')
+    monkeypatch.setattr(binding, 'load_runtime_config', lambda: {})
+    assert binding.get_wotb_state_root() == config_service.PROJECT_ROOT.parent / 'QQManagerAgent' / 'memory' / 'wotb'
+    assert binding.get_wotb_bindings_path() == binding.get_wotb_state_root() / 'bindings.json'
+    monkeypatch.setattr(binding, 'load_runtime_config', lambda: {
+        'external_dependencies': {'qqmanageragent': {'wotb_state_root': str(tmp_path / 'state')}},
+        'wotb': {'bindings_path': str(tmp_path / 'custom.json')},
+    })
+    assert binding.get_wotb_state_root() == tmp_path / 'state'
+    assert binding.get_wotb_bindings_path() == tmp_path / 'custom.json'
+    monkeypatch.setattr(binding, 'get_active_chat_agent_id', lambda: 'other')
+    monkeypatch.setattr(binding, 'load_runtime_config', lambda: {})
+    assert binding.get_wotb_state_root() == config_service.PROJECT_ROOT.parent / 'Leon' / 'memory' / 'wotb'
+
+
 def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
