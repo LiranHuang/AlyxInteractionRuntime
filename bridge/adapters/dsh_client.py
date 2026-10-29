@@ -90,14 +90,29 @@ class DshClient:
         extra = request.get('extra_system_prompt', '')
         if not isinstance(extra, str) or len(extra) > 200_000:
             raise ValueError('invalid AIR system prompt')
-        value = self.call('air.session.submit', {
+        payload = {
             'account': account,
             'sessionId': session_key,
             'requestId': identity,
             'content': worker_request_to_content(request, prepare_images=prepare_images),
             'extraSystemPrompt': extra,
             'taskType': str(request.get('task_type') or 'chat'),
-        })
+        }
+        try:
+            value = self.call('air.session.submit', payload)
+        except (OSError, http.client.HTTPException) as submit_error:
+            # A lost response does not prove that DSH rejected the request.
+            # Restore the AIR correlation only when this exact identity has a
+            # durable acceptance record; an unknown or failed lookup stays uncertain.
+            try:
+                status = self.request_status(account, session_key, identity)
+            except Exception as status_error:
+                raise submit_error from status_error
+            if status.get('state') not in {'queued', 'claimed', 'terminal'}:
+                raise
+            return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh',
+                    'session_key': session_key, 'submit_receipt_recovered': True,
+                    'profile': {'dsh_request_evidence': status['state']}}
         if value.get('accepted') is not True:
             raise DshProtocolError('DSH did not accept the AIR request')
         return {'ok': True, 'run_id': identity, 'reply_suppressed': True, 'backend_used': 'dsh', 'session_key': session_key}

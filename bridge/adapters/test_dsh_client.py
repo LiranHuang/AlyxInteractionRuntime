@@ -133,6 +133,38 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.request_status('leon', 'session', 'run')
 
+    def test_lost_submit_receipt_recovers_only_exact_durable_acceptance(self):
+        request = {'session_key': 's', 'trace_id': 'run', 'submit_only': True, 'message': 'hi'}
+        for state in ['queued', 'claimed', 'terminal']:
+            calls = []
+            def call(method, payload):
+                calls.append((method, payload))
+                if method == 'air.session.submit':
+                    raise ConnectionResetError('response lost')
+                return {'state': state, 'seq': 5, **({'reason': 'completed'} if state == 'terminal' else {})}
+            self.client.call = call
+            result = self.client.submit_worker_request('alyx', request)
+            self.assertTrue(result['submit_receipt_recovered'])
+            self.assertEqual(result['run_id'], 'run')
+            self.assertEqual([item[0] for item in calls], ['air.session.submit', 'air.session.requestStatus'])
+            self.assertEqual(calls[1][1]['requestId'], 'run')
+        self.client.call = lambda method, payload: (_ for _ in ()).throw(ConnectionResetError('response lost')) if method == 'air.session.submit' else {'state': 'unknown'}
+        with self.assertRaises(ConnectionResetError):
+            self.client.submit_worker_request('alyx', request)
+        self.client.call = lambda method, payload: (_ for _ in ()).throw(ConnectionResetError('response lost')) if method == 'air.session.submit' else {'state': 'canceled', 'seq': 6}
+        with self.assertRaises(ConnectionResetError):
+            self.client.submit_worker_request('alyx', request)
+        def failed_lookup(method, payload):
+            if method == 'air.session.submit':
+                raise ConnectionResetError('response lost')
+            raise DshProtocolError('status unavailable')
+        self.client.call = failed_lookup
+        with self.assertRaisesRegex(ConnectionResetError, 'response lost'):
+            self.client.submit_worker_request('alyx', request)
+        self.client.call = lambda method, payload: (_ for _ in ()).throw(DshProtocolError('rejected'))
+        with self.assertRaises(DshProtocolError):
+            self.client.submit_worker_request('alyx', request)
+
     def test_worker_prompt_and_ten_images_are_preserved(self):
         image = {'type': 'image', 'mimeType': 'image/png', 'fileName': 'image.png', 'content': 'aGVsbG8='}
         blocks = worker_request_to_content({'message': '【插件板块】\nhello', 'attachments': [image] * 10})
