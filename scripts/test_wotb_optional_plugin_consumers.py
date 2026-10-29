@@ -71,6 +71,29 @@ def test_farm_reads_ordered_bindings_through_wotb_service(monkeypatch):
         farm.configure_wotb_service(previous)
 
 
+def test_group_card_audit_reads_wotb_service_and_fails_closed(monkeypatch):
+    from plugins.group_card_audit import runtime
+
+    class Service:
+        def binding_for_user(self, user_id):
+            return {'nickname': 'Player'} if user_id == '12345' else None
+
+    previous = runtime._WOTB_SERVICE
+    try:
+        runtime.configure_wotb_service(Service())
+        assert runtime._bound_game_id_for_user('12345') == 'Player'
+        assert runtime._bound_game_id_for_user('99999') == ''
+        runtime.configure_wotb_service(None)
+        monkeypatch.setattr(runtime, '_feature_enabled', lambda: True)
+        monkeypatch.setattr(runtime, 'is_feature_enabled', lambda *_: True)
+        monkeypatch.setattr(runtime, '_is_deputy_or_above', lambda *_: True)
+        monkeypatch.setattr(runtime, '_audit', lambda *_: None)
+        result = runtime.try_handle('检查本群名片', {'scene': 'group', 'group_id': '1', 'user_id': '2'})
+        assert '暂不可用' in result['reply']
+    finally:
+        runtime.configure_wotb_service(previous)
+
+
 def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 

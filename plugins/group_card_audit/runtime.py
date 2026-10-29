@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above
-from qq_agent_service.app.config_service import get_feature_config, get_wotb_bindings_path
+from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.group_registry import is_feature_enabled
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 QQAGENT_ROOT = SERVICE_ROOT.parent
-WOTB_BINDINGS_PATH = get_wotb_bindings_path()
+_WOTB_SERVICE: Any | None = None
 STATE_DIR = SERVICE_ROOT / 'state' / 'group_card_audit'
 LAST_PREVIEW_PATH = STATE_DIR / 'last_preview.json'
 ROLLBACK_LAST_PATH = STATE_DIR / 'rollback_last.json'
@@ -204,15 +204,15 @@ def _normalize_game_id_token(value: str) -> str:
     return re.sub(r'[^a-z0-9]', '', text)
 
 
-def _load_wotb_bindings() -> dict[str, Any]:
-    data = _load_json(WOTB_BINDINGS_PATH, {})
-    return data if isinstance(data, dict) else {}
+def configure_wotb_service(service: Any | None) -> None:
+    global _WOTB_SERVICE
+    _WOTB_SERVICE = service
 
 
 def _bound_game_id_for_user(user_id: str) -> str:
-    bindings = _load_wotb_bindings()
-    global_bucket = bindings.get('global') if isinstance(bindings.get('global'), dict) else {}
-    record = global_bucket.get(str(user_id or '')) if isinstance(global_bucket, dict) else None
+    if _WOTB_SERVICE is None:
+        raise RuntimeError('wotb_binding_service_unavailable')
+    record = _WOTB_SERVICE.binding_for_user(str(user_id or ''))
     if not isinstance(record, dict):
         return ''
     return str(record.get('nickname') or '').strip()
@@ -757,10 +757,15 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     elif not _is_leader_or_above(user_id):
         return {'handled': True, 'reply': '群名片整改仅限团长及以上使用喵。'}
     if command_kind == 'preview':
+        if _WOTB_SERVICE is None:
+            return {'handled': True, 'reply': 'WOTB 绑定服务暂不可用，请稍后再试喵。'}
         members, error = _list_group_members(group_id, refresh=True)
         if error:
             return {'handled': True, 'reply': error}
-        preview = _preview_from_members(group_id, members, user_id)
+        try:
+            preview = _preview_from_members(group_id, members, user_id)
+        except Exception:
+            return {'handled': True, 'reply': '群名片预览暂不可用，请稍后再试喵。'}
         _save_preview(preview)
         _audit('group_card_audit_preview_done', {
             'group_id': group_id,

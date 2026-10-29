@@ -37,6 +37,11 @@ class GroupCardAuditPlugin(RuntimeHandlerPlugin):
                 'members': [dict(member) for member in members],
                 'error': error,
             })
+        try:
+            wotb_service = self.services.plugin_service('wotb')
+        except Exception:
+            wotb_service = None
+        runtime.configure_wotb_service(wotb_service)
         return super().on_message(context)
 
     def _decision(self, operation: str, decision: dict[str, Any]):
