@@ -22,7 +22,6 @@ from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, f
 from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.time_service import beijing_now
-from plugins.persona_progression.profile_state import load_user_profile
 from plugins.economy.state.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, item_count as warehouse_item_count
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.farm.render import _download_avatar as download_avatar_icon, _font as load_farm_cjk_font, render_farm_inventory_template
@@ -30,6 +29,12 @@ from plugins.farm.render import _download_avatar as download_avatar_icon, _font 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
 
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_PROFILE_SERVICE: Any | None = None
+
+
+def configure_profile_service(service: Any | None) -> None:
+    global _PROFILE_SERVICE
+    _PROFILE_SERVICE = service
 
 
 def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
@@ -409,31 +414,14 @@ def _plain_name(user_id: str, fallback: str = '') -> str:
 
 
 def _profile_display_name(user_id: str, group_id: str = '') -> str:
-    uid = str(user_id or '').strip()
-    if not uid:
+    if _PROFILE_SERVICE is None:
         return ''
     try:
-        profile = load_user_profile(uid)
+        return str(_PROFILE_SERVICE.display_name_for_user(
+            user_id=str(user_id or ''), group_id=str(group_id or ''), include_nickname=True,
+        ) or '')[:40]
     except Exception:
         return ''
-    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
-    if group_id and isinstance(groups.get(str(group_id)), dict):
-        seen = groups.get(str(group_id)) or {}
-        for key in ('last_card', 'display_name', 'nickname'):
-            value = str(seen.get(key) or '').strip()
-            if value and value != uid:
-                return value[:40]
-    for key in ('display_name', 'nickname'):
-        value = str(profile.get(key) or '').strip()
-        if value and value != uid:
-            return value[:40]
-    for key in ('card_history', 'nickname_history'):
-        history = profile.get(key) if isinstance(profile.get(key), list) else []
-        for value in reversed(history):
-            text = str(value or '').strip()
-            if text and text != uid:
-                return text[:40]
-    return ''
 
 
 def _cached_group_member_identities(group_id: str) -> tuple[dict[str, dict[str, Any]], bool]:

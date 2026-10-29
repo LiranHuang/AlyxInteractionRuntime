@@ -19,12 +19,17 @@ from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from plugins.economy.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
-from plugins.persona_progression.profile_state import load_user_profile
 from plugins.economy.state.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_PROFILE_SERVICE: Any | None = None
+
+
+def configure_profile_service(service: Any | None) -> None:
+    global _PROFILE_SERVICE
+    _PROFILE_SERVICE = service
 _WOTB_SERVICE: Any | None = None
 
 
@@ -1719,35 +1724,14 @@ def _mentioned_user_display(context: dict[str, Any], user_id: str) -> str:
 
 
 def _profile_display_name(user_id: str, group_id: str = '') -> str:
-    uid = str(user_id or '').strip()
-    if not uid:
+    if _PROFILE_SERVICE is None:
         return ''
     try:
-        profile = load_user_profile(uid)
+        return str(_PROFILE_SERVICE.display_name_for_user(
+            user_id=str(user_id or ''), group_id=str(group_id or ''), include_nickname=False,
+        ) or '')[:40]
     except Exception:
         return ''
-    groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
-    if group_id and isinstance(groups.get(str(group_id)), dict):
-        seen = groups.get(str(group_id)) or {}
-        for key in ('last_card', 'display_name'):
-            value = str(seen.get(key) or '').strip()
-            if value and value != uid:
-                return value[:40]
-    for key in ('display_name',):
-        value = str(profile.get(key) or '').strip()
-        if value and value != uid:
-            return value[:40]
-    history = profile.get('card_history') if isinstance(profile.get('card_history'), list) else []
-    for value in reversed(history):
-        text = str(value or '').strip()
-        if text and text != uid:
-            return text[:40]
-    history = profile.get('nickname_history') if isinstance(profile.get('nickname_history'), list) else []
-    for value in reversed(history):
-        text = str(value or '').strip()
-        if text and text != uid:
-            return text[:40]
-    return ''
 
 
 def _target_display_name(context: dict[str, Any], user_id: str, stored_name: str = '') -> str:

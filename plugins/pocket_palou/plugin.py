@@ -26,6 +26,11 @@ class PocketPalouPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
         pocket_palou.configure_framework_bridge(services.framework_bridge())
+        try:
+            profile = self.services.plugin_service('persona_progression')
+        except Exception:
+            profile = None
+        pocket_palou.configure_profile_service(profile)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')

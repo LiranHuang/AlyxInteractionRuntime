@@ -7,6 +7,28 @@ from typing import Any
 class PersonaProfileService:
     """Persona-plugin-owned implementation of the public profile contract."""
 
+    def display_name_for_user(self, *, user_id: str, group_id: str = '', include_nickname: bool = False) -> str:
+        from plugins.persona_progression.profile_state import load_user_profile
+        uid = str(user_id or '').strip()
+        if not uid:
+            return ''
+        profile = load_user_profile(uid)
+        groups = profile.get('groups_seen') if isinstance(profile.get('groups_seen'), dict) else {}
+        seen = groups.get(str(group_id)) if group_id else None
+        candidates = []
+        if isinstance(seen, dict):
+            candidates.extend(seen.get(key) for key in (('last_card', 'display_name', 'nickname') if include_nickname else ('last_card', 'display_name')))
+        candidates.extend(profile.get(key) for key in (('display_name', 'nickname') if include_nickname else ('display_name',)))
+        for key in ('card_history', 'nickname_history'):
+            history = profile.get(key)
+            if isinstance(history, list):
+                candidates.extend(reversed(history))
+        for value in candidates:
+            text = str(value or '').strip()
+            if text and text != uid:
+                return text[:40]
+        return ''
+
     def affinity_status_text(self, *, user_id: str, include_score: bool = False, display_name: str = '') -> str:
         from plugins.persona_progression.profile_state import get_affinity_status_text
         return get_affinity_status_text(user_id, include_score=include_score, display_name=display_name)
