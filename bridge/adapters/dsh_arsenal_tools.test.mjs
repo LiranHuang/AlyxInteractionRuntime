@@ -61,6 +61,15 @@ test('partial registration is rolled back', () => {
   assert.equal(disposed, true);
 });
 
+test('only the configured business tool is visible in its session', () => {
+  const names = [];
+  const registry = { register(tool) { names.push(tool.name); return () => {}; } };
+  const agent = { id: 'catalog', ctx: { get: name => name === 'tools' ? registry : undefined } };
+  installArsenalTools({ agent, contract, names: ['arsenal_catalog_action'], authorize() {}, execute() {}, renderResult() {} });
+  assert.deepEqual(names, ['arsenal_catalog_action']);
+  assert.throws(() => installArsenalTools({ agent, contract, names: ['unknown'], authorize() {}, execute() {}, renderResult() {} }), /invalid Arsenal tool selection/);
+});
+
 test('authorized DSH calls reuse the existing AIR client and action routes', async () => {
   const tools = new Map(), requests = [];
   const registry = { register(tool) {

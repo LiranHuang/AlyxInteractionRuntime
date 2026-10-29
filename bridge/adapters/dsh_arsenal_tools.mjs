@@ -86,7 +86,7 @@ export function createArsenalRenderer({ projection, loadImage, attachments }) {
 
 // Register only inside one already-authorized business agent's scope.
 // The caller supplies AIR's canonical contract, authorization and transport.
-export function installArsenalTools({ agent, contract, authorize, execute, renderResult }) {
+export function installArsenalTools({ agent, contract, authorize, execute, renderResult, names }) {
   const tools = agent?.ctx?.get?.('tools');
   if (!agent || typeof agent.id !== 'string' || !agent.id || typeof tools?.register !== 'function' ||
       !contract || typeof contract.validateArsenalActionArguments !== 'function' ||
@@ -96,7 +96,8 @@ export function installArsenalTools({ agent, contract, authorize, execute, rende
   const definitions = [
     [contract.TOOL_NAME, contract.DSH_RECHARGE_PARAMETERS, 'Perform one authorized recharge workflow action.'],
     [contract.ARSENAL_CATALOG_TOOL_NAME, contract.DSH_ARSENAL_CATALOG_PARAMETERS, 'Perform one authorized Arsenal catalog workflow action.'],
-  ];
+  ].filter(([name]) => names === undefined || (Array.isArray(names) && names.includes(name)));
+  if (!definitions.length || (names !== undefined && (!Array.isArray(names) || names.some(name => !definitions.some(([known]) => known === name))))) throw new TypeError('invalid Arsenal tool selection');
   const disposers = [];
   try {
     for (const [name, parameters, description] of definitions) {

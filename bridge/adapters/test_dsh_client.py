@@ -93,6 +93,7 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(payload['sessionId'], request['session_key'])
         self.assertEqual(payload['content'][0]['text'], request['message'])
         self.assertEqual(payload['extraSystemPrompt'], 'business instructions')
+        self.assertEqual(payload['taskType'], 'chat')
 
     def test_worker_submission_rejects_unsupported_or_unidentified_requests(self):
         for request in [{'session_key': 's', 'message': 'hi', 'submit_only': True}, {'session_key': 's', 'trace_id': 't', 'message': 'hi', 'submit_only': False}]:

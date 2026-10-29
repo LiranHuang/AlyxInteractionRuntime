@@ -94,6 +94,7 @@ class DshClient:
             'requestId': identity,
             'content': worker_request_to_content(request, prepare_images=prepare_images),
             'extraSystemPrompt': extra,
+            'taskType': str(request.get('task_type') or 'chat'),
         })
         if value.get('accepted') is not True:
             raise DshProtocolError('DSH did not accept the AIR request')

@@ -25,18 +25,18 @@ function assertProfile(header, events, cwd, preset) {
 }
 
 // DSH owns Session persistence; AIR supplies the already-bound identity.
-export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000), llm = controller.llm) {
+export async function submitBoundSession(controller, request, signal = AbortSignal.timeout(30000), llm = controller.llm, prepareAgent) {
   let sessions = admissions.get(controller);
   if (!sessions) { sessions = new Map(); admissions.set(controller, sessions); }
   const key = request?.sessionId;
   const previous = sessions.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(() => admit(controller, request, signal, llm));
+  const current = previous.catch(() => {}).then(() => admit(controller, request, signal, llm, prepareAgent));
   sessions.set(key, current);
   try { return await current; }
   finally { if (sessions.get(key) === current) sessions.delete(key); }
 }
 
-async function admit(controller, request, signal, llm) {
+async function admit(controller, request, signal, llm, prepareAgent) {
   const { sessionId, cwd, preset, requestId, content } = request;
   const extraSystemPrompt = request.extraSystemPrompt ?? '';
   if (![sessionId, cwd, preset, requestId].every(x => typeof x === 'string' && x.trim()) ||
@@ -60,6 +60,7 @@ async function admit(controller, request, signal, llm) {
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
   bindSystemPrompt(agent, extraSystemPrompt);
+  if (prepareAgent) await prepareAgent(agent);
   if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
     throw new Error('DSH session model selection is unavailable');
   }

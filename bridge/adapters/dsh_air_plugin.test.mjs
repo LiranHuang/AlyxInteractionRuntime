@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { apply, sessionIdForAccount } from './dsh_air_plugin.mjs';
 
 test('account credentials isolate AIR sessions without DSH owner access', async () => {
@@ -63,4 +64,50 @@ test('account and binding jointly determine stable isolated session identities',
   assert.equal(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('alyx', 'group:42'));
   assert.notEqual(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('leon', 'group:42'));
   assert.notEqual(sessionIdForAccount('alyx', 'group:42'), sessionIdForAccount('alyx', 'group:42:reset:1'));
+});
+
+test('authenticated business request registers only its own scoped tool', async () => {
+  const old = process.env.AIR_TEST_BUSINESS_TOKEN;
+  process.env.AIR_TEST_BUSINESS_TOKEN = 'c'.repeat(32);
+  let route;
+  const server = http.createServer((req, res) => route.handler(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const registered = new Map();
+  const events = [];
+  const registry = { register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name); } };
+  const sections = { section() { return () => {}; } };
+  const agent = { id: sessionIdForAccount('alyx', 'business'), status: 'idle', inbox: { hasPending: false },
+    ctx: { get(name) { return name === 'tools' ? registry : name === 'systemPrompt' ? sections : undefined; } },
+    session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => events } };
+  const ctx = { effect(fn) { return fn(); }, get(name) { return name === 'attachments' ? { async saveImage() {} } : undefined; },
+    webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
+    llm: { async resolveCallConfig(value) { return value; } },
+    sessionController: { agents: { async resolveAgent() { return { agent }; }, async serializeImageAdmission(_a, fn) { return fn(); }, selectForNextRequest() {} }, async prompt() { return { accepted: true }; } } };
+  try {
+    apply(ctx, { accounts: { alyx: { cwd: 'D:\\AlyxWorkspaces', preset: 'alyx', tokenEnv: 'AIR_TEST_BUSINESS_TOKEN', business: {
+      tasks: ['arsenal_catalog_update_dispatch'], moduleRoot: fileURLToPath(new URL('../../plugins/qqma-recharge-action/dist/', import.meta.url)),
+      imageRoots: [fileURLToPath(new URL('../../qq_agent_service/static/join/', import.meta.url))],
+      api: { qqagentActionUrl: 'http://127.0.0.1/recharge', arsenalCatalogActionUrl: 'http://127.0.0.1/catalog', recordingProductUrl: 'http://127.0.0.1/record' },
+    } } } });
+    const payload = { account: 'alyx', sessionId: 'business', requestId: 'r', content: [{ type: 'text', text: 'scan' }], extraSystemPrompt: 'instructions', taskType: 'arsenal_catalog_update_dispatch' };
+    const send = value => fetch(origin + '/air/v1/session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Air-Account': 'alyx', Authorization: 'Bearer ' + 'c'.repeat(32) }, body: JSON.stringify({ type: 'client-request', rpcId: 'rpc', method: 'air.session.submit', payload: value }) });
+    assert.equal((await send(payload)).status, 200);
+    assert.deepEqual([...registered.keys()], ['arsenal_catalog_action']);
+    const tool = registered.get('arsenal_catalog_action');
+    const context = { agent, callId: 'test', signal: new AbortController().signal };
+    const args = { action: 'waiting', page_type: 'shop_page', reason: 'visible loading' };
+    events.push({ type: 'turn/start', data: { turn: 1 } }, { type: 'user/message', data: { source: { kind: 'user', rpcId: 'foreign' } } });
+    await assert.rejects(tool.execute(args, context), /not authorized/);
+    events[1].data.source.rpcId = 'r';
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, async json() { return { result: { ok: true } }; } });
+    try { assert.equal((await tool.execute(args, context)).content[0].type, 'text'); }
+    finally { globalThis.fetch = oldFetch; }
+    assert.equal((await send({ ...payload, requestId: 'r2', taskType: 'chat' })).status, 400);
+    assert.deepEqual([...registered.keys()], ['arsenal_catalog_action']);
+  } finally {
+    if (old === undefined) delete process.env.AIR_TEST_BUSINESS_TOKEN; else process.env.AIR_TEST_BUSINESS_TOKEN = old;
+    await new Promise(resolve => server.close(resolve));
+  }
 });

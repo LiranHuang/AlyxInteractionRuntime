@@ -21,6 +21,14 @@ test('reuses the bound session and requests Luna', async () => {
   assert.equal(c.calls[2].mode, 'queue');
 });
 
+test('session preparation runs on the resolved bound agent before prompt', async () => {
+  const c = controller();
+  let prepared;
+  await submitBoundSession(c, request, undefined, c.llm, async agent => { prepared = agent; });
+  assert.equal(prepared.id, request.sessionId);
+  assert.ok(c.calls.some(value => value?.requestId === request.requestId));
+});
+
 test('rejects workspace and current preset mismatches before prompting', async () => {
   const c = controller({ cwd: 'D:\\LeonYellowWorkspaces', agentPreset: 'alyx' });
   await assert.rejects(submitBoundSession(c, request), /workspace or preset mismatch/);
