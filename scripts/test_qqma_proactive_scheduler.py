@@ -529,7 +529,7 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     contribution = InteractionTriggerPlugin().on_message(PluginContext.from_legacy('', {
         '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
         '_qqa_internal_payload': payload,
-    })).to_legacy()['payload']['decision']
+    })).to_legacy()['decision']
     payload['plugin_prompt_fragments'] = [
         {**item, 'owner': 'interaction_trigger', 'manifest_position': 0}
         for item in contribution['fragments']
@@ -541,7 +541,6 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert req['image_input_mode'] == 'image_tool'
     assert req['image_tool_sources'][0]['media_ref'] == 'qq_image:9001:0'
     assert '/tmp/qqma-proactive-image.jpg' not in req['message']
-    assert '图片:[media_ref=' not in req['message']
     assert '图片:[media_ref=qq_image:9001:0]' in req['message']
 
 
