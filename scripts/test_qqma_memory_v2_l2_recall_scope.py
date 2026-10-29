@@ -97,6 +97,35 @@ def _sample_clean_turns() -> list[dict[str, object]]:
     ]
 
 
+def test_group_communication_correction_replay() -> None:
+    turns = [
+        l2_builder.SourceTurn('2026-10-28T03:26:27+00:00', '3268854023', '111840729', '-726635115', 'group_memory', 'test', .82, '请使用北京时间。'),
+        l2_builder.SourceTurn('2026-10-28T03:27:27+00:00', '3268854023', '111840729', '726635116', 'group_memory', 'test', .82, '明天北京时间18点提醒我。'),
+    ]
+    captured = []
+    def fake_summarizer(prompt: str, **_kwargs) -> str:
+        captured.append(prompt)
+        payload = json.loads(prompt.split('IN:', 1)[1])
+        assert [t['mid'] for t in payload['target']] == ['-726635115', '726635116']
+        return json.dumps({'memories': [{'memory_kind': 'user_fact', 'decision': 'accepted',
+            'subject_user_id': '3268854023', 'fact': '用户在本群要求使用北京时间。',
+            'evidence_message_ids': ['-726635115'], 'source_indices': [0], 'stability': 'uncertain',
+            'confidence': .82, 'group_id': '111840729', 'scope': 'group'}], 'maintenance': []})
+    old_call, old_embed = l2_builder._call_summarizer, l2_builder.embed_text
+    l2_builder._call_summarizer, l2_builder.embed_text = fake_summarizer, lambda _text: []
+    try:
+        stats = l2_builder.SummarizerStats()
+        items = l2_builder._extract_l2_items_with_summarizer(turns, max_items=5, llm_chunk_size=5,
+            llm_context_turns=2, max_llm_calls=1, summarizer_timeout_seconds=1, worker_url='', stats=stats,
+            excluded_user_ids=frozenset({'2267236706'}))
+        assert len(captured) == 1 and stats.calls_succeeded == 1
+        assert len(items) == 1 and items[0].subject_user_id == '3268854023'
+        assert items[0].group_id == '111840729' and '-726635115' in items[0].source_ids
+        assert '726635116' not in items[0].source_ids
+    finally:
+        l2_builder._call_summarizer, l2_builder.embed_text = old_call, old_embed
+
+
 def test_fixed_l2_prompt_envelope_with_variable_input_contract() -> None:
     replay = [
         {'index': 0, 'user_id': '3498450026', 'group_id': 'private', 'message_id': '2068289122', 'text': '请看这张图片'},
@@ -118,7 +147,7 @@ def test_fixed_l2_prompt_envelope_with_variable_input_contract() -> None:
     assert 'group_lexicon' in private_static and 'user_relation' in private_static
     assert 'Maintenance keys=' in private_static
     assert private_payload['scope'] == 'private' and private_payload['existing'] == []
-    assert len(private_static) < 2500
+    assert len(private_static) < 2600
     private_output = json.loads(private_static.split('SHAPE:', 1)[1].strip())
     assert private_output == {'memories': [], 'maintenance': []}
     assert l2_builder._parse_summarizer_output(json.dumps(private_output)) == ([], [])
@@ -132,17 +161,40 @@ def test_fixed_l2_prompt_envelope_with_variable_input_contract() -> None:
     )
     group_static, group_payload_text = group_prompt.split('IN:', 1)
     assert group_static == private_static
-    assert len(group_static) < 2500
+    assert len(group_static) < 2600
     assert 'group_lexicon' in group_static
     assert 'user_relation' in group_static
     assert 'committed/ongoing plans/projects' in group_static
     assert 'transient commands/emotions/wants/plans/incidents' in group_static
     assert 'One-off exceptional impact=>accepted salient_event' in group_static
     assert 'Rhetorical ownership/consent/safety boundary=>user_fact' in group_static
+    assert 'Group communication corrections (timezone/language/units/format)=>speaker-bound group user_fact' in group_static
+    assert 'record requests as requests' in group_static
+    assert 'No invented consensus or permanence' in group_static
+    assert 'one-time event/reminder settings are not conventions' in group_static
     assert 'Maintenance keys=' in group_static
     group_payload = json.loads(group_payload_text)
     assert group_payload['scope'] == 'group' and group_payload['existing'][0]['id'] == 'l2_existing'
     assert json.loads(group_static.split('SHAPE:', 1)[1].strip()) == {'memories': [], 'maintenance': []}
+
+    # The supported L2 contract retains a speaker-bound request without
+    # inventing consensus or changing the existing L3 promotion boundary.
+    turn = {'index': 0, 'timestamp': '2026-10-28T03:26:27+00:00', 'user_id': '3268854023',
+            'group_id': '111840729', 'message_id': '-726635115', 'text': '请使用北京时间。', 'confidence': .82}
+    memory = {'memory_kind': 'user_fact', 'decision': 'accepted', 'subject_user_id': '3268854023',
+              'fact': '用户在本群要求使用北京时间。', 'evidence_message_ids': ['-726635115'],
+              'source_indices': [0], 'stability': 'uncertain', 'confidence': .82,
+              'group_id': '111840729', 'scope': 'group'}
+    old_embed = l2_builder.embed_text
+    l2_builder.embed_text = lambda _text: []
+    try:
+        item = l2_builder._item_from_summarizer_memory(memory, target_by_index={0: turn}, excluded_user_ids=frozenset())
+        assert item is not None and item.subject_user_id == '3268854023'
+        assert item.group_id == '111840729' and item.scope == 'group' and item.source_ids == ['-726635115']
+        assert l2_builder._item_from_summarizer_memory(dict(memory, subject_user_id=''), target_by_index={0: turn}) is None
+        assert l2_builder._item_from_summarizer_memory(dict(memory, memory_kind='group_rule'), target_by_index={0: turn}) is None
+    finally:
+        l2_builder.embed_text = old_embed
 
     review_item_fields = {
         'content': '稳定事实', 'subject_user_id': 'u1', 'group_id': 'g1', 'scope': 'group', 'confidence': 0.9,
@@ -274,6 +326,7 @@ def test_group_user_relation_l2_contract_and_l3_boundary() -> None:
 
 
 def main() -> None:
+    test_group_communication_correction_replay()
     test_fixed_l2_prompt_envelope_with_variable_input_contract()
     test_group_user_relation_l2_contract_and_l3_boundary()
     with tempfile.TemporaryDirectory() as tmp:
@@ -295,8 +348,8 @@ def main() -> None:
             stream_key='group:g1',
         )
         static_contract = prompt.partition('IN:')[0]
-        assert len(static_contract) < 2500, 'fixed L2 contract should stay compact while covering both scopes'
-        assert len(prompt) < 3250, 'L2 summarizer prompt should stay bounded with sample context included'
+        assert len(static_contract) < 2600, 'fixed L2 contract should stay compact while covering both scopes'
+        assert len(prompt) < 3350, 'L2 summarizer prompt should stay bounded with sample context included'
         assert prompt.count('JSON only') == 1
         for required in ('facts/preferences', 'committed/ongoing plans/projects', 'strong opinions', 'skills', 'rules/boundaries'):
             assert required in prompt
