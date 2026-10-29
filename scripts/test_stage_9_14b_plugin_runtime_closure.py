@@ -136,14 +136,18 @@ def test_interaction_trigger_has_no_business_maintenance_boundary() -> None:
     assert "optional_service('farm')" not in proactive_plugin
     assert "optional_service('pocket_palou')" not in proactive_plugin
     assert "optional_service('alyx_daily_welfare')" not in proactive_plugin
-    assert "optional_service('moderation')" in proactive_plugin
+    assert "optional_service('moderation')" not in proactive_plugin
+    assert 'model_task_submitter=' in proactive_plugin
     assert 'def _arsenal_catalog_service(' not in proactive_runtime
     assert 'def _arsenal_recharge_service(' not in proactive_runtime
     assert 'def _economy_service(' not in proactive_runtime
     assert 'def _farm_service(' not in proactive_runtime
     assert 'def _pocket_palou_service(' not in proactive_runtime
     assert 'def _daily_welfare_service(' not in proactive_runtime
-    assert 'def _moderation_service(' in proactive_runtime
+    assert 'def _moderation_service(' not in proactive_runtime
+    assert '_MODEL_TASK_SUBMITTER' in proactive_runtime
+    assert 'generate_model_reply' not in proactive_runtime
+    assert 'qq_agent_service.app.model_backend' not in proactive_runtime
     assert 'from plugins.arsenal import (' in arsenal
     assert 'maintenance as arsenal_maintenance' in arsenal
     assert 'arsenal_maintenance.run_once' in arsenal

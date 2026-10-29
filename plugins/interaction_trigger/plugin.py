@@ -189,19 +189,13 @@ class InteractionTriggerPlugin:
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
-        def optional_service(name: str) -> Any | None:
-            try:
-                return services.service_lookup(name) if services.service_lookup is not None else None
-            except Exception as exc:
-                services.audit('proactive_optional_service_unavailable', service=name, error_type=exc.__class__.__name__)
-                return None
-
+        framework = services.framework
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
-            self_user_ids_provider=getattr(services.framework, 'self_user_ids', None),
+            self_user_ids_provider=getattr(framework, 'self_user_ids', None),
             memory_service_provider=services.optional_memory_service,
-            moderation_service=optional_service('moderation'),
+            model_task_submitter=getattr(framework, 'submit_air_model_task', None),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:

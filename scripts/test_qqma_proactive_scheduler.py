@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import contextlib
+import os
 import sys
 import tempfile
 import threading
@@ -15,6 +16,26 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
+_TEST_ENV = tempfile.TemporaryDirectory(prefix='interaction-trigger-air-mcp-')
+_RUNTIME_ROOT = Path(_TEST_ENV.name)
+(_RUNTIME_ROOT / 'alyx-runtime.runtime-config.yaml').write_text(
+    'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'plugins.yaml').write_text(
+    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'openclaw').write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_RUNTIME_ROOT / 'openclaw.json'),
+    'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
+})
+
 from qq_agent_service.app import openclaw_persistent_backend
 from plugins.arsenal import maintenance as arsenal_maintenance
 from plugins.memory import runtime as memory_runtime
@@ -24,6 +45,7 @@ from plugins.interaction_trigger import runtime as scheduler
 def setup_function() -> None:
     # Unit fixtures declare an adapter identity explicitly; production uses the active adapter.
     scheduler._SELF_USER_IDS_PROVIDER = lambda: {'2267236706'}
+    scheduler._MODEL_TASK_SUBMITTER = None
     memory_runtime._IDENTITY_PROVIDER = lambda: {'2267236706'}
 
 
@@ -412,7 +434,7 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
+        stack.enter_context(Patch(scheduler, '_MODEL_TASK_SUBMITTER', lambda *args, **kwargs: calls.append((args, kwargs)) or {'task_id': 'unused', 'session_id': 'unused'}))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
         data = json.loads(state_path.read_text(encoding='utf-8'))
@@ -423,6 +445,61 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
     assert 'activity' not in data
     assert 'groups' not in data
     assert 'group_user_followup' not in data
+
+
+def test_group_tick_submits_through_air_mcp_for_latest_speaker_session() -> None:
+    submitted: list[dict] = []
+    payload = scheduler._topic_payload('1072756612', _recent('1072756612'))
+
+    def submit(model_payload, **kwargs):
+        submitted.append({'payload': model_payload, **kwargs})
+        return {'task_id': 'air-task-1', 'session_id': 'g:1072756612:u:1002'}
+
+    with Patch(scheduler, '_MODEL_TASK_SUBMITTER', submit):
+        result = scheduler._submit_payload(payload, source='qqma_group_tick10_batch')
+
+    assert result['submitted'] is True
+    assert result['result']['task_id'] == 'air-task-1'
+    assert len(submitted) == 1
+    assert submitted[0]['scene'] == 'group'
+    assert submitted[0]['group_id'] == '1072756612'
+    assert submitted[0]['user_id'] == '1002'
+    assert submitted[0]['message_id'] == payload['message_id']
+    assert submitted[0]['session_id'] == ''
+    source = Path(scheduler.__file__).read_text(encoding='utf-8')
+    assert 'generate_model_reply' not in source
+    assert 'qq_agent_service.app.model_backend' not in source
+
+
+def test_interaction_trigger_setup_injects_the_framework_air_submitter() -> None:
+    from qqa_plugin_sdk import PluginServices
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    submitted: list[dict] = []
+
+    class Framework:
+        @staticmethod
+        def self_user_ids() -> set[str]:
+            return {'2267236706'}
+
+        @staticmethod
+        def submit_air_model_task(payload, **kwargs):
+            submitted.append({'payload': payload, **kwargs})
+            return {'task_id': 'air-task-setup', 'session_id': 'g:1072756612:u:1002'}
+
+    original = scheduler._MODEL_TASK_SUBMITTER
+    try:
+        InteractionTriggerPlugin().setup(PluginServices(framework=Framework()))
+        result = scheduler._submit_payload(
+            scheduler._topic_payload('1072756612', _recent('1072756612')),
+            source='qqma_group_tick10_batch',
+        )
+    finally:
+        scheduler._MODEL_TASK_SUBMITTER = original
+
+    assert result['submitted'] is True
+    assert submitted[0]['user_id'] == '1002'
+    assert submitted[0]['group_id'] == '1072756612'
 
 
 def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None:

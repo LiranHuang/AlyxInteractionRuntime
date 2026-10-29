@@ -11,7 +11,6 @@ from typing import Any, Callable
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
-from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
@@ -22,7 +21,7 @@ _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
-_MODERATION_SERVICE: Any | None = None
+_MODEL_TASK_SUBMITTER: Callable[..., dict[str, Any]] | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
@@ -83,21 +82,15 @@ def configure(
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     self_user_ids_provider: Callable[[], set[str]] | None = None,
     memory_service_provider: Callable[[], Any] | None = None,
-    moderation_service: Any | None = None,
+    model_task_submitter: Callable[..., dict[str, Any]] | None = None,
 ) -> None:
     """Apply the interaction trigger's runtime dependencies."""
     global _PROMPT_FRAGMENT_COLLECTOR, _SELF_USER_IDS_PROVIDER
-    global _MEMORY_SERVICE_PROVIDER, _MODERATION_SERVICE
+    global _MEMORY_SERVICE_PROVIDER, _MODEL_TASK_SUBMITTER
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _SELF_USER_IDS_PROVIDER = self_user_ids_provider
     _MEMORY_SERVICE_PROVIDER = memory_service_provider
-    _MODERATION_SERVICE = moderation_service
-
-
-def _moderation_service() -> Any:
-    if _MODERATION_SERVICE is None:
-        raise RuntimeError('moderation_service_unavailable')
-    return _MODERATION_SERVICE
+    _MODEL_TASK_SUBMITTER = model_task_submitter
 
 
 def _active_user_ids_from_recent_context(recent_ctx: dict[str, Any], *, limit: int = 8) -> list[str]:
@@ -166,51 +159,54 @@ def _preferred_poke_user_id(poke_candidates: list[str], latest_user_id: str) -> 
 
 
 def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
+    group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    group_id = str(group.get('group_id') or '').strip()
+    message_id = str(payload.get('message_id') or '').strip()
+    recent = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
+    actor_user_id = _latest_active_user_id_from_recent_context(recent) or 'system:interaction_trigger'
+    submitter = _MODEL_TASK_SUBMITTER
+    if not callable(submitter):
+        audit(
+            'qqma_proactive_submit_failed', source=source,
+            task_type=str(payload.get('task_type') or ''),
+            group_id=safe_group_id(group_id), user_id=safe_user_id(actor_user_id),
+            error_type='air_mcp_submitter_unavailable',
+            error_message='AIR MCP task submitter is not configured',
+        )
+        return {'submitted': False, 'reason': 'air_mcp_submitter_unavailable'}
     try:
-        result = generate_model_reply(payload, timeout_seconds=30)
+        result = submitter(
+            payload,
+            scene='group',
+            user_id=actor_user_id,
+            group_id=group_id,
+            message_id=message_id,
+            session_id='',
+        )
         ret = result if isinstance(result, dict) else {}
-        metadata = ret.get('metadata') if isinstance(ret.get('metadata'), dict) else {}
-        group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-        group_id = str(group.get('group_id') or '').strip()
-        # Tick decisions use the same QQMA-owned moderation executor as ordinary
-        # mentions.  Missing/empty actions remain an ordinary silent/chat turn and
-        # must never reach the executor.
-        moderation_actions = metadata.get('moderation_actions')
-        moderation_results = []
-        if group_id and isinstance(moderation_actions, list) and moderation_actions:
-            moderation_results = _moderation_service().apply_actions(
-                moderation_actions,
-                group_id=group_id,
-                source_user_id=str((payload.get('user') or {}).get('user_id') or '') if isinstance(payload.get('user'), dict) else '',
-                source_message_id=str(payload.get('message_id') or ''),
-            )
-        if moderation_results:
-            audit('qqma_moderation_actions_applied', group_id=safe_group_id(group_id), source='proactive_tick', results=moderation_results[:3])
-        session_key = str(ret.get('session_key') or '')
-        run_id = str(ret.get('run_id') or '')
-        if not session_key or not run_id:
+        task_id = str(ret.get('task_id') or '')
+        session_id = str(ret.get('session_id') or '')
+        if not task_id or not session_id:
             audit(
                 'qqma_proactive_submit_failed',
                 source=source,
                 task_type=str(payload.get('task_type') or ''),
-                group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
-                user_id=safe_user_id(((payload.get('user') or {}) if isinstance(payload.get('user'), dict) else {}).get('user_id', '')),
-                reply_suppressed=bool(ret.get('reply_suppressed', False)),
-                session_key=session_key,
-                run_id=run_id,
+                group_id=safe_group_id(group_id),
+                user_id=safe_user_id(actor_user_id),
+                task_id=task_id,
+                session_id=session_id,
                 error_type='missing_submit_identity',
-                error_message='generate_model_reply returned without session_key/run_id',
+                error_message='AIR MCP submission returned without task_id/session_id',
             )
             return {'submitted': False, 'reason': 'missing_submit_identity', 'result': ret}
         audit(
             'qqma_proactive_submitted',
             source=source,
             task_type=str(payload.get('task_type') or ''),
-            group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
-            user_id=safe_user_id(((payload.get('user') or {}) if isinstance(payload.get('user'), dict) else {}).get('user_id', '')),
-            reply_suppressed=bool(ret.get('reply_suppressed', False)),
-            session_key=session_key,
-            run_id=run_id,
+            group_id=safe_group_id(group_id),
+            user_id=safe_user_id(actor_user_id),
+            task_id=task_id,
+            session_id=session_id,
         )
         return {'submitted': True, 'result': ret}
     except Exception as exc:
@@ -218,7 +214,8 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
             'qqma_proactive_submit_failed',
             source=source,
             task_type=str(payload.get('task_type') or ''),
-            group_id=safe_group_id(((payload.get('group') or {}) if isinstance(payload.get('group'), dict) else {}).get('group_id', '')),
+            group_id=safe_group_id(group_id),
+            user_id=safe_user_id(actor_user_id),
             error_type=exc.__class__.__name__,
             error_message=str(exc)[:240],
         )

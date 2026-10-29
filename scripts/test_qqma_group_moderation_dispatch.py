@@ -1,6 +1,31 @@
 """Focused regression checks for QQMA-owned group moderation dispatch."""
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+_TEST_ENV = tempfile.TemporaryDirectory(prefix='interaction-trigger-moderation-')
+_RUNTIME_ROOT = Path(_TEST_ENV.name)
+(_RUNTIME_ROOT / 'alyx-runtime.runtime-config.yaml').write_text(
+    'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'plugins.yaml').write_text(
+    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'openclaw').write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_RUNTIME_ROOT / 'openclaw.json'),
+    'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
+})
+
 from plugins.moderation import actions
 from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 from plugins.interaction_trigger import runtime
@@ -13,7 +38,12 @@ from qqa_plugin_sdk import PluginServices
 
 def _topic_payload() -> dict:
     InteractionTriggerPlugin().setup(PluginServices(
-        qqma_prompt_fragment_collector=collect_qqma_prompt_fragments,
+        qqma_prompt_fragment_collector=lambda _payload: [{
+            'slot': 'group_moderation', 'priority': 20,
+            'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+            'owner': 'moderation',
+            'manifest_position': _moderation_prompt_manifest_position(),
+        }],
     ))
     return runtime._topic_payload("123456789", {"entries": []})
 
@@ -56,7 +86,7 @@ def test_root_runtime_exposes_the_single_prompt_fragment_collector() -> None:
     assert services.qqma_prompt_fragment_collector is plugin_dispatch._configured_qqma_prompt_fragment_collector
 
 
-def test_tick_carries_plugin_moderation_fragment_and_executes_model_actions() -> None:
+def test_tick_carries_plugin_moderation_fragment_and_queues_air_task() -> None:
     payload = _topic_payload()
     assert "moderation_capability" not in payload
     assert "meme_learning_prompt_context" not in payload
@@ -73,23 +103,22 @@ def test_tick_carries_plugin_moderation_fragment_and_executes_model_actions() ->
     assert rendered.count("【QQMA群管上下文】") == 1
     assert payload["quoted_context"]["present"] is False
 
-    executed = []
-    old_generate = runtime.generate_model_reply
-    old_apply = runtime.apply_qqma_moderation_actions
+    submitted = []
+    old_submitter = runtime._MODEL_TASK_SUBMITTER
     try:
-        runtime.generate_model_reply = lambda payload, timeout_seconds: {
-            "session_key": "group:123456789:tick",
-            "run_id": "run-1",
-            "reply": "NO_REPLY",
-            "metadata": {"moderation_actions": [{"action": "mute", "target_user_id": "12345"}]},
+        runtime._MODEL_TASK_SUBMITTER = lambda model_payload, **kwargs: submitted.append({
+            'payload': model_payload, **kwargs,
+        }) or {
+            'task_id': 'air-task-1',
+            'session_id': 'g:123456789:u:system:interaction_trigger',
         }
-        runtime.apply_qqma_moderation_actions = lambda value, **kwargs: executed.append((value, kwargs)) or [{"ok": True}]
         result = runtime._submit_payload(payload, source="test_tick")
     finally:
-        runtime.generate_model_reply = old_generate
-        runtime.apply_qqma_moderation_actions = old_apply
+        runtime._MODEL_TASK_SUBMITTER = old_submitter
     assert result["submitted"] is True
-    assert executed and executed[0][0][0]["action"] == "mute"
+    assert submitted[0]['payload'] is payload
+    assert submitted[0]['scene'] == 'group'
+    assert submitted[0]['group_id'] == '123456789'
 
 
 def test_tick_isolates_prompt_fragment_collection_failure() -> None:
@@ -111,31 +140,28 @@ def test_tick_isolates_prompt_fragment_collection_failure() -> None:
     assert payload["plugin_prompt_fragments"] == []
 
 
-def test_tick_without_model_actions_does_not_execute_group_moderation() -> None:
+def test_tick_submission_does_not_execute_group_moderation_inline() -> None:
     payload = _topic_payload()
-    called = []
-    old_generate = runtime.generate_model_reply
-    old_apply = runtime.apply_qqma_moderation_actions
+    old_submitter = runtime._MODEL_TASK_SUBMITTER
     try:
-        runtime.generate_model_reply = lambda payload, timeout_seconds: {
-            "session_key": "group:123456789:tick",
-            "run_id": "run-2",
-            "reply": "NO_REPLY",
-            "metadata": {},
+        runtime._MODEL_TASK_SUBMITTER = lambda model_payload, **kwargs: {
+            'task_id': 'air-task-2',
+            'session_id': 'g:123456789:u:system:interaction_trigger',
         }
-        runtime.apply_qqma_moderation_actions = lambda *args, **kwargs: called.append(True) or []
-        runtime._submit_payload(payload, source="test_tick_no_action")
+        result = runtime._submit_payload(payload, source="test_tick_no_action")
     finally:
-        runtime.generate_model_reply = old_generate
-        runtime.apply_qqma_moderation_actions = old_apply
-    assert called == []
+        runtime._MODEL_TASK_SUBMITTER = old_submitter
+    assert result['submitted'] is True
+    source = Path(runtime.__file__).read_text(encoding='utf-8')
+    assert '_moderation_service' not in source
+    assert 'apply_actions(' not in source
     assert actions.normalize_moderation_actions(None) == []
 
 
 if __name__ == "__main__":
     test_direct_group_carries_manifest_moderation_fragment_once()
     test_root_runtime_exposes_the_single_prompt_fragment_collector()
-    test_tick_carries_plugin_moderation_fragment_and_executes_model_actions()
+    test_tick_carries_plugin_moderation_fragment_and_queues_air_task()
     test_tick_isolates_prompt_fragment_collection_failure()
-    test_tick_without_model_actions_does_not_execute_group_moderation()
+    test_tick_submission_does_not_execute_group_moderation_inline()
     print("OK: QQMA tick moderation dispatch and no-action behavior")
