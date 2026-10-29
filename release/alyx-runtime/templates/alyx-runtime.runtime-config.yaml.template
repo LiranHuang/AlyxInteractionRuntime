@@ -38,4 +38,13 @@ generic_api:
   timeout_seconds: 45
   persona_path: state/persona/persona.md
 persistent_backend: {}
-external_dependencies: {}
+# These paths are inside this instance's AIR state volume, not the image layer.
+external_dependencies:
+  qqmanageragent:
+    memory_root: /opt/alyx/qq_agent_service/state/plugins/memory/data
+    knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
+    memory_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
+  leon:
+    memory_root: /opt/alyx/qq_agent_service/state/plugins/memory/data
+    knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
+    memory_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base

@@ -27,6 +27,12 @@ Compose derives its container, network, and named-volume names from the
 required `ALYX_INSTANCE` project name, so two instances may share an image tag
 but must use different instance names and host ports.
 
+The release runtime template puts memory and its knowledge index beneath
+`/opt/alyx/qq_agent_service/state/plugins/memory/data`, inside that instance's
+state volume. If supplying a custom runtime configuration, set the active
+agent's `external_dependencies` memory paths to a writable, persistent,
+instance-exclusive location; an unset path falls back outside the state volume.
+
 AIR currently does **not** support several instances sharing one external
 OpenClaw Gateway/session-state domain: their active-agent session namespaces
 can collide. Give every instance its own Gateway configuration and state domain
