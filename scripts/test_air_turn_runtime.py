@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
+from unittest.mock import patch
 
 from app.air_turn_runtime import (
     AdapterTurnRequest,
@@ -45,6 +46,86 @@ def test_graceful_shutdown_has_bounded_wait() -> None:
     assert tracker.submit(lambda: release.wait(2))
     assert tracker.drain(0.01) is False
     release.set()
+
+
+def test_unstarted_inbound_reservation_is_safely_released_for_retry() -> None:
+    from qq_agent_service.app import inbound_dedupe_service as dedupe
+
+    state = {}
+    entry = {'scene': 'group', 'user_id': '1001', 'group_id': '12345',
+             'message_id': '-123', 'content': '@Alyx hello'}
+    with patch.object(dedupe, '_load', lambda: dict(state)), \
+         patch.object(dedupe, '_save', lambda value: (state.clear(), state.update(value))), \
+         patch.object(dedupe, 'audit', lambda *_args, **_kwargs: None):
+        assert not dedupe.should_suppress_duplicate_inbound(**entry, reservation_id='first')
+        assert dedupe.should_suppress_duplicate_inbound(**entry, reservation_id='duplicate')
+        identity = {key: entry[key] for key in ('scene', 'user_id', 'group_id', 'message_id')}
+        assert not dedupe.release_unprocessed_inbound(**identity, reservation_id='other')
+        assert dedupe.release_unprocessed_inbound(**identity, reservation_id='first')
+        assert not dedupe.should_suppress_duplicate_inbound(**entry, reservation_id='retry')
+        assert not dedupe.release_unprocessed_inbound(**identity, reservation_id='first')
+        assert dedupe.should_suppress_duplicate_inbound(**entry, reservation_id='third')
+
+
+def test_inbound_reservations_keep_duplicate_admission_atomic() -> None:
+    from qq_agent_service.app import inbound_dedupe_service as dedupe
+
+    state, results = {}, []
+    barrier = threading.Barrier(2)
+    def accept(token):
+        barrier.wait()
+        results.append(dedupe.should_suppress_duplicate_inbound(
+            scene='group', user_id='1001', group_id='12345', message_id='-123',
+            content='hello', reservation_id=token,
+        ))
+    with patch.object(dedupe, '_load', lambda: dict(state)), \
+         patch.object(dedupe, '_save', lambda value: (state.clear(), state.update(value))), \
+         patch.object(dedupe, 'audit', lambda *_args, **_kwargs: None):
+        threads = [threading.Thread(target=accept, args=(token,)) for token in ('a', 'b')]
+        for thread in threads: thread.start()
+        for thread in threads: thread.join(1)
+    assert sorted(results) == [False, True]
+
+
+def test_rejected_async_turn_releases_its_inbound_reservation() -> None:
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from app import main
+    from plugins.interaction_trigger.plugin import classify_conversation_trigger
+
+    reserved, released = [], []
+    adapter = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False).with_inbound_account_validator(lambda _id: (True, '', {'generation': 1}))
+    runtime = SimpleNamespace(
+        resolve_configured_router_capability=lambda _name, payload: classify_conversation_trigger(payload),
+        dispatch_configured_admitted_message_ingress_gates=lambda _body: None,
+        dispatch_configured_post_normalization_message_gate=lambda *_args: None,
+    )
+    def claim(**kwargs):
+        reserved.append(kwargs)
+        return False
+    rejecting = SimpleNamespace(submit=lambda *_args: False)
+    with patch.object(main, 'QQ_ADAPTER_RUNTIME', adapter), \
+         patch.object(main, 'group_message_access_decision', lambda _group: (True, '')), \
+         patch.object(main, '_message_user_reception_gate', lambda _user: (True, '')), \
+         patch.object(main, 'plugin_runtime', lambda: runtime), \
+         patch.object(main, 'should_suppress_duplicate_inbound', claim), \
+         patch.object(main, 'release_unprocessed_inbound', lambda **kwargs: released.append(kwargs) or True), \
+         patch.object(main, '_ASYNC_TURNS', rejecting), \
+         patch.object(main, 'audit', lambda *_args, **_kwargs: None):
+        event = {
+            'post_type': 'message', 'message_type': 'group', 'group_id': 12345,
+            'user_id': 1001, 'self_id': 2267236706, 'message_id': -123,
+            'raw_message': '[CQ:at,qq=2267236706] hello',
+            'message': [{'type': 'at', 'data': {'qq': '2267236706'}}, {'type': 'text', 'data': {'text': ' hello'}}],
+            'sender': {'nickname': 'test'},
+        }
+        assert TestClient(main.app).post('/api/v1/webhooks/snowluma', json=event).status_code == 503
+        def fail_submit(*_args): raise RuntimeError('cannot start thread')
+        rejecting.submit = fail_submit
+        assert TestClient(main.app).post('/api/v1/webhooks/snowluma', json=event).status_code == 503
+    assert len(reserved) == len(released) == 2
+    assert all(a['reservation_id'] == b['reservation_id'] for a, b in zip(reserved, released))
+    assert all(item['message_id'] == '-123' for item in released)
 
 
 def _delivery_events(*effects: dict) -> list[dict]:

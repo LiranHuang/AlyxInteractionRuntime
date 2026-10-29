@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ from qq_agent_service.app.config_service import group_message_access_decision, l
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.inbound_dedupe_service import should_suppress_duplicate_inbound
+from qq_agent_service.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
 from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler, stop_private_history_reconciler
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
@@ -733,15 +734,19 @@ async def _adapter_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
 
+    inbound_reservation_id = ''
+    scene_for_dedupe = ''
     if route.is_message:
         scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
         dedupe_content = str(body.get('raw_message') or QQ_ADAPTER_RUNTIME.message_to_text(body.get('message')) or '')
+        inbound_reservation_id = uuid.uuid4().hex
         if should_suppress_duplicate_inbound(
             scene=scene_for_dedupe,
             user_id=str(body.get('user_id') or ''),
             group_id=str(body.get('group_id') or ''),
             message_id=str(body.get('message_id') or ''),
             content=dedupe_content,
+            reservation_id=inbound_reservation_id,
         ):
             audit('inbound_message_duplicate_ignored', {
                 'transport': ingress_transport,
@@ -1028,7 +1033,31 @@ async def _adapter_webhook(request: Request):
     if local_request and ingress_transport != 'snowluma_history':
         await asyncio.to_thread(_run_adapter_turn_guarded, turn_request)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
-    if not _ASYNC_TURNS.submit(_run_adapter_turn_guarded, turn_request):
+    submit_error = ''
+    try:
+        submitted = _ASYNC_TURNS.submit(_run_adapter_turn_guarded, turn_request)
+    except Exception as exc:
+        submit_error = exc.__class__.__name__
+        submitted = False
+    if not submitted:
+        release_error = ''
+        try:
+            released = release_unprocessed_inbound(
+                scene=scene_for_dedupe, user_id=str(body.get('user_id') or ''),
+                group_id=str(body.get('group_id') or ''), message_id=str(body.get('message_id') or ''),
+                reservation_id=inbound_reservation_id,
+            )
+            if inbound_reservation_id and str(body.get('message_id') or '') and not released:
+                release_error = 'reservation_not_found'
+        except Exception as exc:
+            release_error = exc.__class__.__name__
+        try:
+            if submit_error:
+                audit('adapter_turn_submit_failed', {'error_type': submit_error})
+            if release_error:
+                audit('inbound_admission_release_failed', {'error_type': release_error})
+        except Exception:
+            pass
         raise HTTPException(status_code=503, detail='runtime_shutting_down')
     audit('mentioned_message_queued', {
         'transport': ingress_transport,

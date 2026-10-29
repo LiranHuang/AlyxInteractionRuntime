@@ -44,7 +44,7 @@ def _key(*, scene: str, user_id: str, group_id: str, message_id: str, content: s
     return f'{sc}:{target}:{mid}'
 
 
-def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, content: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> bool:
+def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, content: str, ttl_seconds: int = DEFAULT_TTL_SECONDS, reservation_id: str = '') -> bool:
     mid = str(message_id or '').strip()
     if not mid:
         return False
@@ -84,8 +84,25 @@ def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str
             'message_id': mid,
             'content_hash': _hash_text(content),
         }
+        if reservation_id:
+            data[key]['reservation_id'] = str(reservation_id)
         if len(data) > MAX_ENTRIES:
             rows = sorted(data.items(), key=lambda kv: float((kv[1] or {}).get('ts', 0) if isinstance(kv[1], dict) else 0))[-MAX_ENTRIES:]
             data = dict(rows)
         _save(data)
         return False
+
+
+def release_unprocessed_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, reservation_id: str) -> bool:
+    """Release only the exact admission whose turn was never started."""
+    if not str(message_id or '').strip() or not str(reservation_id or '').strip():
+        return False
+    key = _key(scene=scene, user_id=user_id, group_id=group_id, message_id=message_id, content='')
+    with _LOCK:
+        data = _load()
+        existing = data.get(key)
+        if not isinstance(existing, dict) or existing.get('reservation_id') != reservation_id:
+            return False
+        del data[key]
+        _save(data)
+        return True
