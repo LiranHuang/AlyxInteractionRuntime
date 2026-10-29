@@ -27,9 +27,10 @@ test('image loader admits only existing images below configured real roots', asy
 
 test('scoped tools require canonical validation and authorization before execution', async () => {
   const tools = new Map();
-  const agent = { id: 'business-session', ctx: { tools: { register(tool) {
+  const registry = { register(tool) {
     tools.set(tool.name, tool); return () => tools.delete(tool.name);
-  } } } };
+  } };
+  const agent = { id: 'business-session', ctx: { get: name => name === 'tools' ? registry : undefined } };
   let calls = 0, allowed = false;
   const dispose = installArsenalTools({ agent, contract, authorize: async () => allowed,
     execute: async () => { calls++; return { ok: true }; },
@@ -51,19 +52,21 @@ test('scoped tools require canonical validation and authorization before executi
 
 test('partial registration is rolled back', () => {
   let disposed = false, calls = 0;
-  const agent = { id: 'business-session', ctx: { tools: { register() {
+  const registry = { register() {
     if (++calls === 2) throw new Error('registration failed');
     return () => { disposed = true; };
-  } } } };
+  } };
+  const agent = { id: 'business-session', ctx: { get: name => name === 'tools' ? registry : undefined } };
   assert.throws(() => installArsenalTools({ agent, contract, authorize() {}, execute() {}, renderResult() {} }), /registration failed/);
   assert.equal(disposed, true);
 });
 
 test('authorized DSH calls reuse the existing AIR client and action routes', async () => {
   const tools = new Map(), requests = [];
-  const agent = { id: 'business-session', ctx: { tools: { register(tool) {
+  const registry = { register(tool) {
     tools.set(tool.name, tool); return () => tools.delete(tool.name);
-  } } } };
+  } };
+  const agent = { id: 'business-session', ctx: { get: name => name === 'tools' ? registry : undefined } };
   const fetchImpl = async (url, options) => {
     requests.push({ url, body: JSON.parse(options.body) });
     return { ok: true, async json() { return { result: { ok: true, status: 'waiting' } }; } };

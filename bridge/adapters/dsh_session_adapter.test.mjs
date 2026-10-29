@@ -43,11 +43,12 @@ test('business instructions are scoped to one idle session and cannot change whi
   const sections = new Map();
   agent.status = 'idle';
   agent.inbox = { hasPending: false };
-  agent.ctx = { systemPrompt: { section(value) {
+  const systemPrompt = { section(value) {
     if (sections.has(value.name)) throw new Error('duplicate section');
     sections.set(value.name, value);
     return () => sections.delete(value.name);
-  } } };
+  } };
+  agent.ctx = { get: name => name === 'systemPrompt' ? systemPrompt : undefined };
   await submitBoundSession(c, { ...request, extraSystemPrompt: 'trusted {{literal}}' });
   assert.deepEqual(sections.get('air:business-instructions'), { name: 'air:business-instructions', order: 1000000, text: 'trusted {{literal}}', interpolate: false });
   agent.status = 'running';

@@ -7,7 +7,7 @@ function bindSystemPrompt(agent, prompt) {
   const previous = systemSections.get(agent);
   if ((previous?.text ?? '') === prompt) return;
   if (agent.status !== 'idle' || agent.inbox?.hasPending !== false) throw new Error('DSH session busy with different system instructions');
-  const registry = agent.ctx?.systemPrompt;
+  const registry = agent.ctx?.get?.('systemPrompt');
   if (typeof registry?.section !== 'function') throw new Error('DSH scoped system prompt is unavailable');
   if (previous) { previous.dispose(); systemSections.delete(agent); }
   if (!prompt) return;

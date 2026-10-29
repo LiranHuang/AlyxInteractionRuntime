@@ -14,7 +14,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
   const origin = `http://127.0.0.1:${server.address().port}`;
   const calls = [];
   const sections = [];
-  const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false }, ctx: { systemPrompt: { section(value) { sections.push(value); return () => {}; } } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
+  const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false }, ctx: { get(name) { return name === 'systemPrompt' ? { section(value) { sections.push(value); return () => {}; } } : undefined; } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
   const ctx = {
     effect(fn) { return fn(); },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },

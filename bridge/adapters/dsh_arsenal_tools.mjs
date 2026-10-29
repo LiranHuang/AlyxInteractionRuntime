@@ -87,7 +87,8 @@ export function createArsenalRenderer({ projection, loadImage, attachments }) {
 // Register only inside one already-authorized business agent's scope.
 // The caller supplies AIR's canonical contract, authorization and transport.
 export function installArsenalTools({ agent, contract, authorize, execute, renderResult }) {
-  if (!agent || typeof agent.id !== 'string' || !agent.id || typeof agent.ctx?.tools?.register !== 'function' ||
+  const tools = agent?.ctx?.get?.('tools');
+  if (!agent || typeof agent.id !== 'string' || !agent.id || typeof tools?.register !== 'function' ||
       !contract || typeof contract.validateArsenalActionArguments !== 'function' ||
       typeof authorize !== 'function' || typeof execute !== 'function' || typeof renderResult !== 'function') {
     throw new TypeError('incomplete DSH Arsenal tool binding');
@@ -100,7 +101,7 @@ export function installArsenalTools({ agent, contract, authorize, execute, rende
   try {
     for (const [name, parameters, description] of definitions) {
       if (typeof name !== 'string' || !parameters || typeof parameters !== 'object') throw new TypeError('invalid Arsenal tool contract');
-      const dispose = agent.ctx.tools.register({
+      const dispose = tools.register({
         name, description, parameters,
         output: { schema: {}, render: (_args, value) => value.content },
         async execute(args, context) {
