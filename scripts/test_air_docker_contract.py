@@ -84,6 +84,60 @@ def test_worker_accepts_selected_agent_and_rejects_invalid_session() -> None:
     assert bad.returncode != 0 and 'invalid worker session key' in bad.stderr
 
 
+def test_worker_rejects_other_agent_session_operations() -> None:
+    import json
+    import os
+    import socket
+    import subprocess
+    import time
+    import urllib.error
+    import urllib.request
+
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, ALYX_WORKER_SESSION_KEY='agent:leonyellow:main', ALYX_WORKER_HOST='127.0.0.1',
+               ALYX_WORKER_PORT=str(port), ALYX_GATEWAY_URL='ws://127.0.0.1:1', OPENCLAW_GATEWAY_TOKEN='test-only')
+    script = ROOT / 'qq_agent_service/node_helpers/openclaw_gateway_worker_server.js'
+    proc = subprocess.Popen(['node', str(script)], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f'http://127.0.0.1:{port}'
+    try:
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(base + '/health', timeout=1):
+                    break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 503:
+                    break
+                raise
+            except (OSError, urllib.error.URLError):
+                time.sleep(0.05)
+        else:
+            raise AssertionError('worker failed to start')
+        def post(path, body):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req, timeout=2) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.load(exc)
+        own = 'agent:leonyellow:qqbot:group:12345'
+        foreign = 'agent:qqmanageragent:qqbot:group:12345'
+        assert post('/source-reply-event', {'session_key': own, 'text': 'test'})[0] == 200
+        cases = [('/generate', {'session_key': foreign}),
+                 ('/abort', {'session_key': foreign}),
+                 ('/source-reply-event', {'session_key': foreign, 'text': 'test'}),
+                 ('/session-outputs', {'session_key': foreign, 'reconcile_history': True}),
+                 ('/session-events/wait', {'subscriptions': [{'session_key': own}, {'session_key': foreign}]}),
+                 ('/session-events/release', {'session_keys': [own, foreign], 'not_after_ms': 1})]
+        for path, body in cases:
+            status, result = post(path, body)
+            assert status == 400 and result['error_type'] == 'InvalidSessionKey', path
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
 def main() -> None:
     dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
     compose = (ROOT / 'compose.yaml').read_text(encoding='utf-8')

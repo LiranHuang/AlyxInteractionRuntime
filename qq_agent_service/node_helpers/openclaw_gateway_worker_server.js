@@ -10,6 +10,9 @@ const DEFAULT_SESSION_KEY = airEnvironmentValue('ALYX_WORKER_SESSION_KEY', 'QQAG
 if (!/^agent:[a-z0-9][a-z0-9_-]{0,63}:main$/.test(DEFAULT_SESSION_KEY)) {
   throw new Error(`invalid worker session key: ${DEFAULT_SESSION_KEY}`);
 }
+const WORKER_SESSION_PREFIX = DEFAULT_SESSION_KEY.split(':').slice(0, 2).join(':') + ':';
+const workerOwnsSession = (key) => String(key || '').trim().startsWith(WORKER_SESSION_PREFIX);
+const rejectForeignSession = (res) => json(res, 400, { ok: false, error_type: 'InvalidSessionKey', error_message: 'session_key_outside_worker_agent' });
 
 let gatewayClientReady = false;
 let lastHealthError = '';
@@ -265,10 +268,7 @@ const server = http.createServer(async (req, res) => {
       const body = raw ? JSON.parse(raw) : {};
       const sessionKey = String(body.session_key || body.sessionKey || lastSessionKey || DEFAULT_SESSION_KEY).trim();
       const runId = String(body.run_id || body.runId || '').trim();
-      const expectedPrefix = DEFAULT_SESSION_KEY.split(':').slice(0, 2).join(':') + ':';
-      if (!sessionKey.startsWith(expectedPrefix)) {
-        return json(res, 400, { ok: false, error_type: 'InvalidSessionKey', error_message: 'session_key_outside_worker_agent' });
-      }
+      if (!workerOwnsSession(sessionKey)) return rejectForeignSession(res);
       const result = await callInternalGateway('chat.abort', {
         sessionKey,
         ...(runId ? { runId } : {}),
@@ -281,6 +281,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/source-reply-event') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
+      const sessionKey = String(body.session_key || body.sessionKey || '').trim();
+      if (sessionKey && !workerOwnsSession(sessionKey)) return rejectForeignSession(res);
       const result = addSourceReplyEvent(body);
       const event = result.event ? { ...result.event } : null;
       if (event) delete event.session_key;
@@ -289,12 +291,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/session-events/wait') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
+      const subscriptions = Array.isArray(body.subscriptions) ? body.subscriptions : [];
+      if (subscriptions.some((item) => {
+        const key = String(item?.session_key || item?.sessionKey || '').trim();
+        return key && !workerOwnsSession(key);
+      })) return rejectForeignSession(res);
       const result = await waitForSessionEvents(body);
       return json(res, 200, result);
     }
     if (req.method === 'POST' && req.url === '/session-events/release') {
       const raw = await readBody(req);
       const body = raw ? JSON.parse(raw) : {};
+      if (Array.isArray(body.session_keys) && body.session_keys.some((key) => String(key || '').trim() && !workerOwnsSession(key))) return rejectForeignSession(res);
       const result = await releaseSessionEventSubscriptions(body);
       return json(res, 200, result);
     }
@@ -309,6 +317,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const sessionKey = String(body.session_key || DEFAULT_SESSION_KEY);
+      if (!workerOwnsSession(sessionKey)) return rejectForeignSession(res);
       const afterTimestampMs = Number(body.after_timestamp_ms || 0);
       const historyDeltaCursor = String(body.history_delta_cursor || '').trim();
       const limit = Math.max(1, Math.min(50, Number(body.limit || 20)));
@@ -357,6 +366,7 @@ const server = http.createServer(async (req, res) => {
       setPhase(traceId, 'worker_body_read_success');
       logTrace('worker_body_read_success', { trace_id: traceId, phase: 'worker_body_read_success', elapsed_ms: Date.now() - started, body_bytes: Buffer.byteLength(String(raw || ''), 'utf8') });
       const body = raw ? JSON.parse(raw) : {};
+      if (!workerOwnsSession(body.session_key || DEFAULT_SESSION_KEY)) return rejectForeignSession(res);
       body.trace_id = body.trace_id || traceId;
       const requestType = classifyRequestType(body);
       const requestCategory = latencyCategory(body);
