@@ -613,6 +613,11 @@ plugins:
   factory: create_plugin
   priority: 45
   enabled: true
+  qqma_output_postprocessors:
+  - name: weekly_report_image_parse
+    operation: weekly_legion_report.qqma_image_output.v1
+    order: 4
+    metadata_keys: [air_output_disposition]
   permissions:
   - weekly_report.upload
   - weekly_report.status

@@ -4,5 +4,4 @@ scope:
   disabled_groups: []
 generation:
   qqma_image_timeout_seconds: 180
-  late_adoption_enabled: true
   status_query_revalidates_images: false

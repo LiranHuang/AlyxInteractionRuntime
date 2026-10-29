@@ -11,6 +11,7 @@ WEEKLY_LIFECYCLE_START_OPERATION = 'weekly_legion_report.lifecycle_start.v1'
 WEEKLY_LIFECYCLE_STOP_OPERATION = 'weekly_legion_report.lifecycle_stop.v1'
 WEEKLY_ADMIN_STATUS_OPERATION = 'weekly_legion_report.admin_status.v1'
 WEEKLY_QQMA_TURN_POLICY_OPERATION = 'weekly_legion_report.qqma_turn_policy.v1'
+WEEKLY_IMAGE_OUTPUT_OPERATION = 'weekly_legion_report.qqma_image_output.v1'
 WEEKLY_REPORT_CONTROL_KEYWORDS = ('查看本周汇报状态', '生成本周汇报')
 
 
@@ -44,6 +45,30 @@ class WeeklyLegionReportPlugin:
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
         operation = str(extras.get('_qqa_internal_operation') or '').strip()
+        if operation == WEEKLY_IMAGE_OUTPUT_OPERATION:
+            payload = extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
+                return PluginResult.pass_(plugin=self.name, reason='weekly_image_output_state_invalid')
+            if str(output_context.get('task_type') or '') != 'weekly_report_image_parse':
+                return PluginResult.pass_(plugin=self.name, reason='weekly_image_output_not_applicable')
+            raw_output = str(output_context.get('raw_output_text') or state.get('reply') or '')
+            turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            try:
+                outcome = weekly_legion_report.complete_weekly_image_parse(completion, raw_output)
+            except Exception as exc:
+                outcome = {'status': 'completion_failed'}
+                self.services.audit('weekly_legion_report_image_output_failed', error_type=exc.__class__.__name__)
+            state['reply'] = str(outcome.get('reply_text') or '')
+            state['metadata']['air_output_disposition'] = 'handled'
+            state['audit_events'].append({
+                'event_type': 'weekly_legion_report_image_output_completed',
+                'payload': {'status': str(outcome.get('status') or '')},
+            })
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == WEEKLY_QQMA_TURN_POLICY_OPERATION:
             payload = extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
