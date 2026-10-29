@@ -86,6 +86,10 @@ def test_qqma_identity_augmentation_uses_bound_profile_projection() -> None:
         'user_id': 'u-identity', 'group_id': 'g-identity', 'current_text': '继续聊天', 'task_type': 'chat',
     }]
 
+    for task in ('group_proactive_topic', 'observed_group_chat'):
+        assert plugin.on_message(_identity_context(task_type=task)).payload['decision'] == {'outcome': 'not_applicable'}
+    assert len(calls) == 1, 'group observation must not read a user profile'
+
     for malformed in ({}, {'user_id': 'u-identity'}, {'user_id': 'other', 'augmentation': {}}, {'user_id': 'u-identity', 'augmentation': []}):
         decision = _identity_plugin(lambda **_kwargs: malformed).on_message(_identity_context()).payload['decision']
         assert decision == {'outcome': 'failed', 'error': 'profile_user_mismatch'}

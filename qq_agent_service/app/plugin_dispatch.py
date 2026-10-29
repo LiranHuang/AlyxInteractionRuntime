@@ -395,6 +395,8 @@ def collect_qqma_identity_augmentation(
     except Exception as exc:
         plugin_audit('qqma_identity_augmentation_dispatch_failed', plugin=plugin, error_type=exc.__class__.__name__)
         return {}
+    if decision == {'outcome': 'not_applicable'}:
+        return {}
     if not isinstance(decision, dict) or set(decision) != {'outcome', 'identity'} or decision.get('outcome') != 'available':
         plugin_audit('qqma_identity_augmentation_receipt_invalid', plugin=plugin)
         return {}

@@ -278,6 +278,11 @@ def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -
 
     assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=runtime, dispatch=wrong_user) == {}
     assert plugin_dispatch.collect_qqma_identity_augmentation({}, runtime=runtime, dispatch=dispatch) == {}
+    before = len(audits)
+    def not_applicable(_name: str, _content: str, _context: dict | None = None):
+        return {'decision': {'outcome': 'not_applicable'}}
+    assert plugin_dispatch.collect_qqma_identity_augmentation({'user_id': '42'}, runtime=runtime, dispatch=not_applicable) == {}
+    assert not any(event == 'qqma_identity_augmentation_receipt_invalid' for event, _ in audits[before:])
 
     ambiguous_runtime = PluginRuntime(services=PluginServices(logger=lambda _event, _payload: None))
     ambiguous_runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([

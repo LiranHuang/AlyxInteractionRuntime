@@ -607,9 +607,7 @@ def _build_qqma_prompt_payload(
     }
     plugin_contexts, plugin_worker_context = collect_qqma_prompt_context(plugin_context_request)
     execution_profile = collect_qqma_execution_profile(payload)
-    identity_augmentation = collect_qqma_identity_augmentation(plugin_context_request) if effective_task_type not in {
-        'group_proactive_topic', 'observed_group_chat',
-    } else {}
+    identity_augmentation = collect_qqma_identity_augmentation(plugin_context_request)
     plugin_prompt_contributions = collect_qqma_prompt_contributions({
         **plugin_context_request,
         'identity_augmentation': identity_augmentation,

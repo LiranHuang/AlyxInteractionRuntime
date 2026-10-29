@@ -881,6 +881,28 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
     assert '【本轮回复策略】' not in _message_text_for_payload(disabled)
 
 
+def test_identity_provider_receives_tick_and_observation_tasks() -> None:
+    from qq_agent_service.app import router
+
+    requests = []
+    identity = {'user_id': '1001', 'augmentation': {'plugin_value': 'allowed'}}
+    def collect(request):
+        requests.append(dict(request))
+        return identity
+    with patch.object(router, 'collect_qqma_prompt_contributions', return_value={'fragments': [], 'source_facts': []}), \
+         patch.object(router, 'collect_qqma_prompt_context', return_value=({}, {})), \
+         patch.object(router, 'collect_qqma_execution_profile', return_value={}), \
+         patch.object(router, 'collect_qqma_identity_augmentation', side_effect=collect):
+        for task in ('group_proactive_topic', 'observed_group_chat'):
+            payload, _ = router._build_qqma_prompt_payload(
+                base_payload={'task_type': task}, task_type=task, current_text='test', raw_content='test',
+                user_id='1001', group_id='987123', display_name='', sender_card='', nickname='',
+                current_speaker={'user_id': '1001', 'group_id': '987123'}, recent=[],
+            )
+            assert payload['identity_augmentation'] == identity
+    assert [request['task_type'] for request in requests] == ['group_proactive_topic', 'observed_group_chat']
+
+
 def test_image_tool_input_dedupes_plugin_and_ingress_source_facts() -> None:
     facts = _image_facts_for_payload({
         'source_facts': [

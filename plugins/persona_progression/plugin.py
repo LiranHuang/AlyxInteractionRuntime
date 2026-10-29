@@ -414,6 +414,8 @@ class PersonaProgressionPlugin:
         group_id = str(payload.get('group_id') or '').strip()
         current_text = str(payload.get('current_text') or '')
         task_type = str(payload.get('task_type') or '')
+        if task_type in {'group_proactive_topic', 'observed_group_chat'}:
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'not_applicable'}})
         try:
             if not user_id:
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {
