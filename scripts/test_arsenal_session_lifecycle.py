@@ -2406,3 +2406,36 @@ def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> 
                 session_id=lifecycle.SESSION_KEY, lane='arsenal_catalog_update', run_id='turn-1',
                 timeout_ms=24 * 60 * 60 * 1000, final_delivery_required=True,
             )
+
+
+def test_dsh_catalog_session_is_retained_after_business_completion(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: True)
+    _write(final_apply, {'ok': True})
+    _write(ledger, {'products': []})
+    _write(status, {'terminal': True})
+
+    record = lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    assert record['session_backend'] == 'dsh'
+    lifecycle.bind_session_identity('run-1', {'backend': 'dsh'})
+    lifecycle.mark_turn_submitted('run-1', 'dsh-turn-1')
+    assert lifecycle.process_run_once('run-1')['state'] == 'TURN_RUNNING'
+
+    complete = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=artifacts / 'missing-notice.json', notice_state='none', logout_evidence_path=status,
+    )
+    assert complete['state'] == 'COMPLETE'
+    assert lifecycle.load_lease()['released_at']
+    assert not lifecycle.ACTIVE_RUN_PATH.exists()

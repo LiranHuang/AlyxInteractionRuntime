@@ -71,7 +71,7 @@ CATALOG_LEDGER_CATEGORY_LABELS = frozenset((*TARGET_CATEGORY_LABELS,
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
-# Stable versioned direct QQManagerAgent main-control lane; reset before each run.
+# Stable business lane. DSH retains its session and owns context compaction.
 CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update-v2'
 CATALOG_MODEL_ID = 'openai/gpt-5.6-terra'
 CATALOG_THINKING_LEVEL = 'medium'
@@ -789,14 +789,18 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
             raise RuntimeError('catalog_session_bootstrap_cancelled')
 
     require_unterminated_run()
-    # Reset establishes the new scan boundary on the fixed key. Deleting first
-    # unnecessarily archives every generation and can exceed Gateway's limit.
-    reset_session(session_key, agent_id='qqmanageragent')
-    require_unterminated_run()
-    pin_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
-    require_unterminated_run()
-    identity = describe_session_identity(session_key, agent_id='qqmanageragent')
-    arsenal_session_lifecycle.bind_session_identity(run_id, identity)
+    if arsenal_session_lifecycle.dsh_session_backend_enabled():
+        # AIR derives the fixed DSH session identity; DSH keeps its own history
+        # and applies native compaction between catalog tasks.
+        arsenal_session_lifecycle.bind_session_identity(run_id, {'backend': 'dsh'})
+    else:
+        # Reset establishes the new scan boundary on the legacy fixed key.
+        reset_session(session_key, agent_id='qqmanageragent')
+        require_unterminated_run()
+        pin_session_model(session_key, CATALOG_MODEL_ID, thinking_level=CATALOG_THINKING_LEVEL)
+        require_unterminated_run()
+        identity = describe_session_identity(session_key, agent_id='qqmanageragent')
+        arsenal_session_lifecycle.bind_session_identity(run_id, identity)
     require_unterminated_run()
     payload = {
         'task_type': TASK_TYPE,

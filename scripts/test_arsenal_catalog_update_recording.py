@@ -3940,6 +3940,26 @@ def test_catalog_update_submit_resets_pins_and_generates_in_order() -> None:
     assert result['session_key'] == key
 
 
+def test_dsh_catalog_submit_retains_session_and_skips_openclaw_reset() -> None:
+    bound: list[dict] = []
+    with (
+        patch.object(runner.arsenal_session_lifecycle, 'dsh_session_backend_enabled', return_value=True),
+        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda _run, identity: bound.append(identity)),
+        patch.object(runner.arsenal_session_lifecycle, 'mark_turn_submitted'),
+        patch.object(runner, 'reset_session', side_effect=AssertionError('DSH must retain the session')),
+        patch.object(runner, 'pin_session_model', side_effect=AssertionError('DSH selects its own bound model')),
+        patch.object(runner, 'describe_session_identity', side_effect=AssertionError('DSH must not query an OpenClaw session')),
+        patch('qq_agent_service.app.model_backend.generate_reply', return_value={'run_id': 'dsh-turn-1'}),
+    ):
+        result = runner.submit_catalog_session(
+            runner.build_dispatch(run_id='dsh-run', email='test@example.com', password='dummy-password'),
+            {'screenshot_path': ''},
+        )
+    assert bound == [{'backend': 'dsh'}]
+    assert result['submitted'] is True
+    assert result['run_id'] == 'dsh-turn-1'
+
+
 def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
     key = 'agent:qqmanageragent:arsenal-catalog-update'
     response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True, 'key': key}), stderr='')
