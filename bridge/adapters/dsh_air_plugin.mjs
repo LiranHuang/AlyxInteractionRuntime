@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { createArsenalExecutor, createArsenalImageLoader, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
 
 export const name = 'air-session-adapter';
-export const inject = ['webServer', 'sessionController', 'llm'];
+export const inject = ['webServer', 'sessionController', 'workspaceController', 'llm'];
 const endpoint = '/air/v1/session';
 const maxBodyBytes = 32 * 1024 * 1024;
 const businessTools = new WeakMap();
@@ -190,12 +190,9 @@ export function apply(ctx, config) {
       const allowed = method === 'air.session.submit' ? ['account', 'sessionId', 'requestId', 'content', 'extraSystemPrompt', 'taskType'] : method === 'air.session.outputs' ? ['account', 'sessionId', 'afterSeq', 'activeRequestIds'] : ['air.session.requestStatus', 'air.session.cancelRequest'].includes(method) ? ['account', 'sessionId', 'requestId'] : [];
       if (envelope.type !== 'client-request' || typeof rpcId !== 'string' || !rpcId || !allowed.length || !payload || typeof payload !== 'object' || Array.isArray(payload) || payload.account !== account || !Object.keys(payload).every(key => allowed.includes(key))) return reply(res, 400, { ok: false });
       const sessionId = sessionIdForAccount(account, payload.sessionId);
-      // Workspace Controller is resolved only when AIR admits a session.  DSH
-      // does not make it a safe startup-time dependency for external bundles.
-      const workspaceController = ctx.get?.('workspaceController');
       const result = method === 'air.session.submit'
         ? await submitBoundSession(ctx.sessionController, { sessionId, requestId: payload.requestId, content: payload.content, extraSystemPrompt: payload.extraSystemPrompt, cwd: profile.cwd, preset: profile.preset }, abort.signal, ctx.llm,
-            agent => prepareBusinessAgent(agent, payload.taskType ?? 'chat', payload.requestId, profile, ctx), workspaceController)
+            agent => prepareBusinessAgent(agent, payload.taskType ?? 'chat', payload.requestId, profile, ctx), ctx.workspaceController)
         : method === 'air.session.outputs'
           ? await readBoundOutputs(ctx.sessionController, { sessionId, afterSeq: payload.afterSeq, activeRequestIds: payload.activeRequestIds, cwd: profile.cwd, preset: profile.preset }, abort.signal)
           : method === 'air.session.requestStatus'
