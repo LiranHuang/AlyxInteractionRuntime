@@ -1,8 +1,11 @@
 import sqlite3
+import tempfile
+from pathlib import Path
 
 import pytest
 
 from qq_agent_service.app.air_task_store import AirTaskStore, TaskConflict
+from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
 
 def test_task_identity_account_isolation_and_reply_idempotency():
@@ -11,22 +14,68 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
     with pytest.raises(TaskConflict):
         store.submit('t', 'leon', 'group:1', {'text': 'hello'})
+    assert store.staged('alyx') == [{'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}]
+    assert store.staged('leon') == []
     assert store.claim('alyx', 'adapter') is None
     with pytest.raises(TaskConflict):
         store.activate('t', 'alyx', 'group:other')
     store.activate('t', 'alyx', 'group:1')
     store.activate('t', 'alyx', 'group:1')
+    assert store.staged('alyx') == []
     assert store.claim('leon', 'adapter') is None
-    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}
+    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
     store = AirTaskStore(store.db)
-    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}
+    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
     assert store.claim('alyx', 'other') is None
     assert store.result('t', 'alyx') is None
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'other', {'text': 'answer'})
+    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1') == {
+        'session_id': 'group:1', 'backend_session_id': 'dsh-session-1',
+    }
+    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1')['backend_session_id'] == 'dsh-session-1'
+    with pytest.raises(TaskConflict):
+        store.bind_session('t', 'alyx', 'adapter', 'other-session')
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
     assert store.result('t', 'alyx') == {'text': 'answer'}
     assert store.result('t', 'leon') is None
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'adapter', {'text': 'different'})
+
+
+def test_staged_recovery_across_connections():
+    uri = 'file:air-task-recovery-test?mode=memory&cache=shared'
+    first = sqlite3.connect(uri, uri=True)
+    second = sqlite3.connect(uri, uri=True)
+    try:
+        AirTaskStore(first).submit('run-1', 'alyx', 'session-1', {'text': 'hello'})
+        first.close()
+        recovered = AirTaskStore(second)
+        assert recovered.staged('alyx')[0]['task_id'] == 'run-1'
+        assert recovered.claim('alyx', 'adapter') is None
+        recovered.activate('run-1', 'alyx', 'session-1')
+        assert recovered.claim('alyx', 'adapter')['task_id'] == 'run-1'
+    finally:
+        second.close()
+
+
+def test_runtime_persists_claim_binding_and_reply_across_restart():
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / 'air_tasks.sqlite3'
+        first = AirTaskRuntime(path)
+        first.submit('run-1', 'alyx', 'group:1', {'text': 'hello'}, activate=True)
+        claimed = first.claim('alyx', 'dsh')
+        assert claimed and claimed['backend_session_id'] == ''
+        first.bind_session('run-1', 'alyx', 'dsh', 'dsh-session-1')
+        first.close()
+
+        recovered = AirTaskRuntime(path)
+        assert recovered.claim('alyx', 'dsh')['backend_session_id'] == 'dsh-session-1'
+        recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'answer'})
+        assert recovered.result('run-1', 'alyx') == {'reply': 'answer'}
+        assert recovered.status('run-1', 'alyx')['state'] == 'completed'
+        with pytest.raises(TaskConflict):
+            recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'different'})
+        assert recovered.claim('leon', 'dsh') is None
+        recovered.close()

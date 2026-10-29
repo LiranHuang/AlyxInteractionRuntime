@@ -153,25 +153,45 @@ def _container_logs(name: str) -> str:
     return (result.stdout + result.stderr + internal.stdout).strip()[-5000:]
 
 
-def _assert_mcp(name: str, host_port: int) -> None:
+def _assert_mcp(name: str, host_port: int, self_id: str, other_id: str) -> None:
     try:
         urllib.request.urlopen(f'http://127.0.0.1:{host_port}/mcp', timeout=2)
     except urllib.error.HTTPError as exc:
         assert exc.code == 401
     else:
         raise AssertionError('AIR MCP accepted an unauthenticated request')
-    code = '''import anyio,json,httpx2
+    code = f'''import anyio,json,httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+def value(result):
+ if result.is_error: raise AssertionError(result.content)
+ if result.structured_content is not None: return result.structured_content
+ return json.loads(result.content[0].text)
 async def check():
- async with httpx2.AsyncClient(headers={"Authorization":"Bearer container-smoke-token-0123456789"}, timeout=httpx2.Timeout(10, read=30)) as http:
+ async with httpx2.AsyncClient(headers={{"Authorization":"Bearer container-smoke-token-0123456789"}}, timeout=httpx2.Timeout(10, read=30)) as http:
   async with Client(streamable_http_client("http://127.0.0.1:18911/mcp", http_client=http)) as client:
    tools = await client.list_tools()
-   print(json.dumps(sorted(tool.name for tool in tools.tools)))
+   names = sorted(tool.name for tool in tools.tools)
+   expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.result", "air.task.status", "air.task.submit"]
+   assert names == expected, names
+   submitted = value(await client.call_tool("air.task.submit", {{"task_id":"mcp-smoke","account_id":"{self_id}","session_id":"group:987123","payload":{{"text":"hello"}}}}))
+   assert submitted["state"] == "pending"
+   claim = value(await client.call_tool("air.task.claim", {{"account_id":"{self_id}","adapter_id":"dsh"}}))["task"]
+   assert claim["task_id"] == "mcp-smoke" and claim["backend_session_id"] == ""
+   binding = value(await client.call_tool("air.session.bind", {{"task_id":"mcp-smoke","account_id":"{self_id}","adapter_id":"dsh","backend_session_id":"dsh-session-1"}}))
+   assert binding["backend_session_id"] == "dsh-session-1"
+   completed = value(await client.call_tool("air.task.complete", {{"task_id":"mcp-smoke","account_id":"{self_id}","adapter_id":"dsh","reply":{{"reply":"answer"}}}}))
+   assert completed["state"] == "completed"
+   result = value(await client.call_tool("air.task.result", {{"task_id":"mcp-smoke","account_id":"{self_id}"}}))
+   assert result["reply"] == {{"reply":"answer"}}
+   mismatch = await client.call_tool("air.task.claim", {{"account_id":"{other_id}","adapter_id":"dsh"}})
+   assert mismatch.is_error
+   print(json.dumps(names))
 anyio.run(check)
 '''
-    result = _docker('exec', name, 'python3', '-c', code)
-    assert 'air.runtime_status' in json.loads(result.stdout.strip().splitlines()[-1])
+    result = _docker('exec', name, 'python3', '-c', code, check=False)
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert 'air.task.claim' in json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: int = 987123, mention: bool = False, text: str | None = None) -> dict:
@@ -321,14 +341,14 @@ def main() -> None:
             assert _adapter_account_id(names[0]) == '10001'
             assert _adapter_account_id(names[1]) == '10002'
             ports = [pair[0] for pair in published]
-            for name, mcp_port in zip(names, (published[0][1], published[1][1])):
-                _assert_mcp(name, mcp_port)
             for _ in range(20):
                 if all(_post_group_message(port, self_id, 1)['reason'] != 'snowluma_account_not_ready' for port, self_id in zip(ports, ('10001', '10002'))):
                     break
                 time.sleep(0.5)
             else:
                 raise AssertionError('in-process SnowLuma account lifecycle did not become ready')
+            _assert_mcp(names[0], published[0][1], '10001', '10002')
+            _assert_mcp(names[1], published[1][1], '10002', '10001')
             _assert_adapter_self_filter(names[0], '10001')
             _assert_adapter_self_filter(names[1], '10002')
             for name in names:

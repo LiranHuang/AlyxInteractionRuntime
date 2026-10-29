@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
+from qq_agent_service.app.air_task_runtime import get_air_task_runtime
 from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
 
 
@@ -32,6 +33,68 @@ def runtime_status() -> dict[str, Any]:
         "account_generation": int(account.get("generation") or 0),
         "mcp_contract": "air-mcp.v1",
     }
+
+
+def _active_account_id() -> str:
+    account = read_snowluma_account_state()
+    active = str(account.get('active_self_id') or '').strip()
+    configured = os.environ.get('ALYX_ACCOUNT_ID', '').strip()
+    if active and configured and active != configured:
+        raise RuntimeError('AIR account identity mismatch')
+    account_id = active or configured
+    if not account_id:
+        raise RuntimeError('AIR account identity is not ready')
+    return account_id
+
+
+def _require_account(account_id: str) -> str:
+    requested = str(account_id or '').strip()
+    active = _active_account_id()
+    if requested != active:
+        raise ValueError('AIR account mismatch')
+    return active
+
+
+@mcp.tool(name='air.task.submit')
+def task_submit(task_id: str, account_id: str, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Idempotently submit one claimable task to this AIR instance."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().submit(task_id, account, session_id, payload, activate=True)
+
+
+@mcp.tool(name='air.task.claim')
+def task_claim(account_id: str, adapter_id: str) -> dict[str, Any]:
+    """Claim or recover the one outstanding task owned by a stable adapter."""
+    account = _require_account(account_id)
+    return {'task': get_air_task_runtime().claim(account, adapter_id)}
+
+
+@mcp.tool(name='air.session.bind')
+def session_bind(task_id: str, account_id: str, adapter_id: str, backend_session_id: str) -> dict[str, str]:
+    """Bind an AIR session to the backend session used by the claiming adapter."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().bind_session(task_id, account, adapter_id, backend_session_id)
+
+
+@mcp.tool(name='air.task.complete')
+def task_complete(task_id: str, account_id: str, adapter_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+    """Idempotently return one final backend reply to AIR."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().complete(task_id, account, adapter_id, reply)
+
+
+@mcp.tool(name='air.task.result')
+def task_result(task_id: str, account_id: str) -> dict[str, Any]:
+    """Read the durable result for an AIR-owned task without consuming it."""
+    account = _require_account(account_id)
+    return {'reply': get_air_task_runtime().result(task_id, account)}
+
+
+@mcp.tool(name='air.task.status')
+def task_status(task_id: str, account_id: str) -> dict[str, Any]:
+    """Read durable task state for restart recovery and delivery correlation."""
+    account = _require_account(account_id)
+    return {'task': get_air_task_runtime().status(task_id, account)}
 
 
 class BearerTokenASGI:
