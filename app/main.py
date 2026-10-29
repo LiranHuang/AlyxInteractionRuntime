@@ -1251,8 +1251,16 @@ async def admin_knowledge(request: Request):
 async def admin_smoke_test(request: Request):
     ensure_admin_request(request)
     body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='invalid_json')
+    user_id = body.get('user_id')
+    if isinstance(user_id, bool) or not isinstance(user_id, (str, int)):
+        raise HTTPException(status_code=400, detail='user_id_required')
+    user_id = str(user_id).strip()
+    if not user_id or len(user_id) > 128 or any(ord(char) < 32 for char in user_id):
+        raise HTTPException(status_code=400, detail='user_id_invalid')
     content = str(body.get('content', '') or '')
     send_to_qq = bool(body.get('send_to_qq', False))
-    reply, events = handle_message('private', '534612161', '', content, message_id='admin-smoke', debug_sync=True, debug_skip_cache=True)
+    reply, events = handle_message('private', user_id, '', content, message_id='admin-smoke', debug_sync=True, debug_skip_cache=True)
     runtime = runtime_from_events(events, 'private', staging_outbound_dry_run())
     return {'reply': reply, 'send_to_qq': send_to_qq, 'audit_events': events, 'runtime': runtime}

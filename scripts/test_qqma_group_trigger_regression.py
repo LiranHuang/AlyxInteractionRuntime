@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import sys
 import time
 from contextlib import ExitStack
@@ -383,6 +384,29 @@ def test_declared_group_observation_dispatch_reaches_trigger_without_memory() ->
     assert host.dispatch_configured_admitted_message_observers('observed-group-message', payload) == 1
     assert host.dispatch_configured_admitted_message_observers('observed-conversation-message', payload) == 1
     assert [record['message_id'] for record in records] == ['-660845153', '-660845153']
+
+
+def test_admin_smoke_uses_explicit_identity_and_rejects_missing_identity() -> None:
+    from fastapi import HTTPException
+    main = load_main()
+    calls = []
+    class Request:
+        def __init__(self, body): self.body = body
+        async def json(self): return self.body
+    with patch.object(main, 'ensure_admin_request', lambda _request: None), \
+         patch.object(main, 'handle_message', lambda *args, **kwargs: calls.append((args, kwargs)) or ('ok', [])), \
+         patch.object(main, 'runtime_from_events', lambda *_args: {}), \
+         patch.object(main, 'staging_outbound_dry_run', lambda: True):
+        for body in ({'content': 'hello'}, {'user_id': ''}, {'user_id': True}, []):
+            try:
+                asyncio.run(main.admin_smoke_test(Request(body)))
+            except HTTPException as exc:
+                assert exc.status_code == 400
+            else:
+                raise AssertionError('missing or invalid identity accepted')
+        assert not calls
+        result = asyncio.run(main.admin_smoke_test(Request({'user_id': 'example-user', 'content': 'hello'})))
+        assert calls[0][0][1] == 'example-user' and result['reply'] == 'ok'
 
 
 if __name__ == '__main__':
