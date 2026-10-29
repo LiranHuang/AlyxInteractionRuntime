@@ -26,11 +26,12 @@ _OPENCLAW_CONFIG = Path(_TEST_RUNTIME.name) / 'openclaw.json'
 _OPENCLAW_BIN = Path(_TEST_RUNTIME.name) / 'openclaw'
 _OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
 _OPENCLAW_BIN.write_text('', encoding='utf-8')
-os.environ.update({
+for _key, _value in {
     'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
     'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG),
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
-})
+}.items():
+    os.environ.setdefault(_key, _value)
 
 from plugins.economy.plugin import (
     ECONOMY_MAINTENANCE_START_OPERATION,
