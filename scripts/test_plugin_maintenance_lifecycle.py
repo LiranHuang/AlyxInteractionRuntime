@@ -102,7 +102,7 @@ def test_manifests_declare_plugin_owned_lifecycles() -> None:
         lifecycle = manifests[name].config['lifecycle']
         assert lifecycle['startup']['operation'] == operations[0]
         assert lifecycle['shutdown']['operation'] == operations[1]
-        assert lifecycle['startup']['checkpoint'] == 'startup.pre_mirror'
+        assert lifecycle['startup']['checkpoint'] == 'startup.plugins'
 
 
 def test_air_plugin_runtime_dispatches_business_lifecycles() -> None:
@@ -122,11 +122,11 @@ def test_air_plugin_runtime_dispatches_business_lifecycles() -> None:
     plugins['pocket_palou'].process_work_completion = lambda: called['pocket_palou'].set() or {'ok': True}
     host = PluginHost(list(manifests.values()))
     host.plugins = [LoadedPlugin(manifests[name], plugins[name]) for name in manifests]
-    started = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+    started = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     assert [receipt.plugin for receipt in started] == ['economy', 'pocket_palou', 'farm']
     assert all(receipt.classification == 'success' for receipt in started)
     assert all(event.wait(2.0) for event in called.values())
-    stopped = asyncio.run(host.dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop'))
+    stopped = asyncio.run(host.dispatch_configured_lifecycle('shutdown', 'shutdown.plugins'))
     assert [receipt.plugin for receipt in stopped] == ['economy', 'pocket_palou', 'farm']
     assert all(receipt.classification == 'success' for receipt in stopped)
 

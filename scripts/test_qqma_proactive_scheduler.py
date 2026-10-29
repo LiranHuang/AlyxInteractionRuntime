@@ -141,9 +141,11 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
     startup_start = source.index("async def _startup_plugin_lifecycle_coordinator()")
     startup_end = source.index("@app.on_event('shutdown')", startup_start)
     startup_source = source[startup_start:startup_end]
-    assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup_source
+    assert "dispatch_configured_lifecycle('startup', 'startup.plugins')" in startup_source
+    assert 'qqma_session_mirror' not in startup_source
+    assert 'private_history_reconciler' not in startup_source
     shutdown_source = source[source.index("async def _shutdown_plugin_lifecycle_coordinator()"):]
-    assert shutdown_source.index('stop_qqma_mirror_listener()') < shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
+    assert shutdown_source.index("dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')") < shutdown_source.index("audit('plugin_lifecycle_shutdown_complete'")
 
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:

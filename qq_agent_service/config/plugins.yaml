@@ -27,7 +27,7 @@ plugins:
     player_cache_ttl_seconds: 21600
     lifecycle:
       startup:
-        checkpoint: startup.post_history
+        checkpoint: startup.plugins
         order: 10
         operation: wotb.news_watcher_start.v1
         dispatch: sync
@@ -38,7 +38,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_mirror_stop
+        checkpoint: shutdown.plugins
         order: 10
         operation: wotb.news_watcher_stop.v1
         dispatch: sync
@@ -115,7 +115,7 @@ plugins:
       weekly_tax_poll_seconds: 15
     lifecycle:
       startup:
-        checkpoint: startup.pre_mirror
+        checkpoint: startup.plugins
         order: 30
         operation: economy.maintenance_start.v1
         dispatch: sync
@@ -126,7 +126,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 30
         operation: economy.maintenance_stop.v1
         dispatch: sync
@@ -229,7 +229,7 @@ plugins:
       poll_seconds: 15
     lifecycle:
       startup:
-        checkpoint: startup.pre_mirror
+        checkpoint: startup.plugins
         order: 10
         operation: arsenal.lifecycle_start.v1
         dispatch: async
@@ -240,7 +240,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 10
         operation: arsenal.lifecycle_stop.v1
         dispatch: async
@@ -324,7 +324,7 @@ plugins:
       legendary_announcements_enabled: false
     lifecycle:
       startup:
-        checkpoint: startup.pre_mirror
+        checkpoint: startup.plugins
         order: 40
         operation: pocket_palou.maintenance_start.v1
         dispatch: sync
@@ -335,7 +335,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 40
         operation: pocket_palou.maintenance_stop.v1
         dispatch: sync
@@ -390,7 +390,7 @@ plugins:
       crop_reminder_interval_seconds: 60
     lifecycle:
       startup:
-        checkpoint: startup.pre_mirror
+        checkpoint: startup.plugins
         order: 50
         operation: farm.maintenance_start.v1
         dispatch: sync
@@ -401,7 +401,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 50
         operation: farm.maintenance_stop.v1
         dispatch: sync
@@ -637,7 +637,7 @@ plugins:
       qqma_image_timeout_seconds: 180
     lifecycle:
       startup:
-        checkpoint: startup.pre_mirror
+        checkpoint: startup.plugins
         order: 20
         operation: weekly_legion_report.lifecycle_start.v1
         dispatch: sync
@@ -648,7 +648,7 @@ plugins:
         on_failed: audit
         on_dispatch_error: audit
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 20
         operation: weekly_legion_report.lifecycle_stop.v1
         dispatch: sync
@@ -776,7 +776,7 @@ plugins:
       poll_seconds: 15
     lifecycle:
       startup:
-        checkpoint: startup.post_mirror
+        checkpoint: startup.plugins
         order: 10
         operation: memory.lifecycle_start.v1
         dispatch: sync
@@ -787,7 +787,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.post_mirror_stop
+        checkpoint: shutdown.plugins
         order: 20
         operation: memory.lifecycle_stop.v1
         dispatch: sync
@@ -955,7 +955,7 @@ plugins:
       disabled_groups: []
     lifecycle:
       startup:
-        checkpoint: startup.post_mirror
+        checkpoint: startup.plugins
         order: 30
         operation: join_workflows.system_request_poll_lifecycle_start.v1
         dispatch: sync
@@ -966,7 +966,7 @@ plugins:
         on_failed: audit
         on_dispatch_error: audit
       shutdown:
-        checkpoint: shutdown.pre_history_stop
+        checkpoint: shutdown.plugins
         order: 30
         operation: join_workflows.system_request_poll_lifecycle_stop.v1
         dispatch: sync
@@ -1027,7 +1027,7 @@ plugins:
       disabled_groups: []
     lifecycle:
       startup:
-        checkpoint: startup.post_mirror
+        checkpoint: startup.plugins
         order: 20
         operation: interaction_trigger.lifecycle_start.v1
         dispatch: sync
@@ -1038,7 +1038,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.post_mirror_stop
+        checkpoint: shutdown.plugins
         order: 10
         operation: interaction_trigger.lifecycle_stop.v1
         dispatch: sync
@@ -1079,7 +1079,7 @@ plugins:
     dedicated_session_suffix: alyx-daily-welfare
     lifecycle:
       startup:
-        checkpoint: startup.post_mirror
+        checkpoint: startup.plugins
         order: 10
         operation: alyx_daily_welfare.scheduler_start.v1
         dispatch: sync
@@ -1090,7 +1090,7 @@ plugins:
         on_failed: fatal
         on_dispatch_error: fatal
       shutdown:
-        checkpoint: shutdown.pre_mirror_stop
+        checkpoint: shutdown.plugins
         order: 10
         operation: alyx_daily_welfare.scheduler_stop.v1
         dispatch: sync
@@ -1193,7 +1193,7 @@ plugins:
       disabled_groups: []
     lifecycle:
       startup:
-        checkpoint: startup.post_history
+        checkpoint: startup.plugins
         order: 20
         operation: startup_wake_notice.lifecycle_start.v1
         dispatch: sync

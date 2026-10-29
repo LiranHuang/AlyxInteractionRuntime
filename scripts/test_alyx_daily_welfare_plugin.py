@@ -247,7 +247,7 @@ def test_dependency_wait_does_not_consume_business_attempt() -> None:
 def test_startup_rebuilds_welfare_dependency_before_scheduler() -> None:
     source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
     startup = source[source.index('async def _startup_plugin_lifecycle_coordinator()'):source.index("@app.on_event('shutdown')")]
-    assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup
+    assert "dispatch_configured_lifecycle('startup', 'startup.plugins')" in startup
 
 
 def test_plugin_owned_scheduler_starts_once_and_stops() -> None:
@@ -281,14 +281,14 @@ def test_manifest_lifecycle_runs_only_the_enabled_plugin() -> None:
     with Patch(runtime, 'process_due', lambda **_kwargs: called.set() or {'claimed': 0}):
         host = PluginHost([PluginManifest(name='alyx_daily_welfare', module='plugins.alyx_daily_welfare.plugin', config=config)], services=_services())
         try:
-            receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.post_mirror'))
+            receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
             assert len(receipts) == 1 and receipts[0].classification == 'success' and called.wait(2)
         finally:
-            receipts = asyncio.run(host.dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop'))
+            receipts = asyncio.run(host.dispatch_configured_lifecycle('shutdown', 'shutdown.plugins'))
         assert len(receipts) == 1 and receipts[0].classification == 'success'
         called.clear()
         disabled = PluginHost([PluginManifest(name='alyx_daily_welfare', module='plugins.alyx_daily_welfare.plugin', enabled=False, config=config)], services=_services())
-        assert asyncio.run(disabled.dispatch_configured_lifecycle('startup', 'startup.post_mirror')) == []
+        assert asyncio.run(disabled.dispatch_configured_lifecycle('startup', 'startup.plugins')) == []
         assert not called.is_set()
 
 

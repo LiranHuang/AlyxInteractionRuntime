@@ -15,7 +15,7 @@ from qqa_core.plugin_host import ConfiguredPluginLifecycleError, LoadedPlugin
 from qqa_plugin_sdk import PluginManifest, PluginResult, PluginServices
 
 
-def _spec(*, checkpoint: str = 'startup.pre_mirror', order: int = 10, operation: str = 'test.lifecycle_start.v1', dispatch: str = 'sync', policy: str = 'audit', result_mapping: bool = False) -> dict:
+def _spec(*, checkpoint: str = 'startup.plugins', order: int = 10, operation: str = 'test.lifecycle_start.v1', dispatch: str = 'sync', policy: str = 'audit', result_mapping: bool = False) -> dict:
     success = {'keys': ['outcome'], 'outcomes': ['started'], 'value_types': {}}
     if result_mapping:
         success = {'keys': ['outcome', 'result'], 'outcomes': ['started'], 'value_types': {'result': 'mapping'}}
@@ -84,7 +84,7 @@ def test_configured_lifecycle_orders_target_plugins_without_eager_loading() -> N
         PluginManifest(name='unrelated', module='does.not.exist', config={}),
         _manifest('disabled', 'does.not.exist', _spec(order=1), enabled=False),
     ], services=PluginServices(logger=lambda event, payload: events.append((event, payload))))
-    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     assert calls == ['first', 'second']
     assert [receipt.plugin for receipt in receipts] == ['first', 'second']
     assert all(receipt.classification == 'success' for receipt in receipts)
@@ -100,14 +100,14 @@ def test_configured_lifecycle_validates_types_and_policy_classes() -> None:
         _manifest('invalid', 'test_lifecycle_invalid', _spec(result_mapping=True, policy='audit')),
         _manifest('missing', 'does.not.exist', _spec(order=20, policy='audit')),
     ], services=PluginServices(logger=lambda event, payload: events.append((event, payload))))
-    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     assert [receipt.classification for receipt in receipts] == ['invalid', 'dispatch_error']
     assert [payload['classification'] for event, payload in events if event == 'plugin_lifecycle_nonfatal'] == ['invalid', 'dispatch_error']
 
     _install_plugin('test_lifecycle_failed', SyncDecisionPlugin('failed', {'outcome': 'failed', 'error': 'known failure'}, calls))
     fatal = PluginHost([_manifest('failed', 'test_lifecycle_failed', _spec(policy='fatal'))])
     try:
-        asyncio.run(fatal.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+        asyncio.run(fatal.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     except ConfiguredPluginLifecycleError as exc:
         assert 'typed_failure' not in str(exc)
         assert 'failed' in str(exc)
@@ -119,17 +119,17 @@ def test_configured_lifecycle_async_and_cancellation_contracts() -> None:
     calls: list[str] = []
     _install_plugin('test_lifecycle_async', AsyncDecisionPlugin('async', {'outcome': 'started'}, calls))
     host = PluginHost([_manifest('async', 'test_lifecycle_async', _spec(dispatch='async'))])
-    assert asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))[0].classification == 'success'
+    assert asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))[0].classification == 'success'
     assert calls == ['async']
 
     _install_plugin('test_lifecycle_nonawaitable', NonAwaitableAsyncPlugin('nonawaitable', {'outcome': 'started'}, calls))
     host = PluginHost([_manifest('nonawaitable', 'test_lifecycle_nonawaitable', _spec(dispatch='async', policy='audit'))])
-    assert asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))[0].classification == 'missing'
+    assert asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))[0].classification == 'missing'
 
     _install_plugin('test_lifecycle_cancelled', CancelledAsyncPlugin())
     host = PluginHost([_manifest('cancelled', 'test_lifecycle_cancelled', _spec(dispatch='async'))])
     try:
-        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     except asyncio.CancelledError:
         pass
     else:
@@ -141,7 +141,7 @@ def test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies() -> N
     invalid['order'] = True
     host = PluginHost([_manifest('invalid', 'does.not.exist', invalid)])
     try:
-        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     except ValueError as exc:
         assert 'order' in str(exc)
     else:
@@ -154,7 +154,7 @@ def test_configured_lifecycle_rejects_invalid_specs_and_late_dependencies() -> N
         _manifest('provider', 'does.not.exist', provider),
     ])
     try:
-        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+        asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     except ValueError as exc:
         assert 'dependency' in str(exc)
     else:
@@ -174,12 +174,15 @@ def test_real_manifest_and_main_lifecycle_boundary() -> None:
         'on_failed': 'raise',
     }
     assert manifests['weekly_legion_report'].config['lifecycle']['startup']['success']['value_types']['result'] == 'mapping'
-    assert manifests['interaction_trigger'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.post_mirror_stop'
+    assert manifests['interaction_trigger'].config['lifecycle']['shutdown']['checkpoint'] == 'shutdown.plugins'
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     lifecycle = source[source.index("async def _startup_plugin_lifecycle_coordinator()"):source.index('AUDIT_PATH =')]
-    assert lifecycle.index("'startup.pre_mirror'") < lifecycle.index('start_qqma_mirror_listener(') < lifecycle.index("'startup.post_mirror'")
-    assert lifecycle.index("'startup.post_mirror'") < lifecycle.index('start_private_history_reconciler(') < lifecycle.index("'startup.post_history'")
-    assert lifecycle.index("'shutdown.pre_history_stop'") < lifecycle.index('stop_private_history_reconciler()') < lifecycle.index("'shutdown.pre_mirror_stop'") < lifecycle.index('stop_qqma_mirror_listener()') < lifecycle.index("'shutdown.post_mirror_stop'")
+    assert lifecycle.count("dispatch_configured_lifecycle('startup', 'startup.plugins')") == 1
+    assert lifecycle.count("dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')") == 1
+    assert all(name not in lifecycle for name in (
+        'qqma_session_mirror', 'start_listener', 'stop_listener',
+        'private_history_reconciler', 'start_private_history_reconciler', 'stop_private_history_reconciler',
+    ))
     for forbidden in ('arsenal.lifecycle_', 'weekly_legion_report.lifecycle_', 'proactive.lifecycle_', 'join_workflows.system_request_poll_', 'wotb.news_watcher_', 'alyx_daily_welfare.startup_', 'startup_wake_notice.lifecycle_'):
         assert forbidden not in lifecycle
     assert 'collect_configured_health_projections()' in source
@@ -207,7 +210,7 @@ def test_real_configured_sync_and_async_operations() -> None:
         LoadedPlugin(manifests['arsenal'], arsenal),
         LoadedPlugin(manifests['weekly_legion_report'], weekly),
     ]
-    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.pre_mirror'))
+    receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     assert [receipt.plugin for receipt in receipts] == ['arsenal', 'weekly_legion_report']
     assert all(receipt.classification == 'success' for receipt in receipts)
     assert calls == ['arsenal', 'weekly']
@@ -224,7 +227,7 @@ def test_real_configured_wotb_watcher_receipt() -> None:
         plugin.service.start_news_watcher = lambda config: calls.append(dict(config)) or {'started': False, 'reason': 'disabled'}
         host = PluginHost([manifests['wotb']])
         host.plugins = [LoadedPlugin(manifests['wotb'], plugin)]
-        receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.post_history'))
+        receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.plugins'))
     finally:
         pass
     assert len(receipts) == 1 and receipts[0].classification == 'success'

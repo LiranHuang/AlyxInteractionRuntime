@@ -20,12 +20,8 @@ from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginRe
 
 
 _LIFECYCLE_CHECKPOINTS = frozenset({
-    'startup.pre_mirror',
-    'startup.post_mirror',
-    'startup.post_history',
-    'shutdown.pre_history_stop',
-    'shutdown.pre_mirror_stop',
-    'shutdown.post_mirror_stop',
+    'startup.plugins',
+    'shutdown.plugins',
 })
 _LIFECYCLE_POLICIES = frozenset({'fatal', 'audit', 'ignore'})
 _LIFECYCLE_VALUE_TYPES = frozenset({'mapping', 'nonempty_string'})

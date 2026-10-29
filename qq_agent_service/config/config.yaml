@@ -322,12 +322,6 @@ persistent_backend:
     check_on_startup: true
     check_on_failure: false
     failure_threshold: 2
-qqma_session_mirror:
-  enabled: true
-  worker_url: http://127.0.0.1:18916
-  interval_seconds: 2.0
-  max_workers: 4
-  dry_run: false
 openclaw_fallback:
   enabled: true
   cli_path: /home/leon/.npm-global/bin/openclaw

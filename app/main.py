@@ -47,7 +47,6 @@ from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_
 from qq_agent_service.app.outbound_service import send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
 from qq_agent_service.app.time_service import beijing_iso  # type: ignore
-from qq_agent_service.app.model_backend import configured_backend_mode
 from app.qqma_delivery_projection import (
     direct_reply_payload,
     direct_reply_user_id,
@@ -70,7 +69,6 @@ ensure_safe_path(str(BASE / 'qq_agent_service'))
 
 app = FastAPI(title='Alyx Unified Runtime')
 _ASYNC_TURNS = AsyncTurnTracker()
-_LEGACY_REPLY_TRANSPORT_ENABLED = configured_backend_mode() == 'persistent'
 
 
 def _dispatch_named_plugin(name: str, content: str, context: dict[str, Any] | None = None):
@@ -156,33 +154,7 @@ async def internal_plugin_capability(capability: str, request: Request):
 
 @app.on_event('startup')
 async def _startup_plugin_lifecycle_coordinator() -> None:
-    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.pre_mirror')
-    if _LEGACY_REPLY_TRANSPORT_ENABLED:
-        from qq_agent_service.app.qqma_session_mirror import start_listener
-
-        mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
-        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-        if bool(mirror_cfg.get('enabled', True)):
-            start_listener(
-                worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
-                interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
-                dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
-                max_workers=int(mirror_cfg.get('max_workers') or 1),
-            )
-    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_mirror')
-    history_cfg = (CFG.get('private_history_reconcile') or {}) if isinstance(CFG, dict) else {}
-    if _LEGACY_REPLY_TRANSPORT_ENABLED and bool(history_cfg.get('enabled', True)):
-        from qq_agent_service.app.private_history_reconciler import start_private_history_reconciler
-
-        acl_cfg = (CFG.get('acl') or {}) if isinstance(CFG, dict) else {}
-        start_private_history_reconciler(
-            client=QQ_ADAPTER_RUNTIME.client,
-            config=history_cfg,
-            priority_user_ids=list(acl_cfg.get('private_allowed_users') or []),
-            auth_header=QQ_ADAPTER_RUNTIME.auth.header_name,
-            auth_token=QQ_ADAPTER_RUNTIME.auth.token,
-        )
-    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.post_history')
+    await plugin_runtime().dispatch_configured_lifecycle('startup', 'startup.plugins')
 
 
 @app.on_event('shutdown')
@@ -190,16 +162,7 @@ async def _shutdown_plugin_lifecycle_coordinator() -> None:
     drained = await asyncio.to_thread(_ASYNC_TURNS.drain, 60.0)
     if not drained:
         audit('adapter_turn_shutdown_drain_timed_out', {})
-    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_history_stop')
-    if _LEGACY_REPLY_TRANSPORT_ENABLED:
-        from qq_agent_service.app.private_history_reconciler import stop_private_history_reconciler
-        from qq_agent_service.app.qqma_session_mirror import stop_listener
-
-        stop_private_history_reconciler()
-    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop')
-    if _LEGACY_REPLY_TRANSPORT_ENABLED:
-        stop_listener()
-    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.post_mirror_stop')
+    await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')
     audit('plugin_lifecycle_shutdown_complete', {})
 AUDIT_PATH = BASE / 'logs/audit.jsonl'
 QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
@@ -516,26 +479,11 @@ def safe_log_excerpt(path: Path, limit: int = 100) -> list[str]:
 @app.get('/health')
 async def health():
     plugin_health = plugin_runtime().collect_configured_health_projections()
-    response = {
+    return {
         'status': 'ok',
         'service': 'qqagent-unified',
         **plugin_health,
     }
-    if _LEGACY_REPLY_TRANSPORT_ENABLED:
-        from qq_agent_service.app.qqma_session_mirror import ensure_listener, listener_status
-
-        mirror_cfg = (CFG.get('qqma_session_mirror', {}) or {}) if isinstance(CFG, dict) else {}
-        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-        mirror_status = listener_status()
-        if bool(mirror_cfg.get('enabled', True)) and not bool(mirror_status.get('alive')):
-            mirror_status = ensure_listener(
-                worker_url=str(mirror_cfg.get('worker_url') or persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916'),
-                interval_seconds=float(mirror_cfg.get('interval_seconds', 2.0) or 2.0),
-                dry_run=bool(mirror_cfg.get('dry_run', False) or staging_outbound_dry_run()),
-                max_workers=int(mirror_cfg.get('max_workers') or 1),
-            ).get('after', mirror_status)
-        response['qqma_mirror_listener'] = mirror_status
-    return response
 
 
 @app.get('/static/{asset_root}/{file_path:path}')
