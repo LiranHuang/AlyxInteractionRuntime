@@ -472,10 +472,21 @@ def _valid_qqma_output_state(value: Any) -> dict[str, Any] | None:
 
 def declared_qqma_model_metadata_keys() -> set[str]:
     """Union the enabled output stages and event consumers."""
-    keys = set(_PLUGIN_RUNTIME.qqma_event_metadata_keys())
+    keys = {
+        str(item.get('field') or '')
+        for item in _PLUGIN_RUNTIME.qqma_model_output_fields()
+        if isinstance(item, dict) and str(item.get('field') or '')
+    }
+    keys.update(_PLUGIN_RUNTIME.qqma_event_metadata_keys())
     for stage in _PLUGIN_RUNTIME.qqma_output_postprocessors():
         keys.update(stage.get('metadata_keys') or [])
     return keys
+
+
+def declared_qqma_model_output_fields(*, runtime: Any | None = None) -> list[dict[str, Any]]:
+    """Expose the enabled plugin-owned response fragments to AIR's compiler."""
+    selected_runtime = runtime or _PLUGIN_RUNTIME
+    return [deepcopy(item) for item in selected_runtime.qqma_model_output_fields()]
 
 
 def run_qqma_output_postprocessors(

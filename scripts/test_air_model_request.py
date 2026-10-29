@@ -3,6 +3,8 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
+import yaml
+
 from qq_agent_service.app.air_model_request import (
     MODEL_REQUEST_CONTRACT,
     MODEL_RESPONSE_CONTRACT,
@@ -11,6 +13,25 @@ from qq_agent_service.app.air_model_request import (
     validate_model_response,
 )
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
+from qqa_plugin_sdk import PluginManifest, PluginServices
+
+
+def _affinity_output_field() -> dict:
+    return {
+        "plugin": "persona_progression",
+        "field": "affinity",
+        "manifest_position": 1,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["delta_affinity", "confidence"],
+            "properties": {
+                "delta_affinity": {"type": "integer", "minimum": -3, "maximum": 3},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+        },
+    }
 
 
 def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt() -> None:
@@ -112,8 +133,148 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
             raise AssertionError("invalid AIR model response was accepted")
 
 
+def test_plugin_declarations_extend_the_same_strict_response_contract() -> None:
+    fields = [_affinity_output_field()]
+    contract = model_response_contract(fields)
+    assert contract["field_owners"] == {"metadata.affinity": "persona_progression"}
+    assert contract["schema"]["properties"]["metadata"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {"affinity": fields[0]["schema"]},
+    }
+    valid = {
+        "contract": MODEL_RESPONSE_CONTRACT,
+        "reply": "结构化回复",
+        "safety": "ok",
+        "reason": "",
+        "metadata": {"affinity": {"delta_affinity": 1, "confidence": 0.9}},
+    }
+    assert validate_model_response(valid, contract) is valid
+    for invalid in (
+        {**valid, "metadata": {"affinity": {"delta_affinity": 9, "confidence": 0.9}}},
+        {**valid, "metadata": {"moderation_actions": []}},
+    ):
+        try:
+            validate_model_response(invalid, contract)
+        except ValueError as exc:
+            assert "AIR model response schema mismatch" in str(exc)
+        else:
+            raise AssertionError("invalid plugin output was accepted")
+
+
+def test_response_contract_rejects_inconsistent_field_ownership() -> None:
+    contract = model_response_contract([_affinity_output_field()])
+    for invalid in (
+        {**contract, "field_owners": {}},
+        {**contract, "field_owners": {"metadata.affinity": ""}},
+        {**contract, "field_owners": {**contract["field_owners"], "metadata.ghost": "ghost"}},
+        {
+            **contract,
+            "schema": {
+                **contract["schema"],
+                "properties": {
+                    **contract["schema"]["properties"],
+                    "reply": {"type": "string"},
+                },
+            },
+        },
+    ):
+        try:
+            validate_model_response({
+                "contract": MODEL_RESPONSE_CONTRACT,
+                "reply": "结构化回复",
+                "safety": "ok",
+                "reason": "",
+                "metadata": {"affinity": {"delta_affinity": 1, "confidence": 0.9}},
+            }, invalid)
+        except ValueError as exc:
+            assert str(exc) == "invalid AIR model response contract"
+        else:
+            raise AssertionError("inconsistent AIR field ownership was accepted")
+
+
+def test_plugin_runtime_reset_reloads_enabled_model_output_schema(tmp_path: Path) -> None:
+    config_path = tmp_path / "plugins.yaml"
+    entry = {
+        "name": "dynamic_plugin",
+        "module": "tests.dynamic_plugin_not_loaded",
+        "enabled": False,
+        "qqma_event_metadata_keys": ["dynamic_value"],
+        "qqma_model_output_schema": {"dynamic_value": {"type": "integer"}},
+    }
+    config_path.write_text(yaml.safe_dump({"plugins": [entry]}, sort_keys=False), encoding="utf-8")
+    runtime = PluginRuntime(config_path=config_path, services=PluginServices())
+
+    assert runtime.qqma_model_output_fields() == []
+    entry["enabled"] = True
+    entry["qqma_model_output_schema"]["dynamic_value"] = {
+        "type": "integer", "minimum": 1, "maximum": 9,
+    }
+    config_path.write_text(yaml.safe_dump({"plugins": [entry]}, sort_keys=False), encoding="utf-8")
+    runtime.reset()
+
+    assert runtime.qqma_model_output_fields() == [{
+        "plugin": "dynamic_plugin",
+        "field": "dynamic_value",
+        "schema": {"type": "integer", "minimum": 1, "maximum": 9},
+        "manifest_position": 0,
+    }]
+
+
+def test_plugin_host_rejects_ambiguous_model_output_ownership() -> None:
+    schema = _affinity_output_field()["schema"]
+    manifests = [
+        PluginManifest(
+            name="first", module="plugins.first",
+            qqma_model_output_schema={"affinity": schema},
+            qqma_event_metadata_keys=["affinity"],
+        ),
+        PluginManifest(
+            name="second", module="plugins.second",
+            qqma_model_output_schema={"affinity": schema},
+            qqma_event_metadata_keys=["affinity"],
+        ),
+    ]
+    host = PluginHost(manifests=manifests, services=PluginServices())
+    assert host.qqma_model_output_fields() == []
+
+
+def test_plugin_host_rejects_model_output_without_same_plugin_consumer() -> None:
+    audits: list[tuple[str, dict]] = []
+    manifest = PluginManifest(
+        name="orphan", module="plugins.orphan",
+        qqma_model_output_schema={"orphan_value": {"type": "integer"}},
+    )
+    host = PluginHost(
+        manifests=[manifest],
+        services=PluginServices(logger=lambda event, payload: audits.append((event, payload))),
+    )
+    assert host.qqma_model_output_fields() == []
+    assert audits == [(
+        "qqma_model_output_schema_consumer_missing",
+        {"plugin": "orphan", "fields": ["orphan_value"]},
+    )]
+
+
+def test_configured_plugins_compile_one_owned_model_output_contract() -> None:
+    host = PluginHost(load_plugin_manifests(), PluginServices())
+    contract = model_response_contract(host.qqma_model_output_fields())
+    assert contract["field_owners"] == {
+        "metadata.item_changes": "economy",
+        "metadata.meme_learning": "meme_learning",
+        "metadata.memory_build_evidence": "memory",
+        "metadata.affinity": "persona_progression",
+        "metadata.scene": "persona_progression",
+        "metadata.moderation_actions": "moderation",
+    }
+
+
 def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_path: Path) -> None:
-    runtime = AirTaskRuntime(tmp_path / "tasks.sqlite3")
+    fields = [_affinity_output_field()]
+    runtime = AirTaskRuntime(
+        tmp_path / "tasks.sqlite3",
+        model_output_fields_provider=lambda: fields,
+    )
     try:
         submitted = runtime.submit_model_task({
             "message_id": "message-1",
@@ -134,5 +295,5 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
     assert request["task_type"] == "chat"
     assert request["content"] == [{"type": "text", "text": "hello adapter"}]
     assert request["extra_system_prompt"].startswith("【AIR 模型回复契约】")
-    assert request["response_contract"] == model_response_contract()
+    assert request["response_contract"] == model_response_contract(fields)
     assert request["prompt_plan"] == {}

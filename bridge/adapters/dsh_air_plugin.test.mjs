@@ -9,12 +9,17 @@ const RESPONSE_CONTRACT = {
   contract: 'air-model-response.v1',
   format: 'json_schema',
   strict: true,
+  field_owners: { 'metadata.affinity': 'persona_progression' },
   schema: {
     type: 'object', additionalProperties: false,
     required: ['contract', 'reply', 'safety', 'reason', 'metadata'],
     properties: {
       contract: { const: 'air-model-response.v1' }, reply: { type: 'string' },
-      safety: { type: 'string' }, reason: { type: 'string' }, metadata: { type: 'object' },
+      safety: { type: 'string' }, reason: { type: 'string' },
+      metadata: {
+        type: 'object', additionalProperties: false,
+        properties: { affinity: { type: 'object' } },
+      },
       profile: { type: 'object' }, backend_used: { type: 'string' },
     },
   },
@@ -135,6 +140,7 @@ test('claimed AIR task binds a DSH Session and returns the final reply through A
   assert.equal(mcpCalls[1][1].reply.contract, 'air-model-response.v1');
   assert.equal(mcpCalls[1][1].reply.reply, 'DSH reply');
   assert.equal(mcpCalls[1][1].reply.backend_used, 'dsh');
+  assert.deepEqual(mcpCalls[1][1].reply.metadata, {});
   assert.equal(fixture.calls.find(([kind]) => kind === 'prompt')[1].content[0].text, 'hello');
   assert.match(fixture.sections[0].text, /air-model-response\.v1/);
 });

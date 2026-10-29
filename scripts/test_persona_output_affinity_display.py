@@ -2,13 +2,37 @@
 from __future__ import annotations
 
 import sys
+import os
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+_TEST_ENV = tempfile.TemporaryDirectory(prefix='persona-output-contract-')
+_RUNTIME_ROOT = Path(_TEST_ENV.name)
+(_RUNTIME_ROOT / 'alyx-runtime.runtime-config.yaml').write_text(
+    'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'plugins.yaml').write_text(
+    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    encoding='utf-8',
+)
+(_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
+(_RUNTIME_ROOT / 'openclaw').write_text('', encoding='utf-8')
+os.environ.update({
+    'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'OPENCLAW_CONFIG_PATH': str(_RUNTIME_ROOT / 'openclaw.json'),
+    'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
+})
+
+from qqa_core import PluginHost, load_plugin_manifests
 from qqa_plugin_sdk import PluginContext, PluginServices
+from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT, model_response_contract, validate_model_response
 from plugins.persona_progression import plugin as persona_module
 
 
@@ -24,13 +48,13 @@ class _Profile:
         }
 
 
-def _output_context(reply: str) -> PluginContext:
+def _output_context(reply: str, metadata: dict | None = None) -> PluginContext:
     return PluginContext.from_legacy('', {
         '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
         '_qqa_internal_payload': {
             'state': {
                 'reply': reply,
-                'metadata': {
+                'metadata': metadata or {
                     'user_id': 'u-1',
                     'affinity': {
                         'delta': 2,
@@ -46,6 +70,51 @@ def _output_context(reply: str) -> PluginContext:
             'context': {'actor_user_id': 'u-1', 'group_id': 'g-1', 'message_id': 'm-1'},
         },
     })
+
+
+def test_manifest_contract_validates_and_persona_consumes_affinity() -> None:
+    host = PluginHost(
+        manifests=load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml'),
+        services=PluginServices(),
+    )
+    fields = host.qqma_model_output_fields()
+    contract = model_response_contract(fields)
+    assert contract['field_owners']['metadata.affinity'] == 'persona_progression'
+    response = {
+        'contract': MODEL_RESPONSE_CONTRACT,
+        'reply': '收到喵',
+        'safety': 'ok',
+        'reason': '',
+        'metadata': {
+            'affinity': {
+                'delta_affinity': 2,
+                'delta_trust': -1,
+                'event_type': 'relationship_positive',
+                'scene_id': 'test_scene',
+                'branch_flag': 'accepted',
+                'chapter_progress_delta': 3,
+                'confidence': 0.9,
+                'reason_tag': 'test',
+                'key_memory': '',
+                'key_memories': [],
+            },
+        },
+    }
+    validate_model_response(response, contract)
+    original_load = persona_module.load_user_profile
+    original_context = persona_module.get_affinity_context
+    try:
+        persona_module.load_user_profile = lambda user_id: {'user_id': user_id}
+        persona_module.get_affinity_context = lambda _profile: {'status': {
+            'score_display': '64', 'stage': '熟悉', 'trust_score': 55, 'chapter_progress': 18,
+        }}
+        plugin = persona_module.PersonaProgressionPlugin(services=PluginServices(profile=_Profile()))
+        decision = plugin.on_message(_output_context(response['reply'], response['metadata'])).payload['decision']
+    finally:
+        persona_module.load_user_profile = original_load
+        persona_module.get_affinity_context = original_context
+    assert decision['outcome'] == 'available'
+    assert any(event['event_type'] == 'affinity_delta_received' for event in decision['state']['audit_events'])
 
 
 def test_persona_output_stage_owns_visible_affinity_display() -> None:
@@ -79,6 +148,7 @@ def test_generic_outbound_keeps_no_affinity_business_policy() -> None:
 
 
 if __name__ == '__main__':
+    test_manifest_contract_validates_and_persona_consumes_affinity()
     test_persona_output_stage_owns_visible_affinity_display()
     test_generic_outbound_keeps_no_affinity_business_policy()
     print('OK: persona output owns visible affinity display')

@@ -42,7 +42,7 @@ def _model_response(reply: str) -> dict:
 
 def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
     with tempfile.TemporaryDirectory() as td:
-        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
         payload = {
             'message_id': 'message-1', 'task_type': 'chat', 'content': 'hello',
             '_openclaw_ingress': {'account_id': 'alyx'},
@@ -50,7 +50,8 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             '_air_delivery_context': {'request': {'scene': 'group'}},
         }
         try:
-            with patch.object(model_backend, 'load_config', lambda: {'model_backend': {'mode': 'air_mcp'}}), \
+            with patch.dict(os.environ, {'ALYX_MODEL_BACKEND_MODE': 'air_mcp'}), \
+                 patch.object(model_backend, 'load_config', lambda: {'model_backend': {'mode': 'air_mcp'}}), \
                  patch.object(model_backend, 'get_air_task_runtime', lambda: runtime):
                 result = model_backend.generate_reply(payload, 1)
             assert result['reply_suppressed'] is True
@@ -67,7 +68,7 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
 
 def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
     with tempfile.TemporaryDirectory() as td:
-        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
         payload = {
             'task_type': 'newcomer_joined', 'content': 'welcome',
             'current_user_message': 'welcome',
@@ -95,7 +96,7 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
 
 def test_air_mcp_completion_rejects_unversioned_reply() -> None:
     with tempfile.TemporaryDirectory() as td:
-        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3')
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
         runtime.submit('task-1', 'alyx', 'private:1', {'content': 'hello'}, activate=True)
         assert runtime.claim('alyx', 'dsh') is not None
         runtime.bind_session('task-1', 'alyx', 'dsh', 'backend-session')
@@ -106,6 +107,88 @@ def test_air_mcp_completion_rejects_unversioned_reply() -> None:
         else:
             raise AssertionError('unversioned AIR completion was accepted')
         assert runtime.status('task-1', 'alyx')['state'] == 'claimed'
+        runtime.close()
+
+
+def test_air_mcp_completion_uses_the_exact_contract_stored_with_the_task() -> None:
+    fields = [{
+        'plugin': 'persona_progression', 'field': 'affinity', 'manifest_position': 1,
+        'schema': {
+            'type': 'object', 'additionalProperties': False,
+            'required': ['delta_affinity'],
+            'properties': {'delta_affinity': {'type': 'integer', 'minimum': -3, 'maximum': 3}},
+        },
+    }]
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(
+            Path(td) / 'tasks.sqlite3',
+            model_output_fields_provider=lambda: fields,
+        )
+        submitted = runtime.submit_model_task({
+            'message_id': 'message-contract', 'task_type': 'chat', 'content': 'hello',
+            '_openclaw_ingress': {'account_id': 'alyx'},
+            '_air_session_id': 'private:1',
+        }, {'scene': 'private'})
+        claimed = runtime.claim('alyx', 'dsh')
+        assert claimed is not None
+        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session')
+        invalid = _model_response('bad')
+        invalid['metadata'] = {'affinity': {'delta_affinity': 8}}
+        try:
+            runtime.complete(submitted['task_id'], 'alyx', 'dsh', invalid)
+        except ValueError as exc:
+            assert 'AIR model response schema mismatch' in str(exc)
+        else:
+            raise AssertionError('task-specific plugin schema was not enforced')
+        valid = _model_response('good')
+        valid['metadata'] = {'affinity': {'delta_affinity': 2}}
+        runtime.complete(submitted['task_id'], 'alyx', 'dsh', valid)
+        assert runtime.result(submitted['task_id'], 'alyx')['metadata']['affinity']['delta_affinity'] == 2
+        runtime.close()
+
+
+def test_new_tasks_recompile_plugin_schema_while_old_tasks_keep_their_snapshot() -> None:
+    dynamic_fields: list[dict] = []
+    affinity_field = {
+        'plugin': 'persona_progression', 'field': 'affinity', 'manifest_position': 1,
+        'schema': {
+            'type': 'object', 'additionalProperties': False,
+            'required': ['delta_affinity'],
+            'properties': {'delta_affinity': {'type': 'integer', 'minimum': -3, 'maximum': 3}},
+        },
+    }
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(
+            Path(td) / 'tasks.sqlite3',
+            model_output_fields_provider=lambda: list(dynamic_fields),
+        )
+        old = runtime.submit_model_task({
+            'message_id': 'before-schema-update', 'task_type': 'chat', 'content': 'before',
+            '_openclaw_ingress': {'account_id': 'alyx'}, '_air_session_id': 'private:1',
+        }, {'scene': 'private'})
+        dynamic_fields.append(affinity_field)
+        new = runtime.submit_model_task({
+            'message_id': 'after-schema-update', 'task_type': 'chat', 'content': 'after',
+            '_openclaw_ingress': {'account_id': 'alyx'}, '_air_session_id': 'private:2',
+        }, {'scene': 'private'})
+
+        old_task = runtime.claim('alyx', 'dsh')
+        assert old_task is not None and old_task['task_id'] == old['task_id']
+        assert old_task['payload']['model_request']['response_contract']['field_owners'] == {}
+        runtime.bind_session(old['task_id'], 'alyx', 'dsh', 'backend-old')
+        old_reply = _model_response('old')
+        runtime.complete(old['task_id'], 'alyx', 'dsh', old_reply)
+
+        new_task = runtime.claim('alyx', 'dsh')
+        assert new_task is not None and new_task['task_id'] == new['task_id']
+        assert new_task['payload']['model_request']['response_contract']['field_owners'] == {
+            'metadata.affinity': 'persona_progression',
+        }
+        runtime.bind_session(new['task_id'], 'alyx', 'dsh', 'backend-new')
+        new_reply = _model_response('new')
+        new_reply['metadata'] = {'affinity': {'delta_affinity': 2}}
+        runtime.complete(new['task_id'], 'alyx', 'dsh', new_reply)
+        assert runtime.result(new['task_id'], 'alyx')['metadata'] == new_reply['metadata']
         runtime.close()
 
 

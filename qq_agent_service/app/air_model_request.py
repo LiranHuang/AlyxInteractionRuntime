@@ -34,12 +34,17 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
         "reply": {"type": "string", "minLength": 1, "maxLength": 100_000},
         "safety": {"type": "string", "enum": ["ok", "refused"]},
         "reason": {"type": "string", "maxLength": 2_000},
-        "metadata": {"type": "object"},
+        "metadata": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+        },
         "profile": {"type": "object"},
         "backend_used": {"type": "string", "minLength": 1, "maxLength": 128},
     },
 }
-_MODEL_RESPONSE_VALIDATOR = Draft202012Validator(MODEL_RESPONSE_SCHEMA)
+_MODEL_OUTPUT_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_MODEL_RESPONSE_CONTRACT_MAX_BYTES = 128_000
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -366,18 +371,46 @@ def extra_system_prompt_for_payload(payload: dict[str, Any]) -> str:
     return str(execution_profile_for_payload(payload).get("extra_system_prompt") or "")
 
 
-def model_response_contract() -> dict[str, Any]:
-    """Return the one backend-neutral structured response contract owned by AIR."""
-    return {
+def model_response_contract(plugin_output_fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Compile the one response contract from enabled plugin declarations."""
+    schema = copy.deepcopy(MODEL_RESPONSE_SCHEMA)
+    metadata_properties = schema["properties"]["metadata"]["properties"]
+    field_owners: dict[str, str] = {}
+    for item in plugin_output_fields or []:
+        if not isinstance(item, dict) or set(item) - {"plugin", "field", "schema", "manifest_position"}:
+            raise ValueError("invalid AIR plugin model-output declaration")
+        plugin = str(item.get("plugin") or "").strip()
+        field_name = str(item.get("field") or "").strip()
+        field_schema = item.get("schema")
+        if (
+            not plugin
+            or not _MODEL_OUTPUT_FIELD.fullmatch(field_name)
+            or field_name in metadata_properties
+            or not isinstance(field_schema, dict)
+        ):
+            raise ValueError("invalid AIR plugin model-output declaration")
+        try:
+            Draft202012Validator.check_schema(field_schema)
+        except Exception as exc:
+            raise ValueError("invalid AIR plugin model-output schema") from exc
+        metadata_properties[field_name] = copy.deepcopy(field_schema)
+        field_owners[f"metadata.{field_name}"] = plugin
+    contract = {
         "contract": MODEL_RESPONSE_CONTRACT,
         "format": "json_schema",
         "strict": True,
-        "schema": copy.deepcopy(MODEL_RESPONSE_SCHEMA),
+        "schema": schema,
+        "field_owners": field_owners,
     }
+    encoded = json.dumps(contract, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > _MODEL_RESPONSE_CONTRACT_MAX_BYTES:
+        raise ValueError("AIR model response contract is too large")
+    return contract
 
 
-def model_response_system_prompt() -> str:
-    schema = json.dumps(MODEL_RESPONSE_SCHEMA, ensure_ascii=False, separators=(",", ":"))
+def model_response_system_prompt(response_contract: dict[str, Any] | None = None) -> str:
+    contract = response_contract or model_response_contract()
+    schema = json.dumps(contract["schema"], ensure_ascii=False, separators=(",", ":"))
     return (
         "【AIR 模型回复契约】\n"
         "本轮最终回复必须只包含一个 JSON 对象，不得添加 Markdown 代码围栏、解释或前后文字。"
@@ -386,12 +419,71 @@ def model_response_system_prompt() -> str:
     )
 
 
-def validate_model_response(reply: Any) -> dict[str, Any]:
+def _validated_model_response_contract(response_contract: Any) -> dict[str, Any]:
+    """Validate the closed contract envelope and its field ownership map."""
+    if (
+        not isinstance(response_contract, dict)
+        or set(response_contract) != {"contract", "format", "strict", "schema", "field_owners"}
+        or response_contract.get("contract") != MODEL_RESPONSE_CONTRACT
+        or response_contract.get("format") != "json_schema"
+        or response_contract.get("strict") is not True
+        or not isinstance(response_contract.get("schema"), dict)
+        or not isinstance(response_contract.get("field_owners"), dict)
+    ):
+        raise ValueError("invalid AIR model response contract")
+    schema = response_contract["schema"]
+    metadata_schema = (
+        schema.get("properties", {}).get("metadata")
+        if isinstance(schema.get("properties"), dict) else None
+    )
+    metadata_properties = (
+        metadata_schema.get("properties")
+        if isinstance(metadata_schema, dict) else None
+    )
+    owners = response_contract["field_owners"]
+    expected_paths = {
+        f"metadata.{field_name}"
+        for field_name in metadata_properties or {}
+    } if isinstance(metadata_properties, dict) else set()
+    if (
+        not isinstance(metadata_schema, dict)
+        or metadata_schema.get("type") != "object"
+        or metadata_schema.get("additionalProperties") is not False
+        or not isinstance(metadata_properties, dict)
+        or set(owners) != expected_paths
+        or any(
+            not isinstance(owner, str)
+            or not owner.strip()
+            or not _MODEL_OUTPUT_FIELD.fullmatch(path.removeprefix("metadata."))
+            for path, owner in owners.items()
+        )
+    ):
+        raise ValueError("invalid AIR model response contract")
+    try:
+        Draft202012Validator.check_schema(schema)
+    except Exception as exc:
+        raise ValueError("invalid AIR model response contract") from exc
+    reconstructed = model_response_contract([
+        {
+            "plugin": owners[f"metadata.{field_name}"],
+            "field": field_name,
+            "schema": field_schema,
+        }
+        for field_name, field_schema in metadata_properties.items()
+    ])
+    if response_contract != reconstructed:
+        raise ValueError("invalid AIR model response contract")
+    return response_contract
+
+
+def validate_model_response(reply: Any, response_contract: dict[str, Any] | None = None) -> dict[str, Any]:
     """Reject any adapter completion that does not match AIR's canonical schema."""
     if not isinstance(reply, dict):
         raise ValueError("AIR model response must be a JSON object")
+    contract = _validated_model_response_contract(response_contract or model_response_contract())
+    schema = contract["schema"]
     try:
-        _MODEL_RESPONSE_VALIDATOR.validate(reply)
+        Draft202012Validator(schema).validate(reply)
     except ValidationError as exc:
         location = ".".join(str(part) for part in exc.absolute_path) or "$"
         raise ValueError(f"AIR model response schema mismatch at {location}") from exc
@@ -410,7 +502,11 @@ def direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def build_model_request(payload: dict[str, Any]) -> dict[str, Any]:
+def build_model_request(
+    payload: dict[str, Any],
+    *,
+    plugin_output_fields: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Compile one already-routed AIR turn for any external model adapter."""
     if not isinstance(payload, dict):
         raise ValueError("invalid AIR model payload")
@@ -433,15 +529,16 @@ def build_model_request(payload: dict[str, Any]) -> dict[str, Any]:
         "data": item["content"],
         "name": item["fileName"],
     } for item in attachments)
+    response_contract = model_response_contract(plugin_output_fields)
     extra_system_prompt = "\n\n".join(filter(None, (
         extra_system_prompt_for_payload(prompt_payload).strip(),
-        model_response_system_prompt(),
+        model_response_system_prompt(response_contract),
     )))
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
         "content": content,
         "extra_system_prompt": extra_system_prompt,
-        "response_contract": model_response_contract(),
+        "response_contract": response_contract,
         "prompt_plan": dict(prompt_payload.get("_prompt_plan") or {}) if isinstance(prompt_payload.get("_prompt_plan"), dict) else {},
     }

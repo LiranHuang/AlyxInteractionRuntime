@@ -128,6 +128,7 @@ function validateModelRequest(task) {
   const schema = response?.schema;
   if (!response || response.contract !== MODEL_RESPONSE_CONTRACT || response.format !== 'json_schema' || response.strict !== true ||
       !schema || schema.type !== 'object' || schema.additionalProperties !== false ||
+      !response.field_owners || typeof response.field_owners !== 'object' || Array.isArray(response.field_owners) ||
       schema.properties?.contract?.const !== MODEL_RESPONSE_CONTRACT || !Array.isArray(schema.required) ||
       !['contract', 'reply', 'safety', 'reason', 'metadata'].every(name => schema.required.includes(name))) {
     throw new Error('AIR model response contract mismatch');
@@ -218,7 +219,6 @@ export async function processClaimedTask(ctx, profile, client, task, signal = Ab
   if (output.status !== 'completed' || typeof output.text !== 'string' || !output.text.trim()) throw new Error(`DSH turn ended without a final reply: ${output.status}`);
   const response = parseModelResponse(output.text, modelRequest.response_contract);
   response.backend_used = 'dsh';
-  response.metadata = { ...response.metadata, backend_session_id: backendSessionId, event_seq: output.seq };
   return mcpValue(await client.callTool('air.task.complete', {
     task_id: task.task_id,
     account_id: profile.accountId,

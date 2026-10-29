@@ -223,6 +223,27 @@ class AirTaskStore:
             'delivery_error': str(row[10] or ''),
         }
 
+    def completion_response_contract(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+    ) -> dict[str, Any] | None:
+        """Read the immutable task-specific contract for its current owner."""
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        row = self.db.execute(
+            'SELECT state,owner,payload FROM air_tasks WHERE task_id=? AND account=?',
+            (task_id, account),
+        ).fetchone()
+        if not row or row[0] not in ('claimed', 'completed') or row[1] != owner:
+            raise TaskConflict('task ownership mismatch')
+        payload = json.loads(row[2])
+        request = payload.get('model_request') if isinstance(payload, dict) else None
+        contract = request.get('response_contract') if isinstance(request, dict) else None
+        return dict(contract) if isinstance(contract, dict) else None
+
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> None:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')

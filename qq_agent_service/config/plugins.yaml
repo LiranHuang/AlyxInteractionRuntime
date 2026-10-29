@@ -67,6 +67,19 @@ plugins:
   qqma_prompt_context_enrichment:
     operation: economy.qqma_prompt_context.v1
     worker_context_keys: [cat_feeding_inventory]
+  qqma_model_output_schema:
+    item_changes:
+      type: array
+      maxItems: 8
+      items:
+        type: object
+        additionalProperties: false
+        required: [item_id, delta, reason]
+        properties:
+          item_id: {type: string, minLength: 1, maxLength: 80}
+          name: {type: string, maxLength: 120}
+          delta: {type: integer, minimum: -99, maximum: 99}
+          reason: {type: string, maxLength: 120}
   qqma_output_postprocessors:
   - name: economy_cat_items
     operation: economy.qqma_output_cat_items.v1
@@ -710,6 +723,42 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: meme_learning.qqma_prompt_fragments.v1
+  qqma_model_output_schema:
+    meme_learning:
+      type: object
+      additionalProperties: false
+      required: [learn, decision, proposals]
+      properties:
+        learn: {type: boolean}
+        decision: {type: string, maxLength: 24}
+        proposals:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, expression_rule, confidence]
+            properties:
+              kind: {type: string, minLength: 1, maxLength: 80}
+              decision: {type: string, maxLength: 80}
+              expression_rule: {type: string, minLength: 1, maxLength: 500}
+              usage_context: {type: string, maxLength: 500}
+              safety_classification: {type: string, maxLength: 80}
+              confidence: {type: number, minimum: 0, maximum: 1}
+              evidence: {type: string, maxLength: 500}
+              reason: {type: string, maxLength: 500}
+              evidence_message_ids:
+                type: array
+                maxItems: 8
+                items: {type: string, pattern: '^[0-9]{1,20}$'}
+              avoid_contexts:
+                type: array
+                maxItems: 8
+                items: {type: string, maxLength: 240}
+              forbidden_contexts:
+                type: array
+                maxItems: 8
+                items: {type: string, maxLength: 240}
   permissions:
   - meme_learning.candidates
   - meme_learning.feedback
@@ -733,6 +782,7 @@ plugins:
     feedback:
       auto_promote_score: 3
 - name: memory
+  qqma_event_metadata_keys: [memory_build_evidence]
   module: plugins.memory.plugin
   factory: create_plugin
   priority: 47
@@ -740,6 +790,21 @@ plugins:
   qqma_prompt_injection:
     operation: memory.qqma_prompt_fragments.v1
     required_task_types: [group_proactive_topic]
+  qqma_model_output_schema:
+    memory_build_evidence:
+      type: object
+      additionalProperties: false
+      required: [subject_user_id, group_id, evidence_message_ids, confidence, reason]
+      properties:
+        subject_user_id: {type: string, pattern: '^[0-9]{5,20}$'}
+        group_id: {type: string, pattern: '^([0-9]{5,20})?$'}
+        evidence_message_ids:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: {type: string, minLength: 1, maxLength: 80}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        reason: {type: string, maxLength: 180}
   qqma_output_postprocessors:
   - name: memory_topic_guard
     operation: memory.qqma_output_topic_guard.v1
@@ -1007,7 +1072,6 @@ plugins:
       enabled_groups: []
       disabled_groups: []
 - name: interaction_trigger
-  qqma_event_metadata_keys: [memory_build_evidence]
   module: plugins.interaction_trigger.plugin
   factory: create_plugin
   priority: 59
@@ -1143,6 +1207,55 @@ plugins:
   - namespace: sticker
     operation: persona_progression.resolve_outbound_presentation_token.v1
     asset_root: persona-stickers
+  qqma_model_output_schema:
+    scene:
+      type: object
+      additionalProperties: false
+      required: [number, text, confidence]
+      properties:
+        number: {type: integer, minimum: 1, maximum: 3}
+        text: {type: string, maxLength: 160}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        outfit:
+          type: object
+          additionalProperties: false
+          required: [action]
+          properties:
+            action: {type: string, enum: [add, add_and_set_current, set_current]}
+            id: {type: string, maxLength: 80}
+            name: {type: string, maxLength: 120}
+            prompt: {type: string, maxLength: 500}
+    affinity:
+      type: object
+      additionalProperties: false
+      required: [delta_affinity, delta_trust, event_type, confidence, reason_tag]
+      properties:
+        delta_affinity: {type: integer, minimum: -3, maximum: 3}
+        delta_trust: {type: integer, minimum: -3, maximum: 3}
+        event_type: {type: string, minLength: 1, maxLength: 40}
+        scene_id: {type: string, maxLength: 64}
+        branch_flag: {type: string, maxLength: 64}
+        chapter_progress_delta: {type: [integer, 'null'], minimum: 0, maximum: 5}
+        confidence: {type: number, minimum: 0, maximum: 1}
+        reason_tag: {type: string, minLength: 1, maxLength: 40}
+        key_memory: {type: string, maxLength: 120}
+        key_memories:
+          type: array
+          maxItems: 4
+          items: {type: string, maxLength: 120}
+        chapter_unlock:
+          type: object
+          additionalProperties: false
+          required: [requested, target_chapter, field, event_id, interaction_type, evidence, confidence]
+          properties:
+            requested: {type: boolean}
+            target_chapter: {type: integer, minimum: 0}
+            field: {type: string, maxLength: 80}
+            event_id: {type: string, maxLength: 80}
+            interaction_type: {type: string, maxLength: 40}
+            evidence: {type: string, maxLength: 240}
+            image_prompt: {type: string, maxLength: 500}
+            confidence: {type: number, minimum: 0, maximum: 1}
   qqma_output_postprocessors:
   - name: persona_scene_wardrobe
     operation: persona_progression.qqma_output_scene_wardrobe.v1
@@ -1175,6 +1288,31 @@ plugins:
   enabled: true
   qqma_prompt_injection:
     operation: moderation.qqma_prompt_fragments.v1
+  qqma_model_output_schema:
+    moderation_actions:
+      type: array
+      maxItems: 8
+      items:
+        type: object
+        additionalProperties: false
+        required: [action, reason]
+        properties:
+          action: {type: string, enum: [recall, mute, unmute, kick, set_group_card, set_group_special_title, set_essence, poke, niuniu_penalty]}
+          group_id: {type: string, pattern: '^[0-9]{5,20}$'}
+          target_user_id: {type: string, pattern: '^[0-9]{5,20}$'}
+          evidence_message_id: {type: string, minLength: 1, maxLength: 120}
+          duration_seconds: {type: integer, minimum: -1, maximum: 259200}
+          reason: {type: string, maxLength: 160}
+          category: {type: string, maxLength: 80}
+          card: {type: string, maxLength: 80}
+          title: {type: string, maxLength: 40}
+          target_name: {type: string, maxLength: 40}
+          lock_rounds: {type: integer, minimum: 0, maximum: 99}
+  qqma_output_postprocessors:
+  - name: moderation_actions
+    operation: moderation.qqma_output_actions.v1
+    order: 40
+    metadata_keys: [moderation_actions]
   permissions:
   - moderation.spam_guard
   - moderation.qqma_actions

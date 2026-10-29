@@ -6,6 +6,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'moderation.qqma_prompt_fragments.v1'
+QQMA_OUTPUT_ACTIONS_OPERATION = 'moderation.qqma_output_actions.v1'
 GROUP_RECALL_POLICY_OPERATION = 'moderation.group_recall_policy.v1'
 USER_POKE_REPLY_OPERATION = 'moderation.user_poke_reply.v1'
 GROUP_SESSION_REFUSAL_OPERATION = 'moderation.group_session_refusal.v1'
@@ -34,6 +35,16 @@ class ModerationPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '')
+        if operation == QQMA_OUTPUT_ACTIONS_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            payload = payload if isinstance(payload, dict) else {}
+            try:
+                decision = self.qqma_output_actions(payload)
+            except Exception as exc:
+                decision = {'outcome': 'failed', 'error': exc.__class__.__name__}
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'moderation_operation': operation, 'decision': decision,
+            })
         if operation == GROUP_SESSION_REFUSAL_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
@@ -132,20 +143,51 @@ class ModerationPlugin:
                 return {'outcome': 'handled', 'result': {'category': category, 'reply': GROUP_SESSION_C_REFUSAL_REPLY}}
         return {'outcome': 'pass'}
 
-    def on_event(self, event: dict[str, Any]) -> PluginResult:
-        if str(event.get('event_type') or '') != 'qqa.qqma_moderation_actions.v1':
-            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
-        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+    def qqma_output_actions(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Consume only this plugin's declared action field in the output chain."""
+        state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+        context = payload.get('context') if isinstance(payload.get('context'), dict) else None
+        if (
+            state is None or context is None
+            or set(state) != {'reply', 'metadata', 'audit_events', 'media', 'delivery_effects'}
+            or not isinstance(state.get('reply'), str)
+            or not isinstance(state.get('metadata'), dict)
+            or not isinstance(state.get('audit_events'), list)
+            or not isinstance(state.get('media'), list)
+            or not isinstance(state.get('delivery_effects'), list)
+        ):
+            raise ValueError('invalid_output_state')
+        output = {
+            'reply': state['reply'], 'metadata': dict(state['metadata']),
+            'audit_events': [dict(item) for item in state['audit_events'] if isinstance(item, dict)],
+            'media': [str(item) for item in state['media'] if isinstance(item, str)],
+            'delivery_effects': [dict(item) for item in state['delivery_effects'] if isinstance(item, dict)],
+        }
+        actions = output['metadata'].pop('moderation_actions', None)
+        group_id = str(context.get('group_id') or '')
+        user_id = str(context.get('actor_user_id') or '')
+        message_id = str(context.get('message_id') or '')
         results = self.apply_actions(
-            payload.get('actions'),
-            group_id=str(payload.get('group_id') or ''),
-            source_user_id=str(payload.get('user_id') or ''),
-            source_message_id=str(payload.get('message_id') or ''),
-            dry_run=payload.get('dry_run') is True,
-        )
+            actions,
+            group_id=group_id,
+            source_user_id=user_id,
+            source_message_id=message_id,
+            dry_run=context.get('dry_run') is True,
+        ) if group_id else []
         if results:
-            self.services.audit('qqma_moderation_actions_applied', group_id=str(payload.get('group_id') or ''), user_id=str(payload.get('user_id') or ''), message_id=str(payload.get('message_id') or ''), results=results[:3])
-        return PluginResult.handoff(plugin=self.name, reason='qqma_moderation_actions_processed', payload={'results': results})
+            self.services.audit(
+                'qqma_moderation_actions_applied', group_id=group_id,
+                user_id=user_id, message_id=message_id, results=results[:3],
+            )
+        output['audit_events'].append({
+            'event_type': 'qqma_moderation_actions_processed',
+            'payload': {
+                'group_id': group_id, 'user_id': user_id, 'message_id': message_id,
+                'requested': len(actions) if isinstance(actions, list) else 0,
+                'executed': len(results),
+            },
+        })
+        return {'outcome': 'available', 'state': output}
 
     def qqma_prompt_fragments(self, payload: dict[str, Any]) -> dict[str, Any]:
         task_type = str(payload.get('task_type') or '').strip()

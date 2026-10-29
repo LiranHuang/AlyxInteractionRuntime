@@ -467,7 +467,7 @@ def test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load() ->
 
 def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     from plugins.meme_learning.plugin import MemeLearningPlugin
-    from plugins.moderation.plugin import ModerationPlugin
+    from plugins.moderation.plugin import ModerationPlugin, QQMA_OUTPUT_ACTIONS_OPERATION
     from plugins.memory import runtime as memory_runtime
     from plugins.memory.plugin import MemoryPlugin
 
@@ -494,8 +494,18 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     moderation = ModerationPlugin(services=services)
     applied: dict = {}
     moderation.apply_actions = lambda actions, **kwargs: applied.update({'actions': actions, **kwargs}) or [{'action': 'mute'}]
-    result = moderation.on_event({'event_type': 'qqa.qqma_moderation_actions.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'actions': [{'action': 'mute'}], 'dry_run': True}})
-    assert result.type == PluginResultType.HANDOFF and result.payload == {'results': [{'action': 'mute'}]}
+    result = moderation.on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': QQMA_OUTPUT_ACTIONS_OPERATION,
+        '_qqa_internal_payload': {
+            'state': {
+                'reply': 'ok', 'metadata': {'moderation_actions': [{'action': 'mute'}]},
+                'audit_events': [], 'media': [], 'delivery_effects': [],
+            },
+            'context': {'group_id': 'g1', 'actor_user_id': 'u1', 'message_id': 'm1', 'dry_run': True},
+        },
+    }))
+    assert result.type == PluginResultType.REPLY
+    assert result.payload['decision']['outcome'] == 'available'
     assert applied == {'actions': [{'action': 'mute'}], 'group_id': 'g1', 'source_user_id': 'u1', 'source_message_id': 'm1', 'dry_run': True}
     assert {event_type for event_type, _payload in audits} >= {'meme_learning_qqma_metadata_observed', 'qqma_moderation_actions_applied'}
 
@@ -504,8 +514,9 @@ def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
     source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
     for forbidden in ('record_inbound_activity(', 'observe_qqma_metadata(', '.apply_actions('):
         assert forbidden not in source, forbidden
-    for event_type in ('qqa.inbound_activity.v1', 'qqa.qqma_metadata_observed.v1', 'qqa.qqma_moderation_actions.v1'):
+    for event_type in ('qqa.inbound_activity.v1', 'qqa.qqma_metadata_observed.v1'):
         assert event_type in source, event_type
+    assert 'qqa.qqma_moderation_actions.v1' not in source
     assert 'def emit_plugin_event(' in source
 
 

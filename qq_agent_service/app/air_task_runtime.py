@@ -5,11 +5,17 @@ import hashlib
 import os
 import sqlite3
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from qq_agent_service.app.air_model_request import build_model_request, validate_model_response
 from qq_agent_service.app.air_task_store import AirTaskStore
+
+
+def configured_model_output_fields() -> list[dict[str, Any]]:
+    from qq_agent_service.app.plugin_dispatch import declared_qqma_model_output_fields
+    return declared_qqma_model_output_fields()
 
 
 def default_task_database_path() -> Path:
@@ -18,7 +24,12 @@ def default_task_database_path() -> Path:
 
 
 class AirTaskRuntime:
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        model_output_fields_provider: Callable[[], list[dict[str, Any]]] | None = None,
+    ) -> None:
         self.path = Path(path) if path is not None else default_task_database_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -26,6 +37,7 @@ class AirTaskRuntime:
         self._db.execute('PRAGMA busy_timeout=10000')
         self._db.execute('PRAGMA journal_mode=WAL')
         self._store = AirTaskStore(self._db)
+        self._model_output_fields_provider = model_output_fields_provider or configured_model_output_fields
 
     def close(self) -> None:
         with self._lock:
@@ -74,8 +86,9 @@ class AirTaskRuntime:
             return self._store.bind_session(task_id, account, owner, backend_session_id)
 
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
-        validate_model_response(reply)
         with self._lock:
+            response_contract = self._store.completion_response_contract(task_id, account, owner)
+            validate_model_response(reply, response_contract)
             self._store.complete(task_id, account, owner, reply)
             status = self._store.status(task_id, account)
             if status is None:
@@ -139,7 +152,10 @@ class AirTaskRuntime:
         message_id = str(adapter_payload.get('message_id') or adapter_payload.get('_trace_id') or '').strip()
         if not account or not session_id or not message_id:
             raise ValueError('AIR task identity is incomplete')
-        adapter_payload['model_request'] = build_model_request(adapter_payload)
+        adapter_payload['model_request'] = build_model_request(
+            adapter_payload,
+            plugin_output_fields=self._model_output_fields_provider(),
+        )
         digest = hashlib.sha256(
             f'{account}\0{session_id}\0{message_id}'.encode('utf-8'),
         ).hexdigest()

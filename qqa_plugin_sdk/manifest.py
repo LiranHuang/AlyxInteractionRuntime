@@ -46,6 +46,10 @@ class PluginManifest:
     qqma_output_postprocessors: Any = None
     # Metadata consumed by this plugin from model-final events.
     qqma_event_metadata_keys: Any = None
+    # JSON Schema fragments for model-produced metadata fields owned by this
+    # plugin. AIR merges enabled, non-conflicting declarations into the one
+    # response contract carried by each durable model task.
+    qqma_model_output_schema: Any = None
     # Closed plugin-owned token namespaces rendered by the neutral outbound
     # presentation layer (for example, persona stickers).
     outbound_presentation_tokens: Any = None
@@ -81,6 +85,7 @@ class PluginManifest:
             qqma_identity_augmentation=data.get('qqma_identity_augmentation'),
             qqma_output_postprocessors=data.get('qqma_output_postprocessors'),
             qqma_event_metadata_keys=data.get('qqma_event_metadata_keys'),
+            qqma_model_output_schema=data.get('qqma_model_output_schema'),
             outbound_presentation_tokens=data.get('outbound_presentation_tokens'),
             pre_qqma_terminal_command=data.get('pre_qqma_terminal_command'),
         )

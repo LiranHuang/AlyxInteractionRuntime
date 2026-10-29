@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
 
@@ -63,6 +65,7 @@ _QQMA_TURN_POLICY_REASON = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _PRE_QQMA_TERMINAL_REPLY_MAX_CHARS = 12_000
 _PRE_QQMA_TERMINAL_COMMAND_PHASES = frozenset({'early', 'late'})
 _QQMA_OUTPUT_POSTPROCESSOR_NAME = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
+_QQMA_MODEL_OUTPUT_SCHEMA_MAX_BYTES = 24_000
 _NON_AT_HANDLER_DISPATCHES = frozenset({'message', 'operation'})
 _OUTBOUND_PRESENTATION_TOKEN_NAMESPACE = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
 _NEUTRAL_QQMA_TURN_POLICY = {
@@ -1267,6 +1270,92 @@ class PluginHost:
                 continue
             keys.update(raw)
         return sorted(keys)
+
+    def qqma_model_output_fields(self) -> list[dict[str, Any]]:
+        """Return uniquely owned model-output fields from enabled plugins.
+
+        A declaration maps one flat ``metadata`` field to its JSON Schema.  AIR
+        remains ignorant of the business meaning while rejecting malformed or
+        ambiguous ownership before it compiles a model-turn contract. A field
+        is exposed only when the same plugin also declares its consumer.
+        """
+        consumed_by_plugin: dict[str, set[str]] = {}
+        for stage in self.qqma_output_postprocessors():
+            plugin = str(stage.get('plugin') or '')
+            consumed_by_plugin.setdefault(plugin, set()).update(
+                str(key) for key in stage.get('metadata_keys') or []
+            )
+        for manifest in self.manifests:
+            raw_event_keys = manifest.qqma_event_metadata_keys
+            if (
+                isinstance(raw_event_keys, list)
+                and len(raw_event_keys) <= 16
+                and all(isinstance(key, str) and _QQMA_WORKER_CONTEXT_KEY.fullmatch(key) for key in raw_event_keys)
+                and len(set(raw_event_keys)) == len(raw_event_keys)
+            ):
+                consumed_by_plugin.setdefault(manifest.name, set()).update(raw_event_keys)
+
+        candidates: list[dict[str, Any]] = []
+        for manifest in sorted((item for item in self.manifests if item.enabled), key=self._manifest_order_key):
+            raw = manifest.qqma_model_output_schema
+            if raw is None:
+                continue
+            if not isinstance(raw, dict) or not raw or len(raw) > 16:
+                self.services.audit('qqma_model_output_schema_declaration_invalid', plugin=manifest.name)
+                continue
+            declaration_valid = True
+            plugin_fields: list[dict[str, Any]] = []
+            for field_name, field_schema in raw.items():
+                if (
+                    not isinstance(field_name, str)
+                    or not _QQMA_WORKER_CONTEXT_KEY.fullmatch(field_name)
+                    or not isinstance(field_schema, dict)
+                ):
+                    declaration_valid = False
+                    break
+                try:
+                    encoded = json.dumps(field_schema, ensure_ascii=False, separators=(',', ':'))
+                    if len(encoded.encode('utf-8')) > _QQMA_MODEL_OUTPUT_SCHEMA_MAX_BYTES:
+                        raise ValueError('schema_too_large')
+                    Draft202012Validator.check_schema(field_schema)
+                except (TypeError, ValueError, SchemaError):
+                    declaration_valid = False
+                    break
+                plugin_fields.append({
+                    'plugin': manifest.name,
+                    'field': field_name,
+                    'schema': copy.deepcopy(field_schema),
+                    'manifest_position': self._manifest_position(manifest.name),
+                })
+            if not declaration_valid:
+                self.services.audit('qqma_model_output_schema_declaration_invalid', plugin=manifest.name)
+                continue
+            unconsumed = sorted(
+                item['field'] for item in plugin_fields
+                if item['field'] not in consumed_by_plugin.get(manifest.name, set())
+            )
+            if unconsumed:
+                self.services.audit(
+                    'qqma_model_output_schema_consumer_missing',
+                    plugin=manifest.name, fields=unconsumed,
+                )
+                plugin_fields = [item for item in plugin_fields if item['field'] not in unconsumed]
+            candidates.extend(plugin_fields)
+
+        field_counts: dict[str, int] = {}
+        for item in candidates:
+            field = str(item['field'])
+            field_counts[field] = field_counts.get(field, 0) + 1
+        for item in candidates:
+            if field_counts[str(item['field'])] > 1:
+                self.services.audit(
+                    'qqma_model_output_schema_declaration_ambiguous',
+                    plugin=str(item['plugin']), field=str(item['field']),
+                )
+        return sorted(
+            (item for item in candidates if field_counts[str(item['field'])] == 1),
+            key=lambda item: (int(item['manifest_position']), str(item['field'])),
+        )
 
     def qqma_identity_augmentation_provider(self) -> dict[str, str | int] | None:
         """Return the sole manifest-declared user identity augmentation provider.
@@ -2738,6 +2827,9 @@ class PluginRuntime:
 
     def qqma_event_metadata_keys(self) -> list[str]:
         return self.host().qqma_event_metadata_keys()
+
+    def qqma_model_output_fields(self) -> list[dict[str, Any]]:
+        return self.host().qqma_model_output_fields()
 
     def outbound_presentation_token_resolvers(self) -> list[dict[str, str | int]]:
         return self.host().outbound_presentation_token_resolvers()

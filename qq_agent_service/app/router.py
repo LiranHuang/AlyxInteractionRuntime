@@ -268,12 +268,6 @@ def finalize_model_result(
         'user_id': str(user_id or ''), 'message_id': str(message_id or ''),
         'text': current_text if scene == 'group' else '', 'metadata': metadata,
     }, events)
-    if scene == 'group':
-        _emit_plugin_event('qqa.qqma_moderation_actions.v1', {
-            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
-            'message_id': str(message_id or ''),
-            'actions': metadata.get('moderation_actions'),
-        }, events)
     reply, metadata, _delivery_effects = _postprocess_qqma_output(
         reply=reply, metadata=metadata, scene=scene, user_id=user_id,
         group_id=group_id, message_id=message_id,
