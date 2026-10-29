@@ -124,6 +124,15 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(DshProtocolError):
             self.client.completed_turns('alyx', 's', 0, ['a'])
 
+    def test_request_status_validates_durable_evidence(self):
+        self.client.call = lambda method, payload: {'state': 'claimed', 'seq': 9}
+        self.assertEqual(self.client.request_status('alyx', 'session', 'run'), {'state': 'claimed', 'seq': 9})
+        self.client.call = lambda method, payload: {'state': 'terminal', 'seq': 10}
+        with self.assertRaises(DshProtocolError):
+            self.client.request_status('alyx', 'session', 'run')
+        with self.assertRaises(ValueError):
+            self.client.request_status('leon', 'session', 'run')
+
     def test_worker_prompt_and_ten_images_are_preserved(self):
         image = {'type': 'image', 'mimeType': 'image/png', 'fileName': 'image.png', 'content': 'aGVsbG8='}
         blocks = worker_request_to_content({'message': '【插件板块】\nhello', 'attachments': [image] * 10})

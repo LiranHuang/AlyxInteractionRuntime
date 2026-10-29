@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readBoundOutputs, submitBoundSession } from './dsh_session_adapter.mjs';
+import { readBoundOutputs, readBoundRequestStatus, submitBoundSession } from './dsh_session_adapter.mjs';
 
 const request = { sessionId: 'air-123', cwd: 'D:\\AlyxWorkspaces', preset: 'alyx', requestId: 'message-1', content: [{ type: 'text', text: 'hello' }] };
 
@@ -163,4 +163,19 @@ test('replays durable inbox claims including failures before user message persis
   await assert.rejects(readBoundOutputs(c, { ...params, activeRequestIds: [''] }), /invalid DSH output request/);
   events[2].data.removedCount = 3;
   await assert.rejects(readBoundOutputs(c, params), /invalid DSH inbox history/);
+});
+
+test('request status distinguishes durable queued, claimed, terminal and canceled evidence', async () => {
+  const user = rpcId => ({ source: { kind: 'user', rpcId } });
+  const events = [{ seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('r')] } }];
+  const c = { async inspect() { return { meta: { cwd: request.cwd, agentPreset: 'alyx' }, events }; } };
+  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', requestId: 'r' };
+  assert.deepEqual(await readBoundRequestStatus(c, { ...params, requestId: 'missing' }), { state: 'unknown' });
+  assert.deepEqual(await readBoundRequestStatus(c, params), { state: 'queued', seq: 1 });
+  events.push({ seq: 2, type: 'turn/start', data: { turn: 1 } }, { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } });
+  assert.deepEqual(await readBoundRequestStatus(c, params), { state: 'claimed', seq: 3 });
+  events.push({ seq: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'blocked' } } });
+  assert.deepEqual(await readBoundRequestStatus(c, params), { state: 'terminal', seq: 4, reason: 'blocked' });
+  events.push({ seq: 5, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('r2')] } }, { seq: 6, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } });
+  assert.deepEqual(await readBoundRequestStatus(c, { ...params, requestId: 'r2' }), { state: 'canceled', seq: 6 });
 });

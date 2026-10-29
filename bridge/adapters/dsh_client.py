@@ -133,8 +133,22 @@ class DshClient:
                 result.append({'id': item['id'], 'seq': seq, 'timestamp_ms': timestamp, 'run_ids': matching, 'request_ids': list(dict.fromkeys(ids)), 'status': item['status'], 'text': item['text']})
         return result
 
+    def request_status(self, account: str, session_key: str, run_id: str) -> dict:
+        """Read durable request evidence; a claimed event does not prove liveness."""
+        if account != self._account or not all(isinstance(x, str) and x.strip() for x in (session_key, run_id)):
+            raise ValueError('invalid AIR request identity')
+        value = self.call('air.session.requestStatus', {'account': account, 'sessionId': session_key, 'requestId': run_id})
+        state = value.get('state')
+        if state not in {'unknown', 'queued', 'claimed', 'canceled', 'terminal'}:
+            raise DshProtocolError('invalid DSH request status')
+        if state != 'unknown' and (type(value.get('seq')) is not int or value['seq'] < 0):
+            raise DshProtocolError('invalid DSH request status sequence')
+        if state == 'terminal' and not isinstance(value.get('reason'), str):
+            raise DshProtocolError('invalid DSH terminal reason')
+        return value
+
     def call(self, method: str, payload: dict) -> dict:
-        if method not in {'air.session.submit', 'air.session.outputs'} or not isinstance(payload, dict) or payload.get('account') != self._account:
+        if method not in {'air.session.submit', 'air.session.outputs', 'air.session.requestStatus'} or not isinstance(payload, dict) or payload.get('account') != self._account:
             raise ValueError('unsupported DSH RPC')
         rpc_id = str(uuid.uuid4())
         body = json.dumps({'type': 'client-request', 'rpcId': rpc_id, 'method': method, 'payload': payload}, ensure_ascii=False).encode('utf-8')

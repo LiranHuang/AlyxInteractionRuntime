@@ -53,6 +53,8 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     outputRequest.payload.activeRequestIds = ['r'];
     const found = await send('alyx', 'a'.repeat(32), outputRequest);
     assert.equal((await found.json()).result.value.outputs[0].text, 'ok');
+    const status = await send('alyx', 'a'.repeat(32), { ...envelope, method: 'air.session.requestStatus', payload: { account: 'alyx', sessionId: 's', requestId: 'r' } });
+    assert.deepEqual((await status.json()).result.value, { state: 'terminal', seq: 4, reason: 'completed' });
   } finally {
     if (previousA === undefined) delete process.env.AIR_TEST_ALYX_TOKEN; else process.env.AIR_TEST_ALYX_TOKEN = previousA;
     if (previousB === undefined) delete process.env.AIR_TEST_LEON_TOKEN; else process.env.AIR_TEST_LEON_TOKEN = previousB;

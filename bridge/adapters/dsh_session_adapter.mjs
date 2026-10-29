@@ -73,19 +73,12 @@ async function admit(controller, request, signal, llm, prepareAgent) {
 }
 
 // Derive completed turns from DSH's durable log; AIR owns delivery cursors.
-export async function readBoundOutputs(controller, { sessionId, cwd, preset, afterSeq, activeRequestIds }, signal) {
-  if (typeof sessionId !== 'string' || !sessionId || !Number.isSafeInteger(afterSeq) || afterSeq < 0 ||
-      !Array.isArray(activeRequestIds) || activeRequestIds.some(id => typeof id !== 'string' || !id)) {
-    throw new TypeError('invalid DSH output request');
-  }
-  const activeRequests = new Set(activeRequestIds);
-  const snapshot = await controller.inspect(sessionId, signal);
-  if (!snapshot || !Array.isArray(snapshot.events)) throw new Error('DSH session history unavailable');
-  assertProfile(snapshot.meta, snapshot.events, cwd, preset);
+function replayBoundEvents(events, sessionId, activeRequests, afterSeq) {
   const outputs = [];
+  const states = new Map();
   const inbox = { 'next-turn': [], 'next-step': [] };
   let active;
-  for (const event of snapshot.events) {
+  for (const event of events) {
     const data = event.data ?? {};
     if (event.type === 'turn/start') {
       active = { turn: data.turn, requestIds: [], text: '' };
@@ -97,20 +90,31 @@ export async function readBoundOutputs(controller, { sessionId, cwd, preset, aft
         throw new Error('invalid DSH inbox history');
       }
       const removed = queue.splice(data.start, removedCount, ...data.inserted);
+      if (data.outcome === 'canceled') for (const message of removed) {
+        const source = message?.source;
+        if (source?.kind === 'user' && activeRequests.has(source.rpcId)) states.set(source.rpcId, { state: 'canceled', seq: event.seq });
+      }
       if (active && data.outcome !== 'canceled') for (const message of removed) {
         const source = message?.source;
         if (source?.kind === 'user' && typeof source.rpcId === 'string' && source.rpcId && !active.requestIds.includes(source.rpcId)) {
           active.requestIds.push(source.rpcId);
+          if (activeRequests.has(source.rpcId)) states.set(source.rpcId, { state: 'claimed', seq: event.seq });
         }
+      }
+      for (const message of data.inserted) {
+        const source = message?.source;
+        if (source?.kind === 'user' && activeRequests.has(source.rpcId)) states.set(source.rpcId, { state: 'queued', seq: event.seq });
       }
     } else if (active && event.type === 'user/message' && data.source?.kind === 'user' && typeof data.source.rpcId === 'string') {
       if (!active.requestIds.includes(data.source.rpcId)) active.requestIds.push(data.source.rpcId);
+      if (activeRequests.has(data.source.rpcId)) states.set(data.source.rpcId, { state: 'claimed', seq: event.seq });
     } else if (active && event.type === 'assistant/message' && data.turn === active.turn && !data.interrupted && Array.isArray(data.message?.content)) {
       const blocks = data.message.content;
       if (!blocks.some(block => block.type === 'tool-call')) {
         active.text = blocks.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('');
       }
     } else if (active && event.type === 'turn/end' && data.turn === active.turn) {
+      for (const id of active.requestIds) if (activeRequests.has(id)) states.set(id, { state: 'terminal', seq: event.seq, reason: data.reason?.kind ?? 'unknown' });
       if (Number.isSafeInteger(event.seq) && event.seq > afterSeq && active.requestIds.some(id => activeRequests.has(id))) {
         if (!Number.isSafeInteger(event.time) || event.time <= 0) throw new Error('DSH terminal event timestamp unavailable');
         const status = data.reason?.kind ?? 'unknown';
@@ -119,5 +123,26 @@ export async function readBoundOutputs(controller, { sessionId, cwd, preset, aft
       active = undefined;
     }
   }
-  return { outputs };
+  return { outputs, states };
+}
+
+async function boundSnapshot(controller, { sessionId, cwd, preset }, signal) {
+  if (typeof sessionId !== 'string' || !sessionId) throw new TypeError('invalid DSH session');
+  const snapshot = await controller.inspect(sessionId, signal);
+  if (!snapshot || !Array.isArray(snapshot.events)) throw new Error('DSH session history unavailable');
+  assertProfile(snapshot.meta, snapshot.events, cwd, preset);
+  return snapshot.events;
+}
+
+export async function readBoundOutputs(controller, { sessionId, cwd, preset, afterSeq, activeRequestIds }, signal) {
+  if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Array.isArray(activeRequestIds) || activeRequestIds.some(id => typeof id !== 'string' || !id)) throw new TypeError('invalid DSH output request');
+  const events = await boundSnapshot(controller, { sessionId, cwd, preset }, signal);
+  return { outputs: replayBoundEvents(events, sessionId, new Set(activeRequestIds), afterSeq).outputs };
+}
+
+export async function readBoundRequestStatus(controller, { sessionId, cwd, preset, requestId }, signal) {
+  if (typeof requestId !== 'string' || !requestId.trim()) throw new TypeError('invalid DSH request identity');
+  const events = await boundSnapshot(controller, { sessionId, cwd, preset }, signal);
+  const status = replayBoundEvents(events, sessionId, new Set([requestId]), Number.MAX_SAFE_INTEGER).states.get(requestId);
+  return status ?? { state: 'unknown' };
 }
