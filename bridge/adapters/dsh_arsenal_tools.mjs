@@ -1,3 +1,20 @@
+// Reuse the existing AIR client so routing, error handling and no-replay policy
+// remain owned by the same implementation as the OpenClaw adapter.
+export function createArsenalExecutor({ client, config, fetchImpl }) {
+  if (!client || typeof client.runRechargeTool !== 'function' ||
+      typeof client.runArsenalCatalogTool !== 'function' || typeof client.runRecordingProductTool !== 'function') {
+    throw new TypeError('canonical Arsenal client is unavailable');
+  }
+  return async ({ name, args, context }) => {
+    const { action, ...payload } = args;
+    const options = { signal: context.signal, toolCallId: context.callId, ...(fetchImpl ? { fetchImpl } : {}) };
+    if (name === 'qqma_recharge_action') return client.runRechargeTool(action, payload, config, options);
+    if (name === 'arsenal_catalog_action' && action === 'recording_product') return client.runRecordingProductTool(payload, config, options);
+    if (name === 'arsenal_catalog_action') return client.runArsenalCatalogTool(action, payload, config, options);
+    throw new Error('unknown Arsenal tool');
+  };
+}
+
 // Register only inside one already-authorized business agent's scope.
 // The caller supplies AIR's canonical contract, authorization and transport.
 export function installArsenalTools({ agent, contract, authorize, execute, renderResult }) {
