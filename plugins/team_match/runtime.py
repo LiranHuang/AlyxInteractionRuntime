@@ -13,7 +13,7 @@ import yaml
 from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.acl import is_leader_or_above
-from qq_agent_service.app.config_service import get_team_match_config
+from qq_agent_service.app.config_service import get_feature_config
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from plugins.group_card_audit.runtime import parse_group_card
@@ -99,7 +99,7 @@ def _ensure_state_dir() -> None:
 
 
 def _load_config() -> dict[str, Any]:
-    return {'team_match': get_team_match_config()}
+    return {'team_match': get_feature_config('team_match')}
 
 
 def _cfg() -> dict[str, Any]:

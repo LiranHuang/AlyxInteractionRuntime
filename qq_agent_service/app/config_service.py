@@ -400,18 +400,6 @@ def get_active_agent_session_artifacts_dir() -> Path:
     return Path.home() / '.openclaw' / 'agents' / get_active_chat_agent_id() / 'sessions'
 
 
-def get_wotb_config() -> dict[str, Any]:
-    return get_feature_config('wotb_identity')
-
-
-def get_join_request_config() -> dict[str, Any]:
-    return get_feature_config('join_request')
-
-
-def get_team_match_config() -> dict[str, Any]:
-    return get_feature_config('team_match')
-
-
 def _resolve_configured_path(raw: str, fallback: Path) -> Path:
     candidate = str(raw or '').strip()
     if not candidate:
