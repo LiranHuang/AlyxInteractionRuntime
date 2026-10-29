@@ -10,10 +10,13 @@ from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
 def test_task_identity_account_isolation_and_reply_idempotency():
     store = AirTaskStore(sqlite3.connect(':memory:'))
-    store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
-    store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
+    delivery = {'scene': 'group', 'target_id': '1'}
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'}, delivery_context=delivery)
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'}, delivery_context=delivery)
     with pytest.raises(TaskConflict):
-        store.submit('t', 'leon', 'group:1', {'text': 'hello'})
+        store.submit('t', 'leon', 'group:1', {'text': 'hello'}, delivery_context=delivery)
+    with pytest.raises(TaskConflict):
+        store.submit('t', 'alyx', 'group:1', {'text': 'hello'}, delivery_context={'scene': 'private'})
     assert store.staged('alyx') == [{'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}}]
     assert store.staged('leon') == []
     assert store.claim('alyx', 'adapter') is None
@@ -39,6 +42,20 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
     store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
     assert store.result('t', 'alyx') == {'text': 'answer'}
+    assert store.status('t', 'alyx')['delivery_state'] == 'pending'
+    claimed_delivery = store.claim_delivery('alyx', 'air-outbound')
+    assert claimed_delivery == {
+        'task_id': 't', 'session_id': 'group:1', 'reply': {'text': 'answer'},
+        'delivery_context': delivery, 'delivery_attempt': 1,
+    }
+    store = AirTaskStore(store.db)
+    assert store.claim_delivery('alyx', 'air-outbound') == claimed_delivery
+    assert store.claim_delivery('alyx', 'other-outbound') is None
+    store.mark_delivered('t', 'alyx', 'air-outbound', {'message_id': 'qq-1'})
+    store.mark_delivered('t', 'alyx', 'air-outbound', {'message_id': 'qq-1'})
+    assert store.status('t', 'alyx')['delivery_state'] == 'delivered'
+    with pytest.raises(TaskConflict):
+        store.mark_delivered('t', 'alyx', 'air-outbound', {'message_id': 'qq-2'})
     assert store.result('t', 'leon') is None
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'adapter', {'text': 'different'})
@@ -75,6 +92,21 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
         recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'answer'})
         assert recovered.result('run-1', 'alyx') == {'reply': 'answer'}
         assert recovered.status('run-1', 'alyx')['state'] == 'completed'
+        first_delivery = recovered.claim_delivery('alyx', 'air-outbound')
+        assert first_delivery and first_delivery['delivery_attempt'] == 1
+        recovered.close()
+
+        recovered = AirTaskRuntime(path)
+        assert recovered.claim_delivery('alyx', 'air-outbound') == first_delivery
+        recovered.release_delivery('run-1', 'alyx', 'air-outbound', 'snowluma_unavailable')
+        second_delivery = recovered.claim_delivery('alyx', 'air-outbound')
+        assert second_delivery and second_delivery['delivery_attempt'] == 2
+        delivered = recovered.mark_delivered(
+            'run-1', 'alyx', 'air-outbound', {'message_id': 'qq-1'},
+        )
+        assert delivered['delivery_state'] == 'delivered'
+        assert delivered['delivery_attempts'] == 2
+        assert delivered['delivery_error'] == ''
         with pytest.raises(TaskConflict):
             recovered.complete('run-1', 'alyx', 'dsh', {'reply': 'different'})
         assert recovered.claim('leon', 'dsh') is None

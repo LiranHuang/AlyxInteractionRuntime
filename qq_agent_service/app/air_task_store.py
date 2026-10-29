@@ -18,13 +18,25 @@ class AirTaskStore:
             task_id TEXT PRIMARY KEY, account TEXT NOT NULL, session_id TEXT NOT NULL,
             payload TEXT NOT NULL, state TEXT NOT NULL, owner TEXT, reply TEXT,
             backend_session_id TEXT, created_at_ms INTEGER NOT NULL DEFAULT 0,
-            updated_at_ms INTEGER NOT NULL DEFAULT 0
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            delivery_context TEXT NOT NULL DEFAULT '{}',
+            delivery_state TEXT NOT NULL DEFAULT 'waiting_result',
+            delivery_owner TEXT, delivery_receipt TEXT, delivery_error TEXT,
+            delivery_attempts INTEGER NOT NULL DEFAULT 0,
+            delivery_updated_at_ms INTEGER NOT NULL DEFAULT 0
         )''')
         columns = {str(row[1]) for row in self.db.execute('PRAGMA table_info(air_tasks)')}
         for name, declaration in (
             ('backend_session_id', 'TEXT'),
             ('created_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
             ('updated_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
+            ('delivery_context', "TEXT NOT NULL DEFAULT '{}'"),
+            ('delivery_state', "TEXT NOT NULL DEFAULT 'waiting_result'"),
+            ('delivery_owner', 'TEXT'),
+            ('delivery_receipt', 'TEXT'),
+            ('delivery_error', 'TEXT'),
+            ('delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'),
+            ('delivery_updated_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
         ):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE air_tasks ADD COLUMN {name} {declaration}')
@@ -33,6 +45,8 @@ class AirTaskStore:
             backend_session_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
             PRIMARY KEY(account, session_id)
         )''')
+        self.db.execute("""UPDATE air_tasks SET delivery_state='pending'
+                           WHERE state='completed' AND delivery_state='waiting_result'""")
         self.db.commit()
 
     @staticmethod
@@ -45,20 +59,38 @@ class AirTaskStore:
             raise ValueError(f'invalid {name}')
         return value.strip()
 
-    def submit(self, task_id: str, account: str, session_id: str, payload: dict[str, Any]) -> None:
+    def submit(
+        self,
+        task_id: str,
+        account: str,
+        session_id: str,
+        payload: dict[str, Any],
+        *,
+        delivery_context: dict[str, Any] | None = None,
+    ) -> None:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         session_id = self._identifier(session_id, 'session')
         if not isinstance(payload, dict):
             raise ValueError('invalid task')
+        if delivery_context is not None and not isinstance(delivery_context, dict):
+            raise ValueError('invalid delivery context')
         encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        encoded_delivery = json.dumps(delivery_context or {}, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         now_ms = self._now_ms()
         with self.db:
             self.db.execute('''INSERT OR IGNORE INTO air_tasks(
-                task_id,account,session_id,payload,state,created_at_ms,updated_at_ms
-            ) VALUES(?,?,?,?,?,?,?)''', (task_id, account, session_id, encoded, 'staged', now_ms, now_ms))
-            row = self.db.execute('SELECT account,session_id,payload FROM air_tasks WHERE task_id=?', (task_id,)).fetchone()
-            if row != (account, session_id, encoded):
+                task_id,account,session_id,payload,state,created_at_ms,updated_at_ms,
+                delivery_context,delivery_updated_at_ms
+            ) VALUES(?,?,?,?,?,?,?,?,?)''', (
+                task_id, account, session_id, encoded, 'staged', now_ms, now_ms,
+                encoded_delivery, now_ms,
+            ))
+            row = self.db.execute(
+                'SELECT account,session_id,payload,delivery_context FROM air_tasks WHERE task_id=?',
+                (task_id,),
+            ).fetchone()
+            if row != (account, session_id, encoded, encoded_delivery):
                 raise TaskConflict('task identity collision')
 
     def activate(self, task_id: str, account: str, session_id: str) -> None:
@@ -162,7 +194,9 @@ class AirTaskStore:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         row = self.db.execute(
-            'SELECT session_id,state,owner,backend_session_id,created_at_ms,updated_at_ms FROM air_tasks WHERE task_id=? AND account=?',
+            '''SELECT session_id,state,owner,backend_session_id,created_at_ms,updated_at_ms,
+                      delivery_state,delivery_owner,delivery_attempts,delivery_updated_at_ms,delivery_error
+               FROM air_tasks WHERE task_id=? AND account=?''',
             (task_id, account),
         ).fetchone()
         if not row:
@@ -171,6 +205,9 @@ class AirTaskStore:
             'task_id': task_id, 'session_id': str(row[0]), 'state': str(row[1]),
             'owner': str(row[2] or ''), 'backend_session_id': str(row[3] or ''),
             'created_at_ms': int(row[4] or 0), 'updated_at_ms': int(row[5] or 0),
+            'delivery_state': str(row[6] or ''), 'delivery_owner': str(row[7] or ''),
+            'delivery_attempts': int(row[8] or 0), 'delivery_updated_at_ms': int(row[9] or 0),
+            'delivery_error': str(row[10] or ''),
         }
 
     def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> None:
@@ -191,7 +228,114 @@ class AirTaskStore:
                     or (row[0] == 'completed' and row[1] != encoded) or row[0] not in ('claimed', 'completed')):
                 raise TaskConflict('task ownership or reply mismatch')
             if row[0] == 'claimed':
-                self.db.execute("UPDATE air_tasks SET state='completed',reply=?,updated_at_ms=? WHERE task_id=?", (encoded, self._now_ms(), task_id))
+                now_ms = self._now_ms()
+                self.db.execute(
+                    """UPDATE air_tasks SET state='completed',reply=?,updated_at_ms=?,
+                               delivery_state='pending',delivery_updated_at_ms=?,delivery_error=NULL
+                       WHERE task_id=?""",
+                    (encoded, now_ms, now_ms, task_id),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def claim_delivery(self, account: str, owner: str) -> dict[str, Any] | None:
+        """Claim or recover one completed result for AIR-owned outbound delivery."""
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'delivery owner')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                """SELECT task_id,session_id,reply,delivery_context,delivery_attempts
+                     FROM air_tasks
+                    WHERE account=? AND state='completed' AND delivery_state='claimed'
+                      AND delivery_owner=? ORDER BY rowid LIMIT 1""",
+                (account, owner),
+            ).fetchone()
+            if row is None:
+                row = self.db.execute(
+                    """SELECT task_id,session_id,reply,delivery_context,delivery_attempts
+                         FROM air_tasks
+                        WHERE account=? AND state='completed' AND delivery_state='pending'
+                        ORDER BY rowid LIMIT 1""",
+                    (account,),
+                ).fetchone()
+                if row is not None:
+                    now_ms = self._now_ms()
+                    self.db.execute(
+                        """UPDATE air_tasks
+                              SET delivery_state='claimed',delivery_owner=?,
+                                  delivery_attempts=delivery_attempts+1,delivery_updated_at_ms=?
+                            WHERE task_id=? AND delivery_state='pending'""",
+                        (owner, now_ms, row[0]),
+                    )
+                    row = (*row[:4], int(row[4] or 0) + 1)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        if row is None:
+            return None
+        return {
+            'task_id': str(row[0]),
+            'session_id': str(row[1]),
+            'reply': json.loads(row[2]),
+            'delivery_context': json.loads(row[3]),
+            'delivery_attempt': int(row[4] or 0),
+        }
+
+    def release_delivery(self, task_id: str, account: str, owner: str, error: str) -> None:
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'delivery owner')
+        error = str(error or 'delivery_failed')[:500]
+        with self.db:
+            changed = self.db.execute(
+                """UPDATE air_tasks
+                      SET delivery_state='pending',delivery_owner=NULL,delivery_error=?,delivery_updated_at_ms=?
+                    WHERE task_id=? AND account=? AND state='completed'
+                      AND delivery_state='claimed' AND delivery_owner=?""",
+                (error, self._now_ms(), task_id, account, owner),
+            ).rowcount
+            if changed != 1:
+                raise TaskConflict('delivery ownership mismatch')
+
+    def mark_delivered(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+        receipt: dict[str, Any],
+    ) -> None:
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'delivery owner')
+        if not isinstance(receipt, dict):
+            raise ValueError('invalid delivery receipt')
+        encoded = json.dumps(receipt, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                '''SELECT delivery_state,delivery_owner,delivery_receipt
+                     FROM air_tasks WHERE task_id=? AND account=? AND state='completed' ''',
+                (task_id, account),
+            ).fetchone()
+            if not row:
+                raise TaskConflict('delivery task mismatch')
+            if row[0] == 'delivered':
+                if row[2] != encoded:
+                    raise TaskConflict('delivery receipt mismatch')
+            elif row[0] == 'claimed' and row[1] == owner:
+                self.db.execute(
+                    """UPDATE air_tasks
+                          SET delivery_state='delivered',delivery_receipt=?,delivery_error=NULL,
+                              delivery_updated_at_ms=?
+                        WHERE task_id=?""",
+                    (encoded, self._now_ms(), task_id),
+                )
+            else:
+                raise TaskConflict('delivery ownership mismatch')
             self.db.commit()
         except BaseException:
             self.db.rollback()

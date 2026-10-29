@@ -29,9 +29,21 @@ class AirTaskRuntime:
         with self._lock:
             self._db.close()
 
-    def submit(self, task_id: str, account: str, session_id: str, payload: dict[str, Any], *, activate: bool) -> dict[str, Any]:
+    def submit(
+        self,
+        task_id: str,
+        account: str,
+        session_id: str,
+        payload: dict[str, Any],
+        *,
+        activate: bool,
+        delivery_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            self._store.submit(task_id, account, session_id, payload)
+            self._store.submit(
+                task_id, account, session_id, payload,
+                delivery_context=delivery_context,
+            )
             if activate:
                 self._store.activate(task_id, account, session_id)
             status = self._store.status(task_id, account)
@@ -74,6 +86,28 @@ class AirTaskRuntime:
     def status(self, task_id: str, account: str) -> dict[str, Any] | None:
         with self._lock:
             return self._store.status(task_id, account)
+
+    def claim_delivery(self, account: str, owner: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._store.claim_delivery(account, owner)
+
+    def release_delivery(self, task_id: str, account: str, owner: str, error: str) -> None:
+        with self._lock:
+            self._store.release_delivery(task_id, account, owner, error)
+
+    def mark_delivered(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+        receipt: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self._lock:
+            self._store.mark_delivered(task_id, account, owner, receipt)
+            status = self._store.status(task_id, account)
+            if status is None:
+                raise RuntimeError('AIR task disappeared after delivery')
+            return status
 
 
 _RUNTIME: AirTaskRuntime | None = None
