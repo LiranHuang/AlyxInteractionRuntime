@@ -162,8 +162,16 @@ class DshClient:
             raise DshProtocolError('invalid DSH terminal reason')
         return value
 
+    def cancel_request(self, account: str, session_key: str, run_id: str) -> dict:
+        if account != self._account or not all(isinstance(x, str) and x.strip() for x in (session_key, run_id)):
+            raise ValueError('invalid AIR request identity')
+        value = self.call('air.session.cancelRequest', {'account': account, 'sessionId': session_key, 'requestId': run_id})
+        if value.get('state') not in {'canceled_queued', 'cancel_requested', 'terminal', 'canceled', 'unknown'}:
+            raise DshProtocolError('invalid DSH cancellation result')
+        return value
+
     def call(self, method: str, payload: dict) -> dict:
-        if method not in {'air.session.submit', 'air.session.outputs', 'air.session.requestStatus'} or not isinstance(payload, dict) or payload.get('account') != self._account:
+        if method not in {'air.session.submit', 'air.session.outputs', 'air.session.requestStatus', 'air.session.cancelRequest'} or not isinstance(payload, dict) or payload.get('account') != self._account:
             raise ValueError('unsupported DSH RPC')
         rpc_id = str(uuid.uuid4())
         body = json.dumps({'type': 'client-request', 'rpcId': rpc_id, 'method': method, 'payload': payload}, ensure_ascii=False).encode('utf-8')

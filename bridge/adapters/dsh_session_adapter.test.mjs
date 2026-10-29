@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readBoundOutputs, readBoundRequestStatus, submitBoundSession } from './dsh_session_adapter.mjs';
+import { cancelBoundRequest, readBoundOutputs, readBoundRequestStatus, submitBoundSession } from './dsh_session_adapter.mjs';
 
 const request = { sessionId: 'air-123', cwd: 'D:\\AlyxWorkspaces', preset: 'alyx', requestId: 'message-1', content: [{ type: 'text', text: 'hello' }] };
 
@@ -178,4 +178,28 @@ test('request status distinguishes durable queued, claimed, terminal and cancele
   assert.deepEqual(await readBoundRequestStatus(c, params), { state: 'terminal', seq: 4, reason: 'blocked' });
   events.push({ seq: 5, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('r2')] } }, { seq: 6, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } });
   assert.deepEqual(await readBoundRequestStatus(c, { ...params, requestId: 'r2' }), { state: 'canceled', seq: 6 });
+});
+
+test('cancellation targets one queued request or one unambiguous active turn', async () => {
+  const user = rpcId => ({ id: 'msg-' + rpcId, source: { kind: 'user', rpcId } });
+  const events = [{ seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user('r'), user('other')] } }];
+  const c = controller(undefined, events);
+  const { agent } = await c.agents.resolveAgent();
+  const removed = [], canceled = [];
+  agent.status = 'running';
+  agent.inbox = { nextTurn: [user('r'), user('other')], nextStep: [], remove(id) { removed.push(id); return true; } };
+  agent.cancel = (cause, options) => canceled.push({ cause, options });
+  const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', requestId: 'r' };
+  assert.deepEqual(await cancelBoundRequest(c, params), { state: 'canceled_queued' });
+  assert.deepEqual(removed, ['msg-r']);
+  assert.deepEqual(canceled, []);
+  agent.inbox.nextTurn = [user('other')];
+  events.push({ seq: 2, type: 'turn/start', data: { turn: 1 } }, { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } });
+  assert.deepEqual(await cancelBoundRequest(c, params), { state: 'cancel_requested' });
+  assert.deepEqual(canceled, [{ cause: { kind: 'user' }, options: { keepInbox: true } }]);
+  events.push({ seq: 4, type: 'user/message', data: { source: { kind: 'user', rpcId: 'other' } } });
+  await assert.rejects(cancelBoundRequest(c, params), /ambiguous/);
+  assert.equal(canceled.length, 1);
+  events.push({ seq: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } });
+  assert.deepEqual(await cancelBoundRequest(c, params), { state: 'terminal' });
 });

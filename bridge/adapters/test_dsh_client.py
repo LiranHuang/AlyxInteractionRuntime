@@ -133,6 +133,15 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.request_status('leon', 'session', 'run')
 
+    def test_cancel_request_preserves_uncertain_and_requested_outcomes(self):
+        self.client.call = lambda method, payload: {'state': 'cancel_requested'}
+        self.assertEqual(self.client.cancel_request('alyx', 'session', 'run'), {'state': 'cancel_requested'})
+        self.client.call = lambda method, payload: {'state': 'invalid'}
+        with self.assertRaises(DshProtocolError):
+            self.client.cancel_request('alyx', 'session', 'run')
+        with self.assertRaises(ValueError):
+            self.client.cancel_request('leon', 'session', 'run')
+
     def test_lost_submit_receipt_recovers_only_exact_durable_acceptance(self):
         request = {'session_key': 's', 'trace_id': 'run', 'submit_only': True, 'message': 'hi'}
         for state in ['queued', 'claimed', 'terminal']:

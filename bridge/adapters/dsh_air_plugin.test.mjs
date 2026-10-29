@@ -15,7 +15,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
   const origin = `http://127.0.0.1:${server.address().port}`;
   const calls = [];
   const sections = [];
-  const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false }, ctx: { get(name) { return name === 'systemPrompt' ? { section(value) { sections.push(value); return () => {}; } } : undefined; } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
+  const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false, nextTurn: [], nextStep: [] }, ctx: { get(name) { return name === 'systemPrompt' ? { section(value) { sections.push(value); return () => {}; } } : undefined; } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
   const ctx = {
     effect(fn) { return fn(); },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
@@ -55,6 +55,8 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     assert.equal((await found.json()).result.value.outputs[0].text, 'ok');
     const status = await send('alyx', 'a'.repeat(32), { ...envelope, method: 'air.session.requestStatus', payload: { account: 'alyx', sessionId: 's', requestId: 'r' } });
     assert.deepEqual((await status.json()).result.value, { state: 'terminal', seq: 4, reason: 'completed' });
+    const cancel = await send('alyx', 'a'.repeat(32), { ...envelope, method: 'air.session.cancelRequest', payload: { account: 'alyx', sessionId: 's', requestId: 'r' } });
+    assert.deepEqual((await cancel.json()).result.value, { state: 'unknown' });
   } finally {
     if (previousA === undefined) delete process.env.AIR_TEST_ALYX_TOKEN; else process.env.AIR_TEST_ALYX_TOKEN = previousA;
     if (previousB === undefined) delete process.env.AIR_TEST_LEON_TOKEN; else process.env.AIR_TEST_LEON_TOKEN = previousB;

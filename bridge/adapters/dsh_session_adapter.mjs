@@ -146,3 +146,36 @@ export async function readBoundRequestStatus(controller, { sessionId, cwd, prese
   const status = replayBoundEvents(events, sessionId, new Set([requestId]), Number.MAX_SAFE_INTEGER).states.get(requestId);
   return status ?? { state: 'unknown' };
 }
+
+// Cancel exactly one queued request or one unambiguously active turn. The
+// checks and mutation are synchronous after resolving the agent, so no other
+// turn can enter between inspecting the live queue and issuing cancellation.
+export async function cancelBoundRequest(controller, { sessionId, cwd, preset, requestId }, signal) {
+  if (typeof sessionId !== 'string' || !sessionId || typeof requestId !== 'string' || !requestId.trim()) throw new TypeError('invalid DSH request identity');
+  signal?.throwIfAborted();
+  const resolved = await controller.agents.resolveAgent(sessionId);
+  if (resolved.error) throw resolved.error;
+  const agent = resolved.agent;
+  if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
+  const events = agent.session.snapshotEvents();
+  assertProfile(agent.session.header, events, cwd, preset);
+  const pending = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].filter(message => message?.source?.kind === 'user' && message.source.rpcId === requestId);
+  if (pending.length > 1) throw new Error('ambiguous DSH queued request');
+  const allIds = new Set([requestId]);
+  for (const event of events) {
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user') allIds.add(event.data.source.rpcId);
+    if (event.type === 'agent/inbox/spliced') for (const message of event.data?.inserted ?? []) if (message?.source?.kind === 'user') allIds.add(message.source.rpcId);
+  }
+  const states = replayBoundEvents(events, sessionId, allIds, Number.MAX_SAFE_INTEGER).states;
+  const state = states.get(requestId)?.state ?? 'unknown';
+  signal?.throwIfAborted();
+  if (pending.length) {
+    if (state !== 'queued' || typeof pending[0].id !== 'string' || !agent.inbox.remove(pending[0].id)) throw new Error('DSH queued request changed');
+    return { state: 'canceled_queued' };
+  }
+  if (state === 'terminal' || state === 'canceled' || state === 'unknown') return { state };
+  const claimed = [...states].filter(([, value]) => value.state === 'claimed').map(([id]) => id);
+  if (state !== 'claimed' || agent.status !== 'running' || claimed.length !== 1 || claimed[0] !== requestId || typeof agent.cancel !== 'function') throw new Error('DSH active request is ambiguous');
+  agent.cancel({ kind: 'user' }, { keepInbox: true });
+  return { state: 'cancel_requested' };
+}
