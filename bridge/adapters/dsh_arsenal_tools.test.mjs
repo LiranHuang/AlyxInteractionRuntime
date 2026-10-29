@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as contract from '../../plugins/qqma-recharge-action/dist/tool-contract.js';
 import * as client from '../../plugins/qqma-recharge-action/dist/recharge-client.js';
-import { createArsenalExecutor, installArsenalTools } from './dsh_arsenal_tools.mjs';
+import * as projection from '../../plugins/qqma-recharge-action/dist/result-projection.js';
+import { createArsenalExecutor, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
 
 test('scoped tools require canonical validation and authorization before execution', async () => {
   const tools = new Map();
@@ -64,4 +65,20 @@ test('authorized DSH calls reuse the existing AIR client and action routes', asy
     { url: config.recordingProductUrl, body: recordPayload },
   ]);
   dispose();
+});
+
+test('DSH output preserves shared result projection and binds image roles to durable attachments', async () => {
+  const loaded = [], saved = [];
+  const render = createArsenalRenderer({ projection,
+    loadImage: async path => { loaded.push(path); return { data: new Uint8Array([1, 2]), mediaType: 'image/png', name: 'frame.png' }; },
+    attachments: { async saveImage(image) { saved.push(image); return { id: 'frame-1', mediaType: 'image/png' }; } } });
+  const result = { ok: false, status: 'rejected', secret_capture: 'hidden', _openclaw_tool_result_bridge: {
+    text_payload: { message: 'try again' }, images: [{ path: 'trusted-frame', role: 'grid_cell_selection' }],
+  } };
+  const content = await render({ result, context: { signal: new AbortController().signal } });
+  assert.deepEqual(JSON.parse(content[0].text), { message: 'try again', ok: false, status: 'rejected' });
+  assert.deepEqual(JSON.parse(content[1].text), { image_index: 1, role: 'grid_cell_selection' });
+  assert.deepEqual(content[2], { type: 'image', attachment: { id: 'frame-1', mediaType: 'image/png' } });
+  assert.deepEqual(loaded, ['trusted-frame']);
+  assert.equal(saved.length, 1);
 });

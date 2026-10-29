@@ -15,6 +15,32 @@ export function createArsenalExecutor({ client, config, fetchImpl }) {
   };
 }
 
+// The shared projection owns which backend facts and image roles reach models.
+// Loading remains an explicit capability so callers can enforce path boundaries.
+export function createArsenalRenderer({ projection, loadImage, attachments }) {
+  if (typeof projection?.bridgeTextPayload !== 'function' || typeof projection?.bridgeImages !== 'function' ||
+      typeof loadImage !== 'function' || typeof attachments?.saveImage !== 'function') {
+    throw new TypeError('incomplete Arsenal result renderer');
+  }
+  return async ({ result, context }) => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new TypeError('invalid Arsenal result');
+    const content = [{ type: 'text', text: JSON.stringify(projection.bridgeTextPayload(result), null, 2) }];
+    const images = projection.bridgeImages(result);
+    for (const [index, image] of images.entries()) {
+      context.signal?.throwIfAborted();
+      const loaded = await loadImage(image.path, { signal: context.signal });
+      if (!loaded || !(loaded.data instanceof Uint8Array) || !loaded.data.byteLength ||
+          !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(loaded.mediaType)) {
+        throw new TypeError('invalid Arsenal image');
+      }
+      const attachment = await attachments.saveImage(loaded);
+      if (typeof image.role === 'string' && image.role) content.push({ type: 'text', text: JSON.stringify({ image_index: index + 1, role: image.role }) });
+      content.push({ type: 'image', attachment });
+    }
+    return content;
+  };
+}
+
 // Register only inside one already-authorized business agent's scope.
 // The caller supplies AIR's canonical contract, authorization and transport.
 export function installArsenalTools({ agent, contract, authorize, execute, renderResult }) {
