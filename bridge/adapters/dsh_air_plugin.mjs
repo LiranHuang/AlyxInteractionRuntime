@@ -199,7 +199,10 @@ export function apply(ctx, config) {
             ? await readBoundRequestStatus(ctx.sessionController, { sessionId, requestId: payload.requestId, cwd: profile.cwd, preset: profile.preset }, abort.signal)
             : await cancelBoundRequest(ctx.sessionController, { sessionId, requestId: payload.requestId, cwd: profile.cwd, preset: profile.preset }, abort.signal);
       return reply(res, 200, { type: 'server-response', rpcId, result: { ok: true, value: result } });
-    } catch {
+    } catch (error) {
+      // Keep the authenticated transport's client response opaque, while
+      // retaining enough local evidence to diagnose a rejected DSH contract.
+      console.error('[air-session-adapter] request rejected:', error instanceof Error ? error.message : 'unknown error');
       return reply(res, 400, { ok: false });
     }
     } });
