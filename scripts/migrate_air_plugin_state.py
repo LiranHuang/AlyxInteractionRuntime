@@ -21,6 +21,10 @@ class Dataset:
     strategy: str = 'copy'
     required: bool = False
     empty_kind: str = ''
+    kind: str = 'file'
+    merge_key: str = ''
+    exclude_prefixes: tuple[str, ...] = ()
+    exclude_suffixes: tuple[str, ...] = ('.lock', '.tmp')
 
 
 DATASETS = (
@@ -54,6 +58,42 @@ DATASETS = (
     Dataset('arsenal', 'merit/arsenal/audit.jsonl', 'merit/arsenal/audit.jsonl'),
     Dataset('arsenal', 'merit/arsenal/qqma_dispatches.jsonl', 'merit/arsenal/qqma_dispatches.jsonl'),
     Dataset('arsenal', 'merit/arsenal/giftcard_market.json', 'merit/arsenal/giftcard_market.json'),
+    Dataset('economy', 'group_level_quota/usage.json', 'group_level_quota/usage.json'),
+    Dataset('moderation', 'spam_guard.json', 'spam_guard.json'),
+    Dataset('wotb', 'wotb_news_watch.json', 'wotb_news_watch.json'),
+    Dataset(
+        'alyx_daily_welfare',
+        'plugins/alyx_daily_welfare/scheduler.json',
+        'plugins/alyx_daily_welfare/scheduler.json',
+        strategy='merge_named_mapping',
+        merge_key='jobs',
+    ),
+    Dataset('all_members_counter', 'all_members_counter', 'all_members_counter', kind='tree'),
+    Dataset('group_card_audit', 'group_card_audit', 'group_card_audit', kind='tree'),
+    Dataset(
+        'join_workflows',
+        'join_request',
+        'join_request',
+        strategy='tree_replace_empty_json',
+        kind='tree',
+    ),
+    Dataset('team_match', 'team_match', 'team_match', kind='tree'),
+    Dataset(
+        'weekly_legion_report',
+        'weekly_reports',
+        'weekly_reports',
+        kind='tree',
+        exclude_prefixes=('_generation_status/', 'avatar_cache/'),
+    ),
+    Dataset('multimodal_companion', 'plugins/multimodal_companion', 'plugins/multimodal_companion', kind='tree'),
+    Dataset(
+        'cosyvoice_tts',
+        'plugins/cosyvoice_tts',
+        'plugins/cosyvoice_tts',
+        kind='tree',
+        exclude_prefixes=('generated/',),
+    ),
+    Dataset('soulx_singing', 'plugins/soulx_singing', 'plugins/soulx_singing', kind='tree'),
 )
 
 
@@ -103,6 +143,114 @@ def _merged_mapping_bytes(source_path: Path, target_path: Path) -> bytes:
     merged = dict(source_value)
     merged.update(target_value)
     return (json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
+def _merged_named_mapping_bytes(source_path: Path, target_path: Path, key: str) -> bytes:
+    try:
+        source_value = json.loads(source_path.read_text(encoding='utf-8'))
+        target_value = json.loads(target_path.read_text(encoding='utf-8'))
+    except Exception as exc:
+        raise MigrationConflict('named mapping merge input is invalid') from exc
+    if not isinstance(source_value, dict) or not isinstance(target_value, dict):
+        raise MigrationConflict('named mapping merge input must be an object')
+    source_mapping = source_value.get(key)
+    target_mapping = target_value.get(key)
+    if not isinstance(source_mapping, dict) or not isinstance(target_mapping, dict):
+        raise MigrationConflict('named mapping merge field must be an object')
+    merged = dict(source_value)
+    for field, value in target_value.items():
+        if field != key:
+            merged[field] = value
+    combined = dict(source_mapping)
+    combined.update(target_mapping)
+    merged[key] = combined
+    if isinstance(source_value.get('updated_at'), (int, float)) and isinstance(target_value.get('updated_at'), (int, float)):
+        merged['updated_at'] = max(source_value['updated_at'], target_value['updated_at'])
+    return (json.dumps(merged, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
+def _tree_files(root: Path, dataset: Dataset) -> list[Path]:
+    files: list[Path] = []
+    for path in root.rglob('*'):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if any(relative.startswith(prefix) for prefix in dataset.exclude_prefixes):
+            continue
+        if any(relative.endswith(suffix) for suffix in dataset.exclude_suffixes):
+            continue
+        files.append(path)
+    return sorted(files, key=lambda item: item.relative_to(root).as_posix())
+
+
+def _json_is_empty(path: Path) -> bool:
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    return isinstance(value, (dict, list)) and not value
+
+
+def _tree_plan(source_root: Path, target_root: Path, dataset: Dataset) -> tuple[str, str, int]:
+    if not source_root.is_dir():
+        return ('required_source_missing' if dataset.required else 'source_missing', '', 0)
+    if target_root.exists() and not target_root.is_dir():
+        return 'conflict', '', 0
+    target_has_entries = target_root.is_dir() and next(target_root.iterdir(), None) is not None
+    files = _tree_files(source_root, dataset)
+    digest = hashlib.sha256()
+    missing = 0
+    replaceable = 0
+    for source_path in files:
+        relative = source_path.relative_to(source_root)
+        source_digest = _sha256(source_path)
+        digest.update(relative.as_posix().encode('utf-8') + b'\0' + source_digest.encode('ascii') + b'\n')
+        target_path = target_root / relative
+        if not target_path.exists():
+            missing += 1
+        elif not target_path.is_file():
+            return 'conflict', digest.hexdigest(), len(files)
+        elif _sha256(target_path) != source_digest:
+            if dataset.strategy == 'tree_replace_empty_json' and _json_is_empty(target_path):
+                replaceable += 1
+            else:
+                return 'conflict', digest.hexdigest(), len(files)
+    if missing or replaceable:
+        return (
+            'copy_tree' if missing == len(files) and not target_has_entries and not replaceable else 'merge_tree',
+            digest.hexdigest(),
+            len(files),
+        )
+    return 'identical', digest.hexdigest(), len(files)
+
+
+def _copy_tree_missing(source_root: Path, target_root: Path, dataset: Dataset) -> None:
+    for source_path in _tree_files(source_root, dataset):
+        relative = source_path.relative_to(source_root)
+        target_path = target_root / relative
+        if target_path.exists():
+            if target_path.is_file() and _sha256(target_path) == _sha256(source_path):
+                continue
+            if not (
+                target_path.is_file()
+                and dataset.strategy == 'tree_replace_empty_json'
+                and _json_is_empty(target_path)
+            ):
+                raise MigrationConflict(f'target tree conflict: {dataset.plugin}:{relative.as_posix()}')
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f'.{target_path.name}.air-migrate-',
+            dir=str(target_path.parent),
+        )
+        os.close(descriptor)
+        temporary_path = Path(temporary_name)
+        try:
+            shutil.copy2(source_path, temporary_path)
+            if _sha256(temporary_path) != _sha256(source_path):
+                raise RuntimeError(f'migration checksum mismatch: {dataset.plugin}:{relative.as_posix()}')
+            os.replace(temporary_path, target_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _target_is_empty(path: Path, kind: str) -> bool:
@@ -157,6 +305,15 @@ def plan(
         domain_root = roots.get(dataset.source_domain)
         source_path = domain_root / dataset.source if domain_root is not None else None
         target_path = target / dataset.target
+        if dataset.kind == 'tree' and source_path is not None:
+            status, digest, file_count = _tree_plan(source_path, target_path, dataset)
+            result.append({
+                **asdict(dataset),
+                'status': status,
+                'source_sha256': digest,
+                'file_count': file_count,
+            })
+            continue
         if source_path is None or not source_path.is_file():
             status = 'required_source_missing' if dataset.required else 'source_missing'
             digest = ''
@@ -170,6 +327,9 @@ def plan(
                 status = 'identical'
             elif dataset.strategy == 'merge_mapping':
                 merged = _merged_mapping_bytes(source_path, target_path)
+                status = 'identical' if hashlib.sha256(merged).hexdigest() == _sha256(target_path) else 'merge'
+            elif dataset.strategy == 'merge_named_mapping':
+                merged = _merged_named_mapping_bytes(source_path, target_path, dataset.merge_key)
                 status = 'identical' if hashlib.sha256(merged).hexdigest() == _sha256(target_path) else 'merge'
             elif dataset.strategy == 'replace_empty' and _target_is_empty(target_path, dataset.empty_kind):
                 status = 'replace_empty'
@@ -202,6 +362,19 @@ def apply(
     if missing:
         raise MigrationConflict('required source state is missing: ' + ','.join(missing))
     for item in migration_plan:
+        dataset = Dataset(**{
+            key: item[key] for key in (
+                'plugin', 'source', 'target', 'source_domain', 'strategy', 'required',
+                'empty_kind', 'kind', 'merge_key', 'exclude_prefixes', 'exclude_suffixes',
+            )
+        })
+        if item['status'] in {'copy_tree', 'merge_tree'}:
+            _copy_tree_missing(
+                roots[item['source_domain']] / item['source'],
+                target / item['target'],
+                dataset,
+            )
+            continue
         if item['status'] not in {'copy', 'merge', 'replace_empty'}:
             continue
         source_path = roots[item['source_domain']] / item['source']
@@ -215,7 +388,11 @@ def apply(
         temporary_path = Path(temporary_name)
         try:
             if item['status'] == 'merge':
-                temporary_path.write_bytes(_merged_mapping_bytes(source_path, target_path))
+                temporary_path.write_bytes(
+                    _merged_named_mapping_bytes(source_path, target_path, item['merge_key'])
+                    if item['strategy'] == 'merge_named_mapping'
+                    else _merged_mapping_bytes(source_path, target_path)
+                )
             else:
                 shutil.copy2(source_path, temporary_path)
             if item['status'] in {'copy', 'replace_empty'} and _sha256(temporary_path) != item['source_sha256']:
