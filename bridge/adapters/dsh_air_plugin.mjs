@@ -204,8 +204,9 @@ export function apply(ctx, config) {
     } catch (error) {
       // Keep the authenticated transport's client response opaque, while
       // retaining enough local evidence to diagnose a rejected DSH contract.
-      console.error('[air-session-adapter] request rejected:', error instanceof Error ? error.message : 'unknown error');
-      return reply(res, 400, { ok: false, error: 'air-request-rejected' });
+      const cause = error instanceof Error ? error.message : 'unknown error';
+      console.error('[air-session-adapter] request rejected:', cause);
+      return reply(res, 400, { ok: false, error: 'air-request-rejected', cause });
     }
     } });
     return () => {
