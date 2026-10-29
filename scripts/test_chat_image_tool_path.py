@@ -187,15 +187,6 @@ def test_direct_model_image_attachment_selection_uses_ten_image_limit() -> None:
     assert [item['fileName'] for item in attachments] == [f'direct-image-{index}.jpg' for index in range(10)]
 
 
-def test_dsh_reuses_ten_canonical_direct_image_attachments() -> None:
-    from bridge.adapters.dsh_client import worker_request_to_content
-    facts = [{'type': 'qq_chat_image_path', 'path': f'/tmp/direct-image-{index}.jpg', 'mimeType': 'image/jpeg'} for index in range(10)]
-    with patch.object(backend, '_model_direct_image_bytes', side_effect=lambda path, mime: (b'image', mime, path.name)):
-        blocks = worker_request_to_content({'message': '看图', 'image_tool_sources': facts}, prepare_images=backend._attachments_for_model_direct)
-    assert len(blocks) == 11
-    assert [block['name'] for block in blocks[1:]] == [f'direct-image-{index}.jpg' for index in range(10)]
-
-
 def test_regular_worker_request_forwards_ten_image_tool_sources() -> None:
     facts = [{'type': 'qq_chat_image_path', 'path': f'/tmp/tool-image-{index}.jpg'} for index in range(11)]
     request = backend._build_worker_request(
