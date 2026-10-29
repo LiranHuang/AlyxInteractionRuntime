@@ -25,10 +25,25 @@ class AirTaskStore:
         encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         with self.db:
             self.db.execute('INSERT OR IGNORE INTO air_tasks(task_id,account,session_id,payload,state) VALUES(?,?,?,?,?)',
-                            (task_id, account, session_id, encoded, 'pending'))
+                            (task_id, account, session_id, encoded, 'staged'))
             row = self.db.execute('SELECT account,session_id,payload FROM air_tasks WHERE task_id=?', (task_id,)).fetchone()
             if row != (account, session_id, encoded):
                 raise TaskConflict('task identity collision')
+
+    def activate(self, task_id: str, account: str, session_id: str) -> None:
+        """Make a task claimable only after its AIR delivery route is durable."""
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute('SELECT state FROM air_tasks WHERE task_id=? AND account=? AND session_id=?',
+                                  (task_id, account, session_id)).fetchone()
+            if not row or row[0] not in ('staged', 'pending', 'claimed', 'completed'):
+                raise TaskConflict('task binding mismatch')
+            if row[0] == 'staged':
+                self.db.execute("UPDATE air_tasks SET state='pending' WHERE task_id=?", (task_id,))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def claim(self, account: str, owner: str) -> dict[str, Any] | None:
         if not account or not owner:
