@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import contextlib
+import asyncio
+import copy
+import threading
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+import yaml
 
 from plugins.alyx_daily_welfare import runtime
-from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION, AlyxDailyWelfarePlugin
+from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION, AlyxDailyWelfarePlugin
 from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
@@ -246,12 +250,46 @@ def test_startup_rebuilds_welfare_dependency_before_scheduler() -> None:
     assert "dispatch_configured_lifecycle('startup', 'startup.post_mirror')" in startup
 
 
-def test_startup_readiness_is_a_plugin_owned_no_side_effect_operation() -> None:
+def test_plugin_owned_scheduler_starts_once_and_stops() -> None:
     plugin = AlyxDailyWelfarePlugin(config=_cfg())
-    result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ALYX_DAILY_WELFARE_STARTUP_READINESS_OPERATION,
-    })).to_legacy()
-    assert isinstance(result, dict) and result['decision'] == {'outcome': 'ready'}
+    invoked = threading.Event()
+    with Patch(plugin, 'process_due', lambda **_kwargs: invoked.set() or {'claimed': 0}):
+        try:
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION,
+            })).to_legacy()
+            assert result['decision'] == {'outcome': 'started'} and invoked.wait(2)
+            thread = plugin._scheduler_thread
+            plugin.start_scheduler()
+            assert plugin._scheduler_thread is thread
+        finally:
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_qqa_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION,
+            })).to_legacy()
+        assert result['decision'] == {'outcome': 'stopped'} and thread is not None and not thread.is_alive()
+
+
+def test_manifest_lifecycle_runs_only_the_enabled_plugin() -> None:
+    from qqa_core import PluginHost
+    from qqa_plugin_sdk import PluginManifest
+
+    source = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'config' / 'plugins.yaml'
+    declaration = next(item for item in yaml.safe_load(source.read_text(encoding='utf-8'))['plugins'] if item['name'] == 'alyx_daily_welfare')
+    config = copy.deepcopy(declaration['config'])
+    config['scope'] = {'default': 'disabled', 'enabled_groups': [], 'disabled_groups': []}
+    called = threading.Event()
+    with Patch(runtime, 'process_due', lambda **_kwargs: called.set() or {'claimed': 0}):
+        host = PluginHost([PluginManifest(name='alyx_daily_welfare', module='plugins.alyx_daily_welfare.plugin', config=config)], services=_services())
+        try:
+            receipts = asyncio.run(host.dispatch_configured_lifecycle('startup', 'startup.post_mirror'))
+            assert len(receipts) == 1 and receipts[0].classification == 'success' and called.wait(2)
+        finally:
+            receipts = asyncio.run(host.dispatch_configured_lifecycle('shutdown', 'shutdown.pre_mirror_stop'))
+        assert len(receipts) == 1 and receipts[0].classification == 'success'
+        called.clear()
+        disabled = PluginHost([PluginManifest(name='alyx_daily_welfare', module='plugins.alyx_daily_welfare.plugin', enabled=False, config=config)], services=_services())
+        assert asyncio.run(disabled.dispatch_configured_lifecycle('startup', 'startup.post_mirror')) == []
+        assert not called.is_set()
 
 
 def test_manual_test_uses_same_execute_path_and_requires_whitelist() -> None:

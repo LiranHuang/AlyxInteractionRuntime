@@ -145,18 +145,19 @@ def test_proactive_catalog_schedule_uses_the_arsenal_plugin_service_boundary() -
     assert "optional_service('economy')" in proactive_plugin
     assert "optional_service('farm')" in proactive_plugin
     assert "optional_service('pocket_palou')" in proactive_plugin
-    assert "optional_service('alyx_daily_welfare')" in proactive_plugin
+    assert "optional_service('alyx_daily_welfare')" not in proactive_plugin
     assert "optional_service('moderation')" in proactive_plugin
     assert 'def _arsenal_catalog_service(' in proactive_runtime
     assert 'def _arsenal_recharge_service(' in proactive_runtime
     assert 'def _economy_service(' in proactive_runtime
     assert 'def _farm_service(' in proactive_runtime
     assert 'def _pocket_palou_service(' in proactive_runtime
-    assert 'def _daily_welfare_service(' in proactive_runtime
+    assert 'def _daily_welfare_service(' not in proactive_runtime
     assert 'def _moderation_service(' in proactive_runtime
     assert 'def start_scheduled_catalog_update(' in arsenal
     assert 'def run_recharge_watchdog(' in arsenal
-    assert '- name: interaction_trigger\n  module: plugins.interaction_trigger.plugin\n  factory: create_plugin\n  priority: 59\n  enabled: true\n  permissions:' in manifest
+    trigger = next(item for item in yaml.safe_load(manifest)['plugins'] if item.get('name') == 'interaction_trigger')
+    assert trigger['module'] == 'plugins.interaction_trigger.plugin' and trigger['enabled'] is True
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:

@@ -196,7 +196,6 @@ class InteractionTriggerPlugin:
             economy_service=optional_service('economy'),
             farm_service=optional_service('farm'),
             pocket_palou_service=optional_service('pocket_palou'),
-            daily_welfare_service=optional_service('alyx_daily_welfare'),
             moderation_service=optional_service('moderation'),
         )
 

@@ -30,7 +30,6 @@ _ARSENAL_RECHARGE_SERVICE: Any | None = None
 _ECONOMY_SERVICE: Any | None = None
 _FARM_SERVICE: Any | None = None
 _POCKET_PALOU_SERVICE: Any | None = None
-_DAILY_WELFARE_SERVICE: Any | None = None
 _MODERATION_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
@@ -1361,14 +1360,13 @@ def configure(
     economy_service: Any | None = None,
     farm_service: Any | None = None,
     pocket_palou_service: Any | None = None,
-    daily_welfare_service: Any | None = None,
     moderation_service: Any | None = None,
 ) -> None:
     """Apply the proactive scheduler's single runtime configuration."""
     global _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED, _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
     global _SELF_USER_IDS_PROVIDER
     global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _ECONOMY_SERVICE
-    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _DAILY_WELFARE_SERVICE, _MODERATION_SERVICE
+    global _FARM_SERVICE, _POCKET_PALOU_SERVICE, _MODERATION_SERVICE
     values = config if isinstance(config, dict) else {}
     _POCKET_PALOU_LEGENDARY_ANNOUNCEMENTS_ENABLED = bool(
         values.get('pocket_palou_legendary_announcements_enabled', True)
@@ -1381,7 +1379,6 @@ def configure(
     _ECONOMY_SERVICE = economy_service
     _FARM_SERVICE = farm_service
     _POCKET_PALOU_SERVICE = pocket_palou_service
-    _DAILY_WELFARE_SERVICE = daily_welfare_service
     _MODERATION_SERVICE = moderation_service
 
 
@@ -1417,13 +1414,6 @@ def _pocket_palou_service() -> Any:
     service = _POCKET_PALOU_SERVICE
     if service is None:
         raise RuntimeError('pocket_palou_service_unavailable')
-    return service
-
-
-def _daily_welfare_service() -> Any:
-    service = _DAILY_WELFARE_SERVICE
-    if service is None:
-        raise RuntimeError('daily_welfare_service_unavailable')
     return service
 
 
@@ -1705,10 +1695,6 @@ def run_once() -> dict[str, Any]:
     group_batch_result = _process_group_tick_batches(batch_work, now, claim_sides=True, memory_state=memory_state)
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines
-    alyx_welfare_result = _run_plugin_maintenance(
-        'alyx_daily_welfare.process_due.v1',
-        lambda: _daily_welfare_service().process_due(now=now),
-    )
     # L2/L3 work can involve model calls and storage maintenance.  Serialize
     # maintenance runs separately, but never make ordinary ingress wait on it.
     with _MAINTENANCE_LOCK:
@@ -1756,7 +1742,6 @@ def run_once() -> dict[str, Any]:
             _write_state(data)
     return {
         'group_tick_batches': group_batch_result,
-        'alyx_daily_welfare': alyx_welfare_result,
         'memory_build': memory_build_result,
         'l3_build': l3_build_result,
         'l2_lifecycle': lifecycle_result,

@@ -974,12 +974,23 @@ plugins:
       startup:
         checkpoint: startup.post_mirror
         order: 10
-        operation: alyx_daily_welfare.startup_readiness.v1
+        operation: alyx_daily_welfare.scheduler_start.v1
         dispatch: sync
-        success: {keys: [outcome], outcomes: [ready], value_types: {}}
+        success: {keys: [outcome], outcomes: [started], value_types: {}}
         failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
         on_missing: fatal
         on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.pre_mirror_stop
+        order: 10
+        operation: alyx_daily_welfare.scheduler_stop.v1
+        dispatch: sync
+        success: {keys: [outcome], outcomes: [stopped], value_types: {}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
         on_failed: fatal
         on_dispatch_error: fatal
 - name: persona_progression
