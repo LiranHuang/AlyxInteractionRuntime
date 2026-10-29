@@ -4,6 +4,7 @@ import http.client
 import base64
 import binascii
 import json
+import os
 import re
 import uuid
 
@@ -62,6 +63,21 @@ class DshClient:
 
     def _connection(self):
         return http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
+
+    @classmethod
+    def from_config(cls, config: dict) -> tuple['DshClient', str]:
+        """Resolve the per-instance account and credential without persisting secrets."""
+        profile = config.get('dsh') if isinstance(config, dict) else None
+        if not isinstance(profile, dict):
+            raise ValueError('DSH account configuration is required')
+        account = profile.get('account')
+        credential_env = profile.get('credential_env')
+        host = profile.get('host')
+        authority = profile.get('authority')
+        port = profile.get('port')
+        if host not in {'127.0.0.1', 'localhost', 'host.docker.internal'} or not isinstance(account, str) or not account.strip() or not isinstance(credential_env, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', credential_env):
+            raise ValueError('invalid DSH account configuration')
+        return cls(host, port, authority, account, os.environ.get(credential_env, '')), account
 
     def submit_worker_request(self, account: str, request: dict, *, prepare_images=None) -> dict:
         """Submit one AIR request and return the existing asynchronous worker receipt."""

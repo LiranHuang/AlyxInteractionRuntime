@@ -1,7 +1,9 @@
 import json
+import os
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 from bridge.adapters.dsh_client import DshClient, DshProtocolError, worker_request_to_content
 
@@ -68,6 +70,18 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.call('air.session.submit', {'account': 'leon'})
         self.assertEqual(Handler.requests, [])
+
+    def test_instance_configuration_resolves_only_named_environment_secret(self):
+        cfg = {'dsh': {'host': '127.0.0.1', 'port': self.server.server_port,
+                       'authority': f'127.0.0.1:{self.server.server_port}',
+                       'account': 'alyx', 'credential_env': 'AIR_TEST_CLIENT_SECRET'}}
+        with patch.dict(os.environ, {'AIR_TEST_CLIENT_SECRET': 'a' * 32}):
+            client, account = DshClient.from_config(cfg)
+            self.assertEqual(account, 'alyx')
+            self.assertEqual(client.call('air.session.submit', {'account': account}), {'accepted': True})
+            cfg['dsh']['host'] = 'external.invalid'
+            with self.assertRaises(ValueError):
+                DshClient.from_config(cfg)
 
     def test_worker_submission_preserves_stable_identity_and_prompt(self):
         request = {'session_key': 'agent:test:group:42', 'trace_id': 'trace-1', 'submit_only': True, 'message': '【插件板块】\n你好'}

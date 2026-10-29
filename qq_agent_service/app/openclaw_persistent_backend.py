@@ -1426,6 +1426,7 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     user_id = (payload.get('user') or {}).get('user_id')
     conversation_id = build_conversation_id(group_id, user_id, lane)
     cfg = _cfg()
+    worker_mode = str(cfg.get('worker_mode', 'subprocess') or 'subprocess').strip().lower()
     session_key = active_agent_session_key('main')
     used_custom = False
     session_key_override = str(payload.get('persistent_session_key') or '').strip()
@@ -1440,15 +1441,15 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             _log('openclaw_custom_session_supported', {'conversation_id': conversation_id, 'session_key': session_key, 'lane': lane})
         except Exception as exc:
             _log('openclaw_session_key_failed', {'conversation_id': conversation_id, 'error_type': exc.__class__.__name__, 'error_message': str(exc)[:300]})
-    _pin_configured_group_session_model(
-        session_key, group_id, lane, cfg,
-        allow_group_model_override=allow_group_model_override,
-    )
+    if worker_mode != 'dsh':
+        _pin_configured_group_session_model(
+            session_key, group_id, lane, cfg,
+            allow_group_model_override=allow_group_model_override,
+        )
     system_presence_cfg = cfg.get('system_presence', {}) or {}
     failure_threshold = int(system_presence_cfg.get('failure_threshold', 2) or 2)
     system_presence_enabled = bool(system_presence_cfg.get('enabled', False)) or bool(payload.get('debug_health_check', False)) or (_CONSECUTIVE_WORKER_FAILURES >= failure_threshold)
     system_presence_reason = 'enabled_by_config' if bool(system_presence_cfg.get('enabled', False)) else ('debug_health_check' if bool(payload.get('debug_health_check', False)) else ('failure_threshold_reached' if _CONSECUTIVE_WORKER_FAILURES >= failure_threshold else 'disabled_for_normal_request'))
-    worker_mode = str(cfg.get('worker_mode', 'subprocess') or 'subprocess').strip().lower()
     worker_url = str(cfg.get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').strip()
     allow_server_fallback = bool(cfg.get('fallback_to_subprocess_worker', False)) and not bool(
         payload.get('disable_subprocess_worker_fallback', False)
@@ -1485,6 +1486,10 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     _log('persistent_worker_mode', {'request_id': str(req.get('request_id', '') or ''), 'conversation_id': conversation_id, 'session_key': session_key, 'worker_mode': worker_mode, 'worker_url': worker_url, 'fallback_to_cli': False})
 
     def _run(request_payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        if worker_mode == 'dsh':
+            from bridge.adapters.dsh_client import DshClient
+            client, account = DshClient.from_config(cfg)
+            return client.submit_worker_request(account, request_payload, prepare_images=_attachments_for_model_direct), False
         if worker_mode == 'server':
             _log('worker_server_attempted', {'request_id': str(request_payload.get('request_id', '') or ''), 'conversation_id': conversation_id, 'worker_url': worker_url, 'session_key': request_payload.get('session_key', '')})
             try:
@@ -1553,6 +1558,8 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
             parsed_result, fell_back = _run(request_payload)
             return parsed_result, fell_back, request_payload
         except Exception as first_exc:
+            if worker_mode == 'dsh':
+                raise
             explicit_error_type = _explicit_error_type(first_exc)
             if explicit_error_type and explicit_error_type not in _TRANSIENT_ERROR_TYPES:
                 raise
@@ -1621,6 +1628,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
         _perf('worker_http_end', worker_http_started, run_id=str(parsed.get('run_id') or ''))
         _CONSECUTIVE_WORKER_FAILURES = 0
     except Exception as exc:
+        if worker_mode == 'dsh':
+            _CONSECUTIVE_WORKER_FAILURES += 1
+            raise
         transient, signal = _is_transient_connection_error(exc)
         if transient:
             _log('persistent_transient_connection_error', {

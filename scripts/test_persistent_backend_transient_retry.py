@@ -7,6 +7,36 @@ from qq_agent_service.app import openclaw_persistent_backend as persistent
 from plugins.weekly_legion_report import runtime as weekly
 
 
+def test_dsh_submission_uses_bound_session_without_openclaw_fallback(monkeypatch):
+    from bridge.adapters.dsh_client import DshClient
+    calls = []
+    class Client:
+        def submit_worker_request(self, account, request, *, prepare_images):
+            calls.append((account, request, prepare_images))
+            return {'ok': True, 'reply_suppressed': True, 'run_id': request['trace_id'], 'backend_used': 'dsh'}
+    cfg = _cfg()
+    cfg['worker_mode'] = 'dsh'
+    monkeypatch.setattr(persistent, '_cfg', lambda: cfg)
+    monkeypatch.setattr(persistent, '_log', lambda *a, **k: None)
+    monkeypatch.setattr(persistent, '_pin_configured_group_session_model', lambda *a, **k: pytest.fail('OpenClaw model pin called'))
+    monkeypatch.setattr(persistent, '_run_subprocess_worker', lambda *a, **k: pytest.fail('OpenClaw fallback called'))
+    monkeypatch.setattr(persistent, 'record_turn', lambda **k: None)
+    monkeypatch.setattr(DshClient, 'from_config', lambda cfg: (Client(), 'alyx'))
+    payload = {**_payload(), '_trace_id': 'air-message-1', 'persistent_session_key': 'bound-session'}
+    result = persistent.generate_reply_via_persistent_session(payload, 1)
+    assert result['backend_used'] == 'dsh'
+    assert result['run_id'] == 'air-message-1'
+    assert calls[0][0] == 'alyx'
+    assert calls[0][1]['session_key'] == 'bound-session'
+    assert calls[0][2] is persistent._attachments_for_model_direct
+    class FailingClient:
+        def submit_worker_request(self, *a, **k):
+            raise RuntimeError('DSH unavailable')
+    monkeypatch.setattr(DshClient, 'from_config', lambda cfg: (FailingClient(), 'alyx'))
+    with pytest.raises(RuntimeError, match='DSH unavailable'):
+        persistent.generate_reply_via_persistent_session(payload, 1)
+
+
 def _cfg() -> dict:
     return {
         'worker_mode': 'server',
