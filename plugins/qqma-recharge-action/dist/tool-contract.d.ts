@@ -79,3 +79,7 @@ export declare const ARSENAL_CATALOG_ACTION_PARAMETERS: Type.TObject<{
     action: Type.TString;
     reason: Type.TString;
 }>;
+export declare const DSH_RECHARGE_PARAMETERS: Record<string, unknown>;
+export declare const DSH_ARSENAL_CATALOG_PARAMETERS: Record<string, unknown>;
+/** Validate full canonical constraints immediately before any business action. */
+export declare function validateArsenalActionArguments(tool: string, value: unknown): boolean;

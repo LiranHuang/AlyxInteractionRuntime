@@ -9,6 +9,16 @@ import { Check } from "typebox/value";
 import plugin, { ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, ARSENAL_CATALOG_TOOL_NAME, ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS, ARSENAL_COMMON_LOGOUT_PARAMETERS, ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS, ARSENAL_COMMON_WAITING_PARAMETERS, ARSENAL_PAGE_TYPE_VALUES, PLUGIN_ID, RECORDING_PRODUCT_PARAMETERS, TARGET_TYPE_VALUES, TOOL_NAME, configSchema } from "./index.js";
 import { DEFAULT_TIMEOUT_MS, DEFAULT_LOGOUT_TIMEOUT_MS, resolveRechargeConfig, timeoutMsForRechargeAction } from "./config.js";
 import { runArsenalCatalogTool, runRechargeTool, runRecordingProductTool, sanitizeErrorMessage } from "./recharge-client.js";
+import { DSH_RECHARGE_PARAMETERS, DSH_ARSENAL_CATALOG_PARAMETERS, validateArsenalActionArguments } from "./tool-contract.js";
+
+it("projects DSH model schemas while retaining exact canonical action validation", () => {
+  expect(DSH_RECHARGE_PARAMETERS).toHaveProperty("oneOf");
+  expect(DSH_ARSENAL_CATALOG_PARAMETERS).toHaveProperty("oneOf");
+  expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "R03C02", reason: "visible control" })).toBe(true);
+  expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "bad", reason: "visible control" })).toBe(false);
+  expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "R03C02", reason: "visible control", rogue: 1 })).toBe(false);
+  expect(validateArsenalActionArguments("unknown", {})).toBe(false);
+});
 
 function response(status: number, body: unknown): Response {
   return {

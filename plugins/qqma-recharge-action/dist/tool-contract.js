@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { DEFAULT_ARSENAL_CATALOG_ACTION_URL, DEFAULT_LOGOUT_TIMEOUT_MS, DEFAULT_QQAGENT_ACTION_URL, DEFAULT_RECORDING_PRODUCT_URL, DEFAULT_TIMEOUT_MS } from "./config.js";
 export const PLUGIN_ID = "qqma-recharge-action";
 export const TOOL_NAME = "qqma_recharge_action";
@@ -199,4 +200,42 @@ export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
     allOf: [CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS],
     description: "Closed catalog action request. The allOf branch enforces each action's exact fields; backend identity, routing, page ledger, and traversal state remain private.",
 });
+/** DSH accepts a JSON Schema subset; the canonical schema still validates every call. */
+function dshSchema(node) {
+    if (!node || typeof node !== "object" || Array.isArray(node))
+        throw new TypeError("invalid tool schema");
+    const schema = node;
+    if (Array.isArray(schema.allOf)) {
+        if (schema.allOf.length !== 1 || !Array.isArray(schema.allOf[0]?.anyOf))
+            throw new TypeError("unsupported tool schema intersection");
+        return dshSchema(schema.allOf[0]);
+    }
+    if (Array.isArray(schema.anyOf))
+        return { oneOf: schema.anyOf.map(dshSchema), ...(schema.description ? { description: schema.description } : {}) };
+    const projected = {};
+    for (const key of ["type", "description", "title", "default", "examples", "enum", "const"]) {
+        if (Object.prototype.hasOwnProperty.call(schema, key))
+            projected[key] = schema[key];
+    }
+    if (schema.type === "object") {
+        if (schema.properties)
+            projected.properties = Object.fromEntries(Object.entries(schema.properties).map(([key, value]) => [key, dshSchema(value)]));
+        if (schema.required)
+            projected.required = schema.required;
+        projected.additionalProperties = typeof schema.additionalProperties === "boolean" ? schema.additionalProperties : true;
+    }
+    if (schema.type === "array" && schema.items)
+        projected.items = dshSchema(schema.items);
+    return projected;
+}
+export const DSH_RECHARGE_PARAMETERS = dshSchema(ACTION_PARAMETERS);
+export const DSH_ARSENAL_CATALOG_PARAMETERS = dshSchema(ARSENAL_CATALOG_ACTION_PARAMETERS);
+/** Validate full canonical constraints immediately before any business action. */
+export function validateArsenalActionArguments(tool, value) {
+    if (tool === TOOL_NAME)
+        return Check(ACTION_PARAMETERS, value);
+    if (tool === ARSENAL_CATALOG_TOOL_NAME)
+        return Check(ARSENAL_CATALOG_ACTION_PARAMETERS, value);
+    return false;
+}
 //# sourceMappingURL=tool-contract.js.map
