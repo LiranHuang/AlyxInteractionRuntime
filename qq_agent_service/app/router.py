@@ -1521,6 +1521,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return post_plugin_terminal['reply'], audit_events
 
 
+    if scene == 'group' and not dry_run:
+        plugin_runtime().dispatch_configured_admitted_message_observers('observed-conversation-message', {
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'message_id': _current_inbound_qq_message_id(message_id, raw_message_id),
+            'raw_text': str(raw_text or content or ''), 'message_segments': list(message_segments or []),
+            'self_id': str(bot_self_id or ''), 'media': dict(media or {}),
+        })
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False

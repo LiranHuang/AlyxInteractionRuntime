@@ -908,6 +908,13 @@ plugins:
   - interaction_trigger.memory_maintenance
   state_dir: qq_agent_service/state
   config:
+    admitted_message_actions:
+    - action: observed-group-message
+      operation: interaction_trigger.group_observation.v1
+      receipt: wrote_boolean
+    - action: observed-conversation-message
+      operation: interaction_trigger.group_observation.v1
+      receipt: wrote_boolean
     router_capabilities:
     - name: conversation-trigger
       operation: interaction_trigger.conversation_trigger.v1

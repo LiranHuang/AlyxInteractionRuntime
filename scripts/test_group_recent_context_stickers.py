@@ -141,7 +141,7 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
         result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION, '_qqa_internal_payload': {
             'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'raw_text': 'hello', 'message_segments': segments, 'self_id': 'bot'}})).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'wrote': True}
-    assert [kind for kind, _ in calls] == ['recent', 'forward', 'batch', 'memory']
+    assert [kind for kind, _ in calls] == ['recent', 'forward', 'memory']
     assert calls[0][1]['text'] == 'hello {sticker}'
 
 

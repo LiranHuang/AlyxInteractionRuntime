@@ -271,6 +271,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
 
     submitted: list[dict] = []
     prompt_contexts: list[dict] = []
+    observations: list[tuple[str, dict]] = []
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     def collect_prompt(payload):
@@ -280,6 +281,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         })).to_legacy()['decision']
         return {'fragments': [{**item, 'owner': 'interaction_trigger', 'manifest_position': 0} for item in result['fragments']], 'source_facts': []}
     patches = [
+        patch.object(router.plugin_runtime(), 'dispatch_configured_admitted_message_observers', side_effect=lambda action, payload: observations.append((action, payload)) or 1),
         patch.object(router, '_bot_self_id', return_value='2267236706'),
         patch.object(router, 'collect_qqma_prompt_contributions', collect_prompt),
         patch.object(router, 'has_access', lambda _user_id: False, create=True),
@@ -287,6 +289,13 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'check_rate_limit', lambda *args, **kwargs: True, create=True),
         patch.object(router, 'get_recent', lambda *args, **kwargs: [], create=True),
         patch.object(router, '_record_user_seen', lambda *args, **kwargs: None, create=True),
+        patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: None),
+        patch.object(router, '_emit_plugin_event', lambda *args, **kwargs: []),
+        patch.object(router, 'handle_qqma_session_control', lambda *args, **kwargs: None),
+        patch.object(router, '_dispatch_fail_closed_terminal_commands', lambda *args, **kwargs: None),
+        patch.object(router, '_dispatch_admitted_message_terminal_handlers', lambda *args, **kwargs: None),
+        patch.object(router, '_resolve_pre_qqma_terminal_command', lambda *args, **kwargs: None),
+        patch.object(router, '_read_group_member_identity_for_prompt', lambda *args, **kwargs: {}),
         patch.object(router, '_route_plugins', lambda *args, **kwargs: None, create=False),
         patch.object(router, '_request_plugin_decision', lambda *args, **kwargs: None, create=False),
         patch.object(router, '_resolve_router_capability', lambda name, payload: classify_conversation_trigger(payload) if name == 'conversation-trigger' else ({'task_type': 'knowledge_native'} if name == 'message-task-classification' and '铁血' in payload.get('content', '') else None)),
@@ -302,11 +311,12 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         ('reply', [{'type': 'reply', 'data': {'id': '987654'}}], True),
     ]
     for label, segments, reply_to_bot_mention in cases:
+        inbound_id = '-660845153' if label == 'at' else '-660845154'
         with ExitStack() as stack:
             for patched in patches:
                 stack.enter_context(patched)
             reply, _events = router.handle_message(
-                'group', 'u1', 'g1', f'{label} 铁血 hello', message_id=f'{label}-payload', raw_text=f'{label} 铁血 hello',
+                'group', 'u1', 'g1', f'{label} 铁血 hello', message_id=inbound_id, raw_text=f'{label} 铁血 hello',
                 message_segments=segments, reply_to_bot_mention=reply_to_bot_mention,
             )
         assert reply == 'QQMA回答'
@@ -314,6 +324,65 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
         assert prompt_contexts[-1]['reply_delivery']['direct_bot_mention'] is True
         assert any(f['slot'] == 'reply_strategy' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
+        assert observations[-1][0] == 'observed-conversation-message'
+        assert observations[-1][1]['message_id'] == inbound_id
+
+    count = len(observations)
+    with ExitStack() as stack:
+        for patched in patches:
+            stack.enter_context(patched)
+        stack.enter_context(patch.object(router, '_route_plugins', return_value={'handled': True, 'reply': 'plugin reply'}))
+        reply, _ = router.handle_message('group', 'u1', 'g1', '@Alyx help', message_id='-660845155',
+                                         message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
+    assert reply == 'plugin reply' and len(observations) == count
+
+
+def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> None:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    plugin = InteractionTriggerPlugin()
+    rows = []
+    monkeypatch.setattr(plugin, 'prepare_inbound_image_sources', lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(plugin, 'record_group_batch_message', lambda **kwargs: rows.append(kwargs) or {'recorded': True})
+    payload = {'group_id': '1149589927', 'user_id': '123456', 'message_id': '-660845153',
+               'raw_text': '@Alyx hello', 'self_id': '2267236706', 'message_segments': []}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+    })).to_legacy()
+    assert result['decision'] == {'outcome': 'success', 'wrote': True}
+    assert rows[0]['message_id'] == '-660845153' and rows[0]['group_id'] == '1149589927'
+    payload['raw_text'] = 'password: private'
+    plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+    }))
+    assert len(rows) == 1
+    payload['raw_text'] = 'hello'
+    plugin.config = {'scope': {'default': 'disabled', 'enabled_groups': [], 'disabled_groups': []}}
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+    })).to_legacy()
+    assert result['decision']['wrote'] is False and len(rows) == 1
+
+
+def test_declared_group_observation_dispatch_reaches_trigger_without_memory() -> None:
+    from qqa_core.plugin_host import PluginHost
+    from qqa_plugin_sdk import PluginManifest
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    actions = [{'action': action, 'operation': 'interaction_trigger.group_observation.v1', 'receipt': 'wrote_boolean'}
+               for action in ('observed-group-message', 'observed-conversation-message')]
+    manifest = PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger', config={'admitted_message_actions': actions})
+    trigger = InteractionTriggerPlugin()
+    records = []
+    trigger.prepare_inbound_image_sources = lambda *args, **kwargs: ([], [])
+    trigger.record_group_batch_message = lambda **kwargs: records.append(kwargs) or {'recorded': True}
+    host = PluginHost([manifest])
+    host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': trigger, 'name': 'interaction_trigger', 'priority': 59})()]
+    payload = {'group_id': '1149589927', 'user_id': '123456', 'message_id': '-660845153', 'raw_text': 'hello'}
+    assert host.dispatch_configured_admitted_message_observers('observed-group-message', payload) == 1
+    assert host.dispatch_configured_admitted_message_observers('observed-conversation-message', payload) == 1
+    assert [record['message_id'] for record in records] == ['-660845153', '-660845153']
 
 
 if __name__ == '__main__':

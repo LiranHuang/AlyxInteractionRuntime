@@ -6,6 +6,7 @@ from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.interaction_trigger import runtime as proactive_runtime
 from plugins.interaction_trigger import image_context, image_sources
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
 
 QQMA_REPLY_MODE_THRESHOLD = 0.2
 QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
@@ -18,6 +19,27 @@ LIFECYCLE_START_OPERATION = 'interaction_trigger.lifecycle_start.v1'
 LIFECYCLE_STOP_OPERATION = 'interaction_trigger.lifecycle_stop.v1'
 CONVERSATION_TRIGGER_OPERATION = 'interaction_trigger.conversation_trigger.v1'
 IMAGE_CONTEXT_OPERATION = 'interaction_trigger.image_context.v1'
+GROUP_OBSERVATION_OPERATION = 'interaction_trigger.group_observation.v1'
+
+
+def group_observation_text(text: str, segments: list[dict], self_id: str, sources: list[dict], *, stickers: bool, message_id: str) -> str:
+    clean = render_text_preserving_context_mentions(text, segments, self_id)
+    if clean in {'[图片]', '[CQ:image]', '【图片】', '图片'}:
+        clean = ''
+    if stickers and any(isinstance(seg, dict) and str(seg.get('type') or '').strip().lower() in {'face', 'mface', 'marketface', 'market_face'} for seg in segments):
+        clean = (clean + ' {sticker}').strip()
+    facts = [item for item in sources if isinstance(item, dict) and str(item.get('path') or '').strip()]
+    for index, item in enumerate(facts, start=1):
+        label = '图片' if len(facts) == 1 else f'图片{index}'
+        image_index = int(item.get('index') or (index - 1) or 0)
+        ref = f'qq_image:{message_id}:{image_index}' if message_id else f'qq_image:{image_index}'
+        clean = (clean + f' {label}:[media_ref={ref}]').strip()
+    return re.sub(r'\s+', ' ', clean).strip()
+
+
+def group_observation_sensitive(text: str) -> bool:
+    value = str(text or '').lower()
+    return any(word in value for word in ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']) or bool(re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')))
 
 
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:
@@ -177,6 +199,13 @@ class InteractionTriggerPlugin:
     def prepare_inbound_image_sources(self, media, message_segments, message_id, *, image_context='current_user_message'):
         return image_sources.prepare_inbound_image_sources(media, message_segments, message_id, image_context=image_context)
 
+    def _scope_enabled(self, group_id: str) -> bool:
+        scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
+        group_id = str(group_id or '').strip()
+        disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
+        enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
+        return bool(group_id and group_id not in disabled and (group_id in enabled or scope.get('default', 'enabled') != 'disabled'))
+
     def setup(self, services: PluginServices) -> None:
         self.services = services
         def optional_service(name: str) -> Any | None:
@@ -201,6 +230,22 @@ class InteractionTriggerPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == GROUP_OBSERVATION_OPERATION:
+            payload = context.extras.get('_qqa_internal_payload')
+            if not isinstance(payload, dict):
+                return PluginResult.pass_(plugin=self.name, reason='group_observation_invalid')
+            group_id = str(payload.get('group_id') or '').strip()
+            if not self._scope_enabled(group_id):
+                return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
+            segments = payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else []
+            message_id = str(payload.get('message_id') or '')
+            sources, _ = self.prepare_inbound_image_sources(payload.get('media') if isinstance(payload.get('media'), dict) else {}, segments, message_id, image_context='group_context_memory')
+            text = group_observation_text(str(payload.get('raw_text') or ''), segments, str(payload.get('self_id') or ''), sources, stickers=True, message_id=message_id)
+            wrote = False
+            if text and not group_observation_sensitive(text):
+                result = self.record_group_batch_message(group_id=group_id, user_id=str(payload.get('user_id') or ''), message_id=message_id, text=text, source_facts=sources)
+                wrote = bool(isinstance(result, dict) and result.get('recorded'))
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict):
@@ -213,12 +258,8 @@ class InteractionTriggerPlugin:
             output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
             if not isinstance(state, dict) or not isinstance(state.get('metadata'), dict):
                 return PluginResult.pass_(plugin=self.name, reason='output_action_state_invalid')
-            scope = self.config.get('scope') if isinstance(self.config.get('scope'), dict) else {}
             group_id = str(output_context.get('group_id') or '').strip()
-            disabled = {str(item).strip() for item in (scope.get('disabled_groups') or [])}
-            enabled = {str(item).strip() for item in (scope.get('enabled_groups') or [])}
-            scope_enabled = bool(group_id and group_id not in disabled and (group_id in enabled or scope.get('default', 'enabled') != 'disabled'))
-            if scope_enabled and output_context.get('source_kind') == 'mirror_reply' and output_context.get('scene') == 'group':
+            if self._scope_enabled(group_id) and output_context.get('source_kind') == 'mirror_reply' and output_context.get('scene') == 'group':
                 turn = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
                 decision = _proactive_poke_decision(str(state.get('reply') or ''), state['metadata'], turn)
                 if decision.get('requested') is True:

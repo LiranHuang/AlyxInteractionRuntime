@@ -7,7 +7,7 @@ from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_knowledge_manifest_snapshot, read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
+from plugins.interaction_trigger.plugin import group_observation_text, group_observation_sensitive
 from plugins.memory.forward_incident_index import record_forward_incident
 from plugins.memory.group_memory import append_group_memory
 from plugins.memory.group_recent_context import record_group_recent_context
@@ -34,8 +34,6 @@ KNOWLEDGE_INDEX_OPERATIONS = {
     'memory.legacy_answer_prepare.v1', 'memory.legacy_answer_validate.v1',
 }
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
-_STICKER_TYPES = {'face', 'mface', 'marketface', 'market_face'}
-_IMAGE_PLACEHOLDERS = {'[图片]', '[CQ:image]', '【图片】', '图片'}
 
 
 def _strip(text: str) -> str:
@@ -482,26 +480,11 @@ class MemoryPlugin:
 
     @staticmethod
     def _context_text(text: str, segments: list[dict], self_id: str, image_sources: list[dict], *, stickers: bool, message_id: str) -> str:
-        clean = render_text_preserving_context_mentions(text, segments, self_id)
-        if clean in _IMAGE_PLACEHOLDERS:
-            clean = ''
-        if stickers and any(isinstance(seg, dict) and str(seg.get('type') or '').strip().lower() in _STICKER_TYPES for seg in segments):
-            clean = (clean + ' {sticker}').strip()
-        refs = []
-        sources = [item for item in image_sources if isinstance(item, dict) and str(item.get('path') or '').strip()]
-        for index, item in enumerate(sources, start=1):
-            label = '图片' if len(sources) == 1 else f'图片{index}'
-            image_index = int(item.get('index') or (index - 1) or 0)
-            ref = f'qq_image:{message_id}:{image_index}' if message_id else f'qq_image:{image_index}'
-            refs.append(f'{label}:[media_ref={ref}]')
-        if refs:
-            clean = (clean + ' ' + ' '.join(refs)).strip()
-        return re.sub(r'\s+', ' ', clean).strip()
+        return group_observation_text(text, segments, self_id, image_sources, stickers=stickers, message_id=message_id)
 
     @staticmethod
     def _sensitive(text: str) -> bool:
-        value = str(text or '').lower()
-        return any(word in value for word in ['token', 'password', '密码', 'cookie', 'auth-profile', '登录码', '2fa', '私钥']) or bool(re.search(r'[A-Za-z0-9+/]{80,}={0,2}', str(text or '')))
+        return group_observation_sensitive(text)
 
     def capture_group_message(self, payload: dict[str, Any]) -> bool:
         group_id = str(payload.get('group_id') or '')
@@ -530,9 +513,6 @@ class MemoryPlugin:
             forward_ids = [*snowluma_forward_records.extract_forward_segment_ids(segments), *snowluma_forward_records.extract_forward_ids_from_text(raw_text)]
             if forward_ids:
                 record_forward_incident(user_id=user_id, group_id=group_id, message_id=message_id, text=recent, forward_ids=forward_ids)
-            result = self.services.plugin_service('interaction_trigger').record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=recent, source_facts=image_sources)
-            if not isinstance(result, dict):
-                raise RuntimeError('invalid_group_batch_record_result')
             self.services.audit('group_recent_context_capture_written', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat')
         except Exception as exc:
             self.services.audit('group_recent_context_capture_failed', group_id=group_id, user_id=user_id, message_id=message_id, clean_chars=len(recent), source='group_observed_chat', error=str(exc)[:300])
