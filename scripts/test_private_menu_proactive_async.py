@@ -16,9 +16,7 @@ from qq_agent_service.app import router
 class _Framework:
     def __init__(self) -> None:
         self.model_started = threading.Event()
-        self.allow_model_finish = threading.Event()
-        self.reply_sent = threading.Event()
-        self.sent_messages: list[str] = []
+        self.submitted_tasks: list[dict] = []
 
     def build_qqma_request(self, content, **kwargs):
         return {'content': content, 'task_type': 'chat', 'context': {'recent': kwargs['recent']}}
@@ -29,22 +27,10 @@ class _Framework:
     def build_qqma_prompt_payload(self, **kwargs):
         return dict(kwargs['base_payload']), {}
 
-    def runtime_config(self):
-        return {'manager': {'timeout_seconds': 5}}
-
-    def generate_qqma_reply(self, _payload, *, timeout_seconds):
-        assert timeout_seconds == 5
+    def submit_air_model_task(self, payload, **kwargs):
+        self.submitted_tasks.append({'payload': dict(payload), **kwargs})
         self.model_started.set()
-        assert self.allow_model_finish.wait(5), 'test did not release model worker'
-        return {'reply': '异步问候', 'run_id': 'run-async-menu'}
-
-    def normalize_outbound_text(self, text):
-        return str(text).strip()
-
-    def send_private_reply(self, _user_id, text, **_kwargs):
-        self.sent_messages.append(str(text))
-        self.reply_sent.set()
-        return {'success': True, 'status_code': 200}
+        return {'task_id': 'air-private-menu-1', 'session_id': 'p:10001'}
 
 
 def _private_entry_context(message_id: str) -> PluginContext:
@@ -99,13 +85,13 @@ def test_plugin_owned_followup_starts_only_after_primary_delivery() -> None:
             'plugin': 'arsenal', **second, 'primary_delivered': True,
         }})
         assert framework.model_started.wait(5), 'plugin follow-up did not start after delivery'
-        assert framework.sent_messages == []
-        framework.allow_model_finish.set()
-        assert framework.reply_sent.wait(5), 'plugin-owned follow-up was not delivered'
-        assert framework.sent_messages == ['异步问候']
-        assert any(event == 'arsenal_private_menu_followup_completed' for event, _ in audits)
+        assert len(framework.submitted_tasks) == 1
+        submitted = framework.submitted_tasks[0]
+        assert submitted['scene'] == 'private'
+        assert submitted['user_id'] == '10001'
+        assert submitted['message_id'] == 'm-delivered'
+        assert submitted['payload']['private_main_menu_auto_greeting']['menu_already_sent'] is True
     finally:
-        framework.allow_model_finish.set()
         with _PRIVATE_MENU_PROACTIVE_QQMA_LOCK:
             _PRIVATE_MENU_PROACTIVE_QQMA_PENDING.clear()
 

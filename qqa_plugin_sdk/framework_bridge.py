@@ -53,10 +53,6 @@ class GroupAddRequestReviewer(Protocol):
     def __call__(self, group_id: str, user_id: str, request_id: str, approve: bool, reason: str) -> dict[str, Any]: ...
 
 
-class PersistentQQMASubmitter(Protocol):
-    def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
-
-
 class AirModelTaskSubmitter(Protocol):
     def __call__(
         self,
@@ -73,24 +69,12 @@ class GroupReplySender(Protocol):
     def __call__(self, group_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]: ...
 
 
-class PrivateReplySender(Protocol):
-    def __call__(self, user_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int) -> dict[str, Any]: ...
-
-
 class QQMARequestBuilder(Protocol):
     def __call__(self, content: str, recent: list[dict[str, Any]], user_id: str, role: str, group_id: str, allowed: bool) -> dict[str, Any]: ...
 
 
 class QQMATurnContextBuilder(Protocol):
     def __call__(self, **kwargs: Any) -> dict[str, Any]: ...
-
-
-class QQMAReplyGenerator(Protocol):
-    def __call__(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]: ...
-
-
-class OutboundTextNormalizer(Protocol):
-    def __call__(self, text: str) -> str: ...
 
 
 class MessageDeleter(Protocol):
@@ -135,17 +119,11 @@ class FrameworkBridge:
     friend_request_setter: FriendRequestSetter | None = None
     doubt_friend_request_setter: DoubtFriendRequestSetter | None = None
     group_add_request_reviewer: GroupAddRequestReviewer | None = None
-    persistent_qqma_submitter: PersistentQQMASubmitter | None = None
     air_model_task_submitter: AirModelTaskSubmitter | None = None
     qqma_prompt_payload_builder: Callable[..., tuple[dict[str, Any], dict[str, Any]]] | None = None
     group_reply_sender: GroupReplySender | None = None
-    private_reply_sender: PrivateReplySender | None = None
     qqma_request_builder: QQMARequestBuilder | None = None
     qqma_turn_context_builder: QQMATurnContextBuilder | None = None
-    qqma_reply_generator: QQMAReplyGenerator | None = None
-    outbound_text_normalizer: OutboundTextNormalizer | None = None
-    persistent_worker_health_probe: Callable[[str, int], dict[str, Any]] | None = None
-    existing_persistent_session_model_pinner: Callable[[str, str, str], dict[str, Any]] | None = None
     group_image_sender: Callable[..., dict[str, Any]] | None = None
     group_segments_sender: Callable[..., dict[str, Any]] | None = None
     group_mixed_text_image_sender: Callable[..., dict[str, Any]] | None = None
@@ -262,12 +240,6 @@ class FrameworkBridge:
         )
         return dict(value) if isinstance(value, dict) else {}
 
-    def submit_persistent_qqma(self, payload: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
-        if self.persistent_qqma_submitter is None:
-            raise RuntimeError('persistent QQMA submitter is not configured')
-        value = self.persistent_qqma_submitter(dict(payload), int(timeout_seconds))
-        return dict(value) if isinstance(value, dict) else {}
-
     def submit_air_model_task(
         self,
         payload: dict[str, Any],
@@ -310,13 +282,6 @@ class FrameworkBridge:
         )
         return dict(value) if isinstance(value, dict) else {}
 
-    def send_private_reply(self, user_id: str, text: str, *, source: str, context: dict[str, Any], dedupe_ttl_seconds: int = 180) -> dict[str, Any]:
-        """Deliver plugin-owned private output through the selected AIR adapter."""
-        if self.private_reply_sender is None:
-            raise RuntimeError('private reply sender is not configured')
-        value = self.private_reply_sender(str(user_id), str(text), source=str(source), context=dict(context), dedupe_ttl_seconds=int(dedupe_ttl_seconds))
-        return dict(value) if isinstance(value, dict) else {}
-
     def build_qqma_request(self, content: str, *, recent: list[dict[str, Any]], user_id: str, role: str = 'user', group_id: str = '', allowed: bool = True) -> dict[str, Any]:
         """Create a normalized model request without importing AIR implementation modules."""
         if self.qqma_request_builder is None:
@@ -336,31 +301,6 @@ class FrameworkBridge:
         if self.qqma_turn_context_builder is None:
             raise RuntimeError('QQMA turn context builder is not configured')
         value = self.qqma_turn_context_builder(**kwargs)
-        return dict(value) if isinstance(value, dict) else {}
-
-    def generate_qqma_reply(self, payload: dict[str, Any], *, timeout_seconds: int) -> dict[str, Any]:
-        """Submit one normalized model request through the configured AIR backend."""
-        if self.qqma_reply_generator is None:
-            raise RuntimeError('QQMA reply generator is not configured')
-        value = self.qqma_reply_generator(dict(payload), int(timeout_seconds))
-        return dict(value) if isinstance(value, dict) else {}
-
-    def normalize_outbound_text(self, text: str) -> str:
-        """Apply the one framework-owned outbound text safety normalizer."""
-        if self.outbound_text_normalizer is None:
-            raise RuntimeError('outbound text normalizer is not configured')
-        return str(self.outbound_text_normalizer(str(text)))
-
-    def probe_persistent_worker(self, worker_url: str, *, timeout_seconds: int = 5) -> dict[str, Any]:
-        if self.persistent_worker_health_probe is None:
-            raise RuntimeError('persistent worker health probe is not configured')
-        value = self.persistent_worker_health_probe(str(worker_url), int(timeout_seconds))
-        return dict(value) if isinstance(value, dict) else {}
-
-    def pin_existing_persistent_session_model(self, session_key: str, model: str, provider: str) -> dict[str, Any]:
-        if self.existing_persistent_session_model_pinner is None:
-            raise RuntimeError('persistent session model pinner is not configured')
-        value = self.existing_persistent_session_model_pinner(str(session_key), str(model), str(provider))
         return dict(value) if isinstance(value, dict) else {}
 
     def send_group_image(self, group_id: str, image_url_or_path: str, **kwargs: Any) -> dict[str, Any]:

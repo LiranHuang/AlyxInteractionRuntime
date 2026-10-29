@@ -2402,7 +2402,7 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
     assert '_framework().is_leader_or_above(uid)' in admin_source
     assert 'qq_agent_service.app.openclaw_persistent_backend' not in review_source
     assert 'qq_agent_service.app.outbound_service' not in review_source
-    assert 'framework.submit_persistent_qqma(' in review_source
+    assert 'framework.submit_air_model_task(' in review_source
     assert 'framework.send_group_reply(' in review_source
 
 
@@ -2415,6 +2415,23 @@ def test_weekly_report_transport_and_session_capabilities_are_bridge_owned() -> 
     assert 'pin_existing_persistent_session_model' not in weekly_source
     assert 'probe_persistent_worker' not in weekly_source
     assert '/session-outputs' not in weekly_source
+
+
+def test_plugin_model_tasks_have_no_persistent_worker_bridge_capabilities() -> None:
+    arsenal_source = (ROOT / 'plugins' / 'arsenal' / 'plugin.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'qq_agent_service' / 'app' / 'framework_bridge.py').read_text(encoding='utf-8')
+    sdk_bridge_source = (ROOT / 'qqa_plugin_sdk' / 'framework_bridge.py').read_text(encoding='utf-8')
+    assert 'framework.submit_air_model_task(' in arsenal_source
+    assert 'framework.generate_qqma_reply(' not in arsenal_source
+    assert 'framework.send_private_reply(' not in arsenal_source
+    for retired in (
+        'submit_persistent_qqma', 'probe_persistent_worker',
+        'pin_existing_persistent_session_model', 'generate_qqma_reply',
+        'persistent_qqma_submitter', 'persistent_worker_health_probe',
+        'existing_persistent_session_model_pinner', 'qqma_reply_generator',
+    ):
+        assert retired not in app_bridge_source
+        assert retired not in sdk_bridge_source
 
 
 def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_contract() -> None:
@@ -3444,7 +3461,7 @@ def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None
     assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in welcome_source
     assert 'return _framework_bridge().send_group_image(*args, **kwargs)' in welcome_source
     assert 'return _framework_bridge().send_group_mixed_text_image(*args, **kwargs)' in welcome_source
-    assert followup_source.count('result = _framework_bridge().submit_persistent_qqma(payload, timeout_seconds)') == 2
+    assert followup_source.count('result = _framework_bridge().submit_air_model_task(') == 2
     assert '_framework_bridge().build_qqma_prompt_payload(' in followup_source
     assert 'qqma_prompt_payload_builder' in sdk_source
     assert 'qqma_prompt_payload_builder=_build_qqma_prompt_payload' in app_bridge_source

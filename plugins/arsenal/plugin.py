@@ -1041,35 +1041,18 @@ class ArsenalPlugin:
             'menu_already_sent': True,
             'digits_are_qqa_owned': True,
         }
-        cfg = framework.runtime_config()
-        timeout_seconds = int((cfg.get('manager') or {}).get('timeout_seconds', 45) or 45)
         self.services.audit('arsenal_private_menu_followup_submit_started', job_id=job_id, user_id=user_id)
-        result = framework.generate_qqma_reply(payload, timeout_seconds=timeout_seconds)
-        if bool(result.get('reply_suppressed', False)):
-            return {
-                'submitted': True,
-                'reply_suppressed': True,
-                'run_id': str(result.get('run_id') or ''),
-            }
-        reply = framework.normalize_outbound_text(str(result.get('reply') or '').strip())
-        if reply and reply not in {'NO_REPLY', '__NO_REPLY__'}:
-            sent = framework.send_private_reply(
-                user_id,
-                reply,
-                source='arsenal_private_menu_followup',
-                context={'message_id': str(job.get('message_id') or ''), 'run_id': str(result.get('run_id') or '')},
-            )
-            return {
-                'submitted': True,
-                'reply_suppressed': False,
-                'sent': bool(sent.get('success')),
-                'run_id': str(result.get('run_id') or ''),
-            }
+        source_message_id = str(job.get('message_id') or '').strip() or str(job_id)
+        result = framework.submit_air_model_task(
+            payload,
+            scene='private',
+            user_id=user_id,
+            message_id=source_message_id,
+        )
         return {
             'submitted': True,
-            'reply_suppressed': False,
-            'empty_reply': True,
-            'run_id': str(result.get('run_id') or ''),
+            'task_id': str(result.get('task_id') or ''),
+            'session_id': str(result.get('session_id') or ''),
         }
 
     def _run_private_menu_followup(self, job_id: str, job: dict[str, Any]) -> None:
@@ -1081,9 +1064,9 @@ class ArsenalPlugin:
             'arsenal_private_menu_followup_completed',
             job_id=job_id,
             submitted=bool(result.get('submitted')),
-            sent=bool(result.get('sent')),
             reason=str(result.get('reason') or ''),
-            run_id=str(result.get('run_id') or ''),
+            task_id=str(result.get('task_id') or ''),
+            session_id=str(result.get('session_id') or ''),
         )
 
     def _private_entry_terminal(self, context: PluginContext) -> PluginResult:

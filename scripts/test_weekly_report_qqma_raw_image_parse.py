@@ -23,21 +23,18 @@ os.environ.update({
 })
 
 from qqa_plugin_sdk import FrameworkBridge, PluginContext
-from qq_agent_service.app import framework_bridge as app_framework_bridge
 from qq_agent_service.app.air_model_request import build_model_request
 from plugins.weekly_legion_report import runtime as weekly
 from plugins.weekly_legion_report.plugin import WEEKLY_MODEL_OUTPUT_OPERATION, WeeklyLegionReportPlugin
 
 
-def _framework_bridge(*, session_pinner=None, worker_probe=None, air_submitter=None, group_reply_sender=None, group_text_sender=None) -> FrameworkBridge:
+def _framework_bridge(*, air_submitter=None, group_reply_sender=None, group_text_sender=None) -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=Path.cwd(), service_root=Path.cwd(),
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=group_text_sender or (lambda *_args, **_kwargs: {}),
         mark_group_essence=lambda _message_id: {},
-        existing_persistent_session_model_pinner=session_pinner,
-        persistent_worker_health_probe=worker_probe,
         air_model_task_submitter=air_submitter,
         group_reply_sender=group_reply_sender,
     )
@@ -1070,31 +1067,6 @@ def test_weekly_analyzer_has_no_backend_specific_model_pin():
     assert '_ensure_weekly_qqma_session_model' not in source
     assert 'persistent_session_key' not in source
     assert 'generate_model_reply' not in source
-
-
-def test_air_session_pinner_updates_only_an_existing_session_without_global_model_change():
-    with tempfile.TemporaryDirectory() as td:
-        sessions_path = Path(td) / 'sessions.json'
-        sessions_path.write_text(json.dumps({
-            'agent:primary': {'model': 'primary-old', 'modelProvider': 'primary-provider'},
-            'agent:weekly': {'model': 'weekly-old', 'modelProvider': 'old-provider', 'modelOverride': None},
-        }, ensure_ascii=False), encoding='utf-8')
-        original = app_framework_bridge.get_active_agent_sessions_path
-        try:
-            app_framework_bridge.get_active_agent_sessions_path = lambda: sessions_path
-            result = app_framework_bridge._pin_existing_persistent_session_model('agent:weekly', 'weekly-new', 'weekly-provider')
-            missing = app_framework_bridge._pin_existing_persistent_session_model('agent:missing', 'x', 'provider')
-        finally:
-            app_framework_bridge.get_active_agent_sessions_path = original
-        sessions = json.loads(sessions_path.read_text(encoding='utf-8'))
-    assert result == {
-        'ok': True, 'session_key': 'agent:weekly', 'changed': True,
-        'model': 'weekly-new', 'modelProvider': 'weekly-provider', 'modelOverride': 'weekly-new',
-    }
-    assert sessions['agent:primary'] == {'model': 'primary-old', 'modelProvider': 'primary-provider'}
-    assert sessions['agent:weekly']['model'] == 'weekly-new'
-    assert missing == {'ok': False, 'reason': 'session_not_initialized', 'session_key': 'agent:missing'}
-    assert 'agent:missing' not in sessions
 
 
 def test_weekly_summary_chains_all_sections_through_one_air_session_and_finalizes_after_delivery():
