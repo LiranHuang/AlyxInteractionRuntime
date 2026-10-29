@@ -694,19 +694,18 @@ def _build_qqma_prompt_payload(
 
 
 
-def _prepare_image_sources(media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str) -> tuple[list[dict], list[dict]]:
+def _prepare_image_source_batch(media: dict | None, message_segments: list[dict] | None, forward_image_segments: list[dict] | None, message_id: str, *, image_context: str) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
     decision = _resolve_router_capability('image-context', {
-        'action': 'prepare_sources', 'media': media or {}, 'message_segments': message_segments or [],
+        'action': 'prepare_source_batch', 'media': media or {}, 'message_segments': message_segments or [],
+        'forward_image_segments': forward_image_segments or [],
         'message_id': str(message_id or ''), 'image_context': image_context,
     })
     if not isinstance(decision, dict) or decision.get('outcome') != 'available':
-        return [], []
-    facts, audit = decision.get('sources'), decision.get('audit')
-    if not isinstance(facts, list) or not isinstance(audit, list):
-        return [], []
-    if any(not isinstance(item, dict) for item in facts + audit):
-        return [], []
-    return facts, audit
+        return [], [], [], []
+    result = tuple(decision.get(key) for key in ('sources', 'forward_sources', 'audit', 'forward_audit'))
+    if any(not isinstance(items, list) or any(not isinstance(item, dict) for item in items) for items in result):
+        return [], [], [], []
+    return result
 
 
 def _attach_image_tool_sources_to_payload(payload: dict, *, current_text: str, image_tool_sources: list[dict]) -> dict:
@@ -1142,8 +1141,7 @@ def _resolve_quoted_message(message_segments: list[dict] | None, message_id: str
     except Exception:
         forward_text = ''
         forward_image_segments = []
-    quoted_attachments, attachment_audit = _prepare_image_sources(quoted_media, quoted_segments, f'{message_id}-quoted', image_context='quoted_message')
-    forward_attachments, forward_attachment_audit = _prepare_image_sources({'images': [], 'audio': [], 'files': []}, forward_image_segments, f'{message_id}-quoted-forward', image_context='forward_record_image')
+    quoted_attachments, forward_attachments, attachment_audit, forward_attachment_audit = _prepare_image_source_batch(quoted_media, quoted_segments, forward_image_segments, f'{message_id}-quoted', image_context='quoted_message')
     quoted_attachments.extend(forward_attachments)
     attachment_audit.extend(forward_attachment_audit)
     if forward_text:
@@ -1674,8 +1672,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         )
         if quoted_message:
             audit_events.append({'event_type': 'quoted_message_extracted', 'payload': {'raw_message': str(raw_text or '')[:300], 'quoted_text_preview': str(quoted_message.get('text', '') or '')[:200]}})
-        inbound_attachments, attachment_audit = _prepare_image_sources(media, message_segments, message_id, image_context='current_user_message')
-        forward_attachments, forward_attachment_audit = _prepare_image_sources({'images': [], 'audio': [], 'files': []}, _forward_image_segments, f'{message_id}-forward', image_context='forward_record_image')
+        inbound_attachments, forward_attachments, attachment_audit, forward_attachment_audit = _prepare_image_source_batch(media, message_segments, _forward_image_segments, message_id, image_context='current_user_message')
         if attachment_audit or forward_attachment_audit:
             audit_events.append({'event_type': 'image_tool_source_collected', 'payload': {'image_source_count': len(inbound_attachments) + len(forward_attachments), 'items': (attachment_audit + forward_attachment_audit)[:4]}})
         if quoted_message:

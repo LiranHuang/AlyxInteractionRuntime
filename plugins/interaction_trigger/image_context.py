@@ -15,9 +15,20 @@ def project_image_context(data: dict) -> dict:
         return {'outcome': 'available', 'observe_only': candidate and sources.has_qq_image(media, segments)}
     if data.get('action') == 'has_image':
         return {'outcome': 'available', 'has_image': sources.has_qq_image(data.get('media'), data.get('message_segments'))}
-    if data.get('action') == 'prepare_sources':
-        facts, audit = sources.prepare_inbound_image_sources(data.get('media'), data.get('message_segments'), str(data.get('message_id') or ''), image_context=str(data.get('image_context') or 'current_user_message'))
-        return {'outcome': 'available', 'sources': facts, 'audit': audit}
+    if data.get('action') == 'prepare_source_batch':
+        try:
+            facts, audit = sources.prepare_inbound_image_sources(data.get('media'), data.get('message_segments'), str(data.get('message_id') or ''), image_context=str(data.get('image_context') or 'current_user_message'))
+        except Exception as exc:
+            facts, audit = [], [{'source': 'unresolved', 'note': type(exc).__name__}]
+        try:
+            forward_facts, forward_audit = sources.prepare_inbound_image_sources(
+                {'images': [], 'audio': [], 'files': []}, data.get('forward_image_segments'),
+                f"{str(data.get('message_id') or '')}-forward", image_context='forward_record_image',
+            )
+        except Exception as exc:
+            forward_facts, forward_audit = [], [{'source': 'unresolved', 'note': type(exc).__name__}]
+        return {'outcome': 'available', 'sources': facts, 'audit': audit,
+                'forward_sources': forward_facts, 'forward_audit': forward_audit}
     image_sources = data.get('image_tool_sources') if isinstance(data.get('image_tool_sources'), list) else []
     if not image_sources:
         return {'outcome': 'available', 'projection': {}}

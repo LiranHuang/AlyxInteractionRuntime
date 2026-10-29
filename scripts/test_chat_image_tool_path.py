@@ -59,6 +59,36 @@ def test_observed_image_routing_is_owned_by_interaction_trigger() -> None:
     assert orchestrate_ingress('我的农场', ctx, selector=selector)['result']['reply'] == 'command'
 
 
+def test_image_source_batch_is_owned_by_interaction_trigger() -> None:
+    from qqa_core.plugin_host import PluginHost, PluginManifest
+
+    host = PluginHost([PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={
+        'router_capabilities': [{'name': 'image-context', 'operation': 'interaction_trigger.image_context.v1'}],
+    })])
+    calls = []
+
+    def prepare(media, segments, message_id, *, image_context):
+        calls.append((message_id, image_context, segments))
+        return [{'path': f'/tmp/{image_context}.jpg'}], [{'image_context': image_context}]
+
+    with patch.object(router, '_resolve_router_capability', host.resolve_configured_router_capability), patch.object(inbound_image_sources, 'prepare_inbound_image_sources', side_effect=prepare):
+        current, forwarded, current_audit, forward_audit = router._prepare_image_source_batch(
+            {'images': ['current']}, [{'type': 'image'}], [{'type': 'forward-image'}], 'message-1',
+            image_context='quoted_message',
+        )
+    assert calls == [('message-1', 'quoted_message', [{'type': 'image'}]), ('message-1-forward', 'forward_record_image', [{'type': 'forward-image'}])]
+    assert current[0]['path'].endswith('quoted_message.jpg')
+    assert forwarded[0]['path'].endswith('forward_record_image.jpg')
+    assert current_audit[0]['image_context'] == 'quoted_message'
+    assert forward_audit[0]['image_context'] == 'forward_record_image'
+    with patch.object(router, '_resolve_router_capability', host.resolve_configured_router_capability), patch.object(inbound_image_sources, 'prepare_inbound_image_sources', side_effect=[OSError('failed'), ([{'path': '/tmp/forward.jpg'}], [])]):
+        current, forwarded, current_audit, _forward_audit = router._prepare_image_source_batch({}, [], [], 'message-2', image_context='current_user_message')
+    assert current == [] and forwarded == [{'path': '/tmp/forward.jpg'}]
+    assert current_audit == [{'source': 'unresolved', 'note': 'OSError'}]
+    with patch.object(router, '_resolve_router_capability', return_value={'outcome': 'available', 'sources': [], 'audit': []}):
+        assert router._prepare_image_source_batch({}, [], [], 'message-1', image_context='quoted_message') == ([], [], [], [])
+
+
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
     image = Path('/tmp/qqagent-chat-image-tool-test.jpg')
     image.write_bytes(b'fake image bytes')
@@ -333,6 +363,7 @@ def test_worker_request_keeps_image_paths_as_source_facts_only() -> None:
 if __name__ == '__main__':
     test_image_context_plugin_projection_through_runtime()
     test_observed_image_routing_is_owned_by_interaction_trigger()
+    test_image_source_batch_is_owned_by_interaction_trigger()
     test_chat_image_sources_do_not_become_model_attachments()
     test_regular_chat_image_sources_forward_up_to_ten_paths()
     test_direct_model_image_attachment_selection_remains_limited_to_four()
