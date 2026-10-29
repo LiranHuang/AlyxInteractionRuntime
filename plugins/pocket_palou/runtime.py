@@ -18,7 +18,7 @@ from qqa_plugin_sdk import FrameworkBridge
 from plugins.economy.asset_market import PALOU_ITEM_PRICES
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
 from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
-from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state.merit_economy import EconomyError
 from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.time_service import beijing_now
@@ -29,12 +29,30 @@ from plugins.farm.render import _download_avatar as download_avatar_icon, _font 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
 
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_ECONOMY_SERVICE: Any | None = None
 _PROFILE_SERVICE: Any | None = None
 
 
 def configure_profile_service(service: Any | None) -> None:
     global _PROFILE_SERVICE
     _PROFILE_SERVICE = service
+
+
+def configure_economy_service(service: Any | None) -> None:
+    global _ECONOMY_SERVICE
+    _ECONOMY_SERVICE = service
+
+
+def fund_receive_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_receive_user(*args, **kwargs)
+
+
+def fund_grant_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_grant_user(*args, **kwargs)
 
 
 def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:

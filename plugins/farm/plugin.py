@@ -51,6 +51,8 @@ class FarmPlugin:
                 enabled = bool(economy.group_enabled(context.group_id)) if economy is not None and context.scene == 'group' else economy is not None and context.scene == 'private'
             except Exception:
                 enabled = None
+                economy = None
+            ironblood_farm.configure_economy_service(economy)
             legacy_context['_farm_economy_enabled'] = enabled
         result = ironblood_farm.try_handle(text, legacy_context)
         if isinstance(result, dict) and result.get('handled'):

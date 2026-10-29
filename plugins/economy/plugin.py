@@ -107,6 +107,14 @@ class EconomyPlugin:
         from plugins.economy.state.merit_wallet import get_wallet
         return get_wallet(user_id)
 
+    def fund_receive_user(self, user_id: str, amount: int, reason: str, operator_user_id: str | None, *, tx_type: str = 'fund_receive'):
+        from plugins.economy.state.merit_economy import fund_receive_user
+        return fund_receive_user(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+
+    def fund_grant_user(self, user_id: str, amount: int, reason: str, operator_user_id: str | None, *, tx_type: str = 'fund_grant'):
+        from plugins.economy.state.merit_economy import fund_grant_user
+        return fund_grant_user(user_id, amount, reason, operator_user_id, tx_type=tx_type)
+
     def grant_merit(
         self,
         user_id: str,

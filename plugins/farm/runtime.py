@@ -16,7 +16,7 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
+from plugins.economy.state.merit_economy import EconomyError
 from plugins.economy.merit_messages import append_merit_balance_hint
 from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from plugins.economy.state.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
@@ -24,12 +24,30 @@ from plugins.farm.render import farm_selection_background_paths, fishing_scene_b
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
+_ECONOMY_SERVICE: Any | None = None
 _PROFILE_SERVICE: Any | None = None
 
 
 def configure_profile_service(service: Any | None) -> None:
     global _PROFILE_SERVICE
     _PROFILE_SERVICE = service
+
+
+def configure_economy_service(service: Any | None) -> None:
+    global _ECONOMY_SERVICE
+    _ECONOMY_SERVICE = service
+
+
+def fund_receive_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_receive_user(*args, **kwargs)
+
+
+def fund_grant_user(*args: Any, **kwargs: Any):
+    if _ECONOMY_SERVICE is None:
+        raise EconomyError('economy service unavailable')
+    return _ECONOMY_SERVICE.fund_grant_user(*args, **kwargs)
 _WOTB_SERVICE: Any | None = None
 
 

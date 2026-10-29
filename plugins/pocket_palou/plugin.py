@@ -61,6 +61,8 @@ class PocketPalouPlugin:
                 enabled = bool(economy.group_enabled(context.group_id)) if economy is not None and context.scene == 'group' else economy is not None and context.scene == 'private'
             except Exception:
                 enabled = None
+                economy = None
+            pocket_palou.configure_economy_service(economy)
             legacy_context['_palou_economy_enabled'] = enabled
         self.services.audit(
             'pocket_palou_plugin_claimed',

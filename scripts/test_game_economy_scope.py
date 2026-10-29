@@ -59,3 +59,39 @@ def test_enabled_group_reaches_existing_exchange(monkeypatch, kind, command, key
         monkeypatch.setattr(palou, '_recharge_reply', lambda *_: 'exchange reached')
     result = module.try_handle(command, {'scene': 'group', 'group_id': 'on', 'user_id': '12345', key: True})
     assert result['reply'] == 'exchange reached'
+
+
+@pytest.mark.parametrize('module', [farm, palou])
+def test_fund_transfers_use_only_enabled_economy_service(module):
+    calls = []
+    class Service:
+        def fund_receive_user(self, *args, **kwargs):
+            calls.append(('receive', args, kwargs))
+            return {'available': 5}, {'tx_id': 'receive'}
+        def fund_grant_user(self, *args, **kwargs):
+            calls.append(('grant', args, kwargs))
+            return {'available': 7}, {'tx_id': 'grant'}
+    previous = module._ECONOMY_SERVICE
+    try:
+        module.configure_economy_service(Service())
+        assert module.fund_receive_user('u', 2, 'reason', operator_user_id='u', tx_type='charge')[1]['tx_id'] == 'receive'
+        assert module.fund_grant_user('u', 3, 'reason', operator_user_id='u', tx_type='grant')[1]['tx_id'] == 'grant'
+        assert [item[0] for item in calls] == ['receive', 'grant']
+        module.configure_economy_service(None)
+        with pytest.raises(module.EconomyError):
+            module.fund_receive_user('u', 2, 'reason', operator_user_id='u')
+    finally:
+        module.configure_economy_service(previous)
+
+
+def test_economy_provider_preserves_fund_transfer_contract(monkeypatch):
+    from plugins.economy import plugin as economy_plugin
+    from plugins.economy.state import merit_economy
+    calls = []
+    monkeypatch.setattr(merit_economy, 'fund_receive_user', lambda *a, **kw: calls.append(('receive', a, kw)) or ({'available': 5}, {'tx_id': 'a'}))
+    monkeypatch.setattr(merit_economy, 'fund_grant_user', lambda *a, **kw: calls.append(('grant', a, kw)) or ({'available': 7}, {'tx_id': 'b'}))
+    provider = economy_plugin.EconomyPlugin()
+    provider.fund_receive_user('u', 2, 'reason', 'op', tx_type='charge')
+    provider.fund_grant_user('u', 3, 'reason', 'op', tx_type='reward')
+    assert calls == [('receive', ('u', 2, 'reason', 'op'), {'tx_type': 'charge'}),
+                     ('grant', ('u', 3, 'reason', 'op'), {'tx_type': 'reward'})]
