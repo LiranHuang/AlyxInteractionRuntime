@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from qq_agent_service.app.air_model_request import build_model_request
 from qq_agent_service.app.air_task_store import AirTaskStore
 
 
@@ -137,6 +138,7 @@ class AirTaskRuntime:
         message_id = str(adapter_payload.get('message_id') or adapter_payload.get('_trace_id') or '').strip()
         if not account or not session_id or not message_id:
             raise ValueError('AIR task identity is incomplete')
+        adapter_payload['model_request'] = build_model_request(adapter_payload)
         digest = hashlib.sha256(
             f'{account}\0{session_id}\0{message_id}'.encode('utf-8'),
         ).hexdigest()
