@@ -280,6 +280,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         })).to_legacy()['decision']
         return {'fragments': [{**item, 'owner': 'interaction_trigger', 'manifest_position': 0} for item in result['fragments']], 'source_facts': []}
     patches = [
+        patch.object(router, '_bot_self_id', return_value='2267236706'),
         patch.object(router, 'collect_qqma_prompt_contributions', collect_prompt),
         patch.object(router, 'has_access', lambda _user_id: False, create=True),
         patch.object(router, 'is_feature_enabled', lambda _group_id, _feature: False, create=True),
