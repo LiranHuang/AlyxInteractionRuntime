@@ -57,7 +57,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
     effect(fn) { return fn(); },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
     llm: { async resolveCallConfig(x) { return x; } },
-    workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; }, async insertSessionBefore() {} },
+    workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; } },
     sessionController: { agents: { async resolveAgent() { return { agent }; }, async serializeImageAdmission(_agent, fn) { return fn(); }, selectForNextRequest(_agent, x) { calls.push(x); } }, async prompt(x) { calls.push(x); return { accepted: true }; } },
   };
   try {
@@ -127,7 +127,7 @@ test('authenticated business request registers only its own scoped tool', async 
   const ctx = { effect(fn) { return fn(); }, get(name) { return name === 'attachments' ? { async saveImage() {} } : undefined; },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
     llm: { async resolveCallConfig(value) { return value; } },
-    workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; }, async insertSessionBefore() {} },
+    workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; } },
     sessionController: { agents: { async resolveAgent() { return { agent }; }, async serializeImageAdmission(_a, fn) { return fn(); }, selectForNextRequest() {} }, async prompt() { return { accepted: true }; } } };
   try {
     apply(ctx, { accounts: { alyx: { cwd: 'D:\\AlyxWorkspaces', preset: 'alyx', tokenEnv: 'AIR_TEST_BUSINESS_TOKEN', business: {

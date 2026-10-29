@@ -1,6 +1,6 @@
 {
   "name": "@alyx/air-dsh-adapter",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "main": "./dsh_air_plugin.mjs",

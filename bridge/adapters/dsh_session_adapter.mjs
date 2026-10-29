@@ -24,11 +24,11 @@ function assertProfile(header, events, cwd, preset) {
   }
 }
 
-// A Session's cwd is not its sidebar membership.  DSH deliberately keeps the
-// Workspace registry separate, so AIR must register the session after the
-// profile has been proven and before it can accept work.
-async function ensureWorkspaceMembership(workspaceController, cwd, sessionId) {
-  if (typeof workspaceController?.create !== 'function' || typeof workspaceController?.insertSessionBefore !== 'function') {
+// A Session's cwd is not its sidebar membership. DSH joins a Workspace only
+// when Session creation receives its workspaceId; insertSessionBefore merely
+// reorders sessions that already belong to that Workspace.
+async function resolveWorkspace(workspaceController, cwd) {
+  if (typeof workspaceController?.create !== 'function') {
     throw new Error('DSH workspace grouping is unavailable');
   }
   const resolved = await workspaceController.create({ path: cwd });
@@ -37,7 +37,7 @@ async function ensureWorkspaceMembership(workspaceController, cwd, sessionId) {
       win32.normalize(workspace.path ?? '').toLowerCase() !== win32.normalize(cwd).toLowerCase()) {
     throw new Error('DSH returned a different workspace');
   }
-  await workspaceController.insertSessionBefore({ workspaceId: workspace.workspaceId, sessionId });
+  return workspace;
 }
 
 // DSH owns Session persistence; AIR supplies the already-bound identity.
@@ -64,7 +64,8 @@ async function admit(controller, request, signal, llm, prepareAgent, workspaceCo
   if (typeof sessions?.resolveAgent !== 'function') throw new Error('DSH session resolution is unavailable');
   let resolved = await sessions.resolveAgent(sessionId);
   if (resolved.error?.code === 'session/not-found') {
-    const created = await controller.create({ sessionId, cwd, agentPreset: preset });
+    const workspace = await resolveWorkspace(workspaceController, cwd);
+    const created = await controller.create({ sessionId, workspaceId: workspace.workspaceId, agentPreset: preset });
     if (created.sessionId !== sessionId || created.agentPreset !== preset) {
       throw new Error('DSH created a different session or preset');
     }
@@ -75,7 +76,6 @@ async function admit(controller, request, signal, llm, prepareAgent, workspaceCo
   if (!agent || agent.id !== sessionId || !agent.session?.header) throw new Error('DSH session identity unavailable');
   const events = agent.session.snapshotEvents();
   assertProfile(agent.session.header, events, cwd, preset);
-  await ensureWorkspaceMembership(workspaceController, cwd, sessionId);
   bindSystemPrompt(agent, extraSystemPrompt);
   if (prepareAgent) await prepareAgent(agent);
   if (typeof sessions?.serializeImageAdmission !== 'function' || typeof sessions?.selectForNextRequest !== 'function' || typeof llm?.resolveCallConfig !== 'function') {
