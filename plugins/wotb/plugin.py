@@ -23,6 +23,7 @@ WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION = 'wotb.join_card_game_id_candidates
 WOTB_NEWS_WATCHER_START_OPERATION = 'wotb.news_watcher_start.v1'
 WOTB_NEWS_WATCHER_STOP_OPERATION = 'wotb.news_watcher_stop.v1'
 WOTB_NEWS_REVIEW_OUTPUT_OPERATION = 'wotb.news_review_output.v1'
+WOTB_COMPARE_OUTPUT_OPERATION = 'wotb.compare_output.v1'
 
 
 def _starts_with_any(text: str, prefixes: tuple[str, ...]) -> bool:
@@ -149,6 +150,10 @@ class WotbPlugin:
         except Exception:
             economy_service = None
         wotb_runtime.configure_economy_service(economy_service)
+        framework = self.services.framework
+        wotb_runtime.configure_model_task_submitter(
+            getattr(framework, 'submit_air_model_task', None),
+        )
 
     def _apply_runtime_config(self) -> None:
         raw_provider = str(self.config.get('query_provider') or 'api_only')
@@ -223,6 +228,26 @@ class WotbPlugin:
             state['audit_events'].append({
                 'event_type': 'wotb_news_review_output_completed',
                 'payload': {'status': str(outcome.get('status') or ''), 'sent': int(outcome.get('sent') or 0)},
+            })
+            return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
+        if operation == WOTB_COMPARE_OUTPUT_OPERATION:
+            state = payload.get('state') if isinstance(payload.get('state'), dict) else None
+            output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
+            if state is None or not isinstance(state.get('metadata'), dict) or not isinstance(state.get('audit_events'), list):
+                return PluginResult.pass_(plugin=self.name, reason='compare_output_state_invalid')
+            if str(output_context.get('task_type') or '').strip() != 'wotb_compare':
+                return PluginResult.pass_(plugin=self.name, reason='compare_output_not_applicable')
+            turn_context = output_context.get('turn_context') if isinstance(output_context.get('turn_context'), dict) else {}
+            completion = turn_context.get('plugin_completion') if isinstance(turn_context.get('plugin_completion'), dict) else {}
+            outcome = wotb_runtime.complete_compare_evaluation(
+                completion,
+                str(output_context.get('raw_output_text') or state.get('reply') or ''),
+            )
+            state['reply'] = str(outcome.get('reply_text') or '')
+            state['metadata']['air_output_disposition'] = 'handled'
+            state['audit_events'].append({
+                'event_type': 'wotb_compare_output_completed',
+                'payload': {'status': str(outcome.get('status') or '')},
             })
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == WOTB_NEWS_WATCHER_START_OPERATION:

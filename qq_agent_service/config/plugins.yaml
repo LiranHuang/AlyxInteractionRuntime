@@ -11,6 +11,10 @@ plugins:
     operation: wotb.news_review_output.v1
     order: 2
     metadata_keys: [air_output_disposition]
+  - name: wotb_compare_evaluation
+    operation: wotb.compare_output.v1
+    order: 3
+    metadata_keys: [air_output_disposition]
   permissions:
   - wotb.query
   - wotb.binding

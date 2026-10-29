@@ -22,7 +22,6 @@ from plugins.wotb.binding import get_wotb_state_root, get_wotb_bindings_path
 from plugins.wotb.group_identity_gate import build_group_card_identity_index, identity_gate_check
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.time_service import beijing_date_str
-from qq_agent_service.app.model_backend import generate_reply as generate_model_reply
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
@@ -133,6 +132,7 @@ _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT: dict[str, Future] = {}
 _PROFILE_SERVICE: Any | None = None
 _ECONOMY_SERVICE: Any | None = None
+_MODEL_TASK_SUBMITTER: Any | None = None
 _FRONTEND_TIMEOUT_BASIC_MS = 7000
 _FRONTEND_TIMEOUT_DETAIL_MS = 10000
 _API_TIMEOUT_MS = 20000
@@ -150,6 +150,12 @@ def configure_economy_service(economy_service: Any | None) -> None:
     """Install the narrow economy provider used by WoTB daily-pass policy."""
     global _ECONOMY_SERVICE
     _ECONOMY_SERVICE = economy_service
+
+
+def configure_model_task_submitter(model_task_submitter: Any | None) -> None:
+    """Install AIR MCP as the sole owner for WoTB model-assisted tasks."""
+    global _MODEL_TASK_SUBMITTER
+    _MODEL_TASK_SUBMITTER = model_task_submitter
 
 
 def sync_wotb_external_identity(
@@ -3665,34 +3671,91 @@ def _query_clan_candidate(candidate: dict[str, Any], *, force_refresh: bool = Fa
     return _format_clan_reply(profile, members, include_members=include_members)
 
 
-def _request_compare_evaluation(context_data: dict[str, Any], context: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+WOTB_COMPARE_COMPLETION_OPERATION = 'wotb_compare.complete.v1'
+
+
+def _queue_compare_evaluation(
+    context_data: dict[str, Any],
+    context: dict[str, Any],
+    base_reply: str,
+) -> dict[str, Any]:
     prompt = (
         _compare_context_text(context_data)
         + '\n\n简短评价要求：只基于以上对比数据，用 3 到 6 句话直接评价。不要联网，不要编造缺失字段，不要用 A/B 代指，请直接使用玩家昵称。请同时参考 30 DAYS CHANGE 和 Top Tanks，并说明谁更强、谁更活跃、谁更适合军团任务/输出；如果数据不足，请明确说明。'
     )
+    user_id = str(context.get('user_id') or '').strip()
+    group_id = str(context.get('group_id') or '').strip()
+    scene = 'group' if group_id else 'private'
+    message_id = str(context.get('message_id') or '').strip() or f'wotb-compare-{uuid.uuid4().hex}'
     payload = {
         'content': prompt,
+        'current_user_message': prompt,
         'task_type': 'wotb_compare',
         'requires_web': False,
-        'user': {'user_id': str(context.get('user_id', '') or ''), 'role': 'user'},
-        'group': {'group_id': str(context.get('group_id', '') or ''), 'allowed': True},
+        'message_id': message_id,
+        'user': {'user_id': user_id, 'role': 'user'},
+        'group': {'group_id': group_id, 'allowed': True},
         'conversation_context': {'recent': [], 'summary': ''},
         'raw_content': prompt,
-        'debug_backend': 'persistent',
         'source_facts': [],
         'knowledge_context': [],
+        'current_speaker': {
+            'user_id': user_id,
+            'group_id': group_id,
+            'display_name': str(context.get('display_name') or context.get('nickname') or user_id),
+        },
         'answer_constraints': {
             'must_use_knowledge_context': False,
             'must_not_contradict_source_facts': True,
             'no_external_homonym': True,
         },
         'wotb_compare_context': context_data,
+        'plugin_completion': {
+            'plugin': 'wotb',
+            'operation': WOTB_COMPARE_COMPLETION_OPERATION,
+            'base_reply': str(base_reply or ''),
+        },
+        'reply_delivery': {
+            'final_reply_only': True,
+            'direct_bot_mention': scene == 'group',
+            'mention_sender': scene == 'group',
+        },
     }
-    result = generate_model_reply(payload, 45)
-    reply = str(result.get('reply', '') or '').strip()
-    if not reply or reply in {'这个我现在不太确定喵。', '我想了一下但还没想好喵。', '我这边生成回复失败了喵，请稍后再试。'}:
-        return None, result if isinstance(result, dict) else {}
-    return reply, result if isinstance(result, dict) else {}
+    submitter = _MODEL_TASK_SUBMITTER
+    if not callable(submitter):
+        return {'queued': False, 'reason': 'air_mcp_submitter_unavailable'}
+    try:
+        result = submitter(
+            payload,
+            scene=scene,
+            user_id=user_id,
+            group_id=group_id,
+            message_id=message_id,
+            session_id='',
+        )
+    except Exception as exc:
+        return {'queued': False, 'reason': exc.__class__.__name__}
+    task_id = str((result or {}).get('task_id') or '') if isinstance(result, dict) else ''
+    session_id = str((result or {}).get('session_id') or '') if isinstance(result, dict) else ''
+    if not task_id or not session_id:
+        return {'queued': False, 'reason': 'missing_submit_identity'}
+    return {'queued': True, 'task_id': task_id, 'session_id': session_id}
+
+
+def complete_compare_evaluation(completion: dict[str, Any], raw_output: str) -> dict[str, str]:
+    if str(completion.get('operation') or '') != WOTB_COMPARE_COMPLETION_OPERATION:
+        return {'status': 'invalid_completion', 'reply_text': ''}
+    base_reply = str(completion.get('base_reply') or '').strip()
+    evaluation = str(raw_output or '').strip()
+    if not evaluation or evaluation in {
+        'NO_REPLY', '__NO_REPLY__', '这个我现在不太确定喵。',
+        '我想了一下但还没想好喵。', '我这边生成回复失败了喵，请稍后再试。',
+    }:
+        return {'status': 'fallback_base', 'reply_text': base_reply[:800]}
+    return {
+        'status': 'completed',
+        'reply_text': f'{base_reply}\n\nAlyx 评价：\n{evaluation}'.strip()[:800],
+    }
 
 
 def _handle_compare(context: dict[str, Any], text: str, *, force_refresh: bool = False) -> dict[str, Any] | str:
@@ -3722,17 +3785,27 @@ def _handle_compare(context: dict[str, Any], text: str, *, force_refresh: bool =
         return error_b
     compare_context = build_wotb_compare_context(loaded_a or {}, loaded_b or {})
     _log('wotb_compare_context_built', _compare_log_payload(context))
-    base_reply = _format_compare_base(compare_context)
+    charged = _with_wotb_stats_daily_pass(
+        context,
+        lambda: {'handled': True, 'reply': _format_compare_base(compare_context)[:800]},
+        feature='WOTB 战绩对比',
+    )
+    if not isinstance(charged, dict):
+        return charged
+    base_reply = str(charged.get('reply') or '').strip()
     _log('wotb_compare_qqma_eval_started', _compare_log_payload(context))
-    evaluation, model_result = _request_compare_evaluation(compare_context, context)
-    if evaluation:
-        _log('wotb_compare_qqma_eval_success', _compare_log_payload(context, backend_used=str(model_result.get('backend_used', '') or ''), fallback_used=bool(model_result.get('fallback_used', False))))
-        final_reply = f'{base_reply}\n\nAlyx 评价：\n{evaluation}'.strip()[:800]
-    else:
-        _log('wotb_compare_qqma_eval_failed', _compare_log_payload(context, backend_used=str(model_result.get('backend_used', '') or ''), fallback_used=bool(model_result.get('fallback_used', False))))
-        _log('wotb_compare_fallback_used', _compare_log_payload(context))
-        final_reply = base_reply[:800]
-    return _with_wotb_stats_daily_pass(context, lambda: {'handled': True, 'reply': final_reply}, feature='WOTB 战绩对比')
+    queued = _queue_compare_evaluation(compare_context, context, base_reply)
+    if bool(queued.get('queued')):
+        _log('wotb_compare_qqma_eval_queued', _compare_log_payload(
+            context, task_id=str(queued.get('task_id') or ''),
+            session_id=str(queued.get('session_id') or ''),
+        ))
+        return {'handled': True, 'reply': ''}
+    _log('wotb_compare_qqma_eval_failed', _compare_log_payload(
+        context, reason=str(queued.get('reason') or ''),
+    ))
+    _log('wotb_compare_fallback_used', _compare_log_payload(context))
+    return charged
 
 
 def _my_stats(context: dict[str, Any], *, force_refresh: bool = False) -> str:

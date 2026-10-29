@@ -537,6 +537,22 @@ def test_wotb_news_watcher_is_plugin_owned() -> None:
     assert 'from plugins.wotb.news_watcher import check_once' in runtime_source
 
 
+def test_wotb_compare_model_evaluation_is_air_mcp_owned() -> None:
+    runtime_source = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
+    plugin_source = (ROOT / 'plugins/wotb/plugin.py').read_text(encoding='utf-8')
+    manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    wotb = next(item for item in manifest['plugins'] if item.get('name') == 'wotb')
+    assert 'configure_model_task_submitter' in runtime_source
+    assert 'WOTB_COMPARE_COMPLETION_OPERATION' in runtime_source
+    assert 'generate_model_reply' not in runtime_source
+    assert 'qq_agent_service.app.model_backend' not in runtime_source
+    assert 'WOTB_COMPARE_OUTPUT_OPERATION' in plugin_source
+    assert any(
+        stage.get('operation') == 'wotb.compare_output.v1'
+        for stage in wotb['qqma_output_postprocessors']
+    )
+
+
 def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -> None:
     import yaml
 
