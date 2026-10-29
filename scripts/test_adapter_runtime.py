@@ -168,7 +168,10 @@ def test_instance_environment_separates_snowluma_credentials() -> None:
         from qq_agent_service.app.snowluma_client import SnowlumaClientService
         from qq_agent_service.app.snowluma_account_lifecycle import snowluma_connection
         assert runtime.auth.token == 'instance-webhook-token'
-        assert SnowlumaClientService().snowluma_access_token == 'instance-api-token'
+        client = SnowlumaClientService()
+        assert client.snowluma_onebot_base == 'http://snowluma.invalid'
+        assert client.snowluma_account_id == '2267236706'
+        assert client.snowluma_access_token == 'instance-api-token'
         assert snowluma_connection()['access_token'] == 'instance-api-token'
     finally:
         os.environ.pop('ALYX_SNOWLUMA_WEBHOOK_TOKEN', None)

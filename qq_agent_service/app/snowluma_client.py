@@ -36,20 +36,17 @@ class SnowlumaClientService:
         nap = cfg.get('snowluma', {}) if isinstance(cfg, dict) else {}
         self.runtime = str(nap.get('runtime') or '').strip().lower()
         self.webui_base = str(nap.get('webui_base', 'http://127.0.0.1:6099/api')).rstrip('/')
-        snowluma = nap.get('snowluma') if isinstance(nap.get('snowluma'), dict) else {}
         accounts = nap.get('accounts') if isinstance(nap.get('accounts'), dict) else {}
         default_account = accounts.get('default') if isinstance(accounts.get('default'), dict) else {}
-        self.snowluma_webui_base = str(snowluma.get('webui_base') or self.webui_base).rstrip('/')
+        self.snowluma_webui_base = self.webui_base
         self.snowluma_onebot_base = str(
-            snowluma.get('onebot_base')
+            nap.get('onebot_base')
             or default_account.get('api_base')
-            or nap.get('api_base')
             or 'http://127.0.0.1:3001'
         ).rstrip('/')
-        self.snowluma_account_id = str(snowluma.get('account_id') or default_account.get('self_id') or '').strip()
+        self.snowluma_account_id = str(default_account.get('self_id') or '').strip()
         self.snowluma_access_token = str(
             os.environ.get('ALYX_SNOWLUMA_API_TOKEN')
-            or snowluma.get('access_token')
             or default_account.get('token')
             or ''
         ).strip()
