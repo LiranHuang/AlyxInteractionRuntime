@@ -50,10 +50,18 @@ _ORDER_TERMINAL_STATUS_MAP = {
     'cancelled': 'order_cancelled_by_operator',
 }
 _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE = 'qq_master_complete_order_command'
+_REUSABLE_STATES = frozenset({'CLEANED', 'COMPLETE'})
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def dsh_session_backend_enabled() -> bool:
+    """Read the single runtime backend choice when reserving a new lane."""
+    from qq_agent_service.app.config_service import load_runtime_config
+    config = load_runtime_config()
+    return str(config.get('worker_mode') or '').strip().lower() == 'dsh'
 
 
 @contextlib.contextmanager
@@ -123,10 +131,10 @@ def _write(value: dict[str, Any]) -> None:
     payload = dict(value)
     payload['schema_version'] = 1
     payload['updated_at'] = _now()
-    # Archive the immutable cleanup receipt before flipping the reusable active
-    # pointer to CLEANED. If archival cannot persist, the current lease stays
+    # Archive the immutable terminal receipt before flipping the active pointer
+    # to a reusable state. If archival cannot persist, the current lease stays
     # non-reusable rather than being overwritten by a later order.
-    if str(payload.get('state') or '') == 'CLEANED':
+    if str(payload.get('state') or '') in _REUSABLE_STATES:
         task_id = ''.join(char if char.isalnum() or char in {'-', '_'} else '_' for char in str(payload.get('task_id') or ''))
         if task_id:
             RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -201,7 +209,7 @@ def state() -> dict[str, Any]:
 def lane_available() -> bool:
     with _lock():
         record = _read()
-        return not record or str(record.get('state') or '') == 'CLEANED'
+        return not record or str(record.get('state') or '') in _REUSABLE_STATES
 
 
 def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> dict[str, Any]:
@@ -212,11 +220,29 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
             return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy'}
         with _lock():
             record = _read()
-            if record and str(record.get('state') or '') != 'CLEANED':
+            if record and str(record.get('state') or '') not in _REUSABLE_STATES:
                 same = all(record.get(key) == identity.get(key) for key in ('task_id', 'order_id', 'operator_user_id'))
                 if same and str(record.get('state') or '') == 'RESERVED':
                     return {'acquired': True, 'idempotent': True, 'record': dict(record)}
                 return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
+        backend = 'dsh' if dsh_session_backend_enabled() else 'openclaw'
+        record = {
+            **identity,
+            'state': 'RESERVED' if backend == 'dsh' else 'RESET_IN_FLIGHT',
+            'session_backend': backend,
+            'created_at': _now(),
+            'submission_run_id': '',
+            'session_identity': {'backend': 'dsh', 'session_key': RECHARGE_SESSION_KEY} if backend == 'dsh' else {},
+            'terminal_evidence': {},
+            'terminal_report_path': _terminal_report_path(dispatch),
+            'delete_attempts': 0,
+            'last_error': '',
+        }
+        if backend == 'dsh':
+            with _lock():
+                _write(record)
+            audit('qqma_recharge_session_lease_reserved', task_id=identity['task_id'], order_id=identity['order_id'])
+            return {'acquired': True, 'idempotent': False, 'record': record}
         try:
             existing = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
@@ -229,17 +255,6 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
         # retried, and a subsequent submission must never adopt its unknown
         # incarnation.  The fixed lane begins only after reset + describe
         # supply a real official lifecycle revision.
-        record = {
-            **identity,
-            'state': 'RESET_IN_FLIGHT',
-            'created_at': _now(),
-            'submission_run_id': '',
-            'session_identity': {},
-            'terminal_evidence': {},
-            'terminal_report_path': _terminal_report_path(dispatch),
-            'delete_attempts': 0,
-            'last_error': '',
-        }
         with _lock():
             _write(record)
         try:
@@ -335,6 +350,12 @@ def bind_submission(
             # is recoverable observation work, never grounds for erasing it.
             record.update(state='SUBMITTED_UNVERIFIED', submission_run_id=run_id)
             _write(record)
+        if str(record.get('session_backend') or '') == 'dsh':
+            record.update(state='RUNNING', submission_run_id=run_id)
+            with _lock():
+                _write(record)
+            audit('qqma_recharge_session_submission_bound', task_id=record['task_id'], order_id=record['order_id'], run_id=run_id)
+            return {'ok': True, 'record': record}
         try:
             snapshot = session_cli.describe_session_identity(RECHARGE_SESSION_KEY, agent_id=RECHARGE_AGENT_ID)
         except Exception as exc:
@@ -391,7 +412,7 @@ def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[s
 
 
 def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
-    """Persist business terminal evidence; deletion remains coordinator-owned."""
+    """Persist terminal business evidence; DSH retains its fixed session."""
     evidence = _terminal_evidence(paths, result)
     with _lock():
         record = _read()
@@ -414,7 +435,12 @@ def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict
             record.update(state='HOLD_TERMINAL_EVIDENCE', terminal_evidence=evidence, last_error=f'unsafe_terminal_status:{status}')
             _write(record)
             return {'ok': False, 'reason': 'terminal_evidence_not_safe', 'record': record}
-        record.update(state='TERMINAL_PENDING_DELETE', terminal_evidence=evidence)
+        if str(record.get('session_backend') or '') == 'dsh':
+            record.update(state='COMPLETE', terminal_evidence=evidence, cleanup={
+                'confirmed_by': 'business_terminal_dsh_session_retained', 'at': _now(),
+            })
+        else:
+            record.update(state='TERMINAL_PENDING_DELETE', terminal_evidence=evidence)
         _write(record)
     return {'ok': True, 'record': record}
 
@@ -684,6 +710,13 @@ def sweep_once() -> dict[str, Any]:
             record = _read()
         if not record:
             return {'state': 'IDLE'}
+
+        if str(record.get('session_backend') or '') == 'dsh':
+            if str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT':
+                record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
+                with _lock():
+                    _write(record)
+            return {'state': str(record.get('state') or 'IDLE'), 'deleted': False, 'session_retained': True}
 
         def persist() -> None:
             with _lock():

@@ -49,12 +49,16 @@ def _report(path: Path, dispatch: dict[str, str], status: str) -> Path:
 
 @pytest.fixture(autouse=True)
 def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Tests historically named the imported CLI alias; production keeps the
+    # direct ``session_cli`` dependency as the sole external-session owner.
+    monkeypatch.setattr(lifecycle, 'openclaw_cli', lifecycle.session_cli, raising=False)
     monkeypatch.setattr(lifecycle, 'STATE_DIR', tmp_path / 'state')
     monkeypatch.setattr(lifecycle, 'STATE_PATH', tmp_path / 'state' / 'fixed_lane.json')
     monkeypatch.setattr(lifecycle, 'RUNS_DIR', tmp_path / 'state' / 'runs')
     monkeypatch.setattr(lifecycle, 'LOCK_PATH', tmp_path / 'state' / 'fixed_lane.lock')
     monkeypatch.setattr(lifecycle, 'EXECUTION_LOCK_PATH', tmp_path / 'state' / 'fixed_lane.execution.lock')
     monkeypatch.setattr(lifecycle, '_terminal_report_path', lambda dispatch: str(tmp_path / f"{dispatch['task_id']}_terminal.json"))
+    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: False)
     monkeypatch.setattr(lifecycle.openclaw_cli, 'reset_session', lambda *_args, **_kwargs: {'ok': True, 'key': lifecycle.RECHARGE_SESSION_KEY})
     lifecycle.stop_coordinator()
     yield
@@ -117,6 +121,33 @@ def test_running_or_identity_drift_never_deletes(monkeypatch: pytest.MonkeyPatch
     assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})['ok'] is True
     assert lifecycle.sweep_once()['state'] == 'HOLD_IDENTITY_DRIFT'
     assert not calls
+
+
+def test_dsh_recharge_session_is_retained_after_terminal_business_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    dispatch = _dispatch()
+    monkeypatch.setattr(lifecycle, 'dsh_session_backend_enabled', lambda: True)
+    reset_calls: list[object] = []
+    describe_calls: list[object] = []
+    delete_calls: list[object] = []
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'reset_session', lambda *_args, **_kwargs: reset_calls.append(True))
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', lambda *_args, **_kwargs: describe_calls.append(True))
+    monkeypatch.setattr(lifecycle.openclaw_cli, 'delete_session', lambda *_args, **_kwargs: delete_calls.append(True))
+
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    with lifecycle.submission_execution(dispatch) as claim:
+        assert claim['ok'] is True
+        assert lifecycle.bind_submission(dispatch, {'submitted': True, 'run_id': 'dsh-turn-1'}, execution_owned=True)['ok'] is True
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: True)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'purchase_completed')
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'purchase_completed', 'terminal': True})['ok'] is True
+
+    assert lifecycle.state()['state'] == 'COMPLETE'
+    assert lifecycle.lane_available() is True
+    assert lifecycle.sweep_once() == {'state': 'COMPLETE', 'deleted': False, 'session_retained': True}
+    assert not reset_calls and not describe_calls and not delete_calls
+    assert (lifecycle.RUNS_DIR / f"{dispatch['task_id']}.json").exists()
 
 
 def test_active_writer_without_last_run_id_waits_instead_of_holding_identity_drift(
@@ -576,6 +607,7 @@ def test_concurrent_dispatcher_calls_submit_exactly_once(monkeypatch: pytest.Mon
             return dict(reads.pop(0))
 
     monkeypatch.setattr(lifecycle.openclaw_cli, 'describe_session_identity', describe)
+    monkeypatch.setattr(recharge_dispatcher, '_unread_instruction_memory_packet', lambda _user_id: {'prompt_text': '', 'front_prompt': {}})
     submit_entered = threading.Event()
     release_submit = threading.Event()
     submit_calls: list[object] = []
