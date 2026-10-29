@@ -16,11 +16,11 @@ class AllMembersCounterPlugin(RuntimeHandlerPlugin):
 
     def __init__(self, config=None, services: PluginServices | None = None):
         super().__init__(config=config, services=services)
-        runtime.configure(framework=self.services.framework)
+        runtime.configure(framework=self.services.framework, config=self.config)
 
     def setup(self, services: PluginServices) -> None:
         super().setup(services)
-        runtime.configure(framework=services.framework)
+        runtime.configure(framework=services.framework, config=self.config)
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()

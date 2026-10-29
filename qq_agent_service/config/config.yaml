@@ -61,7 +61,6 @@ groups:
         chat_gate: false
         group_card_audit: true
         team_match: true
-        all_members_counter: true
         weekly_report: false
         join_request_auto_approve: true
         local_docs: false
@@ -87,7 +86,6 @@ groups:
         chat_gate: true
         group_card_audit: true
         team_match: true
-        all_members_counter: true
         weekly_report: true
         join_request_auto_approve: true
         local_docs: true
@@ -114,7 +112,6 @@ groups:
         chat_gate: true
         group_card_audit: true
         team_match: true
-        all_members_counter: true
         weekly_report: true
         join_request_auto_approve: true
         local_docs: true
@@ -140,7 +137,6 @@ groups:
         chat_gate: false
         group_card_audit: false
         team_match: false
-        all_members_counter: false
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false
@@ -166,7 +162,6 @@ groups:
         chat_gate: false
         group_card_audit: false
         team_match: false
-        all_members_counter: false
         weekly_report: false
         join_request_auto_approve: true
         local_docs: true
@@ -192,7 +187,6 @@ groups:
         chat_gate: false
         group_card_audit: true
         team_match: true
-        all_members_counter: false
         weekly_report: true
         join_request_auto_approve: true
         local_docs: false
@@ -218,7 +212,6 @@ groups:
         chat_gate: false
         group_card_audit: false
         team_match: true
-        all_members_counter: false
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false
@@ -244,7 +237,6 @@ groups:
         chat_gate: false
         group_card_audit: false
         team_match: true
-        all_members_counter: false
         weekly_report: false
         join_request_auto_approve: false
         local_docs: false
@@ -409,17 +401,6 @@ team_match:
   match_window_minutes: 60
   cooldown_per_user_minutes: 0
   cooldown_per_group_minutes: 0
-all_members_counter:
-  enabled: true
-  warning_thresholds:
-  - 3
-  - 6
-  severe_threshold: 6
-  timezone: Asia/Shanghai
-  allowed_groups:
-  - '1072756612'
-  - '469117293'
-  count_only_privileged_users: false
 join_request:
   enabled: true
   allowed_groups:

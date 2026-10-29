@@ -7,18 +7,16 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import yaml
-
 from qqa_plugin_sdk import FrameworkBridge
 
 SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-CONFIG_PATH = SERVICE_ROOT / 'config' / 'config.yaml'
 STATE_DIR = SERVICE_ROOT / 'state' / 'all_members_counter'
 COUNTS_PATH = STATE_DIR / 'counts.json'
 SEEN_PATH = STATE_DIR / 'seen_messages.json'
 ARCHIVE_PATH = STATE_DIR / 'archive.jsonl'
 LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
 _FRAMEWORK: FrameworkBridge | None = None
+_CONFIG: dict[str, Any] = {}
 
 STATS_COMMANDS = {'查看本周@全体统计', '查看@全体次数', '@全体统计'}
 RESET_COMMANDS = {'重置本周@全体统计'}
@@ -30,9 +28,10 @@ def _log(event_type: str, payload: dict[str, Any]) -> None:
         f.write(json.dumps({'event_type': event_type, 'payload': payload}, ensure_ascii=False) + '\n')
 
 
-def configure(*, framework: FrameworkBridge | None = None) -> None:
-    global _FRAMEWORK
+def configure(*, framework: FrameworkBridge | None = None, config: dict[str, Any] | None = None) -> None:
+    global _FRAMEWORK, _CONFIG
     _FRAMEWORK = framework
+    _CONFIG = dict(config or {})
 
 
 def _framework() -> FrameworkBridge:
@@ -60,8 +59,7 @@ def _save_json(path: Path, data: Any) -> None:
 
 
 def _cfg() -> dict[str, Any]:
-    value = _framework().feature_config('all_members_counter')
-    return dict(value) if isinstance(value, dict) else {}
+    return dict(_CONFIG)
 
 
 def _tz() -> ZoneInfo:
@@ -79,7 +77,11 @@ def _week_id() -> str:
 
 
 def _group_allowed(group_id: str) -> bool:
-    return _framework().feature_enabled(group_id, 'all_members_counter')
+    scope = _CONFIG.get('scope') if isinstance(_CONFIG.get('scope'), dict) else {}
+    group = str(group_id or '').strip()
+    disabled = {str(value).strip() for value in (scope.get('disabled_groups') or [])}
+    enabled = {str(value).strip() for value in (scope.get('enabled_groups') or [])}
+    return bool(group and group not in disabled and (group in enabled or str(scope.get('default') or 'disabled').lower() == 'enabled'))
 
 
 def _is_enabled(group_id: str) -> bool:
@@ -248,6 +250,7 @@ def try_handle(content: str, context: dict[str, Any] | None = None) -> str | dic
     user_id = str(ctx.get('user_id') or '').strip()
     if not group_id or not user_id or not _is_enabled(group_id):
         return None
+    _framework()
 
     text = str(content or '').strip()
     raw_text = str(ctx.get('raw_text') or '')

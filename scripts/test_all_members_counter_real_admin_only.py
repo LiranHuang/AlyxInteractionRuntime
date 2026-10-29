@@ -41,7 +41,21 @@ def _reset_state(tmp: Path, *, bridge: FrameworkBridge | None = None) -> None:
     counter.SEEN_PATH = tmp / 'seen_messages.json'
     counter.ARCHIVE_PATH = tmp / 'archive.jsonl'
     counter.LOG_PATH = tmp / 'qqagent.log'
-    counter.configure(framework=bridge or _bridge())
+    counter.configure(framework=bridge or _bridge(), config=_config())
+
+
+def _config() -> dict:
+    return {'enabled': True, 'warning_thresholds': [3, 6], 'severe_threshold': 6, 'timezone': 'Asia/Shanghai',
+            'scope': {'default': 'disabled', 'enabled_groups': ['10001'], 'disabled_groups': []}}
+
+
+def test_plugin_scope_controls_all_members_counter_independently() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        _reset_state(Path(d), bridge=_bridge(enabled=False))
+        assert counter.try_handle('@全体成员 开会', _ctx(message_id='enabled'))['handled'] is True
+        assert counter.try_handle('@全体成员 开会', {**_ctx(message_id='disabled'), 'group_id': '10002'}) is None
+        counter.configure(framework=_bridge(enabled=True), config={'enabled': True, 'scope': {'default': 'disabled'}})
+        assert counter.try_handle('@全体成员 开会', _ctx(message_id='empty-scope')) is None
 
 
 def _ctx(*, role: str = 'admin', segments: list[dict] | None = None, message_id: str = 'm1') -> dict:
@@ -107,7 +121,7 @@ def test_duplicate_message_stats_and_reset_preserve_acl_rules() -> None:
 def test_missing_framework_bridge_is_isolated_by_plugin_host_without_state_write() -> None:
     with tempfile.TemporaryDirectory() as d:
         _reset_state(Path(d), bridge=None)
-        plugin = AllMembersCounterPlugin(services=PluginServices())
+        plugin = AllMembersCounterPlugin(config=_config(), services=PluginServices())
         manifest = PluginManifest(name='all_members_counter', module='plugins.all_members_counter.plugin')
         host = PluginHost(manifests=[], services=PluginServices())
         host.plugins = [LoadedPlugin(manifest, plugin)]
@@ -137,7 +151,7 @@ def test_manifest_terminal_handler_preserves_empty_terminal_reply_and_normal_pas
                 'phase': 'pre_observation',
             },
         })
-        plugin = AllMembersCounterPlugin(services=services)
+        plugin = AllMembersCounterPlugin(config=_config(), services=services)
         host = PluginHost([manifest], services=services)
         host.plugins = [LoadedPlugin(manifest, plugin)]
         payload = {**_ctx(role='admin', message_id='terminal-first'), 'content': '@全体成员 开会'}

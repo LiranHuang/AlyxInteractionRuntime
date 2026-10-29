@@ -13,7 +13,7 @@ RUNTIME = ROOT / 'qq_agent_service' / 'config' / 'config.yaml'
 # groups.registry.<group_id>.features.
 REQUIRED_FEATURES = {
     'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'chat_gate',
-    'group_card_audit', 'team_match', 'all_members_counter',
+    'group_card_audit', 'team_match',
     'weekly_report', 'join_request_auto_approve', 'join_request_review',
     'join_card_rename', 'join_welcome', 'local_docs', 'knowledge',
     'startup_wake_notice', 'deer_checkin', 'niuniu_duel', 'ironblood_farm',

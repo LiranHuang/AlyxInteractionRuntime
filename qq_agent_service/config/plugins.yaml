@@ -718,6 +718,10 @@ plugins:
   - group.all_members_counter
   state_dir: qq_agent_service/state/all_members_counter
   config:
+    enabled: true
+    warning_thresholds: [3, 6]
+    severe_threshold: 6
+    timezone: Asia/Shanghai
     admitted_message_terminal_handler:
       name: all-members-counter
       operation: all_members_counter.admitted_message_terminal.v1
@@ -725,8 +729,8 @@ plugins:
       phase: pre_observation
     non_at_handler: {handler_id: all_members_counter, order: 21, dispatch: message, source: all_members_counter, reason: all_members_counter, mention_sender: true, extract_leading_mentions: false, media_first: false}
     scope:
-      default: enabled
-      enabled_groups: []
+      default: disabled
+      enabled_groups: ['1072756612', '111840729', '469117293']
       disabled_groups: []
 - name: join_request_admin
   module: plugins.join_request_admin.plugin
