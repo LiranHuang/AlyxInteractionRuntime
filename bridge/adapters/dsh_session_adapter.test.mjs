@@ -187,6 +187,7 @@ test('cancellation targets one queued request or one unambiguous active turn', a
   const { agent } = await c.agents.resolveAgent();
   const removed = [], canceled = [];
   agent.status = 'running';
+  agent.phase = { kind: 'running', turn: 1 };
   agent.inbox = { nextTurn: [user('r'), user('other')], nextStep: [], remove(id) { removed.push(id); return true; } };
   agent.cancel = (cause, options) => canceled.push({ cause, options });
   const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', requestId: 'r' };
@@ -202,4 +203,22 @@ test('cancellation targets one queued request or one unambiguous active turn', a
   assert.equal(canceled.length, 1);
   events.push({ seq: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } });
   assert.deepEqual(await cancelBoundRequest(c, params), { state: 'terminal' });
+});
+
+test('cancellation rejects an old unclosed claim when a newer turn is active', async () => {
+  const user = { id: 'msg-r', source: { kind: 'user', rpcId: 'r' } };
+  const events = [
+    { seq: 1, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [user] } },
+    { seq: 2, type: 'turn/start', data: { turn: 1 } },
+    { seq: 3, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+    { seq: 4, type: 'turn/start', data: { turn: 2 } },
+  ];
+  const c = controller(undefined, events);
+  const { agent } = await c.agents.resolveAgent();
+  let calls = 0;
+  agent.status = 'running'; agent.phase = { kind: 'running', turn: 2 };
+  agent.inbox = { nextTurn: [], nextStep: [], remove() { throw new Error('unexpected removal'); } };
+  agent.cancel = () => { calls++; };
+  await assert.rejects(cancelBoundRequest(c, { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', requestId: 'r' }), /ambiguous/);
+  assert.equal(calls, 0);
 });

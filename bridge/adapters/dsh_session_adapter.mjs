@@ -123,7 +123,7 @@ function replayBoundEvents(events, sessionId, activeRequests, afterSeq) {
       active = undefined;
     }
   }
-  return { outputs, states };
+  return { outputs, states, openTurn: active };
 }
 
 async function boundSnapshot(controller, { sessionId, cwd, preset }, signal) {
@@ -166,7 +166,8 @@ export async function cancelBoundRequest(controller, { sessionId, cwd, preset, r
     if (event.type === 'user/message' && event.data?.source?.kind === 'user') allIds.add(event.data.source.rpcId);
     if (event.type === 'agent/inbox/spliced') for (const message of event.data?.inserted ?? []) if (message?.source?.kind === 'user') allIds.add(message.source.rpcId);
   }
-  const states = replayBoundEvents(events, sessionId, allIds, Number.MAX_SAFE_INTEGER).states;
+  const replay = replayBoundEvents(events, sessionId, allIds, Number.MAX_SAFE_INTEGER);
+  const states = replay.states;
   const state = states.get(requestId)?.state ?? 'unknown';
   signal?.throwIfAborted();
   if (pending.length) {
@@ -175,7 +176,10 @@ export async function cancelBoundRequest(controller, { sessionId, cwd, preset, r
   }
   if (state === 'terminal' || state === 'canceled' || state === 'unknown') return { state };
   const claimed = [...states].filter(([, value]) => value.state === 'claimed').map(([id]) => id);
-  if (state !== 'claimed' || agent.status !== 'running' || claimed.length !== 1 || claimed[0] !== requestId || typeof agent.cancel !== 'function') throw new Error('DSH active request is ambiguous');
+  if (state !== 'claimed' || agent.status !== 'running' || agent.phase?.kind !== 'running' ||
+      !replay.openTurn || agent.phase.turn !== replay.openTurn.turn || replay.openTurn.requestIds.length !== 1 ||
+      replay.openTurn.requestIds[0] !== requestId || claimed.length !== 1 || claimed[0] !== requestId ||
+      typeof agent.cancel !== 'function') throw new Error('DSH active request is ambiguous');
   agent.cancel({ kind: 'user' }, { keepInbox: true });
   return { state: 'cancel_requested' };
 }
