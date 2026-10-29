@@ -244,20 +244,6 @@ def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: 
     return ''
 
 
-def _has_inbound_image(media: dict[str, Any] | None, message_segments: list[dict] | None) -> bool:
-    """Return whether the inbound envelope structurally carries an image.
-
-    This deliberately precedes media-transfer policy: image placeholder handling
-    and mention pairing depend on what arrived, not whether QQMA can later use
-    the image as a tool source.
-    """
-    media_obj = media if isinstance(media, dict) else {}
-    return bool(media_obj.get('images')) or any(
-        isinstance(segment, dict) and str(segment.get('type') or '') == 'image'
-        for segment in (message_segments or [])
-    )
-
-
 def _onebot_inbound_hook_response(
     hook: str,
     event: dict[str, Any],
@@ -940,6 +926,7 @@ async def _adapter_webhook(request: Request):
             'sender_title': str(sender_title or ''),
             'sender_role': str(sender_role or ''),
             'message_id': str(envelope.get('message_id', '') or ''),
+            'self_id': str(self_id or ''),
             'message_segments': message_segments,
             'media': envelope.get('media') if isinstance(envelope.get('media'), dict) else {},
             'raw_text': raw_text,
@@ -953,56 +940,49 @@ async def _adapter_webhook(request: Request):
     if not mentioned:
         if scene == 'group':
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
-            text = re.sub(r'\s+', ' ', str(clean_content or '')).strip()
-            image_placeholder_only = _has_inbound_image(media, message_segments) and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}
-            image_candidate = str(user_id or '') != str(self_id or '') and (not text or image_placeholder_only)
-            image_decision = plugin_runtime().resolve_configured_router_capability('image-context', {'action': 'has_image', 'media': media or {}, 'message_segments': message_segments or []}) if image_candidate else None
-            image_tick_owned = image_candidate and isinstance(image_decision, dict) and image_decision.get('has_image') is True
-            if not image_tick_owned:
-                try:
-                    ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
-                    if isinstance(ingress_decision, dict):
-                        plugin_name = str(ingress_decision.get('plugin') or '').strip()
-                        reply_text = str(ingress_decision.get('reply') or '').strip()
-                        delivery = ingress_decision.get('delivery') if isinstance(ingress_decision.get('delivery'), dict) else {}
-                        mode = str(delivery.get('mode') or '')
-                        source = str(delivery.get('source') or '')
-                        if reply_text:
-                            audit('admitted_message_ingress_router_delivery_prepared', {
-                                'plugin': plugin_name,
-                                'mode': mode,
-                                'group_id': tm_ctx['group_id'],
-                                'user_id': tm_ctx['user_id'],
-                                'message_id': tm_ctx['message_id'],
-                                'source': source,
-                                'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None,
-                            })
-                            if mode == 'group_text':
-                                reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
-                                send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
-                            else:
-                                reply_context = _local_group_reply_context({'media_first': delivery.get('media_first') is True}, envelope=envelope, user_id=str(user_id or ''), handler_name=plugin_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
-                                reply_context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
-                                send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
-                        for event in ingress_decision.get('audit_events') or []:
-                            if isinstance(event, dict) and isinstance(event.get('event_type'), str) and isinstance(event.get('payload'), dict):
-                                audit(event['event_type'], event['payload'])
-                        audit('admitted_message_ingress_router_handled', {
+            try:
+                ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
+                if isinstance(ingress_decision, dict):
+                    plugin_name = str(ingress_decision.get('plugin') or '').strip()
+                    reply_text = str(ingress_decision.get('reply') or '').strip()
+                    delivery = ingress_decision.get('delivery') if isinstance(ingress_decision.get('delivery'), dict) else {}
+                    mode = str(delivery.get('mode') or '')
+                    source = str(delivery.get('source') or '')
+                    if reply_text:
+                        audit('admitted_message_ingress_router_delivery_prepared', {
                             'plugin': plugin_name,
+                            'mode': mode,
                             'group_id': tm_ctx['group_id'],
                             'user_id': tm_ctx['user_id'],
                             'message_id': tm_ctx['message_id'],
                             'source': source,
-                            'has_reply': bool(reply_text),
+                            'elapsed_since_ingress_ms': int((time.time() - ingress_started_at) * 1000) if ingress_started_at > 0 else None,
                         })
-                        return JSONResponse({'accepted': True, 'handled': True, 'reason': 'admitted_message_ingress_router'})
-                except Exception as exc:
-                    audit('admitted_message_ingress_router_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            observation_count = 0
+                        if mode == 'group_text':
+                            reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
+                            send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
+                        else:
+                            reply_context = _local_group_reply_context({'media_first': delivery.get('media_first') is True}, envelope=envelope, user_id=str(user_id or ''), handler_name=plugin_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
+                            reply_context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
+                            send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
+                    for event in ingress_decision.get('audit_events') or []:
+                        if isinstance(event, dict) and isinstance(event.get('event_type'), str) and isinstance(event.get('payload'), dict):
+                            audit(event['event_type'], event['payload'])
+                    audit('admitted_message_ingress_router_handled', {
+                        'plugin': plugin_name,
+                        'group_id': tm_ctx['group_id'],
+                        'user_id': tm_ctx['user_id'],
+                        'message_id': tm_ctx['message_id'],
+                        'source': source,
+                        'has_reply': bool(reply_text),
+                    })
+                    return JSONResponse({'accepted': True, 'handled': True, 'reason': 'admitted_message_ingress_router'})
+            except Exception as exc:
+                audit('admitted_message_ingress_router_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
             if str(user_id or '') != str(self_id or ''):
                 try:
                     group_context_message_id = str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or '')
-                    observation_count = plugin_runtime().dispatch_configured_admitted_message_observers('observed-group-message', {
+                    plugin_runtime().dispatch_configured_admitted_message_observers('observed-group-message', {
                         'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
                         'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
                         'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
@@ -1010,14 +990,6 @@ async def _adapter_webhook(request: Request):
                     })
                 except Exception as exc:
                     audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
-            if image_tick_owned:
-                audit('non_at_image_not_paired_with_later_mention', {
-                    'group_id': str(group_id or ''),
-                    'user_id': str(user_id or ''),
-                    'message_id': str(envelope.get('message_id', '') or ''),
-                    'observation_count': observation_count,
-                })
-                return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_image_tick_owned'})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'

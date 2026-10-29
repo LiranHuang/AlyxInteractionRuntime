@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import re
+
 from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 from plugins.interaction_trigger import image_sources as sources
 
 def project_image_context(data: dict) -> dict:
+    if data.get('action') == 'observe_only':
+        media = data.get('media') if isinstance(data.get('media'), dict) else {}
+        segments = data.get('message_segments') if isinstance(data.get('message_segments'), list) else []
+        text = re.sub(r'\s+', ' ', str(data.get('content') or '')).strip()
+        structural_image = bool(media.get('images')) or any(isinstance(s, dict) and s.get('type') == 'image' for s in segments)
+        candidate = str(data.get('user_id') or '') != str(data.get('self_id') or '') and (not text or (structural_image and text in {'[图片]', '[CQ:image]', '【图片】', '图片'}))
+        return {'outcome': 'available', 'observe_only': candidate and sources.has_qq_image(media, segments)}
     if data.get('action') == 'has_image':
         return {'outcome': 'available', 'has_image': sources.has_qq_image(data.get('media'), data.get('message_segments'))}
     if data.get('action') == 'prepare_sources':

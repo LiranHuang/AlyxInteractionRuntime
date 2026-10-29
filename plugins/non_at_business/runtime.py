@@ -61,6 +61,13 @@ def orchestrate_ingress(
     if str(ctx.get('scene') or '') != 'group':
         return None
     text = str(content or '')
+    image_decision = _named_operation('interaction_trigger', 'interaction_trigger.image_context.v1', {
+        'action': 'observe_only', 'content': text, 'media': ctx.get('media'),
+        'message_segments': ctx.get('message_segments'), 'user_id': ctx.get('user_id'),
+        'self_id': ctx.get('self_id'),
+    }, ctx)
+    if isinstance(image_decision, dict) and image_decision.get('observe_only') is True:
+        return None
     try:
         priority = _named_operation('wotb', 'wotb.priority_handle.v1', {'content': text, 'context': ctx}, ctx)
     except Exception as exc:

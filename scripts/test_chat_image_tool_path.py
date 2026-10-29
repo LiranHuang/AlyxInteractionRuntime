@@ -31,6 +31,28 @@ def test_image_context_plugin_projection_through_runtime() -> None:
         assert router._attach_image_tool_sources_to_payload({'content': '查看'}, current_text='查看', image_tool_sources=sources) == {'content': '查看'}
 
 
+def test_observed_image_routing_is_owned_by_interaction_trigger() -> None:
+    from qqa_core.plugin_host import PluginHost, PluginManifest
+    from qqa_plugin_sdk import PluginContext
+    from plugins.non_at_business.runtime import orchestrate_ingress
+
+    host = PluginHost([PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={})])
+    image = {'images': [{'url': 'https://example.invalid/image.jpg'}]}
+    selected = []
+    def dispatch(name, content, ctx):
+        return host.dispatch_named_message(name, PluginContext.from_legacy(content, ctx)).to_legacy() if name == 'interaction_trigger' else None
+    def selector(text, ctx):
+        selected.append(text)
+        return {'handled': True, 'reply': 'command'}
+    ctx = {'scene': 'group', 'user_id': '123', 'self_id': '456', 'media': image, 'message_segments': [], '_plugin_dispatch_named': dispatch}
+    assert orchestrate_ingress('[图片]', ctx, selector=selector) is None
+    assert selected == []
+    assert orchestrate_ingress('我的农场', ctx, selector=selector)['result']['reply'] == 'command'
+    assert selected == ['我的农场']
+    ctx['user_id'] = '456'
+    assert orchestrate_ingress('[图片]', ctx, selector=selector)['result']['reply'] == 'command'
+
+
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
     image = Path('/tmp/qqagent-chat-image-tool-test.jpg')
     image.write_bytes(b'fake image bytes')
