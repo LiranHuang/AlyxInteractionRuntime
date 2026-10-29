@@ -76,8 +76,9 @@ export async function readBoundOutputs(controller, { sessionId, cwd, preset, aft
       }
     } else if (active && event.type === 'turn/end' && data.turn === active.turn) {
       if (Number.isSafeInteger(event.seq) && event.seq > afterSeq && active.requestIds.length) {
+        if (!Number.isSafeInteger(event.time) || event.time <= 0) throw new Error('DSH terminal event timestamp unavailable');
         const status = data.reason?.kind ?? 'unknown';
-        outputs.push({ turn: active.turn, seq: event.seq, requestIds: active.requestIds, status, text: status === 'completed' ? active.text : '' });
+        outputs.push({ id: `${sessionId}:${event.seq}`, turn: active.turn, seq: event.seq, timestampMs: event.time, requestIds: active.requestIds, status, text: status === 'completed' ? active.text : '' });
       }
       active = undefined;
     }

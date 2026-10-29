@@ -90,14 +90,16 @@ test('completed turn binds all queued request IDs and excludes incomplete output
     { seq: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r1' } } },
     { seq: 3, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r2' } } },
     { seq: 4, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'done' }] } } },
-    { seq: 5, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 5, time: 1700000000123, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
     { seq: 6, type: 'turn/start', data: { turn: 2 } },
     { seq: 7, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r3' } } },
     { seq: 8, type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: 'unfinished' }] } } },
   ];
   const c = { async inspect() { return { meta: { cwd: request.cwd, agentPreset: 'alyx' }, events }; } };
   const params = { sessionId: request.sessionId, cwd: request.cwd, preset: 'alyx', afterSeq: 0 };
-  assert.deepEqual((await readBoundOutputs(c, params)).outputs, [{ turn: 1, seq: 5, requestIds: ['r1', 'r2'], status: 'completed', text: 'done' }]);
+  assert.deepEqual((await readBoundOutputs(c, params)).outputs, [{ id: 'air-123:5', turn: 1, seq: 5, timestampMs: 1700000000123, requestIds: ['r1', 'r2'], status: 'completed', text: 'done' }]);
   assert.deepEqual((await readBoundOutputs(c, { ...params, afterSeq: 5 })).outputs, []);
   await assert.rejects(readBoundOutputs(c, { ...params, preset: 'leon' }), /workspace or preset mismatch/);
+  delete events[4].time;
+  await assert.rejects(readBoundOutputs(c, params), /timestamp unavailable/);
 });
