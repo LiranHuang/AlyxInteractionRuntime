@@ -55,6 +55,7 @@ test('account credentials isolate AIR sessions without DSH owner access', async 
   const agent = { id: sessionIdForAccount('alyx', 's'), status: 'idle', inbox: { hasPending: false, nextTurn: [], nextStep: [] }, ctx: { get(name) { return name === 'systemPrompt' ? { section(value) { sections.push(value); return () => {}; } } : undefined; } }, session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => [] } };
   const ctx = {
     effect(fn) { return fn(); },
+    get(name) { return name === 'workspaceController' ? this.workspaceController : undefined; },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
     llm: { async resolveCallConfig(x) { return x; } },
     workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; }, async insertSessionBefore() {} },
@@ -122,7 +123,7 @@ test('authenticated business request registers only its own scoped tool', async 
   const agent = { id: sessionIdForAccount('alyx', 'business'), status: 'idle', inbox: { hasPending: false },
     ctx: { get(name) { return name === 'tools' ? registry : name === 'systemPrompt' ? sections : undefined; } },
     session: { header: { cwd: 'D:\\AlyxWorkspaces', agentPreset: 'alyx' }, snapshotEvents: () => events } };
-  const ctx = { effect(fn) { return fn(); }, get(name) { return name === 'attachments' ? { async saveImage() {} } : undefined; },
+  const ctx = { effect(fn) { return fn(); }, get(name) { return name === 'attachments' ? { async saveImage() {} } : name === 'workspaceController' ? this.workspaceController : undefined; },
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {}; } },
     llm: { async resolveCallConfig(value) { return value; } },
     workspaceController: { async create(value) { return { workspace: { workspaceId: 'workspace-alyx', path: value.path } }; }, async insertSessionBefore() {} },
