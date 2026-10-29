@@ -35,10 +35,7 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         'manager: {enabled: false}\n'
         'agent_runtime: {active_agent_id: qqmanageragent}\n'
         'model_backend: {mode: air_mcp}\n'
-        f'persistent_backend: {{enabled: true, worker_mode: server, worker_url: "http://{mock_host}:3001", per_conversation_session: true}}\n'
         'async_reply: {enabled: false}\n'
-        'qqma_session_mirror: {enabled: false, poll_interval_seconds: 1}\n'
-        'private_history_reconcile: {enabled: false}\n'
         'external_dependencies: {}\n',
         encoding='utf-8',
     )
@@ -256,16 +253,18 @@ def _assert_text_attachment_plugin(name: str) -> None:
     assert result == {'facts': 1, 'text': 'container text'}
 
 
-def _assert_legacy_reply_paths_not_loaded(name: str) -> None:
+def _assert_legacy_reply_paths_absent(name: str) -> None:
     code = (
-        'import json,sys; from app.main import app; '
+        'import json,sys; from pathlib import Path; from app.main import app; '
         'legacy=["qq_agent_service.app.openclaw_persistent_backend","qq_agent_service.app.qqma_session_mirror",'
-        '"qq_agent_service.app.qqma_source_reply_relay","qq_agent_service.app.private_history_reconciler"]; '
+        '"qq_agent_service.app.private_history_reconciler"]; '
         'print(json.dumps({"loaded":[item for item in legacy if item in sys.modules],'
-        '"relay_route":any(getattr(route,"path","")=="/internal/qqma-source-reply-event" for route in app.routes)}))'
+        '"relay_route":any(getattr(route,"path","")=="/internal/qqma-source-reply-event" for route in app.routes),'
+        '"relay_module":Path("/opt/alyx/qq_agent_service/app/qqma_source_reply_relay.py").exists(),'
+        '"relay_plugin":Path("/opt/alyx/plugins/qqma-source-reply-relay").exists()}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
-    assert result == {'loaded': [], 'relay_route': False}
+    assert result == {'loaded': [], 'relay_route': False, 'relay_module': False, 'relay_plugin': False}
 
 
 def _post_private_ping(port: int, self_id: str, message_id: int, text: str = 'ping') -> dict:
@@ -435,7 +434,7 @@ def main() -> None:
             _assert_adapter_self_filter(names[1], '10002')
             for name in names:
                 _assert_text_attachment_plugin(name)
-                _assert_legacy_reply_paths_not_loaded(name)
+                _assert_legacy_reply_paths_absent(name)
             assert _post_group_message(ports[0], '10001', 2, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[1], '10002', 3, group_id=987124)['reason'] == 'group_not_allowed'
             assert _post_group_message(ports[0], '10002', 4)['reason'] == 'snowluma_account_generation_mismatch'

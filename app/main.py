@@ -82,44 +82,6 @@ QQ_ADAPTER_RUNTIME = register_active_qq_adapter_runtime(build_qq_adapter_runtime
     public_asset_url_resolver=lambda path, base_url: plugin_runtime().outbound_public_asset_url(path, base_url),
 ))
 
-if _LEGACY_REPLY_TRANSPORT_ENABLED:
-    @app.post('/internal/qqma-source-reply-event')
-    async def internal_qqma_source_reply_event(request: Request):
-        from qq_agent_service.app.qqma_session_mirror import notify_route_polling_activated
-        from qq_agent_service.app.qqma_source_reply_relay import forward_source_reply_event
-
-        try:
-            body = await request.json()
-        except Exception:
-            raise HTTPException(status_code=400, detail='invalid_json')
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail='invalid_json')
-        persistent_cfg = (CFG.get('persistent_backend', {}) or {}) if isinstance(CFG, dict) else {}
-        worker_url = str(persistent_cfg.get('worker_url') or 'http://127.0.0.1:18916')
-        try:
-            result = forward_source_reply_event(body, worker_url)
-            notify_route_polling_activated()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        except Exception as exc:
-            unified_audit(
-                'internal_qqma_source_reply_relay_failed',
-                exception_type=exc.__class__.__name__,
-                error_preview=str(exc)[:300],
-                run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
-                tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
-            )
-            raise HTTPException(status_code=502, detail='worker_source_reply_relay_failed')
-        unified_audit(
-            'internal_qqma_source_reply_relayed',
-            duplicate=bool(result.get('duplicate')),
-            run_id=str(body.get('run_id') or body.get('runId') or '')[:200],
-            tool_call_id=str(body.get('tool_call_id') or body.get('toolCallId') or '')[:200],
-            text_chars=len(str(body.get('text') or body.get('message') or '')),
-        )
-        return result
-
-
 def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
     decision = routed.get('decision') if isinstance(routed, dict) else None
     if not isinstance(decision, dict):
