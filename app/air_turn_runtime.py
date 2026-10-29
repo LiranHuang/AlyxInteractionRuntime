@@ -134,6 +134,8 @@ class AirTurnRuntime:
         *,
         delivery_source: str = 'router_reply',
         dedupe_ttl_seconds: int | None = None,
+        model_output_task_type: str = '',
+        model_output_correlation: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Run the one AIR-owned outbound path for a completed local or MCP turn."""
         deps = self._deps
@@ -275,6 +277,31 @@ class AirTurnRuntime:
                 deps.audit('qqma_output_delivery_effect_sent', {
                     'message_id': inbound_message_id, 'delivery_key': effect['delivery_key'],
                     'send_success': bool(effect_result.get('success', False)) if isinstance(effect_result, dict) else False,
+                })
+        task_type = str(model_output_task_type or '').strip()
+        if primary_delivered and request.scene == 'group' and task_type:
+            correlation = {
+                str(key): str(value)[:200]
+                for key, value in (model_output_correlation or {}).items()
+                if str(key).strip() and str(value).strip()
+            }
+            try:
+                outcomes = deps.emit_plugin_event('air.model_output_delivered.v1', {
+                    'group_id': request.group_id,
+                    'user_id': request.user_id,
+                    'text': raw_reply,
+                    'task_type': task_type,
+                    'source': 'air_mcp',
+                    'correlation': correlation,
+                })
+                deps.audit('air_model_output_delivered_event_emitted', {
+                    'message_id': inbound_message_id,
+                    'listener_count': len(outcomes) if isinstance(outcomes, list) else 0,
+                })
+            except Exception as exc:
+                deps.audit('air_model_output_delivered_event_failed', {
+                    'message_id': inbound_message_id,
+                    'error_type': exc.__class__.__name__,
                 })
         release(primary_delivered)
         deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})

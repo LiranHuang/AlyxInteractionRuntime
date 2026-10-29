@@ -309,7 +309,7 @@ class JoinWorkflowsPlugin:
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         """Consume delivered AIR output through the existing notice operation."""
-        if str(event.get('event_type') or '') != 'air.qqma_output_delivered.v1':
+        if str(event.get('event_type') or '') != 'air.model_output_delivered.v1':
             return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
         self.on_message(PluginContext.from_legacy('', {

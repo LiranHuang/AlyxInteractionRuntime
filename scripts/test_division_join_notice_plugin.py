@@ -44,10 +44,10 @@ def test_notice_is_plugin_owned_and_deduplicated() -> None:
 
 def test_core_has_no_direct_notice_owner() -> None:
     root = Path(__file__).resolve().parents[1]
-    mirror = (root / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.division_join_notice' not in mirror
-    assert 'join_workflows.division_join_notice.v1' not in mirror
-    assert "emit_plugin_event('air.qqma_output_delivered.v1'" in mirror
+    outbound = (root / 'app/air_turn_runtime.py').read_text(encoding='utf-8')
+    assert 'from qq_agent_service.app.division_join_notice' not in outbound
+    assert 'join_workflows.division_join_notice.v1' not in outbound
+    assert "emit_plugin_event('air.model_output_delivered.v1'" in outbound
     assert not (root / 'qq_agent_service/app/division_join_notice.py').exists()
     source = (root / 'plugins/join_workflows/division_join_notice.py').read_text(encoding='utf-8')
     assert 'outbound_service' not in source
@@ -55,15 +55,15 @@ def test_core_has_no_direct_notice_owner() -> None:
 
 def test_core_delegate_is_post_delivery_and_fail_open() -> None:
     root = Path(__file__).resolve().parents[1]
-    mirror = (root / 'qq_agent_service/app/qqma_session_mirror.py').read_text(encoding='utf-8')
-    start = mirror.index('if outbound_result_confirms_delivery(sent):')
-    end = mirror.index("elif not _delivery_status_unknown(sent)", start)
-    primary_delivery_branch = mirror[start:end]
-    dispatch = "emit_plugin_event('air.qqma_output_delivered.v1'"
+    outbound = (root / 'app/air_turn_runtime.py').read_text(encoding='utf-8')
+    start = outbound.index('if primary_delivered and request.scene ==')
+    end = outbound.index('release(primary_delivered)', start)
+    primary_delivery_branch = outbound[start:end]
+    dispatch = "emit_plugin_event('air.model_output_delivered.v1'"
     assert dispatch in primary_delivery_branch
-    assert primary_delivery_branch.index(dispatch) > primary_delivery_branch.index('if outbound_result_confirms_delivery(sent):')
-    assert 'division_join_notice_dispatch_failed' not in mirror
-    assert "audit('air_output_delivered_event_emit_failed'" in primary_delivery_branch
+    assert primary_delivery_branch.index(dispatch) > primary_delivery_branch.index('if primary_delivered')
+    assert 'division_join_notice_dispatch_failed' not in outbound
+    assert "audit('air_model_output_delivered_event_failed'" in primary_delivery_branch
     assert 'except Exception as exc:' in primary_delivery_branch
 
 
@@ -86,9 +86,9 @@ def test_plugin_operation_returns_typed_receipts() -> None:
         context = PluginContext.from_legacy('', {'_qqa_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION, '_qqa_internal_payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'route_key': 'r'}}})
         assert plugin.on_message(context).payload['decision'] == {'outcome': 'processed', 'result': {'sent': False, 'reason': 'not_external_group'}}
         assert events[-1] == ('division_join_notice_checked', {'result': {'sent': False, 'reason': 'not_external_group'}, 'route_key': 'r'})
-        event_result = plugin.on_event({'event_type': 'air.qqma_output_delivered.v1', 'payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'route_key': 'event-r'}}})
+        event_result = plugin.on_event({'event_type': 'air.model_output_delivered.v1', 'payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'task_id': 'event-r'}}})
         assert event_result.reason == 'division_join_notice_checked'
-        assert events[-1] == ('division_join_notice_checked', {'result': {'sent': False, 'reason': 'not_external_group'}, 'route_key': 'event-r'})
+        assert events[-1] == ('division_join_notice_checked', {'result': {'sent': False, 'reason': 'not_external_group'}, 'task_id': 'event-r'})
         plugin.services = PluginServices()
         assert plugin.on_message(context).payload['decision']['outcome'] == 'failed'
     finally:

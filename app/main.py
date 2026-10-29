@@ -460,6 +460,12 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         list(prepared.get('audit_events') or []),
         delivery_source=f'air_task:{task_id}',
         dedupe_ttl_seconds=7 * 24 * 60 * 60,
+        model_output_task_type=str(router_data.get('task_type') or ''),
+        model_output_correlation={
+            'task_id': task_id,
+            'account_id': account_id,
+            'backend_session_id': str(task.get('backend_session_id') or ''),
+        },
     )
 
 
