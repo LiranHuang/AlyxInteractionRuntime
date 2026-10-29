@@ -503,6 +503,7 @@ def render_front_memory_sections(
     l3_candidates: Iterable[dict[str, Any]] | None = None,
     current_user_id: str | None = None,
     current_group_id: str | None = None,
+    include_temporary: bool = True,
 ) -> str:
     # L1 candidates are the selector's final prompt-facing output. The shared
     # L1 selector results do not use the L2/L3 relevance threshold.
@@ -514,11 +515,13 @@ def render_front_memory_sections(
         l2_candidates=l2_items,
         l3_candidates=l3_items,
     )
-    return '\n'.join([
-        _render_section('【临时记忆】', _dedupe_section_items(l1_items), current_user_id=current_user_id, current_group_id=current_group_id),
+    sections = [
         _render_section('【稳定记忆】', _dedupe_section_items(l2_items), current_user_id=current_user_id, current_group_id=current_group_id),
         _render_section('【长期记忆】', _dedupe_section_items(l3_items), current_user_id=current_user_id, current_group_id=current_group_id),
-    ])
+    ]
+    if include_temporary:
+        sections.insert(0, _render_section('【临时记忆】', _dedupe_section_items(l1_items), current_user_id=current_user_id, current_group_id=current_group_id))
+    return '\n'.join(sections)
 
 
 def _fair_allocate_recall_candidates(

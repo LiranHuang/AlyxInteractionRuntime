@@ -15,15 +15,15 @@ def main() -> None:
     now = datetime.now(timezone.utc)
     recent_ts = now.isoformat()
     old_ts = (now - timedelta(days=3)).isoformat()
-    old_l2 = tick_assembler.recall_l2_memory
+    old_l2 = tick_assembler.recall_l2_for_front_prompt
     old_l3 = tick_assembler.recall_l3_user_profile
     old_group_l3 = tick_assembler.recall_l3_group_profile
     calls: list[dict] = []
 
-    def fake_l2(*, user_id, group_id, query, top_k=6, min_score=0.18, prompt_budget_chars=1200, db_path=None):
+    def fake_l2(*, user_id, group_id, query, query_plan=None):
         calls.append({'layer': 'l2', 'user_id': user_id, 'group_id': group_id, 'query': query})
         if user_id:
-            return [{
+            items = [{
                 'id': f'l2_{user_id}',
                 'content': f'{user_id} 习惯继续讨论未完话题',
                 'subject_user_id': user_id,
@@ -31,14 +31,16 @@ def main() -> None:
                 'confidence': 0.9,
                 'score': 0.7,
             }]
-        return [{
-            'id': 'l2_group',
-            'content': '当前群近期经常讨论车队和军团活跃度',
-            'subject_user_id': '1002',
-            'group_id': group_id,
-            'confidence': 0.92,
-            'score': 0.8,
-        }]
+        else:
+            items = [{
+                'id': 'l2_group',
+                'content': '当前群近期经常讨论车队和军团活跃度',
+                'subject_user_id': '1002',
+                'group_id': group_id,
+                'confidence': 0.92,
+                'score': 0.8,
+            }]
+        return {'items': items, 'backend': {'mode': 'test'}}
 
     def fake_l3(*, user_id, query, top_k=6, min_score=0.16, prompt_budget_chars=1000, profile_root=None, seed_l2_items=None):
         calls.append({'layer': 'l3', 'user_id': user_id, 'query': query, 'seed_l2_count': len(seed_l2_items or [])})
@@ -61,7 +63,7 @@ def main() -> None:
             },
         ]
 
-    def fake_group_l3(*, group_id, query, top_k=3, min_score=0.16, prompt_budget_chars=520, profile_root=None, seed_l2_items=None):
+    def fake_group_l3(*, group_id, query, top_k=3, min_score=0.16, prompt_budget_chars=520, profile_root=None, seed_l2_items=None, resolved_subject_user_ids=None, subject_match_mode=''):
         calls.append({'layer': 'group_l3', 'group_id': group_id, 'query': query, 'seed_l2_count': len(seed_l2_items or [])})
         return [{
             'id': f'l3g_{group_id}',
@@ -75,7 +77,7 @@ def main() -> None:
         }]
 
     try:
-        tick_assembler.recall_l2_memory = fake_l2  # type: ignore[assignment]
+        tick_assembler.recall_l2_for_front_prompt = fake_l2  # type: ignore[assignment]
         tick_assembler.recall_l3_user_profile = fake_l3  # type: ignore[assignment]
         tick_assembler.recall_l3_group_profile = fake_group_l3  # type: ignore[assignment]
         packet = tick_assembler.assemble_qqma_tick_memory_prompt(
@@ -94,13 +96,14 @@ def main() -> None:
             current_text='QQA 主动找话题 tick：这段调度指令不能作为召回 query',
         )
     finally:
-        tick_assembler.recall_l2_memory = old_l2  # type: ignore[assignment]
+        tick_assembler.recall_l2_for_front_prompt = old_l2  # type: ignore[assignment]
         tick_assembler.recall_l3_user_profile = old_l3  # type: ignore[assignment]
         tick_assembler.recall_l3_group_profile = old_group_l3  # type: ignore[assignment]
 
     prompt = packet['prompt_text']
+    recall_prompt = packet['recall_prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_tick_prompt_v1'
-    assert packet['candidate_user_ids'] == ['1002', '1001', '1003']
+    assert packet['candidate_user_ids'] == ['1002', '1001']
     assert 'QQA 主动找话题 tick' not in packet['topic_query']
     assert 'QQA 主动找话题 tick' not in packet['recall_query']
     assert '这车今天又被秒了' in packet['topic_query']
@@ -110,6 +113,11 @@ def main() -> None:
     assert prompt.count('【临时记忆】') == 1
     assert prompt.count('【稳定记忆】') == 1
     assert prompt.count('【长期记忆】') == 1
+    assert '【临时记忆】' not in recall_prompt
+    assert recall_prompt.count('【稳定记忆】') == 1
+    assert recall_prompt.count('【长期记忆】') == 1
+    empty_recall = tick_assembler._empty_packet(task_type='group_proactive_topic')['recall_prompt_text']
+    assert '【临时记忆】' not in empty_recall
     assert '当前未结束情景:' not in prompt
     assert '记忆使用规则:' not in prompt
     assert prompt.index('【临时记忆】') < prompt.index('【稳定记忆】') < prompt.index('【长期记忆】')
@@ -128,14 +136,14 @@ def main() -> None:
     assert '其它群内容不能进入 tick' not in prompt
     assert '私聊内容不能进入群 tick' not in prompt
     assert '多天前候选用户近期不能进入 tick' not in prompt
-    assert '多天前群近期不能进入 tick' in prompt, 'tick should use the same unfiltered latest-10 group recent window'
+    assert '多天前群近期不能进入 tick' not in prompt
     assert 'message_id=qqa-in-' not in prompt
     assert 'group_id=1072756612' not in prompt
     assert '【记忆包】' not in prompt
     group_l2_calls = [call for call in calls if call['layer'] == 'l2' and not call['user_id']]
     assert group_l2_calls and group_l2_calls[0]['group_id'] == '1072756612'
     assert 'QQA 主动找话题 tick' not in group_l2_calls[0]['query']
-    assert group_l2_calls[0]['query'] == packet['recall_query']
+    assert group_l2_calls[0]['query'] == packet['topic_query']
     assert any(call['layer'] == 'group_l3' and call['seed_l2_count'] >= 1 for call in calls), 'tick group L3 should receive L2 seed items'
     assert any(call['layer'] == 'l3' and call['user_id'] == '1002' and call['seed_l2_count'] >= 1 for call in calls), 'candidate L3 should receive same-user L2 seed items'
 

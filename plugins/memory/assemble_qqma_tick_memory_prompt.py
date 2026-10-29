@@ -74,6 +74,7 @@ def assemble_qqma_tick_memory_prompt(
         l2_candidates=stable,
         l3_candidates=long_term,
         current_group_id=gid,
+        include_temporary=False,
     )
     return {
         'schema_version': 'qqma_memory_v2_tick_prompt_v1',
@@ -118,6 +119,7 @@ def assemble_qqma_tick_memory_prompt(
 
 def _empty_packet(*, task_type: str) -> dict[str, Any]:
     prompt_text = render_front_memory_sections()
+    recall_prompt_text = render_front_memory_sections(include_temporary=False)
     return {
         'schema_version': 'qqma_memory_v2_tick_prompt_v1',
         'task_type': str(task_type or 'group_proactive_topic')[:80],
@@ -130,7 +132,7 @@ def _empty_packet(*, task_type: str) -> dict[str, Any]:
             'long_term_memory': {'source': 'none', 'items': 0},
         },
         'prompt_text': prompt_text,
-        'recall_prompt_text': prompt_text,
+        'recall_prompt_text': recall_prompt_text,
     }
 
 
