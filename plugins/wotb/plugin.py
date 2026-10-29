@@ -44,6 +44,18 @@ class WotbRouteService:
         item = bucket.get(uid) if isinstance(bucket, dict) else None
         return item if isinstance(item, dict) else None
 
+    def bindings_for_user(self, user_id: str | None) -> list[dict[str, Any]]:
+        """Return the global row first, followed by other scope rows."""
+        uid = str(user_id or '').strip()
+        if not uid:
+            return []
+        bindings = wotb_runtime._load_bindings()  # noqa: SLF001
+        if not isinstance(bindings, dict):
+            return []
+        buckets = [bindings.get('global')] + [value for key, value in bindings.items() if key != 'global']
+        return [row for bucket in buckets if isinstance(bucket, dict)
+                for row in [bucket.get(uid)] if isinstance(row, dict)]
+
     def suggest_auto_bind_for_unbound(self, context: dict[str, Any], content: str = '') -> str:
         return wotb_runtime.suggest_auto_bind_for_unbound(context, content)
 

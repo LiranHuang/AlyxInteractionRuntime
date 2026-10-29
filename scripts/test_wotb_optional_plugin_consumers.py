@@ -51,6 +51,26 @@ def test_deer_command_resolves_enabled_wotb_service(monkeypatch):
     assert captured == [service]
 
 
+def test_farm_reads_ordered_bindings_through_wotb_service(monkeypatch):
+    from plugins.farm import runtime as farm
+    from plugins.wotb import plugin as wotb_plugin, runtime as wotb_runtime
+    from qqa_plugin_sdk import PluginServices
+
+    records = {'global': {'12345': {'nickname': ''}}, 'other': {'12345': {'clan_tag': 'HHC-A'}}}
+    monkeypatch.setattr(wotb_runtime, '_load_bindings', lambda: records)
+    service = wotb_plugin.WotbRouteService(PluginServices())
+    assert service.bindings_for_user('12345') == [records['global']['12345'], records['other']['12345']]
+    previous = farm._WOTB_SERVICE
+    try:
+        farm.configure_wotb_service(service)
+        assert farm._bound_subgroup('12345', {}, allow_context_fallback=False) == 'HHC-A'
+        farm.configure_wotb_service(None)
+        assert farm._bound_subgroup('12345', {'card': 'HHC-B'}) == 'HHC-B'
+        assert farm._bound_subgroup('12345', {'card': 'HHC-B'}, allow_context_fallback=False) == ''
+    finally:
+        farm.configure_wotb_service(previous)
+
+
 def test_external_identity_adapter_preserves_canonical_mapping() -> None:
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 

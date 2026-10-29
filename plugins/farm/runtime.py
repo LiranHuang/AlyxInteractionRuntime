@@ -14,7 +14,6 @@ from typing import Any
 from PIL import Image, ImageDraw, ImageFont
 from qqa_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.config_service import get_wotb_bindings_path
 from qq_agent_service.app.group_registry import is_feature_enabled
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
@@ -5121,16 +5120,14 @@ def _bound_subgroup(user_id: str, ctx: dict[str, Any] | None = None, *, allow_co
     if not uid:
         return _subgroup_from_context(ctx) if allow_context_fallback else ''
     try:
-        data = json.loads(get_wotb_bindings_path().read_text(encoding='utf-8'))
+        if _WOTB_SERVICE is None:
+            return _subgroup_from_context(ctx) if allow_context_fallback else ''
+        rows = _WOTB_SERVICE.bindings_for_user(uid)
     except Exception:
         return _subgroup_from_context(ctx) if allow_context_fallback else ''
-    buckets = []
-    if isinstance(data, dict) and isinstance(data.get('global'), dict):
-        buckets.append(data.get('global') or {})
-    if isinstance(data, dict):
-        buckets.extend(bucket for key, bucket in data.items() if key != 'global' and isinstance(bucket, dict))
-    for bucket in buckets:
-        row = bucket.get(uid)
+    if not isinstance(rows, list):
+        return _subgroup_from_context(ctx) if allow_context_fallback else ''
+    for row in rows:
         if isinstance(row, dict):
             subgroup = _subgroup_from_binding_row(row)
             if subgroup:
