@@ -59,6 +59,14 @@ def test_container_has_one_runtime_owner() -> None:
     assert "EXPOSE 18910 18911" in dockerfile
 
 
+def test_tracked_plugin_source_named_state_is_not_removed_from_image() -> None:
+    dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    assert "**/state" in dockerignore
+    assert "!plugins/economy/state/" in dockerignore
+    assert "!plugins/economy/state/**" in dockerignore
+    assert (ROOT / "plugins/economy/state/asset_service.py").is_file()
+
+
 def test_container_persists_instance_state_and_logs() -> None:
     from qq_agent_service.app.audit_logger import AUDIT_PATH
 

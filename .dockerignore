@@ -6,6 +6,8 @@ node_modules
 **/node_modules
 state
 **/state
+!plugins/economy/state/
+!plugins/economy/state/**
 logs
 **/logs
 artifacts
