@@ -4,6 +4,9 @@ snowluma:
   # Optional: mount the SnowLuma file directory read-only into this AIR instance,
   # then map its SnowLuma path to the corresponding AIR container path.
   # file_mount: {source_root: '/app/data/files', local_root: '/run/alyx/snowluma-files'}
+  mapping:
+    private_scene_route: qq_friend_default
+    group_scene_route: qq_group_default
   auth:
     enabled: true
     header_name: Authorization

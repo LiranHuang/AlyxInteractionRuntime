@@ -426,11 +426,14 @@ def _validated_deploy_instance(
         auth = _mapping(adapter.get('auth'))
         accounts = _mapping(adapter.get('accounts'))
         account = _mapping(accounts.get('default'))
+        mapping = _mapping(adapter.get('mapping'))
         if (
             auth.get('enabled') is not True
             or not str(auth.get('header_name') or '').strip()
             or not str(account.get('self_id') or '').strip().isdigit()
             or not str(adapter.get('onebot_base') or '').strip().startswith(('http://', 'https://'))
+            or not str(mapping.get('private_scene_route') or '').strip()
+            or not str(mapping.get('group_scene_route') or '').strip()
         ):
             raise ReleaseContractError('runtime_snowluma_incomplete')
         if bridge_self_id != str(account.get('self_id') or '').strip():
