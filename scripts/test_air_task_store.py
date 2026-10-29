@@ -67,6 +67,15 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     with pytest.raises(TaskConflict):
         store.complete('t', 'alyx', 'adapter', {'text': 'different'})
 
+    store.submit('t-next', 'alyx', 'group:1', {'text': 'continued'}, delivery_context=delivery)
+    store.activate('t-next', 'alyx', 'group:1')
+    assert store.claim('alyx', 'adapter') == {
+        'task_id': 't-next', 'session_id': 'group:1', 'payload': {'text': 'continued'},
+        'backend_session_id': 'dsh-session-1',
+    }
+    store.complete('t-next', 'alyx', 'adapter', {'text': 'continued answer'})
+    assert store.result('t-next', 'alyx') == {'text': 'continued answer'}
+
 
 def test_staged_recovery_across_connections():
     uri = 'file:air-task-recovery-test?mode=memory&cache=shared'

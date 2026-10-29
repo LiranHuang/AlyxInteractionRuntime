@@ -34,10 +34,11 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         'groups: {}\nroles: {}\nsecurity: {}\n'
         'manager: {enabled: false}\n'
         'agent_runtime: {active_agent_id: qqmanageragent}\n'
-        'model_backend: {mode: persistent}\n'
+        'model_backend: {mode: air_mcp}\n'
         f'persistent_backend: {{enabled: true, worker_mode: server, worker_url: "http://{mock_host}:3001", per_conversation_session: true}}\n'
         'async_reply: {enabled: false}\n'
-        'qqma_session_mirror: {enabled: true, poll_interval_seconds: 1}\n'
+        'qqma_session_mirror: {enabled: false, poll_interval_seconds: 1}\n'
+        'private_history_reconcile: {enabled: false}\n'
         'external_dependencies: {}\n',
         encoding='utf-8',
     )
@@ -97,6 +98,7 @@ def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
         '-e', f'ALYX_INSTANCE={name}',
         '-e', 'ALYX_MCP_TOKEN=container-smoke-token-0123456789',
+        '-e', f'ALYX_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,[::1]:*,{name}:18911',
         '-e', 'ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS=1',
         '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
         '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
@@ -108,13 +110,21 @@ def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *
 
 
 def _published_ports(name: str) -> tuple[int, int]:
-    inspect = json.loads(_docker('inspect', name).stdout)[0]
-    values: list[int] = []
-    for container_port in ('18910/tcp', '18911/tcp'):
-        bindings = inspect['NetworkSettings']['Ports'][container_port]
-        assert isinstance(bindings, list) and len(bindings) == 1
-        values.append(int(bindings[0]['HostPort']))
-    return values[0], values[1]
+    last_state = ''
+    for _ in range(30):
+        inspect = json.loads(_docker('inspect', name).stdout)[0]
+        last_state = str((inspect.get('State') or {}).get('Status') or '')
+        values: list[int] = []
+        for container_port in ('18910/tcp', '18911/tcp'):
+            bindings = (inspect.get('NetworkSettings', {}).get('Ports', {}) or {}).get(container_port)
+            if not isinstance(bindings, list) or len(bindings) != 1:
+                values = []
+                break
+            values.append(int(bindings[0]['HostPort']))
+        if len(values) == 2:
+            return values[0], values[1]
+        time.sleep(1)
+    raise AssertionError(f'container_ports_unavailable:{name}:{last_state}')
 
 
 def _health(port: int) -> dict:
@@ -174,16 +184,14 @@ async def check():
    names = sorted(tool.name for tool in tools.tools)
    expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.result", "air.task.status", "air.task.submit"]
    assert names == expected, names
-   submitted = value(await client.call_tool("air.task.submit", {{"task_id":"mcp-smoke","account_id":"{self_id}","session_id":"group:987123","payload":{{"text":"hello"}}}}))
+   submitted = value(await client.call_tool("air.task.submit", {{"task_id":"mcp-contract-probe","account_id":"{self_id}","session_id":"group:987123","payload":{{"text":"hello"}}}}))
    assert submitted["state"] == "pending"
-   claim = value(await client.call_tool("air.task.claim", {{"account_id":"{self_id}","adapter_id":"dsh"}}))["task"]
-   assert claim["task_id"] == "mcp-smoke" and claim["backend_session_id"] == ""
-   binding = value(await client.call_tool("air.session.bind", {{"task_id":"mcp-smoke","account_id":"{self_id}","adapter_id":"dsh","backend_session_id":"dsh-session-1"}}))
-   assert binding["backend_session_id"] == "dsh-session-1"
-   completed = value(await client.call_tool("air.task.complete", {{"task_id":"mcp-smoke","account_id":"{self_id}","adapter_id":"dsh","reply":{{"reply":"answer"}}}}))
-   assert completed["state"] == "completed"
-   result = value(await client.call_tool("air.task.result", {{"task_id":"mcp-smoke","account_id":"{self_id}"}}))
-   assert result["reply"] == {{"reply":"answer"}}
+   claim = value(await client.call_tool("air.task.claim", {{"account_id":"{self_id}","adapter_id":"contract-probe"}}))["task"]
+   assert claim["task_id"] == "mcp-contract-probe" and claim["backend_session_id"] == ""
+   binding = value(await client.call_tool("air.session.bind", {{"task_id":"mcp-contract-probe","account_id":"{self_id}","adapter_id":"contract-probe","backend_session_id":"probe-session-1"}}))
+   assert binding["backend_session_id"] == "probe-session-1"
+   status = value(await client.call_tool("air.task.status", {{"task_id":"mcp-contract-probe","account_id":"{self_id}"}}))["task"]
+   assert status["state"] == "claimed" and status["owner"] == "contract-probe"
    mismatch = await client.call_tool("air.task.claim", {{"account_id":"{other_id}","adapter_id":"dsh"}})
    assert mismatch.is_error
    print(json.dumps(names))
@@ -294,18 +302,77 @@ ThreadingHTTPServer(('0.0.0.0', 3001), Handler).serve_forever()
 '''
 
 
+_MOCK_MCP_ADAPTER = '''import anyio,json,os,httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+account=os.environ['AIR_ACCOUNT']; url=os.environ['AIR_MCP_URL']; adapter='mock-platform'
+def value(result):
+ if result.is_error: raise RuntimeError(result.content)
+ if result.structured_content is not None: return result.structured_content
+ return json.loads(result.content[0].text)
+async def connected():
+ headers={'Authorization':'Bearer container-smoke-token-0123456789'}
+ async with httpx2.AsyncClient(headers=headers,timeout=httpx2.Timeout(10,read=30)) as http:
+  async with Client(streamable_http_client(url,http_client=http)) as client:
+   while True:
+    task=value(await client.call_tool('air.task.claim',{'account_id':account,'adapter_id':adapter}))['task']
+    if task is None:
+     await anyio.sleep(0.1); continue
+    session=task.get('backend_session_id') or ('mock-session-'+task['session_id'])
+    if not task.get('backend_session_id'):
+     value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session}))
+    result={'reply':'MOCK_MODEL_'+account,'backend_used':'mock_mcp_adapter','metadata':{}}
+    value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
+    print(json.dumps({'task_id':task['task_id'],'session_id':task['session_id'],'backend_session_id':session}),flush=True)
+async def main():
+ while True:
+  try: await connected()
+  except Exception as exc:
+   print(json.dumps({'connection_error':type(exc).__name__,'detail':str(exc)[:200]}),flush=True)
+   await anyio.sleep(0.2)
+anyio.run(main)
+'''
+
+
+def _launch_mock_adapter(name: str, air_name: str, account: str, network: str) -> None:
+    result = _docker(
+        'run', '-d', '--name', name, '--network', network,
+        '-e', f'AIR_ACCOUNT={account}',
+        '-e', f'AIR_MCP_URL=http://{air_name}:18911/mcp',
+        '--entrypoint', 'python3', IMAGE, '-u', '-c', _MOCK_MCP_ADAPTER,
+    )
+    assert result.stdout.strip(), result.stderr
+
+
+def _mock_delivery_events(name: str, path: str, *, contains: str = '') -> list[dict]:
+    result = _docker('logs', name, check=False)
+    events: list[dict] = []
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get('path') == path and contains in json.dumps(event, ensure_ascii=False):
+            events.append(event['body'])
+    return events
+
+
 def _wait_mock_delivery(name: str, path: str, *, contains: str = '') -> dict:
     for _ in range(30):
-        result = _docker('logs', name, check=False)
-        for line in result.stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get('path') == path and contains in json.dumps(event, ensure_ascii=False):
-                return event['body']
+        events = _mock_delivery_events(name, path, contains=contains)
+        if events:
+            return events[-1]
         time.sleep(1)
     raise AssertionError(f'mock_delivery_missing:{name}')
+
+
+def _wait_mock_delivery_after(name: str, path: str, previous_count: int, *, contains: str = '') -> dict:
+    for _ in range(30):
+        events = _mock_delivery_events(name, path, contains=contains)
+        if len(events) > previous_count:
+            return events[-1]
+        time.sleep(1)
+    raise AssertionError(f'mock_delivery_did_not_advance:{name}:{path}:{previous_count}')
 
 
 def test_ping_only_strips_the_current_bot_mention() -> None:
@@ -323,6 +390,7 @@ def main() -> None:
     suffix = uuid.uuid4().hex[:10]
     names = [f'alyx-container-smoke-{suffix}-alpha', f'alyx-container-smoke-{suffix}-beta']
     mocks = [f'alyx-container-smoke-{suffix}-mock-alpha', f'alyx-container-smoke-{suffix}-mock-beta']
+    adapters = [f'alyx-container-smoke-{suffix}-adapter-alpha', f'alyx-container-smoke-{suffix}-adapter-beta']
     network = f'alyx-container-smoke-{suffix}-network'
     try:
         _docker('network', 'create', network)
@@ -349,6 +417,8 @@ def main() -> None:
                 raise AssertionError('in-process SnowLuma account lifecycle did not become ready')
             _assert_mcp(names[0], published[0][1], '10001', '10002')
             _assert_mcp(names[1], published[1][1], '10002', '10001')
+            for adapter, air_name, account in zip(adapters, names, ('10001', '10002')):
+                _launch_mock_adapter(adapter, air_name, account, network)
             _assert_adapter_self_filter(names[0], '10001')
             _assert_adapter_self_filter(names[1], '10002')
             for name in names:
@@ -371,10 +441,29 @@ def main() -> None:
                 assert _post_private_ping(ports[idx], self_id, 40 + idx, text='private model boundary probe')['accepted'] is True
                 private_delivery = _wait_mock_delivery(mocks[idx], '/send_private_msg', contains=f'MOCK_MODEL_{self_id}')
                 assert str(private_delivery.get('user_id')) == '987654'
-                worker_log = _docker('logs', mocks[idx]).stdout
-                generated = [json.loads(line) for line in worker_log.splitlines() if '"path": "/generate"' in line]
-                assert len(generated) >= 2 and all(row.get('submit_only') and row.get('strategy_present') for row in generated)
-                assert f'MOCK_MODEL_{("10002" if self_id == "10001" else "10001")}' not in worker_log
+                adapter_log = _docker('logs', adapters[idx]).stdout
+                completed = [json.loads(line) for line in adapter_log.splitlines() if '"task_id"' in line]
+                assert len(completed) >= 2
+                assert f'MOCK_MODEL_{("10002" if self_id == "10001" else "10001")}' not in adapter_log
+                assert '"path": "/generate"' not in _docker('logs', mocks[idx]).stdout
+            recovery_count = len(_mock_delivery_events(mocks[0], '/send_group_msg', contains='MOCK_MODEL_10001'))
+            _docker('rm', '-f', adapters[0])
+            assert _post_group_message(
+                ports[0], '10001', 50, mention=True, text='restart recovery probe',
+            )['accepted'] is True
+            _docker('restart', names[0])
+            published[0] = _published_ports(names[0])
+            ports[0] = published[0][0]
+            _health(ports[0])
+            _launch_mock_adapter(adapters[0], names[0], '10001', network)
+            recovered = _wait_mock_delivery_after(
+                mocks[0], '/send_group_msg', recovery_count, contains='MOCK_MODEL_10001',
+            )
+            assert str(recovered.get('group_id')) == '987123'
+            recovery_log = _docker('logs', adapters[0]).stdout
+            assert '"session_id": "g:987123:u:987654"' in recovery_log
+            assert '"backend_session_id": "mock-session-g:987123:u:987654"' in recovery_log
+            assert '"path": "/generate"' not in _docker('logs', mocks[0]).stdout
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
@@ -384,10 +473,12 @@ def main() -> None:
     except Exception as exc:
         details = '; '.join(
             f'{name}:{_container_logs(name)}'
-            for name in names
+            for name in names + adapters
         )
         raise AssertionError(f'{exc}; container_logs={details}') from exc
     finally:
+        for adapter in adapters:
+            _docker('rm', '-f', adapter, check=False)
         for name in names:
             _docker('rm', '-f', name, check=False)
             _docker('volume', 'rm', f'{name}-state', f'{name}-logs', check=False)

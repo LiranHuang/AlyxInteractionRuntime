@@ -128,24 +128,35 @@ class AirTaskStore:
         try:
             # A retry by the same stable adapter must recover its prior claim,
             # not silently take a second task after a lost response or restart.
-            row = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND owner=? AND state='claimed' ORDER BY rowid LIMIT 1", (account, owner)).fetchone()
+            row = self.db.execute("SELECT task_id,session_id,payload,backend_session_id FROM air_tasks WHERE account=? AND owner=? AND state='claimed' ORDER BY rowid LIMIT 1", (account, owner)).fetchone()
             if row is None:
-                row = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND state='pending' ORDER BY rowid LIMIT 1", (account,)).fetchone()
+                row = self.db.execute("SELECT task_id,session_id,payload,backend_session_id FROM air_tasks WHERE account=? AND state='pending' ORDER BY rowid LIMIT 1", (account,)).fetchone()
                 if row:
                     self.db.execute("UPDATE air_tasks SET state='claimed',owner=?,updated_at_ms=? WHERE task_id=? AND state='pending'", (owner, self._now_ms(), row[0]))
+            binding = None
+            if row:
+                binding = self.db.execute(
+                    'SELECT backend_session_id FROM air_session_bindings WHERE account=? AND session_id=? AND owner=?',
+                    (account, row[1], owner),
+                ).fetchone()
+                inherited = str(binding[0]) if binding else ''
+                task_binding = str(row[3] or '')
+                if task_binding and task_binding != inherited:
+                    raise TaskConflict('task session binding mismatch')
+                if inherited and not task_binding:
+                    self.db.execute(
+                        'UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=?',
+                        (inherited, self._now_ms(), row[0]),
+                    )
             self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
         if not row:
             return None
-        binding = self.db.execute(
-            'SELECT backend_session_id FROM air_session_bindings WHERE account=? AND session_id=? AND owner=?',
-            (account, row[1], owner),
-        ).fetchone()
         return {
             'task_id': row[0], 'session_id': row[1], 'payload': json.loads(row[2]),
-            'backend_session_id': str(binding[0]) if binding else '',
+            'backend_session_id': str(row[3] or (binding[0] if binding else '')),
         }
 
     def bind_session(self, task_id: str, account: str, owner: str, backend_session_id: str) -> dict[str, str]:
