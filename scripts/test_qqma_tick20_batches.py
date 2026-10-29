@@ -14,11 +14,13 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from plugins.interaction_trigger import runtime as scheduler
+from plugins.memory import runtime as memory_runtime
 
 
 def setup_function() -> None:
     # Unit fixtures declare an adapter identity explicitly; production uses the active adapter.
     scheduler._SELF_USER_IDS_PROVIDER = lambda: {'2267236706'}
+    memory_runtime._IDENTITY_PROVIDER = lambda: {'2267236706'}
 
 
 setup_function()
@@ -37,9 +39,21 @@ def test_active_adapter_identity_changes_self_filter_and_unavailable_fails_close
         assert scheduler.record_group_batch_message(group_id='g1', user_id='10001', message_id='4')['recorded'] is True
         current['ids'] = set()
         assert scheduler.record_group_batch_message(group_id='g1', user_id='10003', message_id='5')['reason'] == 'self_identity_unavailable'
-        result = scheduler._enqueue_memory_build_candidates([{'subject_user_id': '10003', 'group_id': 'g1', 'confidence': 1.0}], signal={'subtype': 'active_mention_reply', 'reply_text': 'valid'})
-        assert result['reason'] == 'self_identity_unavailable' and result['enqueued'] == 0
-        assert scheduler._l1_recent_memory_build_candidate(group_id='g1', user_id='10003', message_id='5', text='hello') == []
+    with patch.object(memory_runtime, 'STATE_PATH', tmp_path / 'memory-state.json'), \
+         patch.object(memory_runtime, '_IDENTITY_PROVIDER', lambda: set()):
+        result = memory_runtime.evaluate_build_trigger({
+            'source_kind': 'model_final',
+            'subtype': 'private_direct_reply',
+            'route_scene': 'private',
+            'reply_text': 'valid',
+            'evidence': {
+                'subject_user_id': '10003',
+                'group_id': '',
+                'evidence_message_ids': ['5'],
+                'confidence': 1.0,
+            },
+        })
+    assert result['reason'] == 'self_identity_unavailable' and result['enqueued'] == 0
 
 
 def _state(path: Path) -> dict:
@@ -142,16 +156,15 @@ def test_skipped_memory_batches_follow_completed_history_retention() -> None:
     assert state['history'][0]['batch_id'] == '2'
 
 
-def test_disabled_memory_skips_all_memory_maintenance(tmp_path: Path) -> None:
+def test_interaction_trigger_scheduler_never_runs_memory_maintenance(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'
     original = {'memory_build': {'queue': {'held': {'subject_user_id': '1001'}}}}
     state_path.write_text(json.dumps(original), encoding='utf-8')
     with patch.object(scheduler, 'STATE_PATH', state_path), \
          patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
-         patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')):
+         patch.object(scheduler, '_process_group_tick_batches', return_value={'processed': 0}):
         result = scheduler.run_once()
-    assert result['memory_build']['reason'] == 'memory_service_disabled'
-    assert result['l3_build']['reason'] == 'memory_service_disabled'
+    assert set(result) == {'group_tick_batches'}
     assert _state(state_path)['memory_build'] == original['memory_build']
 
 
@@ -457,8 +470,10 @@ def test_main_capture_hook_runs_only_after_non_at_local_dispatch() -> None:
 
 
 def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: Path) -> None:
-    state_path = tmp_path / 'state.json'
-    state_path.write_text(json.dumps({'memory_build': {'l2_lifecycle': {'last_run_at': 1}}}), encoding='utf-8')
+    memory_state_path = tmp_path / 'memory-state.json'
+    trigger_state_path = tmp_path / 'trigger-state.json'
+    memory_state_path.write_text(json.dumps({'memory_build': {'l2_lifecycle': {'last_run_at': 1}}}), encoding='utf-8')
+    trigger_state_path.write_text('{}', encoding='utf-8')
     entered = threading.Event()
     release = threading.Event()
     completed: list[dict] = []
@@ -468,16 +483,17 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
         assert release.wait(3), 'test did not release maintenance worker'
         return data, {'processed': True}
 
-    with patch.object(scheduler, 'STATE_PATH', state_path), \
-         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(
+    service = SimpleNamespace(
+             mark_l3_pending=lambda *_args, **_kwargs: None,
              process_l3_drain=lambda data, _now, **_kwargs: (data, {'skipped': True}),
              process_l2_lifecycle=slow_lifecycle,
              process_reliability=lambda data, _now: (data, {'skipped': True}),
-         )), \
-         patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, **_kwargs: {'processed': 0}), \
-         patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
-         patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}):
-        worker = threading.Thread(target=lambda: completed.append(scheduler.run_once()), daemon=True)
+         )
+    with patch.object(memory_runtime, 'STATE_PATH', memory_state_path), \
+         patch.object(memory_runtime, '_SERVICE_PROVIDER', lambda: service), \
+         patch.object(memory_runtime, '_IDENTITY_PROVIDER', lambda: {'2267236706'}), \
+         patch.object(scheduler, 'STATE_PATH', trigger_state_path):
+        worker = threading.Thread(target=lambda: completed.append(memory_runtime.run_once(now=100)), daemon=True)
         worker.start()
         assert entered.wait(1), 'maintenance did not begin'
         started = time.monotonic()
@@ -491,7 +507,7 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
         worker.join(3)
         assert not worker.is_alive()
 
-    state = _state(state_path)
+    state = _state(trigger_state_path)
     pending = state['group_tick_batches']['groups']['g1']['pending']
     assert [row['message_id'] for row in pending] == ['9001']
     assert completed and completed[0]['l2_lifecycle'] == {'processed': True}
@@ -833,8 +849,8 @@ def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path)
 
 def test_group_record_inbound_activity_does_not_create_legacy_counter(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
-    with patch.object(scheduler, 'STATE_PATH', state_path):
-        scheduler.record_inbound_activity(route_scene='group', group_id='g1', user_id='1001', message_id='9001', text='legacy')
+    with patch.object(memory_runtime, 'STATE_PATH', state_path):
+        memory_runtime.record_inbound_activity(route_scene='group', group_id='g1', user_id='1001', message_id='9001', text='legacy')
     assert 'memory_build' not in _state(state_path)
 
 
@@ -843,10 +859,10 @@ def test_tick_l2_id_parity_and_group_memory_activation_retired_private_retained(
     batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 11)], 'messages': [{'message_id': str(i), 'user_id': '1001', 'text': str(i)} for i in range(1, 11)], 'tick_status': 'pending', 'l2_status': 'pending'}
     payload = scheduler._topic_payload('g1', scheduler._batch_recent_context(batch) | {'entries': batch['messages']})
     assert payload['batch_message_ids'] == batch['message_ids']
-    assert scheduler.evaluate_memory_build_trigger({'source_kind': 'recent_observation', 'subtype': 'ingress_recent', 'route_scene': 'group', 'group_id': 'g1', 'user_id': '1001', 'message_id': 'x'}, now=1)['enqueued'] == 0
-    assert scheduler.evaluate_memory_build_trigger({'source_kind': 'model_final', 'subtype': 'active_mention_reply', 'route_scene': 'group', 'group_id': 'g1', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': 'g1', 'evidence_message_ids': ['x'], 'confidence': .9}}, now=1)['enqueued'] == 0
-    with patch.object(scheduler, 'STATE_PATH', state_path):
-        result = scheduler.evaluate_memory_build_trigger({'source_kind': 'model_final', 'subtype': 'private_direct_reply', 'route_scene': 'private', 'user_id': '1001', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': '', 'evidence_message_ids': ['9001'], 'confidence': .9}}, now=1)
+    assert memory_runtime.evaluate_build_trigger({'source_kind': 'recent_observation', 'subtype': 'ingress_recent', 'route_scene': 'group', 'group_id': 'g1', 'user_id': '1001', 'message_id': 'x'}, now=1)['enqueued'] == 0
+    assert memory_runtime.evaluate_build_trigger({'source_kind': 'model_final', 'subtype': 'active_mention_reply', 'route_scene': 'group', 'group_id': 'g1', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': 'g1', 'evidence_message_ids': ['x'], 'confidence': .9}}, now=1)['enqueued'] == 0
+    with patch.object(memory_runtime, 'STATE_PATH', state_path):
+        result = memory_runtime.evaluate_build_trigger({'source_kind': 'model_final', 'subtype': 'private_direct_reply', 'route_scene': 'private', 'user_id': '1001', 'reply_text': 'ok', 'evidence': {'subject_user_id': '1001', 'group_id': '', 'evidence_message_ids': ['9001'], 'confidence': .9}}, now=1)
     assert result['enqueued'] == 1
 
 

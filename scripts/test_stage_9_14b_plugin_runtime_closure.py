@@ -474,15 +474,20 @@ def test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load() ->
 def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     from plugins.meme_learning.plugin import MemeLearningPlugin
     from plugins.moderation.plugin import ModerationPlugin
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    from plugins.memory import runtime as memory_runtime
+    from plugins.memory.plugin import MemoryPlugin
 
     audits: list[tuple[str, dict]] = []
     services = PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload)))
 
-    proactive = InteractionTriggerPlugin(services=services)
     inbound: dict = {}
-    proactive.record_inbound_activity = lambda **kwargs: inbound.update(kwargs)
-    assert proactive.on_event({'event_type': 'qqa.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
+    original_record = memory_runtime.record_inbound_activity
+    memory_runtime.record_inbound_activity = lambda **kwargs: inbound.update(kwargs)
+    try:
+        memory = MemoryPlugin(services=services)
+        assert memory.on_event({'event_type': 'qqa.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
+    finally:
+        memory_runtime.record_inbound_activity = original_record
     assert inbound == {'route_scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}
 
     meme = MemeLearningPlugin(services=services)
@@ -3117,19 +3122,24 @@ def test_model_final_event_preserves_correlated_ingress_provenance(monkeypatch) 
     assert events[1][1]['turn']['route']['user_id'] == '20002'
 
 
-def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+def test_memory_model_final_build_is_plugin_owned() -> None:
+    from plugins.memory import runtime as memory_runtime
+    from plugins.memory.plugin import MemoryPlugin
 
-    plugin = InteractionTriggerPlugin()
+    plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}})
     captured: dict = {}
-    plugin.evaluate_memory_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
-    result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
-        'origin': 'persistent_backend',
-        'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
-        'reply_text': '收到',
-        'output_is_interim': False,
-        'turn': {'reply_delivery': {}, 'task_type': '', 'speaker_user_id': '10001', 'inbound_message_id': '123456', 'current_speaker': {'user_id': '10001'}, 'group': {}},
-    }})
+    original = memory_runtime.evaluate_build_trigger
+    memory_runtime.evaluate_build_trigger = lambda signal: captured.update(signal=signal) or {'enqueued': 1, 'reason': 'queued'}
+    try:
+        result = plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
+            'origin': 'persistent_backend',
+            'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
+            'reply_text': '收到',
+            'output_is_interim': False,
+            'turn': {'reply_delivery': {}, 'task_type': '', 'speaker_user_id': '10001', 'inbound_message_id': '123456', 'current_speaker': {'user_id': '10001'}, 'group': {}},
+        }})
+    finally:
+        memory_runtime.evaluate_build_trigger = original
     assert result.reason == 'model_final_memory_build_checked'
     assert captured == {'signal': {
         'source_kind': 'model_final', 'subtype': 'private_direct_reply',
@@ -3137,6 +3147,9 @@ def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
         'task_type': '', 'route_scene': 'private', 'group_id': '',
     }}
     assert plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {'origin': 'persistent_backend'}}).type == PluginResultType.PASS
+    interaction_source = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
+    assert 'air.model_final.v1' not in interaction_source
+    assert 'evaluate_memory_build_trigger' not in interaction_source
     for path in (
         ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py',
         ROOT / 'qq_agent_service/app/qqma_session_mirror.py',
@@ -3149,12 +3162,14 @@ def test_proactive_model_final_memory_build_is_plugin_owned() -> None:
 
 
 def test_private_model_evidence_requires_exact_turn_provenance() -> None:
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    from plugins.memory import runtime as memory_runtime
+    from plugins.memory.plugin import MemoryPlugin
     from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
 
-    plugin = InteractionTriggerPlugin()
+    plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}})
     calls = []
-    plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
+    original = memory_runtime.evaluate_build_trigger
+    memory_runtime.evaluate_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
     evidence = {'subject_user_id': '10001', 'group_id': '', 'evidence_message_ids': ['123456'], 'confidence': 0.9}
     metadata = normalize_model_reply_with_metadata({'reply': '收到', 'memory_build_evidence': evidence})['metadata']
     turn = {'speaker_user_id': '10001', 'inbound_message_id': '123456', 'route': {'scene': 'private', 'user_id': '10001'}}
@@ -3163,58 +3178,61 @@ def test_private_model_evidence_requires_exact_turn_provenance() -> None:
             'origin': 'session_mirror', 'metadata': {'memory_build_evidence': evidence_value},
             'reply_text': '收到', 'turn': turn_value,
         }})
-    assert emit(metadata['memory_build_evidence'], turn).reason == 'model_final_memory_build_checked'
-    assert len(calls) == 1 and calls[0]['evidence']['subject_user_id'] == '10001'
-    assert emit({**evidence, 'subject_user_id': '20002'}, turn).reason == 'model_final_memory_provenance_mismatch'
-    assert emit({**evidence, 'evidence_message_ids': ['123456', '999999']}, turn).reason == 'model_final_memory_provenance_mismatch'
-    assert emit({**evidence, 'group_id': 'invalid'}, turn).reason == 'model_final_memory_provenance_mismatch'
-    assert emit(evidence, {**turn, 'inbound_message_id': ''}).reason == 'model_final_memory_provenance_mismatch'
-    assert emit(evidence, {**turn, 'route': {'scene': 'private', 'user_id': '20002'}}).reason == 'model_final_memory_provenance_mismatch'
-    assert len(calls) == 1
+    try:
+        assert emit(metadata['memory_build_evidence'], turn).reason == 'model_final_memory_build_checked'
+        assert len(calls) == 1 and calls[0]['evidence']['subject_user_id'] == '10001'
+        assert emit({**evidence, 'subject_user_id': '20002'}, turn).reason == 'model_final_memory_provenance_mismatch'
+        assert emit({**evidence, 'evidence_message_ids': ['123456', '999999']}, turn).reason == 'model_final_memory_provenance_mismatch'
+        assert emit({**evidence, 'group_id': 'invalid'}, turn).reason == 'model_final_memory_provenance_mismatch'
+        assert emit(evidence, {**turn, 'inbound_message_id': ''}).reason == 'model_final_memory_provenance_mismatch'
+        assert emit(evidence, {**turn, 'route': {'scene': 'private', 'user_id': '20002'}}).reason == 'model_final_memory_provenance_mismatch'
+        assert len(calls) == 1
+    finally:
+        memory_runtime.evaluate_build_trigger = original
 
 
-def test_group_model_evidence_retains_numeric_identifier_boundary() -> None:
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+def test_group_model_evidence_uses_group_batch_memory_path_only() -> None:
+    from plugins.memory import runtime as memory_runtime
+    from plugins.memory.plugin import MemoryPlugin
 
-    plugin = InteractionTriggerPlugin()
+    plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}})
     calls = []
-    plugin.evaluate_memory_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
+    original = memory_runtime.evaluate_build_trigger
+    memory_runtime.evaluate_build_trigger = lambda signal: calls.append(signal) or {'enqueued': 1}
     turn = {'reply_delivery': {'direct_bot_mention': True}, 'route': {'scene': 'group', 'group_id': '10002'}}
     def emit(ids):
         return plugin.on_event({'event_type': 'air.model_final.v1', 'payload': {
             'origin': 'session_mirror', 'reply_text': '收到', 'turn': turn,
             'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'group_id': '10002', 'evidence_message_ids': ids, 'confidence': 0.9}},
         }})
-    assert emit(['123456', 'qqa-in-999999']).reason == 'model_final_memory_build_checked'
-    assert calls[0]['evidence']['evidence_message_ids'] == ['123456']
-    assert emit(['qqa-in-999999']).reason == 'model_final_memory_evidence_invalid'
-    assert len(calls) == 1
+    try:
+        assert emit(['123456', 'qqa-in-999999']).reason == 'model_final_memory_not_eligible'
+        assert emit(['qqa-in-999999']).reason == 'model_final_memory_not_eligible'
+        assert calls == []
+    finally:
+        memory_runtime.evaluate_build_trigger = original
 
 
 def test_model_memory_build_respects_memory_plugin_scope(monkeypatch) -> None:
+    from plugins.memory import runtime as memory_runtime
     from plugins.memory.plugin import MemoryPlugin
-    from plugins.interaction_trigger import runtime
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
-    from qqa_plugin_sdk import PluginServices
 
     memory = MemoryPlugin(config={'scope': {'default': 'enabled', 'private_enabled': False, 'disabled_groups': ['10002']}})
-    proactive = InteractionTriggerPlugin(services=PluginServices(memory=memory.service))
     calls = []
-    monkeypatch.setattr(runtime, 'evaluate_memory_build_trigger', lambda payload: calls.append(payload) or {'enqueued': 1})
-    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': ''})['reason'] == 'memory_scope_disabled'
-    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': '10002'})['reason'] == 'memory_scope_disabled'
-    assert proactive.evaluate_memory_build_trigger({'source_kind': 'model_final', 'group_id': '10003'})['enqueued'] == 1
-    assert len(calls) == 1
+    monkeypatch.setattr(memory_runtime, 'evaluate_build_trigger', lambda payload: calls.append(payload) or {'enqueued': 1})
+    assert memory._scope_enabled('') is False
+    assert memory._scope_enabled('10002') is False
+    assert memory._scope_enabled('10003') is True
     event = {'event_type': 'air.model_final.v1', 'payload': {
         'origin': 'persistent_backend', 'reply_text': '收到',
         'turn': {'speaker_user_id': '10001', 'inbound_message_id': '123456'},
         'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'evidence_message_ids': ['123456'], 'confidence': 0.9}},
     }}
-    proactive.on_event(event)
-    assert len(calls) == 1
+    assert memory.on_event(event).reason == 'memory_scope_disabled'
+    assert calls == []
     memory.config['scope']['private_enabled'] = True
-    proactive.on_event(event)
-    assert len(calls) == 2 and calls[-1]['evidence']['subject_user_id'] == '10001'
+    memory.on_event(event)
+    assert len(calls) == 1 and calls[-1]['evidence']['subject_user_id'] == '10001'
 
 
 def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_failure_boundary() -> None:

@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from plugins.memory import runtime as memory_runtime
 from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_knowledge_manifest_snapshot, read_static_knowledge, search_static_knowledge
 from qq_agent_service.app import snowluma_forward_records
@@ -33,6 +34,9 @@ KNOWLEDGE_INDEX_OPERATIONS = {
     'memory.legacy_answer_prepare.v1', 'memory.legacy_answer_validate.v1',
 }
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'memory.qqma_prompt_fragments.v1'
+LIFECYCLE_START_OPERATION = 'memory.lifecycle_start.v1'
+LIFECYCLE_STOP_OPERATION = 'memory.lifecycle_stop.v1'
+LIFECYCLE_STATUS_OPERATION = 'memory.lifecycle_status.v1'
 
 
 def _strip(text: str) -> str:
@@ -61,9 +65,19 @@ class MemoryPlugin:
         self.services = services or PluginServices()
         self.service = MemoryPluginService(scope_enabled=self._scope_enabled, identity_provider=self._self_user_ids)
         self.owner_user_ids = [str(item) for item in (self.config.get('owner_user_ids') or ['534612161'])]
+        self._configure_runtime()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
+        self._configure_runtime()
+
+    def _configure_runtime(self) -> None:
+        maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
+        memory_runtime.configure(
+            service_provider=self._memory_service,
+            identity_provider=self._self_user_ids,
+            poll_seconds=float(maintenance.get('poll_seconds') or 15),
+        )
 
     def _self_user_ids(self) -> set[str]:
         try:
@@ -87,6 +101,18 @@ class MemoryPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        if operation == LIFECYCLE_START_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'started', 'result': memory_runtime.start()},
+            })
+        if operation == LIFECYCLE_STOP_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'stopped', 'result': memory_runtime.stop()},
+            })
+        if operation == LIFECYCLE_STATUS_OPERATION:
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'decision': {'outcome': 'available', 'result': memory_runtime.status()},
+            })
         if operation == 'memory.qqma_output_topic_guard.v1':
             payload = context.extras.get('_qqa_internal_payload')
             if not isinstance(payload, dict) or not isinstance(payload.get('state'), dict) or not isinstance(payload.get('context'), dict):
@@ -601,15 +627,121 @@ class MemoryPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        if str(event.get('event_type') or '') != 'air.outbound_delivered.v1':
-            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        event_type = str(event.get('event_type') or '')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        if event_type == 'qqa.inbound_activity.v1':
+            try:
+                memory_runtime.record_inbound_activity(
+                    route_scene=str(payload.get('scene') or ''),
+                    group_id=payload.get('group_id'),
+                    user_id=payload.get('user_id'),
+                    message_id=str(payload.get('message_id') or ''),
+                    text=str(payload.get('text') or ''),
+                )
+            except Exception as exc:
+                self.services.audit(
+                    'memory_inbound_activity_record_failed',
+                    scene=str(payload.get('scene') or ''),
+                    group_id=str(payload.get('group_id') or ''),
+                    user_id=str(payload.get('user_id') or ''),
+                    message_id=str(payload.get('message_id') or ''),
+                    error_type=exc.__class__.__name__,
+                )
+                raise
+            return PluginResult.handoff(plugin=self.name, reason='memory_inbound_activity_recorded')
+        if event_type == 'air.model_final.v1':
+            return self._handle_model_final_event(payload)
+        if event_type != 'air.outbound_delivered.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
         try:
             wrote = self.record_outbound_context(payload)
         except Exception as exc:
             self.services.audit('memory_outbound_context_record_failed', error_type=exc.__class__.__name__)
             return PluginResult.reply_('', plugin=self.name, payload={'outbound_context': {'outcome': 'failed', 'error_type': exc.__class__.__name__}})
         return PluginResult.reply_('', plugin=self.name, payload={'outbound_context': {'outcome': 'success', 'wrote': bool(wrote)}})
+
+    def _handle_model_final_event(self, payload: dict[str, Any]) -> PluginResult:
+        metadata = payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {}
+        evidence = metadata.get('memory_build_evidence')
+        if not isinstance(evidence, dict) or payload.get('output_is_interim') is True:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_absent')
+        turn = payload.get('turn') if isinstance(payload.get('turn'), dict) else {}
+        origin = str(payload.get('origin') or '')
+        task_type = str(turn.get('task_type') or '').strip()
+        if task_type == 'group_proactive_topic':
+            return PluginResult.pass_(plugin=self.name, reason='model_final_proactive_topic_excluded')
+        route_scene = ''
+        group_id = ''
+        user_id = ''
+        route_key = ''
+        if origin == 'persistent_backend':
+            speaker = turn.get('current_speaker') if isinstance(turn.get('current_speaker'), dict) else {}
+            group = turn.get('group') if isinstance(turn.get('group'), dict) else {}
+            group_id = str(speaker.get('group_id') or group.get('group_id') or '').strip()
+            user_id = str(speaker.get('user_id') or turn.get('speaker_user_id') or '').strip()
+            route_scene = 'group' if group_id else 'private'
+        elif origin == 'session_mirror':
+            route = turn.get('route') if isinstance(turn.get('route'), dict) else {}
+            route_scene = str(route.get('scene') or '').strip()
+            group_id = str(route.get('group_id') or '').strip()
+            user_id = str(route.get('user_id') or '').strip()
+            route_key = str(route.get('route_key') or '').strip()
+        if route_scene != 'private' or group_id:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_not_eligible')
+        normalized = memory_runtime.normalize_evidence(evidence)
+        if len(normalized) != 1:
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_invalid')
+        candidate = normalized[0]
+        if not re.fullmatch(r'\d{5,20}', candidate['subject_user_id']):
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_evidence_invalid')
+        raw_ids = evidence.get('evidence_message_ids') or evidence.get('message_ids') or evidence.get('evidence_ids') or []
+        if isinstance(raw_ids, (str, int)):
+            raw_ids = [raw_ids]
+        speaker = str(turn.get('speaker_user_id') or '').strip()
+        inbound_id = str(turn.get('inbound_message_id') or '').strip()
+        if (
+            not speaker
+            or candidate['subject_user_id'] != speaker
+            or str(evidence.get('group_id') or '').strip()
+            or not re.fullmatch(r'\d{1,20}', inbound_id)
+            or not isinstance(raw_ids, list)
+            or [str(item).strip() for item in raw_ids] != [inbound_id]
+            or (origin == 'session_mirror' and user_id != speaker)
+        ):
+            return PluginResult.pass_(plugin=self.name, reason='model_final_memory_provenance_mismatch')
+        if not self._scope_enabled(group_id):
+            return PluginResult.pass_(plugin=self.name, reason='memory_scope_disabled')
+        try:
+            result = memory_runtime.evaluate_build_trigger({
+                'source_kind': 'model_final',
+                'subtype': 'private_direct_reply',
+                'evidence': candidate,
+                'reply_text': str(payload.get('reply_text') or ''),
+                'task_type': task_type,
+                'route_scene': route_scene,
+                'group_id': group_id,
+            })
+        except Exception as exc:
+            self.services.audit(
+                'model_final_memory_build_failed',
+                origin=origin,
+                route_key=route_key,
+                source='private_direct_reply',
+                error_type=exc.__class__.__name__,
+            )
+            raise
+        self.services.audit(
+            'model_final_memory_build_checked',
+            origin=origin,
+            route_key=route_key,
+            scene=route_scene,
+            group_id=group_id,
+            user_id=user_id,
+            source='private_direct_reply',
+            enqueued=int(result.get('enqueued') or 0),
+            reason=str(result.get('reason') or ''),
+        )
+        return PluginResult.handoff(plugin=self.name, reason='model_final_memory_build_checked')
 
     @staticmethod
     def record_outbound_context(payload: dict[str, Any]) -> bool:

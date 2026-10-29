@@ -17,12 +17,14 @@ sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
 from plugins.arsenal import maintenance as arsenal_maintenance
+from plugins.memory import runtime as memory_runtime
 from plugins.interaction_trigger import runtime as scheduler
 
 
 def setup_function() -> None:
     # Unit fixtures declare an adapter identity explicitly; production uses the active adapter.
     scheduler._SELF_USER_IDS_PROVIDER = lambda: {'2267236706'}
+    memory_runtime._IDENTITY_PROVIDER = lambda: {'2267236706'}
 
 
 setup_function()
@@ -126,9 +128,9 @@ def test_proactive_tick_uses_single_3_minute_window() -> None:
     assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 180
     assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 180
     assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_3m'
-    assert scheduler.MEMORY_BUILD_DRAIN_STEP_SECONDS == 60
-    assert scheduler.MEMORY_BUILD_WAKE_WINDOW_SECONDS == 300
-    assert scheduler.L1_RECENT_INGRESS_TRIGGER_MESSAGES == 5
+    assert memory_runtime.BUILD_DRAIN_STEP_SECONDS == 60
+    assert memory_runtime.BUILD_WAKE_WINDOW_SECONDS == 300
+    assert memory_runtime.INGRESS_TRIGGER_MESSAGES == 5
     assert L3_BUILD_PENDING_MIN_L2_ITEMS == 5
     assert L3_BUILD_PENDING_MAX_DELAY_SECONDS == 600
     assert L3_BUILD_PENDING_MAX_USERS_PER_DRAIN == 3
@@ -678,8 +680,8 @@ def test_private_direct_memory_build_contract_and_enqueue() -> None:
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        ret = scheduler.evaluate_memory_build_trigger(
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
+        ret = memory_runtime.evaluate_build_trigger(
             {
                 'source_kind': 'model_final',
                 'subtype': 'private_direct_reply',
@@ -707,7 +709,7 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
     assert MemoryPlugin._memory_build_lines(payload, {}) == []
 
     evidence = {'candidate_user_id': '1535228564', 'group_id': '111840729', 'evidence_message_ids': ['1105581681'], 'confidence': 0.99}
-    ret = scheduler.evaluate_memory_build_trigger(
+    ret = memory_runtime.evaluate_build_trigger(
         {
             'source_kind': 'model_final',
             'subtype': 'tick_candidate',
@@ -721,22 +723,10 @@ def test_proactive_tick_memory_build_contract_and_enqueue_are_disabled() -> None
     )
     assert ret['enqueued'] == 0 and ret['reason'] == 'invalid_subtype'
 
-    calls: list[dict] = []
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, 'evaluate_memory_build_trigger', lambda signal: calls.append(signal) or {'enqueued': 1}))
-        openclaw_persistent_backend._enqueue_memory_build_from_metadata(
-            {'memory_build_evidence': evidence},
-            {'task_type': 'group_proactive_topic', 'group': {'group_id': '111840729'}},
-            reply_text='接一下话题',
-        )
-        qqma_session_mirror._enqueue_memory_build_from_output(
-            {'memory_build_evidence': evidence},
-            {'scene': 'group', 'group_id': '111840729'},
-            {'task_type': 'group_proactive_topic'},
-            reply_text='接一下话题',
-            output_is_interim=False,
-        )
-    assert calls == []
+    for module in (openclaw_persistent_backend, qqma_session_mirror):
+        source = Path(module.__file__).read_text(encoding='utf-8')
+        assert 'evaluate_memory_build_trigger' not in source
+        assert "emit_plugin_event('air.model_final.v1'" in source
 
 
 def test_memory_build_framework_publishes_model_final_event() -> None:
@@ -801,9 +791,8 @@ def test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound() -> None:
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
-        ret = scheduler.evaluate_memory_build_trigger(
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
+        ret = memory_runtime.evaluate_build_trigger(
             {
                 'source_kind': 'recent_observation',
                 'subtype': 'ingress_recent',
@@ -836,11 +825,9 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
         for offset in range(4):
-            scheduler.record_inbound_activity(
+            memory_runtime.record_inbound_activity(
                 route_scene='group',
                 group_id='1138387946',
                 user_id='1677023143',
@@ -849,7 +836,7 @@ def test_inbound_activity_enqueues_l1_candidate_every_five_group_messages() -> N
             )
             now['value'] += 1
         state_before = json.loads(state_path.read_text(encoding='utf-8'))
-        scheduler.record_inbound_activity(
+        memory_runtime.record_inbound_activity(
             route_scene='group',
             group_id='1138387946',
             user_id='1677023143',
@@ -879,11 +866,9 @@ def test_qqbot_opaque_message_ids_trigger_recent_memory_build() -> None:
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
         for native_id in native_ids:
-            scheduler.record_inbound_activity(
+            memory_runtime.record_inbound_activity(
                 route_scene='group',
                 group_id='1138387946',
                 user_id='1677023143',
@@ -903,6 +888,7 @@ def test_l2_source_stream_reads_explicit_group_and_user_recent_context() -> None
     private_mid = prompt_message_id('ROBOT1.0_private-source')
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         stack.enter_context(Patch(l2_builder, 'get_qqmanager_memory_root', lambda: Path(td)))
+        stack.enter_context(Patch(l2_builder, 'user_memory_path', lambda user_id: Path(td) / f'{user_id}.md'))
         stack.enter_context(Patch(l2_builder, 'get_group_recent_context', lambda gid, limit=80: {
             'entries': [{'ts': _iso(900.0), 'role': 'user', 'user_id': '1001', 'group_id': gid, 'message_id': group_mid, 'text': '群内稳定事实'}],
         }))
@@ -928,7 +914,7 @@ def test_l2_source_stream_reads_explicit_group_and_user_recent_context() -> None
     assert [(row.source_type, row.message_id) for row in private_turns] == [('user_recent_context', private_mid.replace(':', ''))]
 
 
-def test_l1_recent_candidate_keeps_latest_five_evidence_messages() -> None:
+def test_private_recent_candidate_keeps_latest_five_evidence_messages() -> None:
     ctx = {
         'entries': [
             {'role': 'user', 'user_id': '1001', 'message_id': str(7000 + idx), 'text': f'稳定偏好 {idx}'}
@@ -936,9 +922,8 @@ def test_l1_recent_candidate_keeps_latest_five_evidence_messages() -> None:
         ],
     }
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_group_recent_context=lambda **_kwargs: ctx)))
-        items = scheduler._l1_recent_memory_build_candidate(
-            group_id='1138387946',
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', lambda: SimpleNamespace(get_user_recent_context=lambda **_kwargs: ctx)))
+        items = memory_runtime._private_recent_candidate(
             user_id='1001',
             message_id='7005',
             text='稳定偏好 5',
@@ -951,23 +936,16 @@ def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
     from qqa_plugin_sdk import PluginServices
 
     services = PluginServices(service_lookup=lambda _name: None)
-    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), Patch(scheduler, 'audit', lambda *_args, **_kwargs: None):
-        assert scheduler._l1_recent_memory_build_candidate(
-            group_id='1138387946', user_id='1001', message_id='7005', text='需要记住的内容',
-        ) == []
-        assert scheduler._l1_private_recent_memory_build_candidate(
+    with Patch(memory_runtime, '_SERVICE_PROVIDER', services.memory_service), Patch(memory_runtime, 'audit', lambda *_args, **_kwargs: None):
+        assert memory_runtime._private_recent_candidate(
             user_id='1001', message_id='7005', text='需要记住的内容',
         ) == []
 
 
-def test_proactive_plugin_does_not_enqueue_when_memory_disabled() -> None:
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
-    from qqa_plugin_sdk import PluginServices
-
-    plugin = InteractionTriggerPlugin(services=PluginServices(service_lookup=lambda _name: None))
-    with Patch(scheduler, 'evaluate_memory_build_trigger', lambda _payload: (_ for _ in ()).throw(AssertionError('must not enqueue'))):
-        result = plugin.evaluate_memory_build_trigger({'source_kind': 'model_final'})
-    assert result == {'enqueued': 0, 'skipped': True, 'reason': 'memory_plugin_disabled'}
+def test_interaction_trigger_plugin_does_not_own_memory_build_enqueue() -> None:
+    source = (ROOT / 'plugins' / 'interaction_trigger' / 'plugin.py').read_text(encoding='utf-8')
+    assert 'evaluate_memory_build_trigger' not in source
+    assert 'air.model_final.v1' not in source
 
 
 def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
@@ -976,10 +954,12 @@ def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
 
     services = PluginServices(service_lookup=lambda _name: None)
     calls = []
-    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), Patch(l2_builder, 'build_l2_memory', lambda **kwargs: calls.append(kwargs)):
+    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), \
+         Patch(memory_runtime, '_SERVICE_PROVIDER', services.memory_service), \
+         Patch(l2_builder, 'build_l2_memory', lambda **kwargs: calls.append(kwargs)):
         for build in (
             lambda: scheduler._run_group_batch_l2({'group_id': 'g1', 'message_ids': ['1'], 'messages': []}),
-            lambda: scheduler._run_triggered_memory_build({'subject_user_id': '1001', 'group_id': 'g1'}),
+            lambda: memory_runtime._run_triggered_build({'subject_user_id': '1001', 'group_id': 'g1'}),
         ):
             try:
                 build()
@@ -990,25 +970,22 @@ def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
     assert calls == []
 
 
-def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
-    from plugins.memory import group_recent_context
+def test_memory_setup_uses_enabled_memory_service(monkeypatch) -> None:
     from plugins.memory.service import MemoryPluginService
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+    from plugins.memory.plugin import MemoryPlugin
     from qqa_plugin_sdk import PluginServices
 
     service = MemoryPluginService()
-    monkeypatch.setattr(group_recent_context, 'get_group_recent_context', lambda group_id, *, limit: {
+    monkeypatch.setattr(service, 'get_user_recent_context', lambda user_id, *, limit: {
         'entries': [{'role': 'user', 'user_id': '1001', 'message_id': '7005', 'text': '要保留的内容'}],
     })
-    for name in (
-        '_MEMORY_SERVICE_PROVIDER', '_PROMPT_FRAGMENT_COLLECTOR', '_MODERATION_SERVICE',
-    ):
-        monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
-    dependencies = object()
-    services = PluginServices(framework=SimpleNamespace(self_user_ids=lambda: {'2267236706'}), service_lookup=lambda name: service if name == 'memory' else dependencies)
-    InteractionTriggerPlugin(services=services).setup(services)
-    candidate = scheduler._l1_recent_memory_build_candidate(
-        group_id='1138387946', user_id='1001', message_id='7005', text='要保留的内容',
+    services = PluginServices(
+        framework=SimpleNamespace(self_user_ids=lambda: {'2267236706'}),
+        memory=service,
+    )
+    MemoryPlugin(services=services).setup(services)
+    candidate = memory_runtime._private_recent_candidate(
+        user_id='1001', message_id='7005', text='要保留的内容',
     )
     assert candidate and candidate[0]['evidence_message_ids'] == ['7005']
 
@@ -1018,11 +995,11 @@ def test_private_inbound_activity_enqueues_private_l1_candidate_every_five_messa
     with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
         state_path = Path(td) / 'state.json'
         state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(get_user_recent_context=lambda *, user_id, limit: _user_recent(user_id, now=now['value']))))
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(memory_runtime.time, 'time', lambda: now['value']))
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', lambda: SimpleNamespace(get_user_recent_context=lambda *, user_id, limit: _user_recent(user_id, now=now['value']))))
         for offset in range(5):
-            scheduler.record_inbound_activity(
+            memory_runtime.record_inbound_activity(
                 route_scene='private',
                 group_id='',
                 user_id='534612161',
@@ -1068,58 +1045,9 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
 
 
 def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
-    now = {'value': 10_000.0}
-    builds: list[dict] = []
-
-    def fake_build(item):
-        builds.append(item)
-        return {
-            'ok': True,
-            'l2_inserted': 1,
-            'l2': {'touched_subject_user_ids': ['1001'], 'touched_group_ids': ['1072756612']},
-            'l3': {'skipped': True, 'reason': 'phase13_l3_pending_async'},
-        }
-
-    with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-        state_path = Path(td) / 'state.json'
-        state_path.write_text('{}', encoding='utf-8')
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
-        _patch_noop_non_topic_ticks(stack)
-
-        idle = scheduler.run_once()
-        state_after_idle = json.loads(state_path.read_text(encoding='utf-8'))
-        low = scheduler.evaluate_memory_build_trigger(
-            {
-                'source_kind': 'model_final',
-                'subtype': 'active_mention_reply',
-                'evidence': {'subject_user_id': '1001', 'group_id': '1072756612', 'evidence_message_ids': ['9001'], 'confidence': 0.5},
-                'reply_text': '收到',
-                'route_scene': 'group',
-            },
-            now=now['value'],
-        )
-        high = scheduler.evaluate_memory_build_trigger(
-            {
-                'source_kind': 'model_final',
-                'subtype': 'active_mention_reply',
-                'evidence': {'subject_user_id': '1001', 'group_id': '1072756612', 'evidence_message_ids': ['9001'], 'confidence': 0.9},
-                'reply_text': '收到',
-                'route_scene': 'group',
-            },
-            now=now['value'],
-        )
-        drained = scheduler.run_once()
-        state = json.loads(state_path.read_text(encoding='utf-8'))
-
-    assert idle['memory_build']['reason'] == 'inactive_empty_queue'
-    assert 'memory_build' not in state_after_idle
-    assert low['enqueued'] == 0
-    assert high['enqueued'] == 0
-    assert builds == []
-    assert 'memory_build' not in state
+    source = Path(scheduler.__file__).read_text(encoding='utf-8')
+    assert '_process_build_drain' not in source
+    assert 'memory_build' not in scheduler.run_once.__code__.co_names
 
 
 def test_memory_build_drain_persists_zero_write_audit_history() -> None:
@@ -1169,12 +1097,10 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
             }),
             encoding='utf-8',
         )
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
-        _patch_noop_non_topic_ticks(stack)
-        result = scheduler.run_once()
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(memory_runtime, '_run_triggered_build', fake_build))
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', _test_memory_maintenance_service))
+        result = memory_runtime.run_once(now=now['value'])
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
     entry = state['memory_build']['history'][-1]
@@ -1201,10 +1127,10 @@ def test_memory_build_keeps_queue_when_l3_pending_registration_fails() -> None:
     def fail_mark(*_args, **_kwargs):
         raise RuntimeError('pending registration failed')
 
-    with Patch(scheduler, '_run_triggered_memory_build', lambda _item: {'ok': True, 'l2_inserted': 1}), \
-         Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: SimpleNamespace(mark_l3_pending=fail_mark)), \
-         Patch(scheduler, 'audit', lambda *_args, **_kwargs: None):
-        updated, result = scheduler._process_memory_build_drain(data, now)
+    with Patch(memory_runtime, '_run_triggered_build', lambda _item: {'ok': True, 'l2_inserted': 1}), \
+         Patch(memory_runtime, '_SERVICE_PROVIDER', lambda: SimpleNamespace(mark_l3_pending=fail_mark)), \
+         Patch(memory_runtime, 'audit', lambda *_args, **_kwargs: None):
+        updated, result = memory_runtime._process_build_drain(data, now)
     assert result['processed'] is False
     assert 'g1:1001' in updated['memory_build']['queue']
     assert updated['memory_build']['queue']['g1:1001']['backoff_until_at'] > now
@@ -1311,10 +1237,10 @@ def test_triggered_memory_build_does_not_run_l3_synchronously() -> None:
         return {'ok': True, 'users_built': 1, 'profile_items_accepted': 3}
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', MemoryPluginService))
         stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', fake_l3))
-        result = scheduler._run_triggered_memory_build({
+        result = memory_runtime._run_triggered_build({
             'subject_user_id': '1001',
             'group_id': '1072756612',
             'evidence_message_ids': ['9001'],
@@ -1540,46 +1466,24 @@ def test_l3_saved_queue_drains_after_profile_ledger_is_consumed() -> None:
     assert pending['pending_l2_items'] == 0
 
 
-def test_l1_recent_triggered_build_uses_group_memory_scope() -> None:
-    from plugins.memory import build_l2_memory as l2_builder
-    from plugins.memory import build_l3_user_profile as l3_builder
-    from plugins.memory.service import MemoryPluginService
-
-    l2_calls: list[dict] = []
-
-    def fake_l2(**kwargs):
-        l2_calls.append(kwargs)
-        return {'ok': True, 'items_written': 1}
-
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
-        stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
-        stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', lambda **kwargs: {'ok': True, 'users_built': 1}))
-        result = scheduler._run_triggered_memory_build({
-            'subject_user_id': '1677023143',
-            'group_id': '1138387946',
-            'source_kind': 'recent_observation',
-            'subtype': 'l1_recent_candidate',
-            'evidence_message_ids': ['1631356133', '901982512', '896368229'],
-            'confidence': 0.91,
-        })
-
-    assert result['ok'] is True
-    assert l2_calls[0]['user_id'] is None
-    assert l2_calls[0]['group_id'] == '1138387946'
-    assert l2_calls[0]['include_group_recent'] is True
-    assert l2_calls[0]['include_user_recent'] is False
-    assert l2_calls[0]['source_message_ids'] == ['1631356133', '901982512', '896368229']
-    assert l2_calls[0]['staging'] is False
-    assert 'llm_chunk_size' not in l2_calls[0]
-    assert 'llm_context_turns' not in l2_calls[0]
+def test_group_recent_triggered_build_policy_is_retired() -> None:
+    result = memory_runtime.evaluate_build_trigger({
+        'source_kind': 'recent_observation',
+        'subtype': 'ingress_recent',
+        'route_scene': 'group',
+        'group_id': '1138387946',
+        'user_id': '1677023143',
+        'message_id': '896368229',
+        'text': '普通群消息由批次 L2 维护，不再触发独立构建队列',
+    }, now=1000.0)
+    assert result == {'enqueued': 0, 'skipped': True, 'reason': 'group_legacy_activation_retired'}
 
 
 def test_recent_observation_has_no_hard_coded_active_topic_policy() -> None:
-    source = Path(scheduler.__file__).read_text(encoding='utf-8')
+    source = Path(memory_runtime.__file__).read_text(encoding='utf-8')
     assert ('ACTIVE_' + 'TOPIC_' + 'KEYWORDS') not in source
     assert 'active_topic_recent' not in source
-    assert "l1_recent_candidate" in source
+    assert "l1_private_recent_candidate" in source
 
 
 def test_private_triggered_memory_build_uses_private_source_scope() -> None:
@@ -1594,10 +1498,10 @@ def test_private_triggered_memory_build_uses_private_source_scope() -> None:
         return {'ok': True, 'items_written': 0}
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService))
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', MemoryPluginService))
         stack.enter_context(Patch(l2_builder, 'build_l2_memory', fake_l2))
         stack.enter_context(Patch(l3_builder, 'build_l3_user_profiles', lambda **kwargs: {'ok': True}))
-        result = scheduler._run_triggered_memory_build({
+        result = memory_runtime._run_triggered_build({
             'subject_user_id': '534612161',
             'group_id': '',
             'source': 'l1_private_recent_candidate',
@@ -1624,33 +1528,31 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
             json.dumps({
                 'memory_build': {
                     'queue': {},
-                    'cooldowns': {'1072756612:1001': now['value'] + 900},
+                    'cooldowns': {':1001': now['value'] + 900},
                 },
             }),
             encoding='utf-8',
         )
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
-        _patch_noop_non_topic_ticks(stack)
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
+        stack.enter_context(Patch(memory_runtime, '_run_triggered_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
+        stack.enter_context(Patch(memory_runtime, '_SERVICE_PROVIDER', _test_memory_maintenance_service))
 
-        ret = scheduler.evaluate_memory_build_trigger(
+        ret = memory_runtime.evaluate_build_trigger(
             {
                 'source_kind': 'model_final',
-                'subtype': 'active_mention_reply',
-                'evidence': {'subject_user_id': '1001', 'group_id': '1072756612', 'evidence_message_ids': ['9002'], 'confidence': 0.95},
+                'subtype': 'private_direct_reply',
+                'evidence': {'subject_user_id': '1001', 'group_id': '', 'evidence_message_ids': ['9002'], 'confidence': 0.95},
                 'reply_text': '收到',
-                'route_scene': 'group',
+                'route_scene': 'private',
             },
             now=now['value'],
         )
-        drained = scheduler.run_once()
+        memory_runtime.run_once(now=now['value'])
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert ret['enqueued'] == 0
+    assert ret['enqueued'] == 1
     assert builds == []
-    assert 'memory_build' not in state or '1072756612:1001' not in state.get('memory_build', {}).get('queue', {})
+    assert state['memory_build']['queue'][':1001']['evidence_message_ids'] == ['9002']
 
 
 def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
@@ -1663,13 +1565,13 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
             json.dumps({
                 'memory_build': {
                     'queue': {
-                        '1072756612:1001': {
+                        ':1001': {
                             'subject_user_id': '1001',
-                            'group_id': '1072756612',
-                            'source_kind': 'recent_observation',
-                            'subtype': 'l1_recent_candidate',
-                            'source_scope': 'group_recent_context',
-                            'route_scene': 'group',
+                            'group_id': '',
+                            'source_kind': 'model_final',
+                            'subtype': 'private_direct_reply',
+                            'source_scope': 'user_recent_context',
+                            'route_scene': 'private',
                             'evidence_message_ids': ['9001'],
                             'confidence': 0.9,
                             'first_enqueued_at': now['value'] - 3600,
@@ -1679,33 +1581,29 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
                     },
                     'wake_until_at': 0.0,
                     'next_drain_at': now['value'] - 3600,
-                    'wake_processed_count': scheduler.MEMORY_BUILD_MAX_PER_WAKE,
+                    'wake_processed_count': memory_runtime.BUILD_MAX_PER_WAKE,
                 },
             }),
             encoding='utf-8',
         )
-        stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
-        stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
-        stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
-        _patch_noop_non_topic_ticks(stack)
+        stack.enter_context(Patch(memory_runtime, 'STATE_PATH', state_path))
 
-        ret = scheduler.evaluate_memory_build_trigger(
+        ret = memory_runtime.evaluate_build_trigger(
             {
                 'source_kind': 'model_final',
-                'subtype': 'active_mention_reply',
-                'evidence': {'subject_user_id': '1001', 'group_id': '1072756612', 'evidence_message_ids': ['9002'], 'confidence': 0.9},
-                'route_scene': 'group',
+                'subtype': 'private_direct_reply',
+                'evidence': {'subject_user_id': '1001', 'group_id': '', 'evidence_message_ids': ['9002'], 'confidence': 0.9},
+                'route_scene': 'private',
                 'reply_text': '收到',
             },
             now=now['value'],
         )
-        drained = scheduler.run_once()
         state = json.loads(state_path.read_text(encoding='utf-8'))
 
-    assert ret['enqueued'] == 0
+    assert ret['enqueued'] == 1
     assert builds == []
-    assert state['memory_build']['queue']['1072756612:1001']['evidence_message_ids'] == ['9001']
+    assert state['memory_build']['wake_processed_count'] == 0
+    assert state['memory_build']['queue'][':1001']['evidence_message_ids'] == ['9001', '9002']
 
 
 if __name__ == '__main__':
@@ -1728,7 +1626,7 @@ if __name__ == '__main__':
     test_memory_build_evidence_normalizer_preserves_short_numeric_ids()
     test_private_direct_memory_build_contract_and_enqueue()
     test_proactive_tick_memory_build_contract_and_enqueue_are_disabled()
-    test_memory_build_framework_uses_named_proactive_operation()
+    test_memory_build_framework_publishes_model_final_event()
     test_l1_recent_enqueue_is_generic_and_not_topic_keyword_bound()
     test_inbound_activity_enqueues_l1_candidate_every_five_group_messages()
     test_qqbot_opaque_message_ids_trigger_recent_memory_build()
@@ -1743,7 +1641,7 @@ if __name__ == '__main__':
     test_l3_group_profile_exception_is_deferred_until_next_due_window()
     test_l3_group_profile_ignores_knowledge_graph_only_backlog()
     test_l3_saved_queue_drains_after_profile_ledger_is_consumed()
-    test_l1_recent_triggered_build_uses_group_memory_scope()
+    test_group_recent_triggered_build_policy_is_retired()
     test_recent_observation_has_no_hard_coded_active_topic_policy()
     test_private_triggered_memory_build_uses_private_source_scope()
     test_memory_build_cooldown_merges_without_immediate_rebuild()

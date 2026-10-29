@@ -737,6 +737,7 @@ plugins:
   - memory.prompt_debug
   - memory.retention
   - memory.reliability
+  - memory.maintenance
   - memory.manage
   state_dir: qq_agent_service/state/plugins/memory
   config:
@@ -771,6 +772,31 @@ plugins:
     reliability:
       daily_audit_enabled: true
       rebuild_requires_approval: true
+    maintenance:
+      poll_seconds: 15
+    lifecycle:
+      startup:
+        checkpoint: startup.post_mirror
+        order: 10
+        operation: memory.lifecycle_start.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [started], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: fatal
+        on_invalid: fatal
+        on_failed: fatal
+        on_dispatch_error: fatal
+      shutdown:
+        checkpoint: shutdown.post_mirror_stop
+        order: 20
+        operation: memory.lifecycle_stop.v1
+        dispatch: sync
+        success: {keys: [outcome, result], outcomes: [stopped], value_types: {result: mapping}}
+        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
+        on_missing: ignore
+        on_invalid: ignore
+        on_failed: fatal
+        on_dispatch_error: fatal
 - name: image_source_test
   module: plugins.image_source_test.plugin
   factory: create_plugin
@@ -981,7 +1007,6 @@ plugins:
     metadata_keys: [user_id, air_output_action]
   permissions:
   - interaction_trigger.schedule
-  - interaction_trigger.memory_maintenance
   state_dir: qq_agent_service/state
   config:
     admitted_message_actions:
