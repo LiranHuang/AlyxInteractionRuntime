@@ -225,6 +225,8 @@ plugins:
       mode: custom
     orders:
       review_mode: legacy
+    maintenance:
+      poll_seconds: 15
     lifecycle:
       startup:
         checkpoint: startup.pre_mirror

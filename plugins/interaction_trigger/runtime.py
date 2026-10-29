@@ -9,7 +9,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from zoneinfo import ZoneInfo
 
 from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
 from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
@@ -25,8 +24,6 @@ _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
-_ARSENAL_CATALOG_SERVICE: Any | None = None
-_ARSENAL_RECHARGE_SERVICE: Any | None = None
 _MODERATION_SERVICE: Any | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
@@ -93,11 +90,6 @@ MEMORY_BUILD_SOURCE_POLICIES = {
         'include_user_recent': True,
     },
 }
-ARSENAL_CATALOG_UPDATE_HOUR = 15
-ARSENAL_CATALOG_UPDATE_MINUTE = 10
-ARSENAL_CATALOG_UPDATE_WEEKDAYS = {0, 1, 2, 3, 4, 5, 6}
-ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
-BEIJING_TZ = ZoneInfo('Asia/Shanghai')
 PROACTIVE_TOPIC_REPLY_THRESHOLD = 0.5
 PROACTIVE_TOPIC_ROLL_SALT = 'qqma-topic-roll-v1'
 _TOPIC_TASK = 'group_proactive_topic'
@@ -113,82 +105,6 @@ def _self_user_ids() -> set[str]:
     except Exception as exc:
         audit('interaction_trigger_self_identity_unavailable', error_type=exc.__class__.__name__)
         return set()
-
-
-def _catalog_update_marker_still_blocks_today(
-    state: dict[str, Any],
-    *,
-    run_key: str,
-) -> bool:
-    service = _arsenal_catalog_service()
-    last_started_run_key = str(state.get('last_started_run_key') or '')
-    last_start_result = state.get('last_start_result')
-    marker_matches = last_started_run_key == run_key or last_started_run_key.startswith(f'{run_key}T')
-    run_id = str(last_start_result.get('run_id') or '').strip() if isinstance(last_start_result, dict) else ''
-    if marker_matches and isinstance(last_start_result, dict) and bool(last_start_result.get('started')) and run_id:
-        try:
-            if service.active_catalog_run_id() == run_id:
-                return True
-            marker_finalized = service.catalog_run_finalized(run_id)
-        except Exception as exc:
-            state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-            return True
-        if marker_finalized and (
-            run_key.startswith('force:')
-            or last_start_result.get('schedule_window_qualified') is True
-        ):
-            return True
-    else:
-        marker_finalized = False
-    try:
-        adopted_run_id = (
-            '' if run_key.startswith('force:') else
-            service.successful_catalog_run_for_beijing_date(
-                run_key,
-                not_before_hour=ARSENAL_CATALOG_UPDATE_HOUR,
-                not_before_minute=ARSENAL_CATALOG_UPDATE_MINUTE,
-            )
-        )
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        return True
-    if adopted_run_id:
-        state['last_start_result'] = {
-            'run_id': adopted_run_id,
-            'started': True,
-            'submitted': True,
-            'reason': 'adopted_same_day_post_schedule_successful_run',
-            'schedule_window_qualified': True,
-        }
-        state['last_started_run_key'] = run_key
-        state.pop('last_failure_result', None)
-        state.pop('last_incomplete_result', None)
-        state.pop('retry_needed', None)
-        state.pop('last_error', None)
-        return True
-    if marker_matches and marker_finalized:
-        state['last_ignored_pre_schedule_success'] = {
-            'run_id': run_id,
-            'reason': 'successful_run_began_before_schedule_window',
-        }
-        state.pop('last_started_run_key', None)
-        return False
-    if not marker_matches:
-        return False
-    if not isinstance(last_start_result, dict) or not bool(last_start_result.get('started')):
-        state['last_failure_result'] = dict(last_start_result) if isinstance(last_start_result, dict) else {}
-        state['retry_needed'] = True
-        state.pop('last_started_run_key', None)
-        return False
-    if not run_id:
-        return True
-    state['last_incomplete_result'] = {
-        **last_start_result,
-        'reason': 'catalog_run_not_finalized_and_not_active_retry_due',
-    }
-    state['retry_needed'] = True
-    state.pop('last_started_run_key', None)
-    return False
 
 
 def _now() -> float:
@@ -1270,100 +1186,22 @@ def _l1_private_recent_memory_build_candidate(*, user_id: str, message_id: str, 
     }]
 
 
-def _process_arsenal_catalog_update(data: dict[str, Any], now: float) -> dict[str, Any]:
-    state = data.setdefault('arsenal_catalog_update', {})
-    if not isinstance(state, dict):
-        state = {}
-        data['arsenal_catalog_update'] = state
-    dt = datetime.fromtimestamp(now, BEIJING_TZ)
-    force_request_id = str(state.get('force_request_id') or '').strip()
-    forced = bool(force_request_id)
-    if not forced and (
-        dt.weekday() not in ARSENAL_CATALOG_UPDATE_WEEKDAYS
-        or (dt.hour, dt.minute) < (ARSENAL_CATALOG_UPDATE_HOUR, ARSENAL_CATALOG_UPDATE_MINUTE)
-    ):
-        return data
-    run_key = f'force:{force_request_id}' if forced else dt.strftime('%Y-%m-%d')
-    if _catalog_update_marker_still_blocks_today(state, run_key=run_key):
-        return data
-    last_attempt_run_key = str(state.get('last_attempt_run_key') or '')
-    last_attempt_at = float(state.get('last_attempt_at') or 0)
-    if last_attempt_run_key == run_key and now - last_attempt_at < ARSENAL_CATALOG_UPDATE_RETRY_SECONDS:
-        return data
-    state['last_attempt_run_key'] = run_key
-    state['last_attempt_at'] = now
-    try:
-        result = _arsenal_catalog_service().start_scheduled_catalog_update()
-    except Exception as exc:
-        state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
-        state['last_failure_result'] = {'reason': state['last_error'], 'started': False, 'submitted': False}
-        audit('arsenal_catalog_update_schedule_failed', error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        return data
-    start_result = {
-        'run_id': str(result.get('run_id') or ''),
-        'task_id': str(result.get('task_id') or ''),
-        'started': bool(result.get('started')),
-        'submitted': bool(result.get('submitted')),
-        'reason': str(result.get('reason') or ''),
-        'schedule_window_qualified': not forced,
-    }
-    if not start_result['started']:
-        state['last_failure_result'] = start_result
-        state['last_error'] = start_result['reason'] or 'catalog_update_start_rejected'
-        state['retry_needed'] = True
-        if forced:
-            state.pop('force_request_id', None)
-            state.pop('force_requested_at', None)
-        audit('arsenal_catalog_update_schedule_failed', **start_result)
-        return data
-    state['last_started_run_key'] = run_key
-    state['last_start_result'] = start_result
-    if forced:
-        state.pop('force_request_id', None)
-        state.pop('force_requested_at', None)
-    state.pop('last_error', None)
-    state.pop('retry_needed', None)
-    # Launch acceptance is not final completion; later ticks still require a
-    # finalized run or its active lock. It does clear stale launch failures.
-    state.pop('last_failure_result', None)
-    audit('arsenal_catalog_update_schedule_started', **start_result)
-    return data
-
-
 def configure(
     config: dict[str, Any] | None = None,
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     self_user_ids_provider: Callable[[], set[str]] | None = None,
     memory_service_provider: Callable[[], Any] | None = None,
-    arsenal_catalog_service: Any | None = None,
-    arsenal_recharge_service: Any | None = None,
     moderation_service: Any | None = None,
 ) -> None:
     """Apply the interaction scheduler's single runtime configuration."""
     global _PROMPT_FRAGMENT_COLLECTOR, _MEMORY_SERVICE_PROVIDER
     global _SELF_USER_IDS_PROVIDER
-    global _ARSENAL_CATALOG_SERVICE, _ARSENAL_RECHARGE_SERVICE, _MODERATION_SERVICE
+    global _MODERATION_SERVICE
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _SELF_USER_IDS_PROVIDER = self_user_ids_provider
     _MEMORY_SERVICE_PROVIDER = memory_service_provider
-    _ARSENAL_CATALOG_SERVICE = arsenal_catalog_service
-    _ARSENAL_RECHARGE_SERVICE = arsenal_recharge_service
     _MODERATION_SERVICE = moderation_service
-
-
-def _arsenal_catalog_service() -> Any:
-    service = _ARSENAL_CATALOG_SERVICE
-    if service is None:
-        raise RuntimeError('arsenal_catalog_service_unavailable')
-    return service
-
-
-def _arsenal_recharge_service() -> Any:
-    service = _ARSENAL_RECHARGE_SERVICE
-    if service is None:
-        raise RuntimeError('arsenal_recharge_service_unavailable')
-    return service
 
 
 def _moderation_service() -> Any:
@@ -1371,19 +1209,6 @@ def _moderation_service() -> Any:
     if service is None:
         raise RuntimeError('moderation_service_unavailable')
     return service
-
-
-def _run_plugin_maintenance(name: str, operation: Callable[[], Any]) -> dict[str, Any]:
-    """Run one plugin-owned maintenance operation without importing its domain."""
-    try:
-        result = operation()
-    except Exception as exc:
-        audit('plugin_maintenance_failed', plugin_operation=name, error_type=exc.__class__.__name__, error_message=str(exc)[:240])
-        return {'ok': False, 'plugin_operation': name, 'error': f'{exc.__class__.__name__}: {str(exc)[:180]}'}
-    if not isinstance(result, dict):
-        audit('plugin_maintenance_invalid_result', plugin_operation=name, result_type=type(result).__name__)
-        return {'ok': False, 'plugin_operation': name, 'error': 'invalid_plugin_maintenance_result'}
-    return dict(result)
 
 
 def _run_triggered_memory_build(item: dict[str, Any]) -> dict[str, Any]:
@@ -1601,17 +1426,12 @@ def run_once() -> dict[str, Any]:
             maintenance_work, lifecycle_result = memory_service.process_l2_lifecycle(maintenance_work, now)
             maintenance_work, reliability_result = memory_service.process_reliability(maintenance_work, now)
         l2_shadow_result = _process_l2_shadow_recall_drain()
-        recharge_watchdog = _run_plugin_maintenance(
-            'arsenal.recharge_watchdog.v1',
-            lambda: _arsenal_recharge_service().run_recharge_watchdog(now=now),
-        )
         with _LOCK:
             data = _merge_processed_group_batches(_read_state(), batch_work)
             data = _merge_maintenance_state(maintenance_base, maintenance_work, data)
             data.pop('followups', None)
             data.pop('activity', None)
             data.pop('groups', None)
-            data = _process_arsenal_catalog_update(data, now)
             data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
             _write_state(data)
     return {
@@ -1621,10 +1441,6 @@ def run_once() -> dict[str, Any]:
         'l2_lifecycle': lifecycle_result,
         'memory_reliability': reliability_result,
         'l2_shadow_recall': l2_shadow_result,
-        **recharge_watchdog,
-        'plugin_maintenance': {
-            'arsenal_recharge_watchdog': recharge_watchdog,
-        },
     }
 
 

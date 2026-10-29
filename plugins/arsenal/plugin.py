@@ -16,6 +16,7 @@ from plugins.arsenal import (
     arsenal_catalog,
     arsenal_catalog_update_recording,
     arsenal_catalog_update_runner,
+    maintenance as arsenal_maintenance,
     arsenal_session_lifecycle,
     qqma_recharge_tool_runtime,
     qqma_recharge_session_lifecycle,
@@ -143,9 +144,11 @@ def looks_like_arsenal_command(text: str, user_id: str = '') -> bool:
 
 
 class ArsenalRouteService:
-    def __init__(self, services: PluginServices | None = None) -> None:
+    def __init__(self, services: PluginServices | None = None, maintenance_config: dict[str, Any] | None = None) -> None:
         self.services = services or PluginServices()
+        self.maintenance_config = dict(maintenance_config or {})
         self._expiry_sweep_task: asyncio.Task[None] | None = None
+        self._maintenance_task: asyncio.Task[None] | None = None
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
@@ -381,33 +384,6 @@ class ArsenalRouteService:
             wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
         )
 
-    def active_catalog_run_id(self) -> str:
-        return arsenal_catalog_update_runner.active_run_id()
-
-    def catalog_run_finalized(self, run_id: str) -> bool:
-        return arsenal_catalog_update_runner.catalog_run_finalized(str(run_id or ''))
-
-    def successful_catalog_run_for_beijing_date(
-        self,
-        date_key: str,
-        *,
-        not_before_hour: int = 0,
-        not_before_minute: int = 0,
-    ) -> str:
-        return arsenal_catalog_update_runner.successful_catalog_run_for_beijing_date(
-            str(date_key or ''),
-            not_before_hour=int(not_before_hour),
-            not_before_minute=int(not_before_minute),
-        )
-
-    def start_scheduled_catalog_update(self) -> dict[str, Any]:
-        return arsenal_catalog_update_runner.start_catalog_update()
-
-    def run_recharge_watchdog(self, *, now: float | None = None) -> dict[str, Any]:
-        """Own the recharge watchdog as Arsenal maintenance, not AIR scheduling."""
-        from plugins.arsenal import recharge_watchdog
-        return recharge_watchdog.run_once(now=now)
-
     def resume_catalog_session(self, body: dict[str, Any]) -> dict[str, Any]:
         return arsenal_catalog_update_runner.resume_catalog_session(
             str(body.get('run_id') or ''),
@@ -437,6 +413,25 @@ class ArsenalRouteService:
             except Exception as exc:
                 self._audit('arsenal_expiry_sweep_loop_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
 
+    async def _run_maintenance(self) -> None:
+        try:
+            await asyncio.to_thread(arsenal_maintenance.run_once, audit=self._audit)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._audit('arsenal_maintenance_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
+    async def _maintenance_loop(self) -> None:
+        interval = max(1.0, float(self.maintenance_config.get('poll_seconds') or 15))
+        while True:
+            try:
+                await asyncio.sleep(interval)
+                await self._run_maintenance()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._audit('arsenal_maintenance_loop_failed', error=f'{exc.__class__.__name__}: {str(exc)[:240]}')
+
     async def start_background_workflows(self) -> dict[str, Any]:
         if self._expiry_sweep_task is None or self._expiry_sweep_task.done():
             await self._run_expiry_sweep()
@@ -444,6 +439,12 @@ class ArsenalRouteService:
                 self._expiry_sweep_loop(), name='arsenal-expiry-sweep'
             )
             self._audit('arsenal_expiry_sweep_started', interval_seconds=arsenal_catalog.AUTO_SWEEP_MIN_INTERVAL_SECONDS)
+        if self._maintenance_task is None or self._maintenance_task.done():
+            await self._run_maintenance()
+            self._maintenance_task = asyncio.create_task(
+                self._maintenance_loop(), name='arsenal-maintenance'
+            )
+            self._audit('arsenal_maintenance_started', interval_seconds=max(1.0, float(self.maintenance_config.get('poll_seconds') or 15)))
         arsenal_session_lifecycle.start_coordinator()
         qqma_recharge_session_lifecycle.start_coordinator()
         start_arsenal_launch_notice_timer()
@@ -453,16 +454,22 @@ class ArsenalRouteService:
         stop_arsenal_launch_notice_timer()
         arsenal_session_lifecycle.stop_coordinator()
         qqma_recharge_session_lifecycle.stop_coordinator()
-        task = self._expiry_sweep_task
+        tasks = (
+            ('arsenal_expiry_sweep_stopped', self._expiry_sweep_task),
+            ('arsenal_maintenance_stopped', self._maintenance_task),
+        )
         self._expiry_sweep_task = None
-        if task is not None:
+        self._maintenance_task = None
+        for event, task in tasks:
+            if task is None:
+                continue
             if not task.done():
                 task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
-            self._audit('arsenal_expiry_sweep_stopped')
+            self._audit(event)
 
     def lifecycle_status(self, *, ensure: bool = False) -> dict[str, Any]:
         lifecycle_status = arsenal_session_lifecycle.coordinator_status()
@@ -471,6 +478,10 @@ class ArsenalRouteService:
         return {
             'arsenal_session_lifecycle': lifecycle_status,
             'qqma_recharge_session_lifecycle': qqma_recharge_session_lifecycle.coordinator_status(),
+            'arsenal_maintenance': {
+                'alive': bool(self._maintenance_task is not None and not self._maintenance_task.done()),
+                'poll_seconds': max(1.0, float(self.maintenance_config.get('poll_seconds') or 15)),
+            },
         }
 
     def handle_launch_notice(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -570,7 +581,8 @@ class ArsenalPlugin:
     def __init__(self, config: dict[str, Any] | None = None, services: PluginServices | None = None) -> None:
         self.config = config or {}
         self.services = services or PluginServices()
-        self.service = ArsenalRouteService(self.services)
+        maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
+        self.service = ArsenalRouteService(self.services, maintenance)
         self._configure_optional_wotb_service()
 
     def setup(self, services: PluginServices) -> None:

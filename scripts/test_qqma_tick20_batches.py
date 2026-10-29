@@ -148,9 +148,7 @@ def test_disabled_memory_skips_all_memory_maintenance(tmp_path: Path) -> None:
     state_path.write_text(json.dumps(original), encoding='utf-8')
     with patch.object(scheduler, 'STATE_PATH', state_path), \
          patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
-         patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')), \
-         patch.object(scheduler, '_run_plugin_maintenance', return_value={}), \
-         patch.object(scheduler, '_process_arsenal_catalog_update', side_effect=lambda data, _now: data):
+         patch.object(scheduler, '_process_memory_build_drain', side_effect=AssertionError('disabled build')):
         result = scheduler.run_once()
     assert result['memory_build']['reason'] == 'memory_service_disabled'
     assert result['l3_build']['reason'] == 'memory_service_disabled'
@@ -478,9 +476,7 @@ def test_long_memory_maintenance_does_not_block_durable_group_ingress(tmp_path: 
          )), \
          patch.object(scheduler, '_process_group_tick_batches', lambda _data, _now, **_kwargs: {'processed': 0}), \
          patch.object(scheduler, '_process_memory_build_drain', lambda data, _now: (data, {'skipped': True})), \
-         patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}), \
-         patch.object(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}), \
-         patch.object(scheduler, '_process_arsenal_catalog_update', lambda data, _now: data):
+         patch.object(scheduler, '_process_l2_shadow_recall_drain', lambda: {'skipped': True}):
         worker = threading.Thread(target=lambda: completed.append(scheduler.run_once()), daemon=True)
         worker.start()
         assert entered.wait(1), 'maintenance did not begin'

@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'qq_agent_service'))
 sys.path.insert(0, str(ROOT))
 
 from qq_agent_service.app import openclaw_persistent_backend
+from plugins.arsenal import maintenance as arsenal_maintenance
 from plugins.interaction_trigger import runtime as scheduler
 
 
@@ -46,10 +47,10 @@ class Patch:
 
 
 class _ArsenalCatalogTestService:
-    """Plugin-owned catalog service fixture; never import the retired core flow."""
+    """Runner fixture for Arsenal-owned maintenance tests retained in this suite."""
 
     @staticmethod
-    def active_catalog_run_id() -> str:
+    def active_run_id() -> str:
         return ''
 
     @staticmethod
@@ -64,16 +65,20 @@ class _ArsenalCatalogTestService:
     def start_catalog_update() -> dict:
         return {'started': False, 'submitted': False}
 
-    def start_scheduled_catalog_update(self) -> dict:
-        return self.start_catalog_update()
+arsenal_catalog_update_flow = _ArsenalCatalogTestService()
+ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = arsenal_maintenance.CATALOG_UPDATE_RETRY_SECONDS
 
 
-scheduler.arsenal_catalog_update_flow = _ArsenalCatalogTestService()
-scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
+def _process_arsenal_catalog_update(data: dict, now: float) -> dict:
+    return arsenal_maintenance._process_catalog_update(
+        data,
+        now,
+        runner=arsenal_catalog_update_flow,
+    )
 
 
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:
-    stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
+    return None
 
 
 def _test_memory_maintenance_service() -> SimpleNamespace:
@@ -141,15 +146,14 @@ def test_proactive_plugin_configuration_is_loaded_before_the_scheduler_starts() 
 
 def test_arsenal_catalog_update_runs_once_at_beijing_1510() -> None:
     calls: list[dict] = []
-    scheduler._ARSENAL_CATALOG_SERVICE = scheduler.arsenal_catalog_update_flow
     monday_1510_bj = datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp()
     data: dict = {}
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-1'))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        scheduler._process_arsenal_catalog_update(data, monday_1510_bj)
-        scheduler._process_arsenal_catalog_update(data, monday_1510_bj + 60)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-1', 'task_id': 'task-1', 'started': True, 'submitted': True}))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-1'))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        _process_arsenal_catalog_update(data, monday_1510_bj)
+        _process_arsenal_catalog_update(data, monday_1510_bj + 60)
     assert len(calls) == 1
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
     assert data['arsenal_catalog_update']['last_start_result']['submitted'] is True
@@ -166,9 +170,9 @@ def test_arsenal_catalog_update_accepts_each_calendar_day() -> None:
         datetime(2026, 8, 1, 7, 10, tzinfo=timezone.utc).timestamp(),
         datetime(2026, 8, 2, 7, 10, tzinfo=timezone.utc).timestamp(),
     ]
-    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': f'run-{len(calls)}', 'started': True}):
+    with Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': f'run-{len(calls)}', 'started': True}):
         for target_time in target_utc_times:
-            scheduler._process_arsenal_catalog_update({}, target_time)
+            _process_arsenal_catalog_update({}, target_time)
     assert len(calls) == 7
 
 
@@ -177,11 +181,11 @@ def test_arsenal_catalog_update_catches_up_after_beijing_17_on_target_day() -> N
     monday_18_bj = datetime(2026, 7, 27, 10, 0, tzinfo=timezone.utc).timestamp()
     data: dict = {}
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-catchup', 'task_id': 'task-catchup', 'started': True, 'submitted': True}))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-catchup'))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        scheduler._process_arsenal_catalog_update(data, monday_18_bj)
-        scheduler._process_arsenal_catalog_update(data, monday_18_bj + 60)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-catchup', 'task_id': 'task-catchup', 'started': True, 'submitted': True}))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-catchup'))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        _process_arsenal_catalog_update(data, monday_18_bj)
+        _process_arsenal_catalog_update(data, monday_18_bj + 60)
     assert len(calls) == 1
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
 
@@ -197,13 +201,13 @@ def test_arsenal_catalog_update_failed_start_retries_without_marking_day_complet
             return {'started': False, 'submitted': False, 'reason': 'missing_credentials'}
         return {'run_id': 'run-retry', 'task_id': 'task-retry', 'started': True, 'submitted': True}
 
-    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', fake_start):
+    with Patch(arsenal_catalog_update_flow, 'start_catalog_update', fake_start):
         with contextlib.ExitStack() as stack:
-            stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-retry'))
-            stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-            scheduler._process_arsenal_catalog_update(data, monday_17_bj)
-            scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
-            scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+            stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-retry'))
+            stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+            _process_arsenal_catalog_update(data, monday_17_bj)
+            _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
+            _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
 
     assert len(calls) == 2
     state = data['arsenal_catalog_update']
@@ -225,11 +229,11 @@ def test_arsenal_catalog_update_incomplete_inactive_run_retries_without_success_
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-retry', 'started': True, 'submitted': True}))
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-retry', 'started': True, 'submitted': True}))
+        _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS - 1)
+        _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
 
     assert len(calls) == 1
     state = data['arsenal_catalog_update']
@@ -254,9 +258,9 @@ def test_arsenal_catalog_update_adopts_same_day_success_instead_of_retrying_stal
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
 
     assert calls == []
     state = data['arsenal_catalog_update']
@@ -277,16 +281,16 @@ def test_arsenal_catalog_update_adopts_same_day_success_after_stale_marker_was_c
     monday_17_bj = datetime(2026, 7, 27, 9, 0, tzinfo=timezone.utc).timestamp()
     data = {
         'arsenal_catalog_update': {
-            'last_attempt_at': monday_17_bj - scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS,
+            'last_attempt_at': monday_17_bj - ARSENAL_CATALOG_UPDATE_RETRY_SECONDS,
             'last_attempt_run_key': '2026-07-27',
             'last_incomplete_result': {'run_id': 'run-stale'},
         }
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: 'run-success' if date_key == '2026-07-27' and window == {'not_before_hour': 15, 'not_before_minute': 10} else ''))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        _process_arsenal_catalog_update(data, monday_17_bj)
 
     assert calls == []
     state = data['arsenal_catalog_update']
@@ -311,16 +315,16 @@ def test_arsenal_catalog_update_ignores_success_before_schedule_window() -> None
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: True))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: ''))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: True))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'successful_catalog_run_for_beijing_date', lambda date_key, **window: ''))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {
             'run_id': 'arsenal-catalog-update-20260727T080000Z',
             'task_id': 'arsenal-catalog-update-20260727T080000Z',
             'started': True,
             'submitted': True,
         }))
-        scheduler._process_arsenal_catalog_update(data, monday_16_bj)
+        _process_arsenal_catalog_update(data, monday_16_bj)
 
     assert len(calls) == 1
     state = data['arsenal_catalog_update']
@@ -345,10 +349,10 @@ def test_arsenal_catalog_update_incomplete_active_run_blocks_duplicate_start() -
     }
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: 'run-active'))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
-        scheduler._process_arsenal_catalog_update(data, monday_17_bj + scheduler.ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: False))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: 'run-active'))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-duplicate', 'started': True}))
+        _process_arsenal_catalog_update(data, monday_17_bj + ARSENAL_CATALOG_UPDATE_RETRY_SECONDS)
 
     assert calls == []
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
@@ -365,10 +369,10 @@ def test_arsenal_catalog_update_ignores_legacy_false_success_marker() -> None:
         }
     }
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-recovered', 'started': True}))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-recovered'))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        scheduler._process_arsenal_catalog_update(data, monday_18_bj)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-recovered', 'started': True}))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-recovered'))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        _process_arsenal_catalog_update(data, monday_18_bj)
     assert len(calls) == 1
     assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
 
@@ -376,8 +380,8 @@ def test_arsenal_catalog_update_ignores_legacy_false_success_marker() -> None:
 def test_arsenal_catalog_update_does_not_run_before_beijing_1510() -> None:
     calls: list[dict] = []
     monday_before_1510_bj = datetime(2026, 7, 27, 7, 9, 59, tzinfo=timezone.utc).timestamp()
-    with Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'started': True}):
-        scheduler._process_arsenal_catalog_update({}, monday_before_1510_bj)
+    with Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'started': True}):
+        _process_arsenal_catalog_update({}, monday_before_1510_bj)
     assert calls == []
 
 
@@ -391,11 +395,11 @@ def test_arsenal_catalog_update_force_request_uses_canonical_scheduler_path() ->
         }
     }
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-forced', 'started': True}))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-forced'))
-        stack.enter_context(Patch(scheduler.arsenal_catalog_update_flow, 'active_catalog_run_id', lambda: ''))
-        scheduler._process_arsenal_catalog_update(data, tuesday_15_bj)
-        scheduler._process_arsenal_catalog_update(data, tuesday_15_bj + 60)
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'start_catalog_update', lambda: calls.append({}) or {'run_id': 'run-forced', 'started': True}))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'catalog_run_finalized', lambda run_id: run_id == 'run-forced'))
+        stack.enter_context(Patch(arsenal_catalog_update_flow, 'active_run_id', lambda: ''))
+        _process_arsenal_catalog_update(data, tuesday_15_bj)
+        _process_arsenal_catalog_update(data, tuesday_15_bj + 60)
     assert len(calls) == 1
     state = data['arsenal_catalog_update']
     assert state['last_started_run_key'] == 'force:credential-validation-20260825'
@@ -416,7 +420,6 @@ def test_obsolete_user_followup_state_is_purged_without_submit() -> None:
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
         stack.enter_context(Patch(scheduler, 'generate_model_reply', lambda payload, timeout_seconds=30: calls.append(payload) or {'reply_suppressed': True}))
-        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         _patch_noop_non_topic_ticks(stack)
         result = scheduler.run_once()
         data = json.loads(state_path.read_text(encoding='utf-8'))
@@ -998,8 +1001,7 @@ def test_proactive_setup_uses_enabled_memory_service(monkeypatch) -> None:
         'entries': [{'role': 'user', 'user_id': '1001', 'message_id': '7005', 'text': '要保留的内容'}],
     })
     for name in (
-        '_MEMORY_SERVICE_PROVIDER', '_PROMPT_FRAGMENT_COLLECTOR', '_ARSENAL_CATALOG_SERVICE',
-        '_ARSENAL_RECHARGE_SERVICE', '_MODERATION_SERVICE',
+        '_MEMORY_SERVICE_PROVIDER', '_PROMPT_FRAGMENT_COLLECTOR', '_MODERATION_SERVICE',
     ):
         monkeypatch.setattr(scheduler, name, getattr(scheduler, name))
     dependencies = object()
@@ -1083,7 +1085,6 @@ def test_memory_build_enqueue_is_event_driven_and_drains_one_item() -> None:
         state_path.write_text('{}', encoding='utf-8')
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
@@ -1170,7 +1171,6 @@ def test_memory_build_drain_persists_zero_write_audit_history() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', fake_build))
         stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
@@ -1631,7 +1631,6 @@ def test_memory_build_cooldown_merges_without_immediate_rebuild() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
@@ -1687,7 +1686,6 @@ def test_memory_build_new_event_resets_exhausted_wake_window() -> None:
         )
         stack.enter_context(Patch(scheduler, 'STATE_PATH', state_path))
         stack.enter_context(Patch(scheduler, '_now', lambda: now['value']))
-        stack.enter_context(Patch(scheduler, '_run_plugin_maintenance', lambda _name, _operation: {}))
         stack.enter_context(Patch(scheduler, '_run_triggered_memory_build', lambda item: builds.append(item) or {'ok': True, 'l2_inserted': 1}))
         stack.enter_context(Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', _test_memory_maintenance_service))
         _patch_noop_non_topic_ticks(stack)
