@@ -22,6 +22,10 @@ services:
       ALYX_MCP_ALLOWED_HOSTS: ${ALYX_MCP_ALLOWED_HOSTS:-127.0.0.1:*,localhost:*,[::1]:*}
       ALYX_MCP_ALLOWED_ORIGINS: ${ALYX_MCP_ALLOWED_ORIGINS:-http://127.0.0.1:*,http://localhost:*,http://[::1]:*}
       ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS: ${ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS:-30}
+      ALYX_TASK_DB_PATH: /var/lib/alyx/hot/air_tasks.sqlite3
+      ALYX_LEGACY_TASK_DB_PATH: /opt/alyx/qq_agent_service/state/air_tasks.sqlite3
+      QQAGENT_AUDIT_PATH: /var/log/alyx/audit/audit.jsonl
+      ALYX_LEGACY_AUDIT_PATH: /run/alyx/legacy-audit/audit.jsonl
       OPENCLAW_CONFIG_PATH: /run/alyx/openclaw/openclaw.json
       OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
@@ -31,8 +35,10 @@ services:
       - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:ro
       - ${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state
       - ${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs
-      - ${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/opt/alyx/logs
+      - ${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/run/alyx/legacy-audit:ro
       - ${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media
+      - air-hot-state:/var/lib/alyx/hot
+      - air-audit:/var/log/alyx/audit
     ports:
       - "${ALYX_INGRESS_BIND_HOST:-127.0.0.1}:${ALYX_INGRESS_HOST_PORT:-18910}:18910"
       - "${ALYX_MCP_BIND_HOST:-127.0.0.1}:${ALYX_MCP_HOST_PORT:-18911}:18911"
@@ -41,3 +47,7 @@ services:
       interval: 10s
       timeout: 4s
       retries: 12
+
+volumes:
+  air-hot-state:
+  air-audit:

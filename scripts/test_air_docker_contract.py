@@ -70,16 +70,29 @@ def test_tracked_plugin_source_named_state_is_not_removed_from_image() -> None:
 
 
 def test_container_persists_instance_state_and_logs() -> None:
-    from qq_agent_service.app.audit_logger import AUDIT_PATH
-
     compose = _compose()
-    mounts = compose["services"]["air"]["volumes"]
+    air = compose["services"]["air"]
+    mounts = air["volumes"]
     assert "${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state" in mounts
     assert "${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs" in mounts
-    assert "${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/opt/alyx/logs" in mounts
+    assert "${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/run/alyx/legacy-audit:ro" in mounts
     assert "${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media" in mounts
-    assert AUDIT_PATH.relative_to(ROOT).as_posix() == "logs/audit.jsonl"
-    assert "volumes" not in compose
+    assert "air-hot-state:/var/lib/alyx/hot" in mounts
+    assert "air-audit:/var/log/alyx/audit" in mounts
+    assert set(compose["volumes"]) == {"air-hot-state", "air-audit"}
+    assert air["environment"]["ALYX_TASK_DB_PATH"] == "/var/lib/alyx/hot/air_tasks.sqlite3"
+    assert air["environment"]["QQAGENT_AUDIT_PATH"] == "/var/log/alyx/audit/audit.jsonl"
+
+
+def test_hot_state_paths_are_environment_owned(monkeypatch, tmp_path) -> None:
+    from qq_agent_service.app import air_task_runtime, audit_logger
+
+    task_path = tmp_path / "hot" / "tasks.sqlite3"
+    audit_path = tmp_path / "audit" / "audit.jsonl"
+    monkeypatch.setenv("ALYX_TASK_DB_PATH", str(task_path))
+    monkeypatch.setenv("QQAGENT_AUDIT_PATH", str(audit_path))
+    assert air_task_runtime.default_task_database_path() == task_path
+    assert audit_logger.default_audit_path() == audit_path
 
 
 def test_mcp_is_official_authenticated_and_not_a_private_dsh_protocol() -> None:

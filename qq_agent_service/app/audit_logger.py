@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
-AUDIT_PATH = SERVICE_ROOT.parent / 'logs' / 'audit.jsonl'
+
+
+def default_audit_path() -> Path:
+    configured = str(os.environ.get('QQAGENT_AUDIT_PATH') or '').strip()
+    return Path(configured) if configured else SERVICE_ROOT.parent / 'logs' / 'audit.jsonl'
+
+
+AUDIT_PATH = default_audit_path()
 SENSITIVE_KEYS = {'token', 'auth', 'authorization', 'auth_profile', 'auth-profile', 'cookie'}
 _AUDIT_LOCK = threading.Lock()
 _AUDIT_PROCESS_LOCK_PATH = AUDIT_PATH.with_suffix(AUDIT_PATH.suffix + '.lock')

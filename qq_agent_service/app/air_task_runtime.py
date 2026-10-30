@@ -19,6 +19,9 @@ def configured_model_output_fields() -> list[dict[str, Any]]:
 
 
 def default_task_database_path() -> Path:
+    configured = str(os.environ.get('ALYX_TASK_DB_PATH') or '').strip()
+    if configured:
+        return Path(configured)
     root = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[2])
     return root / 'qq_agent_service' / 'state' / 'air_tasks.sqlite3'
 
