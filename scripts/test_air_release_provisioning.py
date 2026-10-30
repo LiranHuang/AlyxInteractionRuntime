@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 import tempfile
 from pathlib import Path
 
@@ -25,12 +24,16 @@ def expect_error(callback, expected: str) -> None:
         raise AssertionError(expected)
 
 
+def write_secrets(root: Path, *, mcp: str = '0123456789abcdef01234567', webhook: str = 'snowluma-webhook-test-token', api: str = 'snowluma-api-test-token') -> None:
+    (root / 'secrets.env').write_text(
+        f'ALYX_MCP_TOKEN={mcp}\n'
+        f'ALYX_SNOWLUMA_WEBHOOK_TOKEN={webhook}\n'
+        f'ALYX_SNOWLUMA_API_TOKEN={api}\n',
+        encoding='utf-8',
+    )
+
+
 def main() -> None:
-    os.environ.update({
-        'ALYX_MCP_TOKEN': '0123456789abcdef01234567',
-        'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'snowluma-webhook-test-token',
-        'ALYX_SNOWLUMA_API_TOKEN': 'snowluma-api-test-token',
-    })
     capabilities = release.load_capabilities()
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
@@ -122,6 +125,7 @@ def main() -> None:
         (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "1"\n      token: ""\n  mapping: {private_scene_route: qq_friend_default, group_scene_route: qq_group_default}\n  onebot_base: http://snowluma\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
+        write_secrets(target)
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         malformed = (
@@ -153,6 +157,7 @@ def main() -> None:
         assert receipt['compose_phases'] == ['config', 'up', 'ps']
         assert [command[-1] for command in commands] == ['config', '--build', 'ps']
         assert commands[1][-3:] == ['up', '-d', '--build']
+        assert all(str(target / 'secrets.env') in command for command in commands)
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_inbound_mismatch')
         (runtime / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
@@ -161,30 +166,11 @@ def main() -> None:
         (runtime / 'snowluma.yaml').write_text(missing_mapping, encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
         (runtime / 'snowluma.yaml').write_text(missing_mapping.replace('  accounts:\n', '  mapping: {private_scene_route: qq_friend_default, group_scene_route: qq_group_default}\n  accounts:\n'), encoding='utf-8')
-        expect_error(
-            lambda: release.deploy_instance(
-                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
-                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
-                secret_environment={'ALYX_MCP_TOKEN': 'short', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'webhook', 'ALYX_SNOWLUMA_API_TOKEN': 'api'},
-            ),
-            'secret_environment_mcp_token_too_short',
-        )
-        expect_error(
-            lambda: release.deploy_instance(
-                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
-                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
-                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567', 'ALYX_SNOWLUMA_API_TOKEN': 'api'},
-            ),
-            'secret_environment_snowluma_webhook_token_missing',
-        )
-        expect_error(
-            lambda: release.deploy_instance(
-                capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target,
-                command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called')),
-                secret_environment={'ALYX_MCP_TOKEN': '0123456789abcdef01234567', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN': 'webhook'},
-            ),
-            'secret_environment_snowluma_api_token_missing',
-        )
+        write_secrets(target, mcp='short')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'instance_secret_mcp_token_too_short')
+        (target / 'secrets.env').write_text('ALYX_MCP_TOKEN=0123456789abcdef01234567\nALYX_SNOWLUMA_API_TOKEN=api\n', encoding='utf-8')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'instance_secret_environment_invalid')
+        write_secrets(target)
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
         expect_error(
             lambda: release.deploy_instance(
@@ -215,6 +201,7 @@ def main() -> None:
         (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: outbound\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
+        write_secrets(target)
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         commands: list[list[str]] = []
@@ -244,6 +231,7 @@ def main() -> None:
             (runtime / 'snowluma.yaml').write_text(f'snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "{self_id}"\n      token: ""\n  mapping: {{private_scene_route: qq_friend_default, group_scene_route: qq_group_default}}\n  onebot_base: http://snowluma-{self_id}\n', encoding='utf-8')
             (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
             (root / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
+            write_secrets(root, mcp=f'{instance_name}-0123456789abcdef01234567')
             env = (root / 'compose.env').read_text(encoding='utf-8')
             (root / 'compose.env').write_text(env, encoding='utf-8')
         alpha_root, alpha_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=alpha)

@@ -80,19 +80,23 @@ log in, contact a provider, or write credentials.
 ./release/alyx-runtime/provision-air-instance.ps1 --inbound snowluma --llm deepseek_harness --provision-instance-root D:\alyx-alpha --instance-name alyx_alpha --ingress-port 18912 --mcp-port 18911
 ```
 
-Complete the generated `runtime/` files, then provide `ALYX_MCP_TOKEN`,
-`ALYX_SNOWLUMA_WEBHOOK_TOKEN`, and `ALYX_SNOWLUMA_API_TOKEN` through the
-deployment process environment. The webhook token authenticates SnowLuma's
-inbound POST; the API token authenticates AIR's outbound OneBot calls. None of
-these secrets is written into the instance files. Port A
+Complete the generated `runtime/` files, then create the instance-owned
+`secrets.env` beside `compose.env`. It is the only writable source for
+`ALYX_MCP_TOKEN`, `ALYX_SNOWLUMA_WEBHOOK_TOKEN`, and
+`ALYX_SNOWLUMA_API_TOKEN`; do not supply these values through the deployment
+process environment. Use `scripts/air_instance_secrets.py migrate` for an
+existing Alyx/SnowLuma installation, `project` to refresh the SnowLuma consumer
+projection, and `validate` or `fingerprint` for non-secret verification. The
+webhook token authenticates SnowLuma's inbound POST; the API token authenticates
+AIR's outbound OneBot calls. Port A
 accepts the selected account's SnowLuma events. Port B is the sole model-client
 interface. Reply delivery is not a third listener: the AIR container owns a
 durable outbound pump that calls the configured SnowLuma API.
 
 ## Start a completed instance
 
-After the operator has completed the selected inbound adapter and AIR MCP
-token, one command validates that instance and runs Compose preflight,
+After the operator has completed the selected inbound adapter and persistent
+instance Secret, one command validates that instance and runs Compose preflight,
 build/start, and status checks:
 
 ```powershell

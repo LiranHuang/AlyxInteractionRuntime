@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
@@ -36,6 +35,12 @@ BRIDGE_CONFIG_FILENAME = 'alyx-runtime.bridge.yaml'
 SNOWLUMA_CONFIG_FILENAME = 'snowluma.yaml'
 NAPCAT_CONFIG_FILENAME = 'napcat.yaml'
 PLUGIN_CONFIG_FILENAME = 'plugins.yaml'
+INSTANCE_SECRET_FILENAME = 'secrets.env'
+INSTANCE_SECRET_KEYS = (
+    'ALYX_MCP_TOKEN',
+    'ALYX_SNOWLUMA_WEBHOOK_TOKEN',
+    'ALYX_SNOWLUMA_API_TOKEN',
+)
 _INBOUND_CONFIG_TEMPLATE_PATHS = {
     'snowluma': SNOWLUMA_CONFIG_TEMPLATE_PATH,
     'napcat': NAPCAT_CONFIG_TEMPLATE_PATH,
@@ -286,8 +291,8 @@ def provision_instance(
         (target / 'NEXT_STEPS.txt').write_text(
             'This is provisioned external instance input, not a deployed service.\n'
             f'Fill runtime/{_inbound_config_filename(inbound_id)}, runtime/alyx-runtime.runtime-config.yaml,\n'
-            'runtime/plugins.yaml outside Git, then supply ALYX_MCP_TOKEN, ALYX_SNOWLUMA_WEBHOOK_TOKEN,\n'
-            'and ALYX_SNOWLUMA_API_TOKEN in the process environment.\n'
+            'runtime/plugins.yaml outside Git, then initialize the instance-owned secrets.env with\n'
+            'ALYX_MCP_TOKEN, ALYX_SNOWLUMA_WEBHOOK_TOKEN, and ALYX_SNOWLUMA_API_TOKEN.\n'
             'Port A receives inbound events; port B is the sole model-platform MCP interface.\n', encoding='utf-8')
     except Exception:
         if created and target.exists():
@@ -337,7 +342,6 @@ def _mapping(value: Any) -> dict[str, Any]:
 
 def _validated_deploy_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
-    secret_environment: dict[str, str] | None = None,
 ) -> tuple[Path, dict[str, str]]:
     # Preserve the capability matrix as the authoritative allow-list.
     build_release_plan(capabilities, inbound_id=inbound_id, llm_id=llm_id, mode='deploy')
@@ -361,14 +365,16 @@ def _validated_deploy_instance(
         raise ReleaseContractError('compose_environment_invalid_port') from exc
     if any(port < 1 or port > 65535 for port in (ingress_port, mcp_port)) or ingress_port == mcp_port:
         raise ReleaseContractError('compose_environment_invalid_port')
-    secrets = os.environ if secret_environment is None else secret_environment
+    secrets = _compose_environment(root / INSTANCE_SECRET_FILENAME)
+    if set(secrets) != set(INSTANCE_SECRET_KEYS):
+        raise ReleaseContractError('instance_secret_environment_invalid')
     mcp_token = str(secrets.get('ALYX_MCP_TOKEN') or '').strip()
     if len(mcp_token) < 24:
-        raise ReleaseContractError('secret_environment_mcp_token_too_short')
+        raise ReleaseContractError('instance_secret_mcp_token_too_short')
     if not str(secrets.get('ALYX_SNOWLUMA_WEBHOOK_TOKEN') or '').strip():
-        raise ReleaseContractError('secret_environment_snowluma_webhook_token_missing')
+        raise ReleaseContractError('instance_secret_snowluma_webhook_token_missing')
     if not str(secrets.get('ALYX_SNOWLUMA_API_TOKEN') or '').strip():
-        raise ReleaseContractError('secret_environment_snowluma_api_token_missing')
+        raise ReleaseContractError('instance_secret_snowluma_api_token_missing')
     expected_paths = {
         'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
         'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',
@@ -471,7 +477,7 @@ def _validated_deploy_instance(
 
 def deploy_instance(
     capabilities: dict[str, Any], *, inbound_id: str, llm_id: str, instance_root: Path,
-    command_runner: Callable[[list[str]], Any] | None = None, secret_environment: dict[str, str] | None = None,
+    command_runner: Callable[[list[str]], Any] | None = None,
 ) -> dict[str, Any]:
     """Validate and start one fully configured AIR instance via Compose.
 
@@ -480,9 +486,13 @@ def deploy_instance(
     """
     root, values = _validated_deploy_instance(
         capabilities, inbound_id=inbound_id, llm_id=llm_id, instance_root=instance_root,
-        secret_environment=secret_environment,
     )
-    compose = ['docker', 'compose', '--env-file', str(root / 'compose.env'), '-f', str(BUNDLE_ROOT.parents[1] / 'compose.yaml')]
+    compose = [
+        'docker', 'compose',
+        '--env-file', str(root / 'compose.env'),
+        '--env-file', str(root / INSTANCE_SECRET_FILENAME),
+        '-f', str(BUNDLE_ROOT.parents[1] / 'compose.yaml'),
+    ]
     def run(argv: list[str]) -> Any:
         if command_runner is not None:
             return command_runner(argv)
