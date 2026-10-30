@@ -4,6 +4,13 @@ __pycache__
 **/__pycache__
 node_modules
 **/node_modules
+plugins/memory/
+plugins/comfyui_wai/
+plugins/cosyvoice_tts/
+plugins/soulx_singing/
+plugins/multimodal_companion/
+plugins/alyx_daily_welfare/
+plugins/persona_progression/
 state
 **/state
 !plugins/economy/state/

@@ -26,7 +26,9 @@ class WeeklyLegionReportPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
         weekly_legion_report.configure_framework_bridge(services.framework_bridge())
-        weekly_legion_report.configure_wai_service(services.plugin_service('comfyui_wai'))
+        # Illustration generation was retired from AIR. Weekly text reports must
+        # remain loadable without an image-generation plugin.
+        weekly_legion_report.configure_wai_service(None)
 
     def should_handle(self, context: PluginContext) -> bool:
         legacy = context.to_legacy()

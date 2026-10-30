@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import atexit
 import fcntl
 import json
 import os
+import queue
 import re
 import threading
 import time
@@ -23,6 +25,21 @@ _AUDIT_LOCK = threading.Lock()
 _AUDIT_PROCESS_LOCK_PATH = AUDIT_PATH.with_suffix(AUDIT_PATH.suffix + '.lock')
 _AUDIT_MAX_BYTES = max(1024 * 1024, int(os.environ.get('QQAGENT_AUDIT_MAX_BYTES', str(64 * 1024 * 1024))))
 _AUDIT_BACKUP_COUNT = max(1, int(os.environ.get('QQAGENT_AUDIT_BACKUP_COUNT', '5')))
+_AUDIT_QUEUE_SIZE = max(128, int(os.environ.get('QQAGENT_AUDIT_QUEUE_SIZE', '8192')))
+_AUDIT_BATCH_SIZE = max(1, int(os.environ.get('QQAGENT_AUDIT_BATCH_SIZE', '128')))
+_AUDIT_BATCH_WAIT_SECONDS = max(0.001, float(os.environ.get('QQAGENT_AUDIT_BATCH_WAIT_SECONDS', '0.05')))
+_AUDIT_QUEUE: queue.Queue[str | '_FlushRequest'] = queue.Queue(maxsize=_AUDIT_QUEUE_SIZE)
+_AUDIT_WORKER_LOCK = threading.Lock()
+_AUDIT_WORKER: threading.Thread | None = None
+_AUDIT_DROPPED_LOCK = threading.Lock()
+_AUDIT_DROPPED = 0
+_AUDIT_LAST_ERROR = ''
+
+
+class _FlushRequest:
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.ok = False
 
 
 def preview_text(text: Any, max_len: int = 120) -> str:
@@ -117,6 +134,7 @@ def _rotate_if_needed_locked(incoming_bytes: int = 0) -> bool:
 
 def rotate_audit_log_if_needed() -> bool:
     """Rotate the canonical audit log under a process-safe lock."""
+    flush_audit()
     AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _AUDIT_LOCK, _AUDIT_PROCESS_LOCK_PATH.open('a+', encoding='utf-8') as process_lock:
         fcntl.flock(process_lock.fileno(), fcntl.LOCK_EX)
@@ -126,19 +144,133 @@ def rotate_audit_log_if_needed() -> bool:
             fcntl.flock(process_lock.fileno(), fcntl.LOCK_UN)
 
 
-def audit(event: str, **fields: Any) -> None:
-    payload = redact_sensitive(fields)
+def _dropped_record() -> str:
+    global _AUDIT_DROPPED
+    with _AUDIT_DROPPED_LOCK:
+        dropped = _AUDIT_DROPPED
+        _AUDIT_DROPPED = 0
+    if not dropped:
+        return ''
+    return json.dumps({
+        'event_type': 'audit_events_dropped',
+        'timestamp_ms': _now_ms(),
+        'payload': {'count': dropped, 'reason': 'queue_full'},
+    }, ensure_ascii=False) + '\n'
+
+
+def _write_batch(lines: list[str]) -> None:
+    if not lines:
+        return
     AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    record = {'event_type': str(event), 'timestamp_ms': _now_ms(), 'payload': payload}
-    line = json.dumps(record, ensure_ascii=False) + '\n'
+    incoming_bytes = sum(len(line.encode('utf-8')) for line in lines)
     with _AUDIT_LOCK, _AUDIT_PROCESS_LOCK_PATH.open('a+', encoding='utf-8') as process_lock:
         fcntl.flock(process_lock.fileno(), fcntl.LOCK_EX)
         try:
-            _rotate_if_needed_locked(len(line.encode('utf-8')))
+            _rotate_if_needed_locked(incoming_bytes)
             with AUDIT_PATH.open('a', encoding='utf-8') as stream:
-                stream.write(line)
+                stream.write(''.join(lines))
+                stream.flush()
         finally:
             fcntl.flock(process_lock.fileno(), fcntl.LOCK_UN)
+
+
+def _audit_worker_main() -> None:
+    global _AUDIT_LAST_ERROR
+    while True:
+        item = _AUDIT_QUEUE.get()
+        batch: list[str] = []
+        flush_request: _FlushRequest | None = None
+        if isinstance(item, _FlushRequest):
+            flush_request = item
+        else:
+            batch.append(item)
+        deadline = time.monotonic() + _AUDIT_BATCH_WAIT_SECONDS
+        while flush_request is None and len(batch) < _AUDIT_BATCH_SIZE:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                next_item = _AUDIT_QUEUE.get(timeout=remaining)
+            except queue.Empty:
+                break
+            if isinstance(next_item, _FlushRequest):
+                flush_request = next_item
+                break
+            batch.append(next_item)
+        queued_line_count = len(batch)
+        dropped_line = _dropped_record()
+        if dropped_line:
+            batch.append(dropped_line)
+        ok = True
+        try:
+            _write_batch(batch)
+            _AUDIT_LAST_ERROR = ''
+        except Exception as exc:
+            ok = False
+            _AUDIT_LAST_ERROR = exc.__class__.__name__
+        finally:
+            for _ in range(queued_line_count):
+                _AUDIT_QUEUE.task_done()
+            if flush_request is not None:
+                flush_request.ok = ok
+                flush_request.event.set()
+                _AUDIT_QUEUE.task_done()
+
+
+def _ensure_audit_worker() -> None:
+    global _AUDIT_WORKER
+    worker = _AUDIT_WORKER
+    if worker is not None and worker.is_alive():
+        return
+    with _AUDIT_WORKER_LOCK:
+        worker = _AUDIT_WORKER
+        if worker is not None and worker.is_alive():
+            return
+        _AUDIT_WORKER = threading.Thread(
+            target=_audit_worker_main,
+            name='alyx-audit-writer',
+            daemon=True,
+        )
+        _AUDIT_WORKER.start()
+
+
+def audit(event: str, **fields: Any) -> None:
+    """Redact and enqueue one audit event without waiting on file I/O."""
+    global _AUDIT_DROPPED
+    payload = redact_sensitive(fields)
+    record = {'event_type': str(event), 'timestamp_ms': _now_ms(), 'payload': payload}
+    line = json.dumps(record, ensure_ascii=False) + '\n'
+    _ensure_audit_worker()
+    try:
+        _AUDIT_QUEUE.put_nowait(line)
+    except queue.Full:
+        with _AUDIT_DROPPED_LOCK:
+            _AUDIT_DROPPED += 1
+
+
+def flush_audit(timeout_seconds: float = 5.0) -> bool:
+    """Wait for events queued before this call; used only at lifecycle/admin boundaries."""
+    _ensure_audit_worker()
+    request = _FlushRequest()
+    timeout = max(0.01, float(timeout_seconds))
+    try:
+        _AUDIT_QUEUE.put(request, timeout=timeout)
+    except queue.Full:
+        return False
+    return request.event.wait(timeout) and request.ok
+
+
+def audit_status() -> dict[str, Any]:
+    worker = _AUDIT_WORKER
+    with _AUDIT_DROPPED_LOCK:
+        dropped = _AUDIT_DROPPED
+    return {
+        'queue_depth': _AUDIT_QUEUE.qsize(),
+        'queue_capacity': _AUDIT_QUEUE_SIZE,
+        'dropped_pending': dropped,
+        'worker_alive': bool(worker and worker.is_alive()),
+        'last_error': _AUDIT_LAST_ERROR,
+    }
 
 
 def cleanup_audit_events(event_types: set[str], *, retention_seconds: int = 86_400, drop_legacy_without_timestamp: bool = False) -> dict[str, int]:
@@ -147,6 +279,7 @@ def cleanup_audit_events(event_types: set[str], *, retention_seconds: int = 86_4
     Audit is append-only by default. This helper is the single retention owner for
     noisy polling events; it never deletes unrelated audit events.
     """
+    flush_audit()
     selected = {str(x).strip() for x in event_types if str(x).strip()}
     if not selected or not AUDIT_PATH.exists():
         return {'removed': 0, 'kept': 0, 'bad_lines': 0}
@@ -195,3 +328,6 @@ def cleanup_audit_events(event_types: set[str], *, retention_seconds: int = 86_4
         finally:
             fcntl.flock(process_lock.fileno(), fcntl.LOCK_UN)
     return {'removed': removed, 'kept': kept, 'bad_lines': bad_lines}
+
+
+atexit.register(flush_audit, 2.0)

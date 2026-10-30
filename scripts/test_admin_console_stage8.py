@@ -307,6 +307,7 @@ def main() -> None:
             assert audit_logger.rotate_audit_log_if_needed() is True
             assert audit_logger.AUDIT_PATH.with_name('rotate.jsonl.1').stat().st_size == 1024 * 1024 + 1
             audit_logger.audit('rotation_probe', ok=True)
+            assert audit_logger.flush_audit()
             assert 'rotation_probe' in audit_logger.AUDIT_PATH.read_text(encoding='utf-8')
         finally:
             (
