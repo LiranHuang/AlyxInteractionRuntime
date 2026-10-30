@@ -111,3 +111,8 @@ mounts, a bridge identity that differs from the selected adapter account, and
 every unimplemented inbound or LLM selection before Docker runs. Each instance
 has its own configuration and state volumes; external model platforms only
 claim tasks, bind sessions, and complete tasks through that instance's MCP.
+`compose.env` also binds the SnowLuma account configuration and DSH profile
+configuration by path and DSH instance ID. The same fail-closed preflight runs
+before deploy, restart, and status checks; it rejects a SnowLuma token projection
+that differs from `secrets.env`, an active DSH binding that does not read that
+exact file/key, or any legacy `tokenEnv` on the selected instance.

@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 from typing import Any
 from typing import Callable
 
@@ -282,6 +283,9 @@ def provision_instance(
             f'ALYX_MEDIA_ROOT_HOST={target / "media"}',
             f'ALYX_INGRESS_HOST_PORT={ports[0]}',
             f'ALYX_MCP_HOST_PORT={ports[1]}',
+            'ALYX_SNOWLUMA_CONFIG_HOST=replace-with-snowluma-config',
+            'ALYX_DSH_PROFILE_CONFIG_HOST=replace-with-dsh-profile-config',
+            'ALYX_DSH_INSTANCE_ID=replace-with-dsh-instance-id',
             'ALYX_IMAGE_TAG=local',
             'ALYX_OPENCLAW_VERSION=2026.10.5',
             '',
@@ -498,17 +502,24 @@ def deploy_instance(
             return command_runner(argv)
         return subprocess.run(argv, check=False, capture_output=True, text=True)
     completed: list[str] = []
-    for phase, suffix in (
-        ('config', ['config']),
-        ('up', ['up', '-d', '--build']),
-        ('ps', ['ps']),
+    secret_preflight = [
+        sys.executable,
+        str(BUNDLE_ROOT.parents[1] / 'scripts' / 'air_instance_secrets.py'),
+        'preflight', '--instance-root', str(root), '--instance-env', str(root / 'compose.env'),
+    ]
+    for phase, argv in (
+        ('preflight', secret_preflight),
+        ('config', [*compose, 'config']),
+        ('up', [*compose, 'up', '-d', '--build']),
+        ('ps', [*compose, 'ps']),
     ):
+        error_prefix = 'instance_secret_preflight' if phase == 'preflight' else f'compose_{phase}'
         try:
-            result = run([*compose, *suffix])
+            result = run(argv)
         except OSError as exc:
-            raise ReleaseDeploymentError(f'compose_{phase}_execution_failed:{exc.__class__.__name__}') from exc
+            raise ReleaseDeploymentError(f'{error_prefix}_execution_failed:{exc.__class__.__name__}') from exc
         if int(getattr(result, 'returncode', 0)) != 0:
-            raise ReleaseDeploymentError(f'compose_{phase}_failed')
+            raise ReleaseDeploymentError(f'{error_prefix}_failed')
         completed.append(phase)
     return {
         'compose_started': True,

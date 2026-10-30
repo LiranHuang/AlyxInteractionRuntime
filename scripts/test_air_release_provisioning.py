@@ -33,6 +33,30 @@ def write_secrets(root: Path, *, mcp: str = '0123456789abcdef01234567', webhook:
     )
 
 
+def bind_consumers(root: Path, dsh_instance_id: str, *, snowluma: bool = True) -> None:
+    dsh_path = root.parent / f'{root.name}-dsh.yml'
+    dsh_path.write_text(yaml.safe_dump([{
+        'id': 'air-dsh-native',
+        'disabled': False,
+        'config': {'instances': {dsh_instance_id: {
+            'tokenFile': str(root / 'secrets.env'),
+            'tokenKey': 'ALYX_MCP_TOKEN',
+        }}},
+    }], sort_keys=False), encoding='utf-8')
+    environment = (root / 'compose.env').read_text(encoding='utf-8')
+    environment = environment.replace('ALYX_DSH_PROFILE_CONFIG_HOST=replace-with-dsh-profile-config', f'ALYX_DSH_PROFILE_CONFIG_HOST={dsh_path}')
+    environment = environment.replace('ALYX_DSH_INSTANCE_ID=replace-with-dsh-instance-id', f'ALYX_DSH_INSTANCE_ID={dsh_instance_id}')
+    if snowluma:
+        snowluma_path = root.parent / f'{root.name}-snowluma.json'
+        snowluma_path.write_text(
+            '{"networks":{"httpServers":[{"accessToken":"snowluma-api-test-token"}],'
+            '"httpClients":[{"url":"http://127.0.0.1/api/v1/webhooks/snowluma?token=snowluma-webhook-test-token"}]}}',
+            encoding='utf-8',
+        )
+        environment = environment.replace('ALYX_SNOWLUMA_CONFIG_HOST=replace-with-snowluma-config', f'ALYX_SNOWLUMA_CONFIG_HOST={snowluma_path}')
+    (root / 'compose.env').write_text(environment, encoding='utf-8')
+
+
 def main() -> None:
     capabilities = release.load_capabilities()
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -126,6 +150,7 @@ def main() -> None:
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         write_secrets(target)
+        bind_consumers(target, 'ready_1')
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         malformed = (
@@ -154,10 +179,10 @@ def main() -> None:
             returncode = 0
         receipt = release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda argv: commands.append(argv) or Result())
         assert receipt['compose_started'] is True and receipt['instance_name'] == 'ready_1'
-        assert receipt['compose_phases'] == ['config', 'up', 'ps']
-        assert [command[-1] for command in commands] == ['config', '--build', 'ps']
-        assert commands[1][-3:] == ['up', '-d', '--build']
-        assert all(str(target / 'secrets.env') in command for command in commands)
+        assert receipt['compose_phases'] == ['preflight', 'config', 'up', 'ps']
+        assert [command[-1] for command in commands[1:]] == ['config', '--build', 'ps']
+        assert commands[2][-3:] == ['up', '-d', '--build']
+        assert all(str(target / 'secrets.env') in command for command in commands[1:])
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_inbound_mismatch')
         (runtime / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
@@ -188,7 +213,7 @@ def main() -> None:
         try:
             release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: Failed())
         except release.ReleaseDeploymentError as exc:
-            assert str(exc) == 'compose_config_failed'
+            assert str(exc) == 'instance_secret_preflight_failed'
         else:
             raise AssertionError('compose failure expected')
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -202,13 +227,14 @@ def main() -> None:
         (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
         write_secrets(target)
+        bind_consumers(target, 'napcat_ready', snowluma=False)
         environment = (target / 'compose.env').read_text(encoding='utf-8')
         (target / 'compose.env').write_text(environment, encoding='utf-8')
         commands: list[list[str]] = []
         class Result:
             returncode = 0
         receipt = release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda argv: commands.append(argv) or Result())
-        assert receipt['compose_started'] is True and [command[-1] for command in commands] == ['config', '--build', 'ps']
+        assert receipt['compose_started'] is True and [command[-1] for command in commands[1:]] == ['config', '--build', 'ps']
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_identity_mismatch')
         (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "30001"\n', encoding='utf-8')
@@ -232,6 +258,7 @@ def main() -> None:
             (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
             (root / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
             write_secrets(root, mcp=f'{instance_name}-0123456789abcdef01234567')
+            bind_consumers(root, instance_name)
             env = (root / 'compose.env').read_text(encoding='utf-8')
             (root / 'compose.env').write_text(env, encoding='utf-8')
         alpha_root, alpha_values = release._validated_deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=alpha)

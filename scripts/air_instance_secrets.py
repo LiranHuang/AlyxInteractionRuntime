@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import yaml
+
 
 SECRET_FILENAME = "secrets.env"
 SECRET_KEYS = (
@@ -42,6 +44,23 @@ def _parse_secret_file(path: Path) -> dict[str, str]:
         raise SecretContractError("instance_secret_file_incomplete")
     if len(values["ALYX_MCP_TOKEN"]) < 24:
         raise SecretContractError("instance_secret_mcp_token_too_short")
+    return values
+
+
+def _parse_instance_environment(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        raise SecretContractError("instance_environment_missing")
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            raise SecretContractError("instance_environment_invalid")
+        key, value = line.split("=", 1)
+        if not key or key in values or not value or value != value.strip():
+            raise SecretContractError("instance_environment_invalid")
+        values[key] = value
     return values
 
 
@@ -190,6 +209,45 @@ def validate(instance_root: Path, snowluma_config: Path | None = None) -> dict:
     return {"valid": True, "fingerprints": _fingerprints(values)}
 
 
+def preflight(instance_root: Path, instance_environment: Path) -> dict:
+    settings = _parse_instance_environment(instance_environment)
+    required = ("ALYX_INBOUND_ADAPTER", "ALYX_DSH_PROFILE_CONFIG_HOST", "ALYX_DSH_INSTANCE_ID")
+    if any(not str(settings.get(key) or "").strip() or "replace-with" in str(settings.get(key)).lower() for key in required):
+        raise SecretContractError("instance_consumer_binding_incomplete")
+    dsh_profile_config = Path(settings["ALYX_DSH_PROFILE_CONFIG_HOST"]).expanduser().resolve()
+    dsh_instance_id = settings["ALYX_DSH_INSTANCE_ID"].strip()
+    values = _parse_secret_file(instance_root / SECRET_FILENAME)
+    snowluma_bound = settings["ALYX_INBOUND_ADAPTER"].strip().lower() == "snowluma"
+    if snowluma_bound:
+        raw_snowluma_config = str(settings.get("ALYX_SNOWLUMA_CONFIG_HOST") or "").strip()
+        if not raw_snowluma_config or "replace-with" in raw_snowluma_config.lower():
+            raise SecretContractError("instance_consumer_binding_incomplete")
+        validate(instance_root, Path(raw_snowluma_config).expanduser().resolve())
+    try:
+        patch = yaml.safe_load(dsh_profile_config.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise SecretContractError("dsh_profile_config_invalid") from exc
+    if not isinstance(patch, list):
+        raise SecretContractError("dsh_profile_config_invalid")
+    native = [entry for entry in patch if isinstance(entry, dict) and entry.get("id") == "air-dsh-native" and entry.get("disabled") is not True]
+    if len(native) != 1:
+        raise SecretContractError("dsh_native_adapter_binding_missing")
+    config = native[0].get("config")
+    instances = config.get("instances") if isinstance(config, dict) else None
+    binding = instances.get(dsh_instance_id) if isinstance(instances, dict) else None
+    if not isinstance(binding, dict):
+        raise SecretContractError("dsh_instance_binding_missing")
+    token_file = Path(str(binding.get("tokenFile") or "")).expanduser()
+    if (
+        not token_file.is_absolute()
+        or token_file.resolve() != (instance_root / SECRET_FILENAME).resolve()
+        or binding.get("tokenKey") != "ALYX_MCP_TOKEN"
+        or binding.get("tokenEnv") is not None
+    ):
+        raise SecretContractError("dsh_instance_secret_binding_mismatch")
+    return {"valid": True, "consumers": {"air": True, "dsh": True, "snowluma": snowluma_bound}, "fingerprints": _fingerprints(values)}
+
+
 def rotate(instance_root: Path, snowluma_config: Path, confirmation: str) -> dict:
     instance_name = instance_root.resolve().name
     if confirmation != f"ROTATE:{instance_name}":
@@ -212,13 +270,15 @@ def rotate(instance_root: Path, snowluma_config: Path, confirmation: str) -> dic
 def main() -> int:
     parser = argparse.ArgumentParser(description="Manage the single persistent secret source for one AIR instance.")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    for command in ("migrate", "project", "validate", "fingerprint", "rotate"):
+    for command in ("migrate", "project", "validate", "preflight", "fingerprint", "rotate"):
         subparser = subparsers.add_parser(command)
         subparser.add_argument("--instance-root", type=Path, required=True)
         if command in {"migrate", "project", "rotate"}:
             subparser.add_argument("--snowluma-config", type=Path, required=True)
         elif command == "validate":
             subparser.add_argument("--snowluma-config", type=Path)
+        elif command == "preflight":
+            subparser.add_argument("--instance-env", type=Path, required=True)
         if command == "rotate":
             subparser.add_argument("--confirm", required=True)
         if command == "migrate":
@@ -231,6 +291,8 @@ def main() -> int:
             result = project(args.instance_root.resolve(), args.snowluma_config.resolve())
         elif args.command == "validate":
             result = validate(args.instance_root.resolve(), args.snowluma_config.resolve() if args.snowluma_config else None)
+        elif args.command == "preflight":
+            result = preflight(args.instance_root.resolve(), args.instance_env.resolve())
         elif args.command == "fingerprint":
             result = validate(args.instance_root.resolve())
         else:

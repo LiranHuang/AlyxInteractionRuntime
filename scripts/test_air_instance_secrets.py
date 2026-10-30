@@ -6,6 +6,8 @@ import os
 import tempfile
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "scripts" / "air_instance_secrets.py"
@@ -66,6 +68,32 @@ def main() -> None:
         assert projection["changed"] is True
         assert secrets_owner.project(root, snowluma)["changed"] is False
         assert secrets_owner.validate(root, snowluma)["valid"] is True
+
+        dsh = Path(temporary_directory) / "cordis.patch.yml"
+        dsh.write_text(yaml.safe_dump([{
+            "id": "air-dsh-native",
+            "disabled": False,
+            "config": {"instances": {"alyx": {
+                "tokenFile": str(root / "secrets.env"),
+                "tokenKey": "ALYX_MCP_TOKEN",
+            }}},
+        }], sort_keys=False), encoding="utf-8")
+        instance_env = root / "compose.env"
+        instance_env.write_text(
+            "ALYX_INBOUND_ADAPTER=snowluma\n"
+            f"ALYX_SNOWLUMA_CONFIG_HOST={snowluma}\n"
+            f"ALYX_DSH_PROFILE_CONFIG_HOST={dsh}\n"
+            "ALYX_DSH_INSTANCE_ID=alyx\n",
+            encoding="utf-8",
+        )
+        preflight = secrets_owner.preflight(root, instance_env)
+        assert preflight["consumers"] == {"air": True, "dsh": True, "snowluma": True}
+        broken = yaml.safe_load(dsh.read_text(encoding="utf-8"))
+        broken[0]["config"]["instances"]["alyx"]["tokenEnv"] = "OLD_TOKEN"
+        dsh.write_text(yaml.safe_dump(broken, sort_keys=False), encoding="utf-8")
+        expect_error(lambda: secrets_owner.preflight(root, instance_env), "dsh_instance_secret_binding_mismatch")
+        broken[0]["config"]["instances"]["alyx"].pop("tokenEnv")
+        dsh.write_text(yaml.safe_dump(broken, sort_keys=False), encoding="utf-8")
 
         expect_error(lambda: secrets_owner.rotate(root, snowluma, "ROTATE:wrong"), "explicit_rotation_confirmation_required")
         before = secrets_owner.validate(root)["fingerprints"]
