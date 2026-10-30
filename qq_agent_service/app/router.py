@@ -306,9 +306,16 @@ def finalize_model_result(
     manager_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
     if manager_tools:
         events.append({'event_type': 'manager_tool_observation', 'payload': manager_tools})
-    reply = _append_delivery_effect(
-        final_outbound_text_guard(reply), state.get('delivery_effect'), user_id,
-    )
+    output_disposition = str(metadata.get('air_output_disposition') or '').strip().lower()
+    if output_disposition == 'handled' and not str(reply or '').strip():
+        reply = 'NO_REPLY'
+        events.append({'event_type': 'qqma_plugin_handled_output_suppressed', 'payload': {
+            'task_type': str(payload.get('task_type') or ''),
+        }})
+    else:
+        reply = _append_delivery_effect(
+            final_outbound_text_guard(reply), state.get('delivery_effect'), user_id,
+        )
     if reply not in {'NO_REPLY', '__NO_REPLY__'}:
         events.append({'event_type': 'qqma_direct_reply_ready', 'payload': {
             'group_id': str(group_id or ''), 'user_id': str(user_id or ''),

@@ -337,3 +337,48 @@ def test_model_result_finalizer_carries_plugin_completion_to_output_pipeline() -
     }]
 
 
+def test_model_result_finalizer_suppresses_plugin_handled_empty_output() -> None:
+    turns: list[tuple] = []
+    events: list[dict] = []
+
+    with patch.object(
+        router, '_apply_qqma_turn_entitlement',
+        lambda **kwargs: (True, None, kwargs['delivery_state']),
+    ), patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None), patch.object(
+        router, '_postprocess_qqma_output',
+        lambda **kwargs: ('', {'air_output_disposition': 'handled'}, []),
+    ), patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: turns.append(args)):
+        reply, observed = router.finalize_model_result(
+            payload={'task_type': 'arsenal_catalog_update_dispatch'},
+            result={'reply': 'machine result', 'backend_used': 'dsh', 'metadata': {}},
+            scene='private', user_id='user-1', group_id=None, content='catalog task',
+            message_id='catalog-1', current_text='catalog task',
+            delivery_state={'prompt_context': {}, 'delivery_effect': None},
+            audit_events=events,
+            model_final_origin='air_mcp',
+        )
+
+    assert reply == 'NO_REPLY'
+    assert turns[-1][2:] == ('assistant', 'NO_REPLY')
+    assert not any(item['event_type'] == 'qqma_direct_reply_ready' for item in observed)
+    assert any(item['event_type'] == 'qqma_plugin_handled_output_suppressed' for item in observed)
+
+
+def test_model_result_finalizer_keeps_fallback_for_unhandled_empty_output() -> None:
+    with patch.object(
+        router, '_apply_qqma_turn_entitlement',
+        lambda **kwargs: (True, None, kwargs['delivery_state']),
+    ), patch.object(router, '_emit_plugin_event', lambda *_args, **_kwargs: None), patch.object(
+        router, '_postprocess_qqma_output', lambda **kwargs: ('', {}, []),
+    ), patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None):
+        reply, _observed = router.finalize_model_result(
+            payload={'task_type': 'chat'},
+            result={'reply': 'answer', 'backend_used': 'dsh', 'metadata': {}},
+            scene='private', user_id='user-1', group_id=None, content='hello',
+            message_id='message-1', current_text='hello',
+            delivery_state={'prompt_context': {}, 'delivery_effect': None},
+        )
+
+    assert reply == '我这边生成回复格式异常喵，请稍后再试。'
+
+
