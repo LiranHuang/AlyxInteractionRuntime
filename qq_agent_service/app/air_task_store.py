@@ -690,11 +690,11 @@ class AirTaskStore:
         claimed_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                            FROM air_tasks
                           WHERE account=? AND state='completed' AND delivery_state='claimed'
-                            AND delivery_owner=? ORDER BY rowid LIMIT 1"""
+                            AND delivery_owner=? ORDER BY priority,rowid LIMIT 1"""
         pending_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                            FROM air_tasks
                           WHERE account=? AND state='completed' AND delivery_state='pending'
-                          ORDER BY rowid LIMIT 1"""
+                          ORDER BY priority,rowid LIMIT 1"""
 
         row = self.db.execute(claimed_sql, (account, owner)).fetchone()
         if row is None:

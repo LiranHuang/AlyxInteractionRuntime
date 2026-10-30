@@ -13,6 +13,7 @@ from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_
 
 
 DELIVERY_OWNER = 'air-outbound'
+DEFAULT_MAX_DELIVERY_ATTEMPTS = 3
 
 
 def _active_account_id() -> str:
@@ -44,9 +45,15 @@ async def run_air_outbound_delivery(
     audit_event: Callable[..., Any] = audit,
     idle_seconds: float = 0.2,
     retry_seconds: float = 1.0,
+    max_attempts: int | None = None,
 ) -> None:
     """Drain completed results serially; restart recovers the stable claim."""
     task_runtime = runtime or get_air_task_runtime()
+    attempt_limit = max(1, int(
+        max_attempts
+        if max_attempts is not None
+        else os.environ.get('ALYX_DELIVERY_MAX_ATTEMPTS', DEFAULT_MAX_DELIVERY_ATTEMPTS)
+    ))
     while not stop.is_set():
         account = str(account_provider() or '').strip()
         if not account:
@@ -57,8 +64,10 @@ async def run_air_outbound_delivery(
             await _pause(stop, idle_seconds)
             continue
         task_id = str(claimed.get('task_id') or '')
+        delivery_attempt = int(claimed.get('delivery_attempt') or 0)
         claimed['account_id'] = account
         claimed['delivery_owner'] = DELIVERY_OWNER
+        outcome: dict[str, Any] = {}
         try:
             outcome = await asyncio.to_thread(deliver, claimed)
             terminal = bool(isinstance(outcome, dict) and outcome.get('terminal'))
@@ -78,6 +87,26 @@ async def run_air_outbound_delivery(
         except Exception as exc:
             reason = f'{exc.__class__.__name__}:{str(exc)[:300]}'
             audit_event('air_task_delivery_failed', task_id=task_id, account_id=account, error_type=exc.__class__.__name__, error_preview=str(exc)[:300])
+        if delivery_attempt >= attempt_limit:
+            receipt = {
+                'reason': 'retry_exhausted',
+                'delivered': False,
+                'transport': _json_safe(outcome.get('receipt') or {}),
+                'last_error': reason,
+                'attempts': delivery_attempt,
+            }
+            await asyncio.to_thread(
+                task_runtime.mark_delivered,
+                task_id, account, DELIVERY_OWNER, receipt,
+            )
+            audit_event(
+                'air_task_delivery_exhausted',
+                task_id=task_id,
+                account_id=account,
+                attempts=delivery_attempt,
+                last_error=reason,
+            )
+            continue
         try:
             await asyncio.to_thread(
                 task_runtime.release_delivery,
