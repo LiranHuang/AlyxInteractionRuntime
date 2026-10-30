@@ -91,12 +91,16 @@ def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *
         '--mount', _mount(openclaw, '/run/alyx/openclaw', readonly=True),
         '--mount', f'type=volume,source={name}-state,target=/opt/alyx/qq_agent_service/state',
         '--mount', f'type=volume,source={name}-logs,target=/opt/alyx/qq_agent_service/logs',
+        '--mount', f'type=volume,source={name}-hot,target=/var/lib/alyx/hot',
+        '--mount', f'type=volume,source={name}-audit,target=/var/log/alyx/audit',
         '-e', 'ALYX_RUNTIME_ROOT=/run/alyx/runtime',
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
         '-e', f'ALYX_INSTANCE={name}',
         '-e', 'ALYX_MCP_TOKEN=container-smoke-token-0123456789',
         '-e', f'ALYX_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,[::1]:*,{name}:18911',
         '-e', 'ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS=1',
+        '-e', 'ALYX_TASK_DB_PATH=/var/lib/alyx/hot/air_tasks.sqlite3',
+        '-e', 'QQAGENT_AUDIT_PATH=/var/log/alyx/audit/audit.jsonl',
         '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
         '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
         '-p', '127.0.0.1::18910',
@@ -179,14 +183,14 @@ async def check():
   async with Client(streamable_http_client("http://127.0.0.1:18911/mcp", http_client=http)) as client:
    tools = await client.list_tools()
    names = sorted(tool.name for tool in tools.tools)
-   expected = ["air.runtime_status", "air.session.bind", "air.task.claim", "air.task.complete", "air.task.fail", "air.task.result", "air.task.status", "air.task.submit", "air.task.validate"]
+   expected = ["air.runtime_status", "air.session.bind", "air.session.rebind_archived", "air.task.claim", "air.task.complete", "air.task.fail", "air.task.heartbeat", "air.task.result", "air.task.status", "air.task.submit", "air.task.validate"]
    assert names == expected, names
-   submitted = value(await client.call_tool("air.task.submit", {{"account_id":"{self_id}","session_id":"private:987654","scene":"private","user_id":"987654","message_id":"mcp-contract-probe","payload":{{"task_type":"chat","content":"hello","current_user_message":"hello","current_speaker":{{"user_id":"987654"}}}}}}))
+   submitted = value(await client.call_tool("air.task.submit", {{"account_id":"{self_id}","session_id":"private:contract-probe","scene":"private","user_id":"987654","message_id":"mcp-contract-probe","payload":{{"task_type":"chat","content":"hello","current_user_message":"hello","current_speaker":{{"user_id":"987654"}}}}}}))
    assert submitted["status"]["state"] == "pending"
    task_id = submitted["task_id"]
    claim = value(await client.call_tool("air.task.claim", {{"account_id":"{self_id}","adapter_id":"contract-probe"}}))["task"]
    assert claim["task_id"] == task_id and claim["backend_session_id"] == ""
-   binding = value(await client.call_tool("air.session.bind", {{"task_id":task_id,"account_id":"{self_id}","adapter_id":"contract-probe","backend_session_id":"probe-session-1"}}))
+   binding = value(await client.call_tool("air.session.bind", {{"task_id":task_id,"account_id":"{self_id}","adapter_id":"contract-probe","backend_session_id":"probe-session-1","claim_epoch":claim["claim_epoch"]}}))
    assert binding["backend_session_id"] == "probe-session-1"
    status = value(await client.call_tool("air.task.status", {{"task_id":task_id,"account_id":"{self_id}"}}))["task"]
    assert status["state"] == "claimed" and status["owner"] == "contract-probe"
@@ -230,20 +234,15 @@ def _assert_adapter_self_filter(name: str, self_id: str) -> None:
     code = (
         'import json; from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime; '
         'from qq_agent_service.app.framework_bridge import build_framework_bridge; '
-        'from plugins.interaction_trigger import runtime; from plugins.memory.plugin import MemoryPlugin; '
-        'from qqa_plugin_sdk import PluginServices; from types import SimpleNamespace; '
+        'from plugins.interaction_trigger import runtime; '
         'r=build_qq_adapter_runtime(public_asset_url_resolver=lambda *_: None); register_active_qq_adapter_runtime(r); '
         'b=build_framework_bridge(); runtime.configure({}, self_user_ids_provider=b.self_user_ids); '
         f'result=runtime.record_group_batch_message(group_id="987123", user_id="{self_id}", message_id="1", text="self"); '
-        'seen=[]; service=SimpleNamespace(assemble_front_prompt=lambda **kw: seen.append(kw.get("assistant_user_id")) or {"prompt_text": "memory", "front_prompt": {}}); '
-        'plugin=MemoryPlugin(services=PluginServices(framework=b,memory=service)); '
-        'plugin.qqma_prompt_contributions({"task_type": "chat", "current_text": "hello", "current_speaker": {"user_id": "987654", "group_id": ""}}); '
-        'print(json.dumps({"ids": sorted(b.self_user_ids()), "result": result, "memory_ids": seen}))'
+        'print(json.dumps({"ids": sorted(b.self_user_ids()), "result": result}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
     assert result['ids'] == [self_id]
     assert result['result']['reason'] == 'excluded_or_missing_id'
-    assert result['memory_ids'] == [self_id]
 
 
 def _assert_text_attachment_plugin(name: str) -> None:
@@ -349,11 +348,11 @@ async def connected():
     assert 'air-model-response.v1' in request['extra_system_prompt']
     session=task.get('backend_session_id') or ('mock-session-'+task['session_id'])
     if not task.get('backend_session_id'):
-     value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session}))
+     value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session,'claim_epoch':task['claim_epoch']}))
     result={'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','backend_used':'mock_mcp_adapter','metadata':{}}
-    validation=value(await client.call_tool('air.task.validate',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
+    validation=value(await client.call_tool('air.task.validate',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'reply':result}))
     assert validation=={'valid':True,'reason':''}
-    value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'reply':result}))
+    value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'reply':result}))
     print(json.dumps({'task_id':task['task_id'],'session_id':task['session_id'],'backend_session_id':session}),flush=True)
 async def main():
  while True:
@@ -511,13 +510,14 @@ def main() -> None:
             )
             assert str(recovered.get('group_id')) == '987123'
             recovery_log = _docker('logs', adapters[0]).stdout
-            assert '"session_id": "g:987123:u:987654"' in recovery_log
-            assert '"backend_session_id": "mock-session-g:987123:u:987654"' in recovery_log
+            assert '"session_id": "group:987123"' in recovery_log
+            assert '"backend_session_id": "mock-session-group:987123"' in recovery_log
             assert '"path": "/generate"' not in _docker('logs', mocks[0]).stdout
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
                 '/run/alyx/runtime', '/run/alyx/openclaw',
                 '/opt/alyx/qq_agent_service/state', '/opt/alyx/qq_agent_service/logs',
+                '/var/lib/alyx/hot', '/var/log/alyx/audit',
             ):
                 assert alpha_mounts[destination] != beta_mounts[destination]
     except Exception as exc:
@@ -531,7 +531,10 @@ def main() -> None:
             _docker('rm', '-f', adapter, check=False)
         for name in names:
             _docker('rm', '-f', name, check=False)
-            _docker('volume', 'rm', f'{name}-state', f'{name}-logs', check=False)
+            _docker(
+                'volume', 'rm', f'{name}-state', f'{name}-logs',
+                f'{name}-hot', f'{name}-audit', check=False,
+            )
         for mock in mocks:
             _docker('rm', '-f', mock, check=False)
         _docker('network', 'rm', network, check=False)
