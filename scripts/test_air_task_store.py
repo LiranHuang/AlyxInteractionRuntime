@@ -107,6 +107,30 @@ def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
     assert store.claim('alyx', 'adapter')['task_id'] == 'next'
 
 
+def test_delivery_poll_is_read_only_without_new_pending_work():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    statements = []
+    store.db.set_trace_callback(statements.append)
+
+    assert store.claim_delivery('alyx', 'air-outbound') is None
+    assert not any(statement.lstrip().upper().startswith('BEGIN') for statement in statements)
+
+    store.submit('ready', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('ready', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'dsh')
+    store.bind_session('ready', 'alyx', 'dsh', 'dsh-session-1', claim['claim_epoch'])
+    store.complete('ready', 'alyx', 'dsh', claim['claim_epoch'], _model_response('answer'))
+    statements.clear()
+
+    delivery = store.claim_delivery('alyx', 'air-outbound')
+    assert delivery and delivery['task_id'] == 'ready'
+    assert any(statement.lstrip().upper().startswith('BEGIN IMMEDIATE') for statement in statements)
+
+    statements.clear()
+    assert store.claim_delivery('alyx', 'air-outbound') == delivery
+    assert not any(statement.lstrip().upper().startswith('BEGIN') for statement in statements)
+
+
 def test_priority_lease_recovery_fencing_and_dead_letter(monkeypatch):
     store = AirTaskStore(sqlite3.connect(':memory:'))
     clock = [1_000_000]

@@ -687,37 +687,47 @@ class AirTaskStore:
         """Claim or recover one completed result for AIR-owned outbound delivery."""
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'delivery owner')
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            row = self.db.execute(
-                """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
-                     FROM air_tasks
-                    WHERE account=? AND state='completed' AND delivery_state='claimed'
-                      AND delivery_owner=? ORDER BY rowid LIMIT 1""",
-                (account, owner),
+        claimed_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
+                           FROM air_tasks
+                          WHERE account=? AND state='completed' AND delivery_state='claimed'
+                            AND delivery_owner=? ORDER BY rowid LIMIT 1"""
+        pending_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
+                           FROM air_tasks
+                          WHERE account=? AND state='completed' AND delivery_state='pending'
+                          ORDER BY rowid LIMIT 1"""
+
+        row = self.db.execute(claimed_sql, (account, owner)).fetchone()
+        if row is None:
+            pending = self.db.execute(
+                """SELECT 1 FROM air_tasks
+                     WHERE account=? AND state='completed' AND delivery_state='pending'
+                     LIMIT 1""",
+                (account,),
             ).fetchone()
-            if row is None:
-                row = self.db.execute(
-                    """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
-                         FROM air_tasks
-                        WHERE account=? AND state='completed' AND delivery_state='pending'
-                        ORDER BY rowid LIMIT 1""",
-                    (account,),
-                ).fetchone()
+            if pending is None:
+                return None
+
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                row = self.db.execute(claimed_sql, (account, owner)).fetchone()
+                if row is None:
+                    row = self.db.execute(pending_sql, (account,)).fetchone()
                 if row is not None:
                     now_ms = self._now_ms()
-                    self.db.execute(
+                    changed = self.db.execute(
                         """UPDATE air_tasks
                               SET delivery_state='claimed',delivery_owner=?,
                                   delivery_attempts=delivery_attempts+1,delivery_updated_at_ms=?
                             WHERE task_id=? AND delivery_state='pending'""",
                         (owner, now_ms, row[0]),
-                    )
+                    ).rowcount
+                    if changed != 1:
+                        raise TaskConflict('delivery claim lost')
                     row = (*row[:6], int(row[6] or 0) + 1)
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
         if row is None:
             return None
         return {
