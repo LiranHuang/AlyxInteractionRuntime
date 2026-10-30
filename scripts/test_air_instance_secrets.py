@@ -47,7 +47,7 @@ def main() -> None:
         old_env = os.environ.get("AIR_DSH_ALYX_TOKEN")
         os.environ["AIR_DSH_ALYX_TOKEN"] = "mcp-token-0123456789abcdef01234567"
         try:
-            receipt = secrets_owner.migrate(root, snowluma)
+            receipt = secrets_owner.migrate(root, snowluma, "AIR_DSH_ALYX_TOKEN")
         finally:
             if old_env is None:
                 os.environ.pop("AIR_DSH_ALYX_TOKEN", None)
@@ -57,7 +57,7 @@ def main() -> None:
         assert set(receipt["fingerprints"]) == set(secrets_owner.SECRET_KEYS)
         raw = (root / "secrets.env").read_text(encoding="utf-8")
         assert "mcp-token-0123456789abcdef01234567" in raw
-        expect_error(lambda: secrets_owner.migrate(root, snowluma), "instance_secret_file_already_exists")
+        expect_error(lambda: secrets_owner.migrate(root, snowluma, "AIR_DSH_ALYX_TOKEN"), "instance_secret_file_already_exists")
 
         assert secrets_owner.validate(root, snowluma)["valid"] is True
         snowluma.write_text(json.dumps(snowluma_fixture("drifted-webhook", "drifted-api")), encoding="utf-8")

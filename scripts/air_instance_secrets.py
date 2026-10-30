@@ -152,11 +152,13 @@ def _fingerprints(values: dict[str, str]) -> dict[str, dict[str, int | str]]:
     }
 
 
-def migrate(instance_root: Path, snowluma_config: Path) -> dict:
+def migrate(instance_root: Path, snowluma_config: Path, mcp_token_env: str) -> dict:
     secret_path = instance_root / SECRET_FILENAME
     if secret_path.exists():
         raise SecretContractError("instance_secret_file_already_exists")
-    mcp_token = str(os.environ.get("AIR_DSH_ALYX_TOKEN") or "").strip()
+    if not mcp_token_env or not mcp_token_env.replace("_", "A").isalnum() or not mcp_token_env[0].isalpha():
+        raise SecretContractError("dsh_mcp_token_environment_name_invalid")
+    mcp_token = str(os.environ.get(mcp_token_env) or "").strip()
     if len(mcp_token) < 24 or any(char.isspace() for char in mcp_token):
         raise SecretContractError("dsh_mcp_token_unavailable")
     document = _load_snowluma(snowluma_config)
@@ -219,10 +221,12 @@ def main() -> int:
             subparser.add_argument("--snowluma-config", type=Path)
         if command == "rotate":
             subparser.add_argument("--confirm", required=True)
+        if command == "migrate":
+            subparser.add_argument("--mcp-token-env", required=True)
     args = parser.parse_args()
     try:
         if args.command == "migrate":
-            result = migrate(args.instance_root.resolve(), args.snowluma_config.resolve())
+            result = migrate(args.instance_root.resolve(), args.snowluma_config.resolve(), args.mcp_token_env)
         elif args.command == "project":
             result = project(args.instance_root.resolve(), args.snowluma_config.resolve())
         elif args.command == "validate":

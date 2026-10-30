@@ -85,7 +85,8 @@ Complete the generated `runtime/` files, then create the instance-owned
 `ALYX_MCP_TOKEN`, `ALYX_SNOWLUMA_WEBHOOK_TOKEN`, and
 `ALYX_SNOWLUMA_API_TOKEN`; do not supply these values through the deployment
 process environment. Use `scripts/air_instance_secrets.py migrate` for an
-existing Alyx/SnowLuma installation, `project` to refresh the SnowLuma consumer
+existing AIR/SnowLuma installation (with its legacy DSH token environment name
+passed through `--mcp-token-env`), `project` to refresh the SnowLuma consumer
 projection, and `validate` or `fingerprint` for non-secret verification. The
 webhook token authenticates SnowLuma's inbound POST; the API token authenticates
 AIR's outbound OneBot calls. Port A
