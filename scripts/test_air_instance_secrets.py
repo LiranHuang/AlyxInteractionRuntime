@@ -41,6 +41,7 @@ def expect_error(callback, expected: str) -> None:
 
 
 def main() -> None:
+    assert secrets_owner._resolve_host_path(r"D:\AIRInstances\alyx\secrets.env", platform="posix") == Path("/mnt/d/AIRInstances/alyx/secrets.env")
     with tempfile.TemporaryDirectory() as temporary_directory:
         root = Path(temporary_directory) / "alyx"
         root.mkdir()

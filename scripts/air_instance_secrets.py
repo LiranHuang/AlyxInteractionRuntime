@@ -5,6 +5,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -24,6 +25,14 @@ SECRET_KEYS = (
 
 class SecretContractError(RuntimeError):
     pass
+
+
+def _resolve_host_path(value: str, *, platform: str = os.name) -> Path:
+    raw = str(value).strip()
+    match = re.fullmatch(r"([A-Za-z]):\\(.*)", raw)
+    if platform != "nt" and match:
+        return Path("/mnt") / match.group(1).lower() / Path(match.group(2).replace("\\", "/"))
+    return Path(raw).expanduser()
 
 
 def _parse_secret_file(path: Path) -> dict[str, str]:
@@ -214,7 +223,7 @@ def preflight(instance_root: Path, instance_environment: Path) -> dict:
     required = ("ALYX_INBOUND_ADAPTER", "ALYX_DSH_PROFILE_CONFIG_HOST", "ALYX_DSH_INSTANCE_ID")
     if any(not str(settings.get(key) or "").strip() or "replace-with" in str(settings.get(key)).lower() for key in required):
         raise SecretContractError("instance_consumer_binding_incomplete")
-    dsh_profile_config = Path(settings["ALYX_DSH_PROFILE_CONFIG_HOST"]).expanduser().resolve()
+    dsh_profile_config = _resolve_host_path(settings["ALYX_DSH_PROFILE_CONFIG_HOST"]).resolve()
     dsh_instance_id = settings["ALYX_DSH_INSTANCE_ID"].strip()
     values = _parse_secret_file(instance_root / SECRET_FILENAME)
     snowluma_bound = settings["ALYX_INBOUND_ADAPTER"].strip().lower() == "snowluma"
@@ -222,7 +231,7 @@ def preflight(instance_root: Path, instance_environment: Path) -> dict:
         raw_snowluma_config = str(settings.get("ALYX_SNOWLUMA_CONFIG_HOST") or "").strip()
         if not raw_snowluma_config or "replace-with" in raw_snowluma_config.lower():
             raise SecretContractError("instance_consumer_binding_incomplete")
-        validate(instance_root, Path(raw_snowluma_config).expanduser().resolve())
+        validate(instance_root, _resolve_host_path(raw_snowluma_config).resolve())
     try:
         patch = yaml.safe_load(dsh_profile_config.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
@@ -237,7 +246,7 @@ def preflight(instance_root: Path, instance_environment: Path) -> dict:
     binding = instances.get(dsh_instance_id) if isinstance(instances, dict) else None
     if not isinstance(binding, dict):
         raise SecretContractError("dsh_instance_binding_missing")
-    token_file = Path(str(binding.get("tokenFile") or "")).expanduser()
+    token_file = _resolve_host_path(str(binding.get("tokenFile") or ""))
     if (
         not token_file.is_absolute()
         or token_file.resolve() != (instance_root / SECRET_FILENAME).resolve()
