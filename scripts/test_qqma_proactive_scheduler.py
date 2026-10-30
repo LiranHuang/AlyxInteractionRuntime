@@ -584,7 +584,11 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     task_text = rendered.split('【当前任务消息】\n', 1)[1].split('\n【近期未读上下文】', 1)[0]
     assert task_text.count('\n') == 3
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
-    assert 'roll=' in task_text and 'metadata.message_id=实际回答的源消息' in task_text
+    assert 'roll=' not in task_text and 'threshold=' not in task_text and 'mode=' not in task_text
+    assert '均由你根据上下文判断' in task_text
+    assert 'metadata.message_id=实际回答的源消息' in task_text
+    assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
+    assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
     assert rendered.rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
 
 
@@ -641,6 +645,46 @@ def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
     assert result['audit_events'] == [{
         'event_type': 'air_adapter_action_requested',
         'payload': {'action': 'poke', 'target_id': '10002', 'group_id': '1072756612'},
+    }]
+
+
+def test_interaction_trigger_projects_model_message_id_into_generic_reply_target() -> None:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    state = {
+        'reply': '接着说这个话题',
+        'metadata': {'user_id': '534612161', 'message_id': '-1641305113'},
+        'audit_events': [], 'media': [], 'delivery_effects': [],
+    }
+    payload = {
+        'state': state,
+        'context': {
+            'scene': 'group', 'group_id': '1072756612',
+            'source_kind': 'air_model_reply',
+            'turn_context': {
+                'task_type': 'group_proactive_topic',
+                'reply_delivery': {
+                    'quote_from_metadata_message_id': True,
+                    'quote_metadata_with_at': True,
+                },
+            },
+        },
+    }
+    result = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
+        PluginContext.from_legacy('', {
+            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_qqa_internal_payload': payload,
+        })
+    ).payload['decision']['state']
+
+    assert result['reply'] == '接着说这个话题'
+    assert result['audit_events'] == [{
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '-1641305113', 'user_id': '534612161',
+            'mention_user': True, 'group_id': '1072756612',
+        },
     }]
 
 

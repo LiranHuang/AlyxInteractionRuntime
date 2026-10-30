@@ -12,6 +12,7 @@ _QQMA_OUTPUT_DELIVERY_MAX_CHARS = 12_000
 _POST_PRIMARY_DELIVERY_PLUGIN = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
 _POST_PRIMARY_DELIVERY_JOB_ID = re.compile(r'^[A-Za-z0-9:_-]{1,160}$')
 _ADAPTER_ACTION_TARGET_ID = re.compile(r'^\d{5,20}$')
+_REPLY_TARGET_MESSAGE_ID = re.compile(r'^-?\d{1,20}$')
 
 
 def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
@@ -141,6 +142,37 @@ def adapter_action_requests(audit_events: list[dict], *, scene: str, group_id: s
             continue
         requests.append({'action': action, 'target_id': target_id, 'group_id': target_group})
     return requests[:1]
+
+
+def reply_target_request(audit_events: list[dict], *, scene: str, group_id: str) -> dict[str, Any]:
+    """Project one validated plugin reply target onto AIR's generic group transport."""
+    payloads = [
+        event.get('payload')
+        for event in audit_events or []
+        if isinstance(event, dict) and event.get('event_type') == 'air_reply_target_requested'
+    ]
+    if len(payloads) != 1 or not isinstance(payloads[0], dict):
+        return {}
+    payload = payloads[0]
+    message_id = str(payload.get('message_id') or '').strip()
+    user_id = str(payload.get('user_id') or '').strip()
+    target_group = str(payload.get('group_id') or '').strip()
+    mention_user = payload.get('mention_user')
+    if (
+        set(payload) != {'message_id', 'user_id', 'mention_user', 'group_id'}
+        or str(scene or '').strip() != 'group'
+        or target_group != str(group_id or '').strip()
+        or _REPLY_TARGET_MESSAGE_ID.fullmatch(message_id) is None
+        or (user_id and _ADAPTER_ACTION_TARGET_ID.fullmatch(user_id) is None)
+        or type(mention_user) is not bool
+        or (mention_user and not user_id)
+    ):
+        return {}
+    return {
+        'message_id': message_id,
+        'user_id': user_id,
+        'mention_user': mention_user,
+    }
 
 
 def qqma_output_delivery_effects(audit_events: list[dict]) -> list[dict[str, Any]]:

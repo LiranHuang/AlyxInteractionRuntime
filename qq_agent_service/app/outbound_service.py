@@ -789,7 +789,7 @@ def _quote_message_id_from_context(context: dict[str, Any] | None) -> str:
         ((ctx.get('current_turn') or {}).get('inbound_message_id') if isinstance(ctx.get('current_turn'), dict) else ''),
     ):
         msg_id = str(value or '').strip()
-        if msg_id and msg_id.isdigit():
+        if re.fullmatch(r'-?[0-9]{1,20}', msg_id):
             return msg_id
     return ''
 

@@ -13,7 +13,7 @@ from app.air_turn_runtime import (
     _outbound_dedupe_key,
     _should_send_outbound_once,
 )
-from app.qqma_delivery_projection import qqma_output_delivery_effects
+from app.qqma_delivery_projection import qqma_output_delivery_effects, reply_target_request
 
 
 DELIVERY_KEY_A = 'a' * 64
@@ -178,7 +178,7 @@ def _request(*, scene: str = 'group') -> AdapterTurnRequest:
 
 def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] | None = None,
              send_error: bool = False, primary_delivered: bool = True,
-             effect_send_error: bool = False) -> tuple[AirTurnRuntime, dict]:
+             effect_send_error: bool = False, suppress_quote: bool = True) -> tuple[AirTurnRuntime, dict]:
     calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'events': []}
     adapter = FakeAdapter()
     audit_events = list(events if events is not None else [{
@@ -216,7 +216,7 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
         runtime_from_events=lambda _events, _scene, _dry: {'source': 'router'},
         direct_reply_marked=lambda _events: True,
         direct_reply_user_id=lambda _events: 'direct-user',
-        skill_reply_delivery=lambda _events: {'suppress_quote': True},
+        skill_reply_delivery=lambda _events: {'suppress_quote': suppress_quote},
         emit_plugin_event=emit,
         outbound_result_confirms_delivery=lambda result: bool(result.get('delivered')),
         send_group_reply=group_send,
@@ -324,6 +324,39 @@ def test_plugin_adapter_action_rejects_cross_group_projection() -> None:
     assert calls['adapter'].actions == []
     assert calls['group_sends'][0][0] == ('group-2', 'formatted:visible fallback')
     assert outcome['delivered'] is True
+
+
+def test_plugin_reply_target_quotes_signed_message_id_and_mentions_selected_user() -> None:
+    events = [{
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '-1641305113', 'user_id': '534612161',
+            'mention_user': True, 'group_id': 'group-2',
+        },
+    }]
+    runtime, calls = _runtime(events=events, suppress_quote=False)
+
+    outcome = runtime.deliver(_request(), 'targeted reply', events)
+
+    _args, kwargs = calls['group_sends'][0]
+    assert kwargs['context']['quote_message_id'] == '-1641305113'
+    assert kwargs['mention_user_ids'] == ['534612161']
+    assert outcome['delivered'] is True
+
+
+def test_reply_target_projection_rejects_duplicate_or_cross_group_requests() -> None:
+    event = {
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '-1641305113', 'user_id': '534612161',
+            'mention_user': True, 'group_id': 'group-2',
+        },
+    }
+    assert reply_target_request([event], scene='group', group_id='group-2') == {
+        'message_id': '-1641305113', 'user_id': '534612161', 'mention_user': True,
+    }
+    assert reply_target_request([event, event], scene='group', group_id='group-2') == {}
+    assert reply_target_request([event], scene='group', group_id='other-group') == {}
 
 
 def test_private_dry_run_keeps_quote_and_never_sends() -> None:

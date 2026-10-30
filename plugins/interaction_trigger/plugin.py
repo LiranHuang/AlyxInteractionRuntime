@@ -138,7 +138,6 @@ def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
         'threshold': QQMA_REPLY_MODE_THRESHOLD,
         'reply_mode': reply_mode,
         'roll_key_source': roll_key_source,
-        'independent_from_topic_reply_roll': True,
     }
     return [
         '【本轮回复策略】',
@@ -193,6 +192,31 @@ def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: d
     if allowed and uid not in allowed:
         return {'requested': True, 'user_id': '', 'reason': 'user_id_not_in_poke_candidates', 'requested_user_id': uid}
     return {'requested': True, 'user_id': uid, 'reason': 'ok'}
+
+
+def _reply_target_decision(
+    text: str,
+    metadata: dict[str, Any] | None,
+    turn: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Project the plugin-owned topic target onto AIR's generic reply surface."""
+    clean_reply = str(text or '').strip().upper()
+    if not clean_reply or clean_reply in {'NO_REPLY', '__NO_REPLY__', 'POKE'}:
+        return {}
+    delivery = (turn or {}).get('reply_delivery') if isinstance((turn or {}).get('reply_delivery'), dict) else {}
+    if delivery.get('quote_from_metadata_message_id') is not True:
+        return {}
+    message_id = str((metadata or {}).get('message_id') or '').strip()
+    if re.fullmatch(r'-?[0-9]{1,20}', message_id) is None:
+        return {}
+    user_id = str((metadata or {}).get('user_id') or '').strip()
+    if user_id and re.fullmatch(r'[0-9]{5,20}', user_id) is None:
+        user_id = ''
+    return {
+        'message_id': message_id,
+        'user_id': user_id,
+        'mention_user': bool(delivery.get('quote_metadata_with_at') is True and user_id),
+    }
 
 
 class InteractionTriggerPlugin:
@@ -277,6 +301,13 @@ class InteractionTriggerPlugin:
                     else:
                         state['audit_events'].append({'event_type': 'air_adapter_action_rejected', 'payload': {
                             'action': 'poke', 'reason': str(decision.get('reason') or ''),
+                            'group_id': group_id,
+                        }})
+                else:
+                    reply_target = _reply_target_decision(str(state.get('reply') or ''), state['metadata'], turn)
+                    if reply_target:
+                        state['audit_events'].append({'event_type': 'air_reply_target_requested', 'payload': {
+                            **reply_target,
                             'group_id': group_id,
                         }})
                 state['metadata'].pop('air_output_action', None)

@@ -838,7 +838,7 @@ def main() -> None:
     print('OK: QQMA payload injection verified')
 
 
-def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_independent_from_topic_roll() -> None:
+def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _reply_strategy_prompt_lines
     from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
@@ -861,7 +861,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         ({'task_type': 'chat', 'current_user_message': '私聊', 'message_id': 'private-direct-0', 'current_speaker': {'user_id': '1001', 'group_id': ''}}, 'message_id', None),
         ({**ordinary, 'current_user_message': '@Alyx 文本分支', 'message_id': 'mention-0', 'reply_delivery': {'direct_bot_mention': True}}, 'message_id', 'text'),
         ({**ordinary, 'current_user_message': '@Alyx 语音分支', 'message_id': 'mention-6', 'reply_delivery': {'direct_bot_mention': True}}, 'message_id', 'voice'),
-        ({'task_type': 'group_proactive_topic', 'current_user_message': '唯一Tick任务-5129 topic_reply_roll=0.822194', 'message_id': 'proactive-topic-batch-5', 'batch_id': 'batch-5', 'batch_message_ids': ['9001', '9002'], 'group': {'group_id': '987654321'}, 'group_recent_context': {'group_id': '987654321', 'entries': []}, 'group_proactive_topic': {'topic_reply_roll': 0.822194}}, 'batch_id', 'voice'),
+        ({'task_type': 'group_proactive_topic', 'current_user_message': '唯一Tick任务-5129', 'message_id': 'proactive-topic-batch-5', 'batch_id': 'batch-5', 'batch_message_ids': ['9001', '9002'], 'group': {'group_id': '987654321'}, 'group_recent_context': {'group_id': '987654321', 'entries': []}, 'group_proactive_topic': {'decision_mode': 'model_context_decision'}}, 'batch_id', 'voice'),
     ]
     for payload, expected_key, expected_mode in cases:
         result = render(payload)
@@ -871,7 +871,6 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks_but_is_ind
         facts = dict(payload); _reply_strategy_prompt_lines(facts); strategy = facts['_reply_strategy']
         assert strategy['roll_key_source'] == expected_key
         if expected_mode: assert strategy['reply_mode'] == expected_mode
-        if expected_key == 'batch_id': assert strategy['general_reply_mode_roll'] != 0.822194
         assert render(payload) == result, 'retry must retain the same deterministic roll'
         if expected_key == 'batch_id':
             assert '【QQA主动协作任务】' not in result

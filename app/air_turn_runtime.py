@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects
+from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects, reply_target_request
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
@@ -227,7 +227,14 @@ class AirTurnRuntime:
         direct_user_id = deps.direct_reply_user_id(audit_events)
         skill_delivery = deps.skill_reply_delivery(audit_events)
         delivery_effects = qqma_output_delivery_effects(audit_events)
-        quoted_message_id = '' if request.scene == 'group' else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
+        reply_target = reply_target_request(
+            audit_events, scene=request.scene, group_id=request.group_id,
+        )
+        quoted_message_id = (
+            str(reply_target.get('message_id') or '')
+            if request.scene == 'group'
+            else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
+        )
         allow_send, dedupe_key = _should_send_outbound_once(
             request.scene,
             outbound_target_id,
@@ -258,6 +265,8 @@ class AirTurnRuntime:
             return {'terminal': True, 'delivered': False, 'reason': 'dry_run', 'receipt': {}}
         reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': request.user_id, 'display_name': request.display_name, 'sender_card': request.sender_card, 'nickname': request.nickname}
         reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
+        if quoted_message_id:
+            reply_context['quote_message_id'] = quoted_message_id
         if direct_reply:
             reply_context['qqma_reply'] = True
             if direct_user_id:
@@ -272,9 +281,14 @@ class AirTurnRuntime:
             send_kwargs['dedupe_ttl_seconds'] = max(1, int(dedupe_ttl_seconds))
         try:
             if request.scene == 'group':
+                mention_user_ids = (
+                    [str(reply_target['user_id'])]
+                    if reply_target.get('mention_user') is True and reply_target.get('user_id')
+                    else []
+                )
                 result = deps.send_group_reply(
                     outbound_target_id, final_reply,
-                    **send_kwargs, mention_user_ids=None, mention_sender=False,
+                    **send_kwargs, mention_user_ids=mention_user_ids, mention_sender=False,
                 )
             else:
                 result = deps.send_private_reply(outbound_target_id, final_reply, **send_kwargs)

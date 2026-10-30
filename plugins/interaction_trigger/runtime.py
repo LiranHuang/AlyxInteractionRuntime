@@ -35,8 +35,6 @@ GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
 GROUP_TICK_CLAIM_TTL_SECONDS = 900
 GROUP_TICK_MAX_BATCHES_PER_DRAIN = 4
-PROACTIVE_TOPIC_REPLY_THRESHOLD = 0.5
-PROACTIVE_TOPIC_ROLL_SALT = 'qqma-topic-roll-v1'
 _TOPIC_TASK = 'group_proactive_topic'
 
 
@@ -231,19 +229,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
     tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
-    roll_key = batch_id or f'{group_id}|{"|".join(batch_message_ids)}'
-    roll_hex = hashlib.sha256(f'{PROACTIVE_TOPIC_ROLL_SALT}|{roll_key}'.encode()).hexdigest()[:13]
-    topic_reply_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
-    active_topic_reply = topic_reply_roll > PROACTIVE_TOPIC_REPLY_THRESHOLD
-    topic_reply_mode = 'active_topic_reply' if active_topic_reply else 'observe'
-    decision_rule = (
-        '必须实际回复，优先接续有效旧话题，否则发起新话题；回复模态遵循上方策略。'
-        if active_topic_reply else
-        '仅观察；只有上下文确有必要时才回复或 POKE，否则选择 NO_REPLY。'
-    )
     message = '\n'.join([
-        '仅根据末尾未读上下文选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY；不要等待其他信息。',
-        f'roll={topic_reply_roll:.6f}，threshold={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f}，mode={topic_reply_mode}：{decision_rule}本批次 roll 固定，不得重抽。',
+        '仅根据末尾未读上下文自行选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY；不要等待其他信息。',
+        '是否回应、回应哪个话题以及采用哪种动作均由你根据上下文判断；实际回复模态遵循上方策略。',
         '字段：接续话题填 reply 正文、metadata.user_id=对应用户、metadata.message_id=实际回答的源消息；新话题两字段留空；POKE 填 reply=POKE、user_id∈candidates、message_id 留空；NO_REPLY 填 reply=NO_REPLY 且动作字段留空。',
         f'reply 不得内嵌字段；POKE candidates={poke_candidate_text}，preferred={preferred_poke_user_id or "none"}（仅建议）。',
     ])
@@ -283,16 +271,13 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'current_speaker': {},
         'quoted_context': {'present': False, 'text': '', 'user_id': '', 'quoted_message_id': ''},
         'group_proactive_topic': {
-            'decision_mode': 'sealed_batch_pseudorandom_topic_gate',
+            'decision_mode': 'model_context_decision',
             'allowed_actions': ['continue_topic', 'new_topic', 'poke', 'no_reply'],
-            'topic_reply_roll': round(topic_reply_roll, 6),
-            'topic_reply_threshold': PROACTIVE_TOPIC_REPLY_THRESHOLD,
-            'topic_reply_mode': topic_reply_mode,
             'topic_reply_modality_owner': 'independent_reply_strategy',
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
-            'poke_rule': 'obey topic_reply_mode first: active_topic_reply requires one topic action; observe permits POKE only when context makes it necessary, otherwise NO_REPLY; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; QQA sends only Snowluma send_poke, no text',
+            'poke_rule': 'decide from context whether POKE is appropriate; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; AIR sends only the adapter poke action, no text',
             'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
             'silence_token': 'NO_REPLY',
         },
