@@ -581,6 +581,10 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}' in rendered
     assert [b['block_id'] for b in payload['_prompt_plan']['blocks']].count('plugin:reply_strategy') == 1
     assert rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】') < rendered.index('【近期未读上下文】')
+    task_text = rendered.split('【当前任务消息】\n', 1)[1].split('\n【近期未读上下文】', 1)[0]
+    assert task_text.count('\n') == 3
+    assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
+    assert 'roll=' in task_text and 'metadata.message_id=实际回答的源消息' in task_text
     assert rendered.rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
 
 

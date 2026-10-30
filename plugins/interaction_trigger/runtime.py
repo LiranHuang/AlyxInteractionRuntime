@@ -237,30 +237,15 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     active_topic_reply = topic_reply_roll > PROACTIVE_TOPIC_REPLY_THRESHOLD
     topic_reply_mode = 'active_topic_reply' if active_topic_reply else 'observe'
     decision_rule = (
-        '必须实际回复：优先接续有效旧话题，否则发起新话题；回复模态遵循【本轮回复策略】。'
+        '必须实际回复，优先接续有效旧话题，否则发起新话题；回复模态遵循上方策略。'
         if active_topic_reply else
-        '仅观察：只有上下文确有必要时才回复或 POKE，否则选择 NO_REPLY。'
+        '仅观察；只有上下文确有必要时才回复或 POKE，否则选择 NO_REPLY。'
     )
     message = '\n'.join([
-        '【目标】',
-        '只读末尾上下文，勿等待其他信息；只选一个动作：接续话题 / 新话题 / POKE / NO_REPLY。',
-        '',
-        '【决策门】',
-        f'topic_reply_roll={topic_reply_roll:.6f} | threshold={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f} | mode={topic_reply_mode}',
-        decision_rule,
-        '',
-        '【输出字段】',
-        '- 接续话题：reply=正文；metadata.user_id=对应 QQ 用户；metadata.message_id=实际回答的源消息，不能用附和或补充消息代替。',
-        '- 新话题：reply=正文；metadata.user_id 与 metadata.message_id 留空。',
-        '- POKE：reply=POKE；metadata.user_id 从 poke_candidates 选择；metadata.message_id 留空。',
-        '- NO_REPLY：reply=NO_REPLY；动作字段留空。',
-        '- reply 只放正文或控制词，禁止把 user_id/message_id/reply 拼成描述文本。',
-        '',
-        '【POKE 候选】',
-        f'candidates={poke_candidate_text}',
-        f'preferred={preferred_poke_user_id or "none"}（仅为选择 POKE 后的建议）',
-        '',
-        'topic_reply_roll 已按本批次固定，不得重抽。',
+        '仅根据末尾未读上下文选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY；不要等待其他信息。',
+        f'roll={topic_reply_roll:.6f}，threshold={PROACTIVE_TOPIC_REPLY_THRESHOLD:.1f}，mode={topic_reply_mode}：{decision_rule}本批次 roll 固定，不得重抽。',
+        '字段：接续话题填 reply 正文、metadata.user_id=对应用户、metadata.message_id=实际回答的源消息；新话题两字段留空；POKE 填 reply=POKE、user_id∈candidates、message_id 留空；NO_REPLY 填 reply=NO_REPLY 且动作字段留空。',
+        f'reply 不得内嵌字段；POKE candidates={poke_candidate_text}，preferred={preferred_poke_user_id or "none"}（仅建议）。',
     ])
     source_facts: list[dict[str, Any]] = []
     seen_source_facts: set[tuple[str, str]] = set()
