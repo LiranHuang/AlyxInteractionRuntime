@@ -26,7 +26,11 @@ class AirTaskStore:
             delivery_receipt TEXT, delivery_error TEXT,
             failure_reason TEXT,
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
-            delivery_updated_at_ms INTEGER NOT NULL DEFAULT 0
+            delivery_updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            priority INTEGER NOT NULL DEFAULT 100,
+            claim_epoch INTEGER NOT NULL DEFAULT 0,
+            claim_attempts INTEGER NOT NULL DEFAULT 0,
+            claim_lease_expires_at_ms INTEGER NOT NULL DEFAULT 0
         )''')
         columns = {str(row[1]) for row in self.db.execute('PRAGMA table_info(air_tasks)')}
         for name, declaration in (
@@ -42,6 +46,10 @@ class AirTaskStore:
             ('failure_reason', 'TEXT'),
             ('delivery_attempts', 'INTEGER NOT NULL DEFAULT 0'),
             ('delivery_updated_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
+            ('priority', 'INTEGER NOT NULL DEFAULT 100'),
+            ('claim_epoch', 'INTEGER NOT NULL DEFAULT 0'),
+            ('claim_attempts', 'INTEGER NOT NULL DEFAULT 0'),
+            ('claim_lease_expires_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
         ):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE air_tasks ADD COLUMN {name} {declaration}')
@@ -71,6 +79,29 @@ class AirTaskStore:
         if not isinstance(value, str) or not value.strip() or len(value) > 256 or any(ord(char) < 32 for char in value):
             raise ValueError(f'invalid {name}')
         return value.strip()
+
+    @staticmethod
+    def _task_priority(payload: dict[str, Any]) -> int:
+        task_type = str(payload.get('task_type') or 'chat').strip().lower()
+        if task_type in {'chat', 'chat_long'}:
+            return 0
+        if task_type in {'observed_group_chat', 'newcomer_group_chat'}:
+            return 50
+        if task_type.startswith('group_proactive') or 'proactive' in task_type:
+            return 200
+        return 100
+
+    @staticmethod
+    def _claim_epoch(value: Any) -> int:
+        if type(value) is not int or value < 1:
+            raise ValueError('invalid claim epoch')
+        return value
+
+    @staticmethod
+    def _lease_ms(value: Any) -> int:
+        if type(value) is not int or not 5_000 <= value <= 3_600_000:
+            raise ValueError('invalid claim lease')
+        return value
 
     @staticmethod
     def _rotated_session_id(conversation_id: str, generation: int) -> str:
@@ -284,10 +315,10 @@ class AirTaskStore:
         with self.db:
             self.db.execute('''INSERT OR IGNORE INTO air_tasks(
                 task_id,account,session_id,payload,state,created_at_ms,updated_at_ms,
-                delivery_context,delivery_updated_at_ms
-            ) VALUES(?,?,?,?,?,?,?,?,?)''', (
+                delivery_context,delivery_updated_at_ms,priority
+            ) VALUES(?,?,?,?,?,?,?,?,?,?)''', (
                 task_id, account, session_id, encoded, 'staged', now_ms, now_ms,
-                encoded_delivery, now_ms,
+                encoded_delivery, now_ms, self._task_priority(payload),
             ))
             row = self.db.execute(
                 'SELECT account,session_id,payload,delivery_context FROM air_tasks WHERE task_id=?',
@@ -322,18 +353,77 @@ class AirTaskStore:
         rows = self.db.execute("SELECT task_id,session_id,payload FROM air_tasks WHERE account=? AND state='staged' ORDER BY rowid LIMIT ?", (account, limit)).fetchall()
         return [{'task_id': row[0], 'session_id': row[1], 'payload': json.loads(row[2])} for row in rows]
 
-    def claim(self, account: str, owner: str) -> dict[str, Any] | None:
+    def claim(
+        self,
+        account: str,
+        owner: str,
+        *,
+        lease_ms: int = 120_000,
+        max_attempts: int = 3,
+    ) -> dict[str, Any] | None:
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
+        lease_ms = self._lease_ms(lease_ms)
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 100:
+            raise ValueError('invalid max claim attempts')
+        now_ms = self._now_ms()
+        lease_expires_at_ms = now_ms + lease_ms
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            # A retry by the same stable adapter must recover its prior claim,
-            # not silently take a second task after a lost response or restart.
-            row = self.db.execute("SELECT task_id,session_id,payload,backend_session_id FROM air_tasks WHERE account=? AND owner=? AND state='claimed' ORDER BY rowid LIMIT 1", (account, owner)).fetchone()
-            if row is None:
-                row = self.db.execute("SELECT task_id,session_id,payload,backend_session_id FROM air_tasks WHERE account=? AND state='pending' ORDER BY rowid LIMIT 1", (account,)).fetchone()
+            # Requeue abandoned work and dead-letter repeatedly abandoned tasks.
+            self.db.execute(
+                """UPDATE air_tasks
+                      SET state='dead_letter',owner=NULL,failure_reason='claim_lease_exhausted',
+                          claim_lease_expires_at_ms=0,updated_at_ms=?,
+                          delivery_state='not_applicable',delivery_updated_at_ms=?,
+                          delivery_error='claim_lease_exhausted'
+                    WHERE account=? AND state='claimed' AND claim_lease_expires_at_ms<=?
+                      AND claim_attempts>=?""",
+                (now_ms, now_ms, account, now_ms, max_attempts),
+            )
+            self.db.execute(
+                """UPDATE air_tasks
+                      SET state='pending',owner=NULL,claim_lease_expires_at_ms=0,updated_at_ms=?
+                    WHERE account=? AND state='claimed' AND claim_lease_expires_at_ms<=?
+                      AND claim_attempts<?""",
+                (now_ms, account, now_ms, max_attempts),
+            )
+            # A second process with the same stable adapter id takes over by
+            # advancing the fencing epoch, so the prior process becomes stale.
+            row = self.db.execute(
+                """SELECT task_id,session_id,payload,backend_session_id,claim_epoch,claim_attempts
+                     FROM air_tasks WHERE account=? AND owner=? AND state='claimed'
+                     ORDER BY priority,rowid LIMIT 1""",
+                (account, owner),
+            ).fetchone()
+            if row is not None:
+                epoch = int(row[4] or 0) + 1
+                self.db.execute(
+                    """UPDATE air_tasks SET claim_epoch=?,claim_lease_expires_at_ms=?,updated_at_ms=?
+                         WHERE task_id=? AND state='claimed' AND owner=?""",
+                    (epoch, lease_expires_at_ms, now_ms, row[0], owner),
+                )
+                row = (*row[:4], epoch, row[5])
+            else:
+                row = self.db.execute(
+                    """SELECT task_id,session_id,payload,backend_session_id,claim_epoch,claim_attempts
+                         FROM air_tasks WHERE account=? AND state='pending'
+                         ORDER BY priority,rowid LIMIT 1""",
+                    (account,),
+                ).fetchone()
                 if row:
-                    self.db.execute("UPDATE air_tasks SET state='claimed',owner=?,updated_at_ms=? WHERE task_id=? AND state='pending'", (owner, self._now_ms(), row[0]))
+                    epoch = int(row[4] or 0) + 1
+                    attempts = int(row[5] or 0) + 1
+                    changed = self.db.execute(
+                        """UPDATE air_tasks
+                              SET state='claimed',owner=?,claim_epoch=?,claim_attempts=?,
+                                  claim_lease_expires_at_ms=?,updated_at_ms=?
+                            WHERE task_id=? AND state='pending'""",
+                        (owner, epoch, attempts, lease_expires_at_ms, now_ms, row[0]),
+                    ).rowcount
+                    if changed != 1:
+                        raise TaskConflict('task claim race')
+                    row = (*row[:4], epoch, attempts)
             binding = None
             if row:
                 binding = self.db.execute(
@@ -347,7 +437,7 @@ class AirTaskStore:
                 if inherited and not task_binding:
                     self.db.execute(
                         'UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=?',
-                        (inherited, self._now_ms(), row[0]),
+                        (inherited, now_ms, row[0]),
                     )
             self.db.commit()
         except BaseException:
@@ -358,20 +448,51 @@ class AirTaskStore:
         return {
             'task_id': row[0], 'session_id': row[1], 'payload': json.loads(row[2]),
             'backend_session_id': str(row[3] or (binding[0] if binding else '')),
+            'claim_epoch': int(row[4]), 'claim_attempt': int(row[5]),
+            'claim_lease_expires_at_ms': lease_expires_at_ms,
         }
 
-    def bind_session(self, task_id: str, account: str, owner: str, backend_session_id: str) -> dict[str, str]:
+    def heartbeat(
+        self,
+        task_id: str,
+        account: str,
+        owner: str,
+        claim_epoch: int,
+        *,
+        lease_ms: int = 120_000,
+    ) -> dict[str, int]:
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        claim_epoch = self._claim_epoch(claim_epoch)
+        lease_ms = self._lease_ms(lease_ms)
+        now_ms = self._now_ms()
+        expires = now_ms + lease_ms
+        changed = self.db.execute(
+            """UPDATE air_tasks SET claim_lease_expires_at_ms=?,updated_at_ms=?
+                 WHERE task_id=? AND account=? AND owner=? AND state='claimed'
+                   AND claim_epoch=? AND claim_lease_expires_at_ms>?""",
+            (expires, now_ms, task_id, account, owner, claim_epoch, now_ms),
+        ).rowcount
+        self.db.commit()
+        if changed != 1:
+            raise TaskConflict('task claim lease lost')
+        return {'claim_epoch': claim_epoch, 'claim_lease_expires_at_ms': expires}
+
+    def bind_session(self, task_id: str, account: str, owner: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
         backend_session_id = self._identifier(backend_session_id, 'backend session')
+        claim_epoch = self._claim_epoch(claim_epoch)
         self.db.execute('BEGIN IMMEDIATE')
         try:
             row = self.db.execute(
-                'SELECT session_id,state,owner,backend_session_id FROM air_tasks WHERE task_id=? AND account=?',
+                'SELECT session_id,state,owner,backend_session_id,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=?',
                 (task_id, account),
             ).fetchone()
-            if not row or row[1] not in ('claimed', 'completed') or row[2] != owner:
+            if (not row or row[1] != 'claimed' or row[2] != owner or int(row[4] or 0) != claim_epoch
+                    or int(row[5] or 0) <= self._now_ms()):
                 raise TaskConflict('task ownership mismatch')
             session_id = str(row[0])
             existing = self.db.execute(
@@ -398,6 +519,37 @@ class AirTaskStore:
             raise
         return {'session_id': session_id, 'backend_session_id': backend_session_id}
 
+    def rebind_archived_session(self, task_id: str, account: str, owner: str, expected_backend_session_id: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
+        """CAS the binding and claimed task together; retries are idempotent."""
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        expected = self._identifier(expected_backend_session_id, 'expected backend session')
+        replacement = self._identifier(backend_session_id, 'backend session')
+        claim_epoch = self._claim_epoch(claim_epoch)
+        if expected == replacement:
+            raise ValueError('replacement must differ')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute('SELECT session_id,state,owner,backend_session_id,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=?', (task_id, account)).fetchone()
+            if (not row or row[1] != 'claimed' or row[2] != owner or int(row[4] or 0) != claim_epoch
+                    or int(row[5] or 0) <= self._now_ms()):
+                raise TaskConflict('task ownership mismatch')
+            binding = self.db.execute('SELECT owner,backend_session_id FROM air_session_bindings WHERE account=? AND session_id=?', (account, row[0])).fetchone()
+            if binding == (owner, replacement) and row[3] == replacement:
+                self.db.commit()
+                return {'session_id': row[0], 'backend_session_id': replacement}
+            if binding != (owner, expected) or row[3] != expected:
+                raise TaskConflict('session binding mismatch')
+            now = self._now_ms()
+            self.db.execute('UPDATE air_session_bindings SET backend_session_id=?,updated_at_ms=? WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?', (replacement, now, account, row[0], owner, expected))
+            self.db.execute('UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=? AND account=? AND owner=? AND state=? AND backend_session_id=?', (replacement, now, task_id, account, owner, 'claimed', expected))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return {'session_id': row[0], 'backend_session_id': replacement}
+
     def result(self, task_id: str, account: str) -> dict[str, Any] | None:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
@@ -410,7 +562,7 @@ class AirTaskStore:
         row = self.db.execute(
             '''SELECT session_id,state,owner,backend_session_id,created_at_ms,updated_at_ms,
                       delivery_state,delivery_owner,delivery_attempts,delivery_updated_at_ms,delivery_error,
-                      failure_reason
+                      failure_reason,priority,claim_epoch,claim_attempts,claim_lease_expires_at_ms
                FROM air_tasks WHERE task_id=? AND account=?''',
             (task_id, account),
         ).fetchone()
@@ -422,8 +574,9 @@ class AirTaskStore:
             'created_at_ms': int(row[4] or 0), 'updated_at_ms': int(row[5] or 0),
             'delivery_state': str(row[6] or ''), 'delivery_owner': str(row[7] or ''),
             'delivery_attempts': int(row[8] or 0), 'delivery_updated_at_ms': int(row[9] or 0),
-            'delivery_error': str(row[10] or ''),
-            'failure_reason': str(row[11] or ''),
+            'delivery_error': str(row[10] or ''), 'failure_reason': str(row[11] or ''),
+            'priority': int(row[12] or 0), 'claim_epoch': int(row[13] or 0),
+            'claim_attempts': int(row[14] or 0), 'claim_lease_expires_at_ms': int(row[15] or 0),
         }
 
     def completion_response_contract(
@@ -431,82 +584,100 @@ class AirTaskStore:
         task_id: str,
         account: str,
         owner: str,
+        claim_epoch: int,
     ) -> dict[str, Any] | None:
         """Read the immutable task-specific contract for its current owner."""
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
+        claim_epoch = self._claim_epoch(claim_epoch)
         row = self.db.execute(
-            'SELECT state,owner,payload FROM air_tasks WHERE task_id=? AND account=?',
+            'SELECT state,owner,payload,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=?',
             (task_id, account),
         ).fetchone()
-        if not row or row[0] not in ('claimed', 'completed') or row[1] != owner:
+        active = bool(row and row[0] == 'claimed' and row[1] == owner
+                      and int(row[3] or 0) == claim_epoch and int(row[4] or 0) > self._now_ms())
+        terminal_retry = bool(row and row[0] == 'completed' and row[1] == owner
+                              and int(row[3] or 0) == claim_epoch)
+        if not active and not terminal_retry:
             raise TaskConflict('task ownership mismatch')
         payload = json.loads(row[2])
         request = payload.get('model_request') if isinstance(payload, dict) else None
         contract = request.get('response_contract') if isinstance(request, dict) else None
         return dict(contract) if isinstance(contract, dict) else None
 
-    def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> None:
+    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, reply: dict[str, Any]) -> None:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
+        claim_epoch = self._claim_epoch(claim_epoch)
         if not isinstance(reply, dict):
             raise ValueError('invalid reply')
         encoded = json.dumps(reply, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            row = self.db.execute('SELECT state,reply,session_id,backend_session_id FROM air_tasks WHERE task_id=? AND account=? AND owner=?', (task_id, account, owner)).fetchone()
+            row = self.db.execute('SELECT state,reply,session_id,backend_session_id,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=? AND owner=?', (task_id, account, owner)).fetchone()
+            if (row and row[0] == 'completed' and int(row[4] or 0) == claim_epoch):
+                if row[1] != encoded:
+                    raise TaskConflict('task ownership or reply mismatch')
+                self.db.commit()
+                return
             binding = self.db.execute(
                 'SELECT backend_session_id FROM air_session_bindings WHERE account=? AND session_id=? AND owner=?',
                 (account, str(row[2]) if row else '', owner),
             ).fetchone()
             if (not row or not row[3] or not binding or binding[0] != row[3]
-                    or (row[0] == 'completed' and row[1] != encoded) or row[0] not in ('claimed', 'completed')):
+                    or row[0] != 'claimed' or int(row[4] or 0) != claim_epoch
+                    or int(row[5] or 0) <= self._now_ms()):
                 raise TaskConflict('task ownership or reply mismatch')
-            if row[0] == 'claimed':
-                now_ms = self._now_ms()
-                self.db.execute(
-                    """UPDATE air_tasks SET state='completed',reply=?,updated_at_ms=?,
-                               delivery_state='pending',delivery_updated_at_ms=?,delivery_error=NULL
-                       WHERE task_id=?""",
-                    (encoded, now_ms, now_ms, task_id),
-                )
+            now_ms = self._now_ms()
+            changed = self.db.execute(
+                """UPDATE air_tasks SET state='completed',reply=?,updated_at_ms=?,
+                           claim_lease_expires_at_ms=0,delivery_state='pending',
+                           delivery_updated_at_ms=?,delivery_error=NULL
+                   WHERE task_id=? AND state='claimed' AND owner=? AND claim_epoch=?""",
+                (encoded, now_ms, now_ms, task_id, owner, claim_epoch),
+            ).rowcount
+            if changed != 1:
+                raise TaskConflict('task claim lease lost')
             self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
 
-    def fail(self, task_id: str, account: str, owner: str, reason: str) -> None:
+    def fail(self, task_id: str, account: str, owner: str, claim_epoch: int, reason: str) -> None:
         """Terminally release one owned task that cannot satisfy its AIR contract."""
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
+        claim_epoch = self._claim_epoch(claim_epoch)
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 1024 or any(ord(char) < 32 for char in reason):
             raise ValueError('invalid task failure reason')
         reason = reason.strip()
         self.db.execute('BEGIN IMMEDIATE')
         try:
             row = self.db.execute(
-                'SELECT state,owner,failure_reason FROM air_tasks WHERE task_id=? AND account=?',
+                'SELECT state,owner,failure_reason,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=?',
                 (task_id, account),
             ).fetchone()
-            if (
-                not row
-                or row[1] != owner
-                or row[0] not in ('claimed', 'failed')
-                or (row[0] == 'failed' and str(row[2] or '') != reason)
-            ):
+            if row and row[0] == 'failed' and row[1] == owner and int(row[3] or 0) == claim_epoch:
+                if row[2] != reason:
+                    raise TaskConflict('task ownership or failure mismatch')
+                self.db.commit()
+                return
+            if (not row or row[1] != owner or row[0] != 'claimed'
+                    or int(row[3] or 0) != claim_epoch or int(row[4] or 0) <= self._now_ms()):
                 raise TaskConflict('task ownership or failure mismatch')
-            if row[0] == 'claimed':
-                now_ms = self._now_ms()
-                self.db.execute(
-                    """UPDATE air_tasks
-                          SET state='failed',failure_reason=?,updated_at_ms=?,
-                              delivery_state='not_applicable',delivery_updated_at_ms=?,delivery_error=?
-                        WHERE task_id=?""",
-                    (reason, now_ms, now_ms, reason, task_id),
-                )
+            now_ms = self._now_ms()
+            changed = self.db.execute(
+                """UPDATE air_tasks
+                      SET state='failed',failure_reason=?,updated_at_ms=?,claim_lease_expires_at_ms=0,
+                          delivery_state='not_applicable',delivery_updated_at_ms=?,delivery_error=?
+                    WHERE task_id=? AND state='claimed' AND owner=? AND claim_epoch=?""",
+                (reason, now_ms, now_ms, reason, task_id, owner, claim_epoch),
+            ).rowcount
+            if changed != 1:
+                raise TaskConflict('task claim lease lost')
             self.db.commit()
         except BaseException:
             self.db.rollback()

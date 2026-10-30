@@ -27,8 +27,9 @@ def test_air_owns_conversation_session_lifecycle() -> None:
                 "model_override": "",
             }
             runtime.submit("task-1", "account-a", initial["session_id"], {"content": "one"}, activate=True)
-            assert runtime.claim("account-a", "adapter-a")["task_id"] == "task-1"
-            runtime.bind_session("task-1", "account-a", "adapter-a", "backend-thread-1")
+            claim = runtime.claim("account-a", "adapter-a")
+            assert claim["task_id"] == "task-1"
+            runtime.bind_session("task-1", "account-a", "adapter-a", "backend-thread-1", claim["claim_epoch"])
             bound = runtime.conversation_status("account-a", "group:100")
             assert bound["backend_session_id"] == "backend-thread-1"
             assert bound["active_tasks"] == 1

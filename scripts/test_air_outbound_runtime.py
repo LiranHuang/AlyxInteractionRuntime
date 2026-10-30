@@ -14,9 +14,10 @@ def _completed(runtime: AirTaskRuntime) -> None:
         'task-1', 'alyx', 'group:1', {'content': 'hello'}, activate=True,
         delivery_context={'request': {'scene': 'group'}},
     )
-    assert runtime.claim('alyx', 'dsh') is not None
-    runtime.bind_session('task-1', 'alyx', 'dsh', 'dsh-session')
-    runtime.complete('task-1', 'alyx', 'dsh', {
+    claim = runtime.claim('alyx', 'dsh')
+    assert claim is not None
+    runtime.bind_session('task-1', 'alyx', 'dsh', 'dsh-session', claim['claim_epoch'])
+    runtime.complete('task-1', 'alyx', 'dsh', claim['claim_epoch'], {
         'contract': MODEL_RESPONSE_CONTRACT,
         'reply': 'answer',
         'safety': 'ok',
@@ -80,3 +81,4 @@ def test_outbound_pump_retries_nonterminal_result() -> None:
 
     with tempfile.TemporaryDirectory() as td:
         asyncio.run(scenario(Path(td) / 'tasks.sqlite3'))
+

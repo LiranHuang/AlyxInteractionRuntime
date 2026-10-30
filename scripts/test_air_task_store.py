@@ -38,21 +38,23 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     store.activate('t', 'alyx', 'group:1')
     assert store.staged('alyx') == []
     assert store.claim('leon', 'adapter') is None
-    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
+    claim = store.claim('alyx', 'adapter')
+    assert claim and {k: claim[k] for k in ('task_id','session_id','payload','backend_session_id')} == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
     store = AirTaskStore(store.db)
-    assert store.claim('alyx', 'adapter') == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
+    claim = store.claim('alyx', 'adapter')
+    assert claim and {k: claim[k] for k in ('task_id','session_id','payload','backend_session_id')} == {'task_id': 't', 'session_id': 'group:1', 'payload': {'text': 'hello'}, 'backend_session_id': ''}
     assert store.claim('alyx', 'other') is None
     assert store.result('t', 'alyx') is None
     with pytest.raises(TaskConflict):
-        store.complete('t', 'alyx', 'other', {'text': 'answer'})
-    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1') == {
+        store.complete('t', 'alyx', 'other', claim['claim_epoch'], {'text': 'answer'})
+    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1', claim['claim_epoch']) == {
         'session_id': 'group:1', 'backend_session_id': 'dsh-session-1',
     }
-    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1')['backend_session_id'] == 'dsh-session-1'
+    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1', claim['claim_epoch'])['backend_session_id'] == 'dsh-session-1'
     with pytest.raises(TaskConflict):
-        store.bind_session('t', 'alyx', 'adapter', 'other-session')
-    store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
-    store.complete('t', 'alyx', 'adapter', {'text': 'answer'})
+        store.bind_session('t', 'alyx', 'adapter', 'other-session', claim['claim_epoch'])
+    store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'answer'})
+    store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'answer'})
     assert store.result('t', 'alyx') == {'text': 'answer'}
     assert store.status('t', 'alyx')['delivery_state'] == 'pending'
     claimed_delivery = store.claim_delivery('alyx', 'air-outbound')
@@ -77,15 +79,13 @@ def test_task_identity_account_isolation_and_reply_idempotency():
         store.mark_delivered('t', 'alyx', 'air-outbound', {'message_id': 'qq-2'})
     assert store.result('t', 'leon') is None
     with pytest.raises(TaskConflict):
-        store.complete('t', 'alyx', 'adapter', {'text': 'different'})
+        store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'different'})
 
     store.submit('t-next', 'alyx', 'group:1', {'text': 'continued'}, delivery_context=delivery)
     store.activate('t-next', 'alyx', 'group:1')
-    assert store.claim('alyx', 'adapter') == {
-        'task_id': 't-next', 'session_id': 'group:1', 'payload': {'text': 'continued'},
-        'backend_session_id': 'dsh-session-1',
-    }
-    store.complete('t-next', 'alyx', 'adapter', {'text': 'continued answer'})
+    next_claim = store.claim('alyx', 'adapter')
+    assert next_claim and next_claim['task_id'] == 't-next' and next_claim['backend_session_id'] == 'dsh-session-1'
+    store.complete('t-next', 'alyx', 'adapter', next_claim['claim_epoch'], {'text': 'continued answer'})
     assert store.result('t-next', 'alyx') == {'text': 'continued answer'}
 
 
@@ -94,16 +94,40 @@ def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
     for task_id in ('bad', 'next'):
         store.submit(task_id, 'alyx', f'private:{task_id}', {'text': task_id})
         store.activate(task_id, 'alyx', f'private:{task_id}')
-    assert store.claim('alyx', 'adapter')['task_id'] == 'bad'
-    store.fail('bad', 'alyx', 'adapter', 'model_response_contract_mismatch')
-    store.fail('bad', 'alyx', 'adapter', 'model_response_contract_mismatch')
+    bad_claim = store.claim('alyx', 'adapter')
+    assert bad_claim['task_id'] == 'bad'
+    store.fail('bad', 'alyx', 'adapter', bad_claim['claim_epoch'], 'model_response_contract_mismatch')
+    store.fail('bad', 'alyx', 'adapter', bad_claim['claim_epoch'], 'model_response_contract_mismatch')
     status = store.status('bad', 'alyx')
     assert status['state'] == 'failed'
     assert status['failure_reason'] == 'model_response_contract_mismatch'
     assert status['delivery_state'] == 'not_applicable'
     with pytest.raises(TaskConflict):
-        store.fail('bad', 'alyx', 'adapter', 'different_reason')
+        store.fail('bad', 'alyx', 'adapter', bad_claim['claim_epoch'], 'different_reason')
     assert store.claim('alyx', 'adapter')['task_id'] == 'next'
+
+
+def test_priority_lease_recovery_fencing_and_dead_letter(monkeypatch):
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    clock = [1_000_000]
+    monkeypatch.setattr(store, '_now_ms', lambda: clock[0])
+    for task_id, task_type in (('proactive', 'group_proactive_topic'), ('chat', 'chat')):
+        store.submit(task_id, 'alyx', f'session:{task_id}', {'task_type': task_type})
+        store.activate(task_id, 'alyx', f'session:{task_id}')
+    chat = store.claim('alyx', 'adapter', lease_ms=5_000, max_attempts=2)
+    assert chat['task_id'] == 'chat'
+    first_epoch = chat['claim_epoch']
+    takeover = store.claim('alyx', 'adapter', lease_ms=5_000, max_attempts=2)
+    assert takeover['claim_epoch'] > first_epoch
+    with pytest.raises(TaskConflict):
+        store.heartbeat('chat', 'alyx', 'adapter', first_epoch, lease_ms=5_000)
+    clock[0] += 5_001
+    proactive = store.claim('alyx', 'other', lease_ms=5_000, max_attempts=2)
+    assert proactive['task_id'] == 'chat' and proactive['claim_attempt'] == 2
+    clock[0] += 5_001
+    next_task = store.claim('alyx', 'other', lease_ms=5_000, max_attempts=2)
+    assert next_task['task_id'] == 'proactive'
+    assert store.status('chat', 'alyx')['state'] == 'dead_letter'
 
 
 def test_staged_recovery_across_connections():
@@ -129,13 +153,14 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
         first.submit('run-1', 'alyx', 'group:1', {'text': 'hello'}, activate=True)
         claimed = first.claim('alyx', 'dsh')
         assert claimed and claimed['backend_session_id'] == ''
-        first.bind_session('run-1', 'alyx', 'dsh', 'dsh-session-1')
+        first.bind_session('run-1', 'alyx', 'dsh', 'dsh-session-1', claimed['claim_epoch'])
         first.close()
 
         recovered = AirTaskRuntime(path)
         assert recovered.claim('alyx', 'dsh')['backend_session_id'] == 'dsh-session-1'
         response = _model_response('answer')
-        recovered.complete('run-1', 'alyx', 'dsh', response)
+        reclaim = recovered.claim('alyx', 'dsh')
+        recovered.complete('run-1', 'alyx', 'dsh', reclaim['claim_epoch'], response)
         assert recovered.result('run-1', 'alyx') == response
         assert recovered.status('run-1', 'alyx')['state'] == 'completed'
         first_delivery = recovered.claim_delivery('alyx', 'air-outbound')
@@ -154,6 +179,7 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
         assert delivered['delivery_attempts'] == 2
         assert delivered['delivery_error'] == ''
         with pytest.raises(TaskConflict):
-            recovered.complete('run-1', 'alyx', 'dsh', _model_response('different'))
+            recovered.complete('run-1', 'alyx', 'dsh', reclaim['claim_epoch'], _model_response('different'))
         assert recovered.claim('leon', 'dsh') is None
         recovered.close()
+

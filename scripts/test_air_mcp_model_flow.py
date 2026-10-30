@@ -102,8 +102,8 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
             claimed = runtime.claim('10001', 'dsh')
             assert claimed is not None and claimed['task_id'] == submitted['task_id']
             assert claimed['payload']['_openclaw_ingress']['transport'] == 'plugin'
-            runtime.bind_session(claimed['task_id'], '10001', 'dsh', 'backend-session')
-            runtime.complete(claimed['task_id'], '10001', 'dsh', _model_response('hello'))
+            runtime.bind_session(claimed['task_id'], '10001', 'dsh', 'backend-session', claimed['claim_epoch'])
+            runtime.complete(claimed['task_id'], '10001', 'dsh', claimed['claim_epoch'], _model_response('hello'))
             delivery = runtime.claim_delivery('10001', 'air-outbound')
             assert delivery is not None
             assert delivery['delivery_context']['request']['scene'] == 'group'
@@ -116,10 +116,11 @@ def test_air_mcp_completion_rejects_unversioned_reply() -> None:
     with tempfile.TemporaryDirectory() as td:
         runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
         runtime.submit('task-1', 'alyx', 'private:1', {'content': 'hello'}, activate=True)
-        assert runtime.claim('alyx', 'dsh') is not None
-        runtime.bind_session('task-1', 'alyx', 'dsh', 'backend-session')
+        claim = runtime.claim('alyx', 'dsh')
+        assert claim is not None
+        runtime.bind_session('task-1', 'alyx', 'dsh', 'backend-session', claim['claim_epoch'])
         try:
-            runtime.complete('task-1', 'alyx', 'dsh', {'reply': 'legacy reply'})
+            runtime.complete('task-1', 'alyx', 'dsh', claim['claim_epoch'], {'reply': 'legacy reply'})
         except ValueError as exc:
             assert 'AIR model response schema mismatch' in str(exc)
         else:
@@ -133,8 +134,9 @@ def test_failed_claim_is_terminal_and_releases_the_adapter_queue() -> None:
         runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
         runtime.submit('bad-task', 'alyx', 'private:1', {'content': 'legacy'}, activate=True)
         runtime.submit('next-task', 'alyx', 'private:2', {'content': 'next'}, activate=True)
-        assert runtime.claim('alyx', 'dsh')['task_id'] == 'bad-task'
-        failed = runtime.fail('bad-task', 'alyx', 'dsh', 'model_request_contract_mismatch')
+        bad_claim = runtime.claim('alyx', 'dsh')
+        assert bad_claim['task_id'] == 'bad-task'
+        failed = runtime.fail('bad-task', 'alyx', 'dsh', bad_claim['claim_epoch'], 'model_request_contract_mismatch')
         assert failed['state'] == 'failed'
         assert failed['failure_reason'] == 'model_request_contract_mismatch'
         assert failed['delivery_state'] == 'not_applicable'
@@ -157,17 +159,17 @@ def test_candidate_validation_uses_the_task_plugin_schema_without_completing() -
             'message_id': 'validate-task', 'task_type': 'chat', 'content': 'hello',
             '_openclaw_ingress': {'account_id': 'alyx'}, '_air_session_id': 'private:1',
         }, {'scene': 'private'})
-        runtime.claim('alyx', 'dsh')
-        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session')
+        claim = runtime.claim('alyx', 'dsh')
+        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session', claim['claim_epoch'])
         invalid = _model_response('invalid')
         invalid['metadata'] = {'affinity': {'delta_affinity': 9}}
-        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', invalid) == {
+        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', claim['claim_epoch'], invalid) == {
             'valid': False, 'reason': 'model_response_contract_mismatch',
         }
         assert runtime.status(submitted['task_id'], 'alyx')['state'] == 'claimed'
         valid = _model_response('valid')
         valid['metadata'] = {'affinity': {'delta_affinity': 1}}
-        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', valid) == {
+        assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', claim['claim_epoch'], valid) == {
             'valid': True, 'reason': '',
         }
         assert runtime.status(submitted['task_id'], 'alyx')['state'] == 'claimed'
@@ -195,18 +197,18 @@ def test_air_mcp_completion_uses_the_exact_contract_stored_with_the_task() -> No
         }, {'scene': 'private'})
         claimed = runtime.claim('alyx', 'dsh')
         assert claimed is not None
-        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session')
+        runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session', claimed['claim_epoch'])
         invalid = _model_response('bad')
         invalid['metadata'] = {'affinity': {'delta_affinity': 8}}
         try:
-            runtime.complete(submitted['task_id'], 'alyx', 'dsh', invalid)
+            runtime.complete(submitted['task_id'], 'alyx', 'dsh', claimed['claim_epoch'], invalid)
         except ValueError as exc:
             assert 'AIR model response schema mismatch' in str(exc)
         else:
             raise AssertionError('task-specific plugin schema was not enforced')
         valid = _model_response('good')
         valid['metadata'] = {'affinity': {'delta_affinity': 2}}
-        runtime.complete(submitted['task_id'], 'alyx', 'dsh', valid)
+        runtime.complete(submitted['task_id'], 'alyx', 'dsh', claimed['claim_epoch'], valid)
         assert runtime.result(submitted['task_id'], 'alyx')['metadata']['affinity']['delta_affinity'] == 2
         runtime.close()
 
@@ -239,19 +241,19 @@ def test_new_tasks_recompile_plugin_schema_while_old_tasks_keep_their_snapshot()
         old_task = runtime.claim('alyx', 'dsh')
         assert old_task is not None and old_task['task_id'] == old['task_id']
         assert old_task['payload']['model_request']['response_contract']['field_owners'] == {}
-        runtime.bind_session(old['task_id'], 'alyx', 'dsh', 'backend-old')
+        runtime.bind_session(old['task_id'], 'alyx', 'dsh', 'backend-old', old_task['claim_epoch'])
         old_reply = _model_response('old')
-        runtime.complete(old['task_id'], 'alyx', 'dsh', old_reply)
+        runtime.complete(old['task_id'], 'alyx', 'dsh', old_task['claim_epoch'], old_reply)
 
         new_task = runtime.claim('alyx', 'dsh')
         assert new_task is not None and new_task['task_id'] == new['task_id']
         assert new_task['payload']['model_request']['response_contract']['field_owners'] == {
             'metadata.affinity': 'persona_progression',
         }
-        runtime.bind_session(new['task_id'], 'alyx', 'dsh', 'backend-new')
+        runtime.bind_session(new['task_id'], 'alyx', 'dsh', 'backend-new', new_task['claim_epoch'])
         new_reply = _model_response('new')
         new_reply['metadata'] = {'affinity': {'delta_affinity': 2}}
-        runtime.complete(new['task_id'], 'alyx', 'dsh', new_reply)
+        runtime.complete(new['task_id'], 'alyx', 'dsh', new_task['claim_epoch'], new_reply)
         assert runtime.result(new['task_id'], 'alyx')['metadata'] == new_reply['metadata']
         runtime.close()
 
@@ -333,3 +335,5 @@ def test_model_result_finalizer_carries_plugin_completion_to_output_pipeline() -
         },
         'model_final_correlation': {},
     }]
+
+

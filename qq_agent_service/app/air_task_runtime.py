@@ -77,13 +77,21 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.staged(account, limit=limit)
 
-    def claim(self, account: str, owner: str) -> dict[str, Any] | None:
+    def claim(self, account: str, owner: str, *, lease_ms: int = 120_000, max_attempts: int = 3) -> dict[str, Any] | None:
         with self._lock:
-            return self._store.claim(account, owner)
+            return self._store.claim(account, owner, lease_ms=lease_ms, max_attempts=max_attempts)
 
-    def bind_session(self, task_id: str, account: str, owner: str, backend_session_id: str) -> dict[str, str]:
+    def heartbeat(self, task_id: str, account: str, owner: str, claim_epoch: int, *, lease_ms: int = 120_000) -> dict[str, int]:
         with self._lock:
-            return self._store.bind_session(task_id, account, owner, backend_session_id)
+            return self._store.heartbeat(task_id, account, owner, claim_epoch, lease_ms=lease_ms)
+
+    def bind_session(self, task_id: str, account: str, owner: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
+        with self._lock:
+            return self._store.bind_session(task_id, account, owner, backend_session_id, claim_epoch)
+
+    def rebind_archived_session(self, task_id: str, account: str, owner: str, expected_backend_session_id: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
+        with self._lock:
+            return self._store.rebind_archived_session(task_id, account, owner, expected_backend_session_id, backend_session_id, claim_epoch)
 
     def resolve_conversation(self, account: str, conversation_id: str) -> dict[str, Any]:
         with self._lock:
@@ -109,28 +117,28 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.conversation_status(account, conversation_id)
 
-    def complete(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            response_contract = self._store.completion_response_contract(task_id, account, owner)
+            response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
             validate_model_response(reply, response_contract)
-            self._store.complete(task_id, account, owner, reply)
+            self._store.complete(task_id, account, owner, claim_epoch, reply)
             status = self._store.status(task_id, account)
             if status is None:
                 raise RuntimeError('AIR task disappeared after completion')
             return status
 
-    def fail(self, task_id: str, account: str, owner: str, reason: str) -> dict[str, Any]:
+    def fail(self, task_id: str, account: str, owner: str, claim_epoch: int, reason: str) -> dict[str, Any]:
         with self._lock:
-            self._store.fail(task_id, account, owner, reason)
+            self._store.fail(task_id, account, owner, claim_epoch, reason)
             status = self._store.status(task_id, account)
             if status is None:
                 raise RuntimeError('AIR task disappeared after failure')
             return status
 
-    def validate_completion(self, task_id: str, account: str, owner: str, reply: dict[str, Any]) -> dict[str, Any]:
+    def validate_completion(self, task_id: str, account: str, owner: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
         """Validate against the immutable task schema without changing task state."""
         with self._lock:
-            response_contract = self._store.completion_response_contract(task_id, account, owner)
+            response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
             try:
                 validate_model_response(reply, response_contract)
             except ValueError:

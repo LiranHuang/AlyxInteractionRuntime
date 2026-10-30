@@ -76,38 +76,52 @@ def task_submit(
 
 
 @mcp.tool(name='air.task.claim')
-def task_claim(account_id: str, adapter_id: str) -> dict[str, Any]:
-    """Claim or recover the one outstanding task owned by a stable adapter."""
+def task_claim(account_id: str, adapter_id: str, lease_ms: int = 120_000) -> dict[str, Any]:
+    """Claim one prioritized task with a renewable lease and fencing epoch."""
     account = _require_account(account_id)
-    return {'task': get_air_task_runtime().claim(account, adapter_id)}
+    return {'task': get_air_task_runtime().claim(account, adapter_id, lease_ms=lease_ms)}
+
+
+@mcp.tool(name='air.task.heartbeat')
+def task_heartbeat(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, lease_ms: int = 120_000) -> dict[str, int]:
+    """Renew an active task lease; stale fencing epochs are rejected."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().heartbeat(task_id, account, adapter_id, claim_epoch, lease_ms=lease_ms)
 
 
 @mcp.tool(name='air.session.bind')
-def session_bind(task_id: str, account_id: str, adapter_id: str, backend_session_id: str) -> dict[str, str]:
+def session_bind(task_id: str, account_id: str, adapter_id: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
     """Bind an AIR session to the backend session used by the claiming adapter."""
     account = _require_account(account_id)
-    return get_air_task_runtime().bind_session(task_id, account, adapter_id, backend_session_id)
+    return get_air_task_runtime().bind_session(task_id, account, adapter_id, backend_session_id, claim_epoch)
+
+
+@mcp.tool(name='air.session.rebind_archived')
+def session_rebind_archived(task_id: str, account_id: str, adapter_id: str, expected_backend_session_id: str, backend_session_id: str, claim_epoch: int) -> dict[str, str]:
+    """Atomically replace a claimed task's expected binding; the adapter verifies archival and no prior admission."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().rebind_archived_session(task_id, account, adapter_id, expected_backend_session_id, backend_session_id, claim_epoch)
 
 
 @mcp.tool(name='air.task.complete')
-def task_complete(task_id: str, account_id: str, adapter_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+def task_complete(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
     """Idempotently return one final backend reply to AIR."""
     account = _require_account(account_id)
-    return get_air_task_runtime().complete(task_id, account, adapter_id, reply)
+    return get_air_task_runtime().complete(task_id, account, adapter_id, claim_epoch, reply)
 
 
 @mcp.tool(name='air.task.fail')
-def task_fail(task_id: str, account_id: str, adapter_id: str, reason: str) -> dict[str, Any]:
+def task_fail(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, reason: str) -> dict[str, Any]:
     """Terminally release one owned task whose model contract cannot be satisfied."""
     account = _require_account(account_id)
-    return get_air_task_runtime().fail(task_id, account, adapter_id, reason)
+    return get_air_task_runtime().fail(task_id, account, adapter_id, claim_epoch, reason)
 
 
 @mcp.tool(name='air.task.validate')
-def task_validate(task_id: str, account_id: str, adapter_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+def task_validate(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
     """Validate a candidate reply against this task's exact dynamic schema."""
     account = _require_account(account_id)
-    return get_air_task_runtime().validate_completion(task_id, account, adapter_id, reply)
+    return get_air_task_runtime().validate_completion(task_id, account, adapter_id, claim_epoch, reply)
 
 
 @mcp.tool(name='air.task.result')
