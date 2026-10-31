@@ -9,7 +9,6 @@ import re
 import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
-from qq_agent_service.app.qq_at_mentions import has_qq_at
 from qq_agent_service.app.message_ids import prompt_message_id
 from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 
@@ -246,23 +245,9 @@ def format_group_reply(
     scene: str,
     delivery_context: Mapping[str, Any] | None = None,
 ) -> str:
-    """Apply adapter-native group reply formatting without AIR policy leakage."""
+    """Preserve model-visible text; targeting is owned by AIR metadata."""
 
-    text = str(reply or '').strip()
-    if scene != 'group':
-        return text
-    if str((delivery_context or {}).get('transport') or '').strip().lower() == 'qqbot':
-        # QQBot replies use the provider message id as the native reply target;
-        # a legacy numeric @ prefix would be rendered as plain text.
-        return text
-    if re.match(r'^\s*(?:MEDIA|AUDIO)\s*:', text, flags=re.IGNORECASE):
-        return text
-    if has_qq_at(text):
-        return text
-    mention = str(user_id or '').strip()
-    if not mention or text.startswith(f'@{mention} '):
-        return text
-    return f'@{mention} {text}'
+    return str(reply or '').strip()
 
 
 def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[str, Any]:

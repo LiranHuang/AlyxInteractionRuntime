@@ -29,9 +29,9 @@ def test_group_audio_reply_is_not_prefixed_before_outbound_parser() -> None:
     assert not formatted.startswith('@LeonYellow AUDIO:')
 
 
-def test_group_text_reply_still_gets_plain_mention_prefix() -> None:
+def test_group_text_reply_does_not_invent_a_mention_target() -> None:
     formatted = main.QQ_ADAPTER_RUNTIME.format_group_reply('收到喵', '534612161', 'group')
-    assert formatted == '@534612161 收到喵'
+    assert formatted == '收到喵'
 
 
 def test_group_text_reply_keeps_explicit_qq_at_prefix() -> None:
@@ -41,7 +41,7 @@ def test_group_text_reply_keeps_explicit_qq_at_prefix() -> None:
 
 def test_group_captioned_media_keeps_standalone_media_line() -> None:
     formatted = main.QQ_ADAPTER_RUNTIME.format_group_reply('资产图来了\nMEDIA:/tmp/assets.jpg', '534612161', 'group')
-    assert formatted == '@534612161 资产图来了\nMEDIA:/tmp/assets.jpg'
+    assert formatted == '资产图来了\nMEDIA:/tmp/assets.jpg'
 
 
 def test_observed_quote_context_uses_adapter_raw_message_id() -> None:
@@ -133,7 +133,7 @@ def test_main_composes_but_does_not_own_air_turn_execution() -> None:
 if __name__ == '__main__':
     test_group_media_reply_is_not_prefixed_before_outbound_parser()
     test_group_audio_reply_is_not_prefixed_before_outbound_parser()
-    test_group_text_reply_still_gets_plain_mention_prefix()
+    test_group_text_reply_does_not_invent_a_mention_target()
     test_group_captioned_media_keeps_standalone_media_line()
     test_observed_quote_context_uses_adapter_raw_message_id()
     test_skill_reply_delivery_payload_reads_suppress_quote()

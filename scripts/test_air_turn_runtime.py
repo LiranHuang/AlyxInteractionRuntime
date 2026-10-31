@@ -305,7 +305,7 @@ def test_model_reply_newlines_split_in_order_only_when_enabled() -> None:
         'air_task:task-split:segment:2',
         'air_task:task-split:segment:3',
     ]
-    assert calls['group_sends'][0][1]['context'].get('suppress_quote') is None
+    assert calls['group_sends'][0][1]['context']['suppress_quote'] is True
     assert calls['group_sends'][1][1]['context']['suppress_quote'] is True
     assert calls['group_sends'][2][1]['context']['suppress_quote'] is True
     assert outcome['terminal'] is True and outcome['delivered'] is True
@@ -467,7 +467,19 @@ def test_runtime_applies_quote_only_and_mention_only_targets() -> None:
     runtime.deliver(_request(), 'mention only', mention_event)
     _args, kwargs = calls['group_sends'][0]
     assert 'quote_message_id' not in kwargs['context']
+    assert kwargs['context']['suppress_quote'] is True
     assert kwargs['mention_user_ids'] == ['534612161']
+
+
+def test_runtime_plain_group_text_has_no_implicit_quote_or_mention() -> None:
+    runtime, calls = _runtime(events=[], suppress_quote=False)
+
+    runtime.deliver(_request(), 'plain text', [])
+
+    _args, kwargs = calls['group_sends'][0]
+    assert kwargs['context']['suppress_quote'] is True
+    assert 'quote_message_id' not in kwargs['context']
+    assert kwargs['mention_user_ids'] == []
 
 
 def test_private_dry_run_keeps_quote_and_never_sends() -> None:

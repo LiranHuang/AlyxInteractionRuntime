@@ -318,6 +318,10 @@ class AirTurnRuntime:
         reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
         if quoted_message_id:
             reply_context['quote_message_id'] = quoted_message_id
+        elif request.scene == 'group':
+            # An inbound message identifies the turn but is not an outbound
+            # reply target. Only validated model metadata may request a quote.
+            reply_context['suppress_quote'] = True
         if direct_reply:
             reply_context['qqma_reply'] = True
             if direct_user_id:
