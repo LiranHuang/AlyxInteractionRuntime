@@ -178,7 +178,8 @@ def _request(*, scene: str = 'group') -> AdapterTurnRequest:
 
 def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] | None = None,
              send_error: bool = False, primary_delivered: bool = True,
-             effect_send_error: bool = False, suppress_quote: bool = True) -> tuple[AirTurnRuntime, dict]:
+             effect_send_error: bool = False, suppress_quote: bool = True,
+             send_result: dict | None = None) -> tuple[AirTurnRuntime, dict]:
     calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'events': []}
     adapter = FakeAdapter()
     audit_events = list(events if events is not None else [{
@@ -200,7 +201,7 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
             raise RuntimeError('transport_down')
         if effect_send_error and len(calls['group_sends']) > 1:
             raise RuntimeError('effect_transport_down')
-        return {'status_code': 200, 'delivered': primary_delivered}
+        return dict(send_result) if send_result is not None else {'status_code': 200, 'delivered': primary_delivered}
 
     def private_send(*args, **kwargs):
         calls['private_sends'].append((args, kwargs))
@@ -208,7 +209,7 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
             raise RuntimeError('transport_down')
         if effect_send_error and len(calls['private_sends']) > 1:
             raise RuntimeError('effect_transport_down')
-        return {'status_code': 200, 'delivered': primary_delivered}
+        return dict(send_result) if send_result is not None else {'status_code': 200, 'delivered': primary_delivered}
 
     deps = AirTurnDependencies(
         handle_message=handle_message,
@@ -282,6 +283,57 @@ def test_completed_mcp_turn_reuses_the_same_outbound_path() -> None:
         },
     })]
     assert outcome['terminal'] is True and outcome['delivered'] is True
+
+
+def test_model_reply_newlines_split_in_order_only_when_enabled() -> None:
+    reply = 'first paragraph\n\nsecond paragraph\r\n\r\nthird paragraph'
+    runtime, calls = _runtime(suppress_quote=False)
+    outcome = runtime.deliver(
+        _request(), reply, _delivery_events(),
+        delivery_source='air_task:task-split',
+        model_output_task_type='chat',
+        split_reply_on_newlines=True,
+    )
+
+    assert [entry[0][1] for entry in calls['group_sends']] == [
+        'formatted:first paragraph',
+        'formatted:second paragraph',
+        'formatted:third paragraph',
+    ]
+    assert [entry[1]['source'] for entry in calls['group_sends']] == [
+        'air_task:task-split:segment:1',
+        'air_task:task-split:segment:2',
+        'air_task:task-split:segment:3',
+    ]
+    assert calls['group_sends'][0][1]['context'].get('suppress_quote') is None
+    assert calls['group_sends'][1][1]['context']['suppress_quote'] is True
+    assert calls['group_sends'][2][1]['context']['suppress_quote'] is True
+    assert outcome['terminal'] is True and outcome['delivered'] is True
+    assert len(outcome['receipt']['segments']) == 3
+    assert any(event == 'air_reply_newline_split' for event, _payload in calls['audits'])
+
+    runtime, calls = _runtime()
+    runtime.deliver(
+        _request(), reply, _delivery_events(),
+        delivery_source='air_task:task-unsplit',
+        model_output_task_type='chat',
+        split_reply_on_newlines=False,
+    )
+    assert [entry[0][1] for entry in calls['group_sends']] == [f'formatted:{reply}']
+
+
+def test_single_newline_stays_in_one_qq_message_when_enabled() -> None:
+    runtime, calls = _runtime()
+    runtime.deliver(
+        _request(), 'line one\nline two', _delivery_events(),
+        delivery_source='air_task:task-single-newline',
+        model_output_task_type='chat',
+        split_reply_on_newlines=True,
+    )
+    assert [entry[0][1] for entry in calls['group_sends']] == [
+        'formatted:line one\nline two',
+    ]
+    assert not any(event == 'air_reply_newline_split' for event, _payload in calls['audits'])
 
 
 def test_plugin_adapter_action_uses_the_same_air_outbound_owner() -> None:
@@ -359,6 +411,65 @@ def test_reply_target_projection_rejects_duplicate_or_cross_group_requests() -> 
     assert reply_target_request([event], scene='group', group_id='other-group') == {}
 
 
+def test_reply_target_projection_supports_quote_and_mention_independently() -> None:
+    quote_only = {
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '-1641305113', 'user_id': '',
+            'mention_user': False, 'group_id': 'group-2',
+        },
+    }
+    mention_only = {
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '', 'user_id': '534612161',
+            'mention_user': True, 'group_id': 'group-2',
+        },
+    }
+    neither = {
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '', 'user_id': '',
+            'mention_user': False, 'group_id': 'group-2',
+        },
+    }
+    assert reply_target_request([quote_only], scene='group', group_id='group-2') == {
+        'message_id': '-1641305113', 'user_id': '', 'mention_user': False,
+    }
+    assert reply_target_request([mention_only], scene='group', group_id='group-2') == {
+        'message_id': '', 'user_id': '534612161', 'mention_user': True,
+    }
+    assert reply_target_request([neither], scene='group', group_id='group-2') == {}
+
+
+def test_runtime_applies_quote_only_and_mention_only_targets() -> None:
+    quote_event = [{
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '-1641305113', 'user_id': '',
+            'mention_user': False, 'group_id': 'group-2',
+        },
+    }]
+    runtime, calls = _runtime(events=quote_event, suppress_quote=False)
+    runtime.deliver(_request(), 'quote only', quote_event)
+    _args, kwargs = calls['group_sends'][0]
+    assert kwargs['context']['quote_message_id'] == '-1641305113'
+    assert kwargs['mention_user_ids'] == []
+
+    mention_event = [{
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '', 'user_id': '534612161',
+            'mention_user': True, 'group_id': 'group-2',
+        },
+    }]
+    runtime, calls = _runtime(events=mention_event, suppress_quote=False)
+    runtime.deliver(_request(), 'mention only', mention_event)
+    _args, kwargs = calls['group_sends'][0]
+    assert 'quote_message_id' not in kwargs['context']
+    assert kwargs['mention_user_ids'] == ['534612161']
+
+
 def test_private_dry_run_keeps_quote_and_never_sends() -> None:
     runtime, calls = _runtime(dry_run=True)
     runtime.execute(_request(scene='private'))
@@ -426,6 +537,37 @@ def test_delivery_effects_are_suppressed_without_confirmed_primary_and_in_dry_ru
     dry_runtime.execute(_request())
     assert dry_calls['group_sends'] == []
     assert dry_calls['events'] == []
+
+
+def test_policy_blocked_outbound_is_terminal_without_claiming_delivery() -> None:
+    runtime, calls = _runtime(primary_delivered=False, send_result={
+        'success': False, 'skipped': True,
+        'reason': 'group_not_allowed', 'delivery_status': 'blocked',
+    })
+    outcome = runtime.deliver(_request(), 'visible reply', [])
+
+    assert outcome == {
+        'terminal': True,
+        'delivered': False,
+        'reason': 'group_not_allowed',
+        'receipt': {
+            'success': False, 'skipped': True,
+            'reason': 'group_not_allowed', 'delivery_status': 'blocked',
+        },
+    }
+
+
+def test_transient_outbound_failure_remains_retryable() -> None:
+    runtime, calls = _runtime(primary_delivered=False)
+    outcome = runtime.deliver(_request(), 'visible reply', [])
+
+    assert len(calls['group_sends']) == 1
+    assert outcome == {
+        'terminal': False,
+        'delivered': False,
+        'reason': 'delivery_failed',
+        'receipt': {'status_code': 200, 'delivered': False},
+    }
 
 
 def test_delivery_effect_send_failure_is_isolated_after_primary() -> None:

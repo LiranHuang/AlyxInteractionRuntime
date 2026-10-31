@@ -16,7 +16,7 @@ from qq_agent_service.app.manager_client import build_manager_payload
 from qq_agent_service.app.outbound_service import build_image_segment, send_group_image, send_group_mixed_text_image, send_group_reply, send_group_segments, send_group_text
 from qq_agent_service.app.qqbot_transport import message_transport
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.state import conversation_key
+from qq_agent_service.app.state import model_conversation_key
 from qq_agent_service.app.time_service import beijing_iso
 
 
@@ -127,7 +127,7 @@ def submit_air_model_task(
     if not current_text:
         raise ValueError('AIR plugin model task has no content')
     speaker = prepared.get('current_speaker') if isinstance(prepared.get('current_speaker'), dict) else {}
-    conversation_id = str(session_id or '').strip() or conversation_key(uid, gid)
+    conversation_id = str(session_id or '').strip() or model_conversation_key(uid, gid)
     task_runtime = get_air_task_runtime()
     session_state = task_runtime.resolve_conversation(resolved_account_id, conversation_id)
     resolved_session_id = str(session_state['session_id'])

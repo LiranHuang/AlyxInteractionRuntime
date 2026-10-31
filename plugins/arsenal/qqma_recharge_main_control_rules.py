@@ -38,8 +38,10 @@ QQMA_MAIN_CONTROL_COORDINATE_CLICK_LINE = (
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE = (
     'rail_icon_identity: 禁止按图标序号、栏目总数或纵向位置推断栏目。只按形状识别：'
     '降落伞吊箱=活动优惠/activity_offer，禁止把降落伞吊箱当作当红爆款；闪光切面钻石=当红爆款/hot；'
-    '重叠百分比便签=优惠/discount；坦克剪影=坦克/tank；立方盒子=集装箱/container。'
-    '哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；金币、奖杯、徽章等其他形状均不得冒充目标栏目。'
+    '重叠百分比便签=优惠/discount；坦克入口是白色横向低矮坦克侧视剪影：上层是较短的炮塔和向右伸出的细炮管，下层是更长更厚的车体/履带，左后部呈阶梯状，两层轮廓都朝右；它正是“上短下长”的扁平装甲车辆剪影，不要求照片级炮塔细节。立方盒子=集装箱/container。'
+    '竖立拳击手套具有腕带和弯曲手指轮廓=社区俱乐部，绝不是坦克；禁止把拳套内部黑白块误认为履带或炮塔。'
+    '识别坦克时先找横向长轴明显大于高度、炮口朝右的扁平车辆轮廓；此语义只用于已进入 shop_page 后识别左侧栏目按钮，绝不能用于 garage_page 的左侧功能栏或车库中央真实坦克，绝不能把坦克科技树、兵营或其他车库功能入口当作商店入口。无法辨认这种整体结构时不得猜测坦克、不得凭位置点击。哪个图标具有橙色底/橙色侧边高亮，哪个就是当前栏目；'
+    '金币、拳套、皇冠、奖杯、徽章等其他形状均不得冒充目标栏目。'
 )
 QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE = (
     'category_start_order: first identify rail shapes and the central title. If the exact next-target icon exists but is not selected, click only that icon and reclassify; never bind a substitute icon to the candidate. Dynamic 活动优惠 may be absent: when no parachute-box icon exists and a different central title is visible, arsenal scan uses category_unavailable instead of clicking. Only when the exact target icon is orange-selected but its title is clipped may scroll_store reacquire it; a matching title verifies category_start.'
@@ -49,7 +51,7 @@ QQMA_MAIN_CONTROL_PAGE_TYPE_OWNER_LINE = (
     'runner 不得推断或覆盖。只有登录页/已登出终态允许 runner 写 page_type=login_page。'
 )
 QQMA_MAIN_CONTROL_SHOP_ENTRY_LINE = (
-    '大厅/车库进入商店时，只能用当前截图选择右上角绿色底白色购物车按钮主体内的 grid_cell；16x24 网格优先选择 C23/C24 子格，不得把固定格子当作跨帧坐标；若进入资源兑换页，先用当前截图选择可见退出控件并等车库稳定后重新识别购物车主体；活动/轮播/促销 popup 必须先关闭，不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
+    '大厅/车库进入商店时，只能用当前截图选择右上角绿色底白色购物车按钮主体内的 grid_cell；16x24 网格优先选择 C23/C24 子格，不得把固定格子当作跨帧坐标。只要 page_type=garage_page，rail_icon_identity 全部停用：禁止点击左侧任何图标，即使它看起来像坦克；车库中央的真实坦克也不是入口。若进入资源兑换页、坦克科技树、兵营或其他非商店页，先用当前截图选择可见退出控件并等车库稳定后重新识别右上购物车主体；活动/轮播/促销 popup 必须先关闭，不要把 popup 绿色 CTA、左侧竖栏箱子图标、右侧活动卡、新闻卡、抽奖卡或推送商品卡当作商店入口。'
 )
 QQMA_MAIN_CONTROL_PUSH_ENTRY_HINT = 'garage_right_promo_panel'
 QQMA_MAIN_CONTROL_PUSH_ENTRY_LINE = (

@@ -28,24 +28,9 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
     "title": "AIR model response v1",
     "type": "object",
     "additionalProperties": False,
-    "required": ["contract", "reply", "safety", "reason", "metadata"],
+    "required": ["contract", "safety", "reason", "metadata"],
     "properties": {
         "contract": {"const": MODEL_RESPONSE_CONTRACT},
-        "reply": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100_000,
-            "description": (
-                "Only user-visible reply text or one exact control token such as "
-                "NO_REPLY or POKE. Never serialize metadata fields inside this string."
-            ),
-            "not": {
-                "pattern": (
-                    r"^\s*(?:话题动作\s*[：:]\s*)?user_id\s*=\s*[^；;\r\n]*[；;]"
-                    r"\s*message_id\s*=\s*[^；;\r\n]*[；;]\s*reply\s*="
-                ),
-            },
-        },
         "safety": {"type": "string", "enum": ["ok", "refused"]},
         "reason": {"type": "string", "maxLength": 2_000},
         "metadata": {
@@ -53,8 +38,6 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
             "additionalProperties": False,
             "properties": {},
         },
-        "profile": {"type": "object"},
-        "backend_used": {"type": "string", "minLength": 1, "maxLength": 128},
     },
 }
 _MODEL_OUTPUT_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -109,8 +92,11 @@ class PromptPlan:
     def render(self) -> str:
         return "\n".join(block.content for block in sorted(self.blocks, key=lambda item: item.priority))
 
+    def ordered_blocks(self) -> list[PromptBlock]:
+        return sorted(self.blocks, key=lambda item: item.priority)
+
     def audit(self) -> dict[str, Any]:
-        ordered = sorted(self.blocks, key=lambda item: item.priority)
+        ordered = self.ordered_blocks()
         return {
             "scene": self.scene,
             "total_chars": len("\n".join(block.content for block in ordered)),
@@ -235,7 +221,7 @@ def prompt_fragments_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]
     return _plugin_prompt_fragments(merged)
 
 
-def message_text_for_payload(payload: dict[str, Any]) -> str:
+def _prompt_plan_for_payload(payload: dict[str, Any]) -> tuple[str, PromptPlan | None]:
     current = str(payload.get("current_user_message", "") or "").strip()
     base = current or str(payload.get("user_input_with_ids", "") or payload.get("user_input_with_user_id", "") or payload.get("content", "") or "")
     speaker = payload.get("current_speaker") if isinstance(payload.get("current_speaker"), dict) else {}
@@ -256,11 +242,9 @@ def message_text_for_payload(payload: dict[str, Any]) -> str:
             )
         plan.add("current_task", ["【当前任务消息】", base], source="payload.current_user_message", priority=90)
         payload["_prompt_plan"] = plan.audit()
-        return plan.render()
+        return base, plan
     if not str(speaker.get("user_id") or "").strip():
-        return base
-    roles = speaker.get("roles") if isinstance(speaker.get("roles"), list) else []
-    role_text = "/".join([str(item) for item in roles if str(item).strip()][:3]) or "normal"
+        return base, None
     group_id = canonical_group_id(speaker.get("group_id") or "")
     is_group = bool(group_id)
     plan = PromptPlan(scene="group_chat" if is_group else "private_chat")
@@ -284,19 +268,41 @@ def message_text_for_payload(payload: dict[str, Any]) -> str:
         if quoted_text:
             quote_lines.append(f"内容: {quoted_text}")
         plan.add("quoted_context", quote_lines, source="payload.quoted_context", priority=50, selected_reason="quoted_context_present")
-    speaker_fields = [f"uid={str(speaker.get('user_id') or '')}"]
-    if is_group:
-        speaker_fields.append(f"gid={group_id}")
-        for label, value in (("card", speaker.get("card")), ("title", speaker.get("title") or speaker.get("special_title")), ("grole", speaker.get("group_role"))):
-            if str(value or "").strip():
-                speaker_fields.append(f"{label}={str(value).strip()}")
-    if str(speaker.get("nickname") or "").strip():
-        speaker_fields.append(f"qq={str(speaker.get('nickname') or '').strip()}")
-    speaker_fields.append(f"role={role_text}")
-    plan.add("speaker_identity", ["【当前发言人】", ";".join(speaker_fields)], source="payload.current_speaker", priority=60)
     plan.add("current_message", ["【当前用户消息】", base], source="payload.current_user_message", priority=100)
     payload["_prompt_plan"] = plan.audit()
-    return plan.render()
+    return base, plan
+
+
+def message_text_for_payload(payload: dict[str, Any]) -> str:
+    base, plan = _prompt_plan_for_payload(payload)
+    return plan.render() if plan is not None else base
+
+
+def model_context_for_payload(payload: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
+    """Separate the visible message body from AIR-owned contextual prompt blocks."""
+    base, plan = _prompt_plan_for_payload(payload)
+    if plan is None:
+        return base, []
+    ordered = plan.ordered_blocks()
+    visible_block_ids = {"current_message", "current_task", "plugin:tick_batch_context"}
+    visible_blocks = [block.content for block in ordered if block.block_id in visible_block_ids]
+    sections = []
+    for block in ordered:
+        if block.block_id in visible_block_ids:
+            continue
+        category = (
+            "quoted_context" if block.block_id == "quoted_context"
+            else "mentioned_users" if block.block_id == "mentioned_users"
+            else "source_identity" if block.block_id == "plugin:speaker_identity"
+            else "plugin_context"
+        )
+        sections.append({
+            "id": block.block_id,
+            "category": category,
+            "summary": block.content.splitlines()[0][:120],
+            "text": block.content,
+        })
+    return "\n\n".join(visible_blocks), sections
 
 
 def image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -382,7 +388,9 @@ def attachments_for_model_direct(
 
 
 def extra_system_prompt_for_payload(payload: dict[str, Any]) -> str:
-    return str(execution_profile_for_payload(payload).get("extra_system_prompt") or "")
+    profile_instructions = str(execution_profile_for_payload(payload).get("extra_system_prompt") or "").strip()
+    task_instructions = str(payload.get("air_business_instructions") or "").strip()
+    return "\n\n".join(filter(None, (profile_instructions, task_instructions)))
 
 
 def model_response_contract(plugin_output_fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -411,7 +419,7 @@ def model_response_contract(plugin_output_fields: list[dict[str, Any]] | None = 
         field_owners[f"metadata.{field_name}"] = plugin
     contract = {
         "contract": MODEL_RESPONSE_CONTRACT,
-        "format": "json_schema",
+        "format": "text_with_optional_json",
         "strict": True,
         "schema": schema,
         "field_owners": field_owners,
@@ -427,20 +435,13 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
     schema = json.dumps(contract["schema"], ensure_ascii=False, separators=(",", ":"))
     return (
         "【AIR 模型回复契约】\n"
-        "本轮最终回复必须只包含一个 JSON 对象，不得添加 Markdown 代码围栏、解释或前后文字。"
-        "对象必须严格匹配以下 JSON Schema；即使拒绝回答也必须返回合法对象。"
-        "reply 只能放最终展示给用户的正文或精确控制词；任何结构化字段都必须放入 metadata，"
-        "禁止把 user_id、message_id、reply 等键再次拼成字符串塞回 reply。\n"
+        "用户可见正文直接输出为纯文本，不得放进 JSON。"
+        "如需返回安全理由、定向目标、群管动作或其他插件字段，在正文后换行，"
+        "并仅在最后一行输出一个严格匹配下列 JSON Schema 的单行 JSON 对象。"
+        "JSON 只供 AIR 和插件运算，不会转发给用户。"
+        "没有任何结构化数据时可以省略 JSON，AIR 仍会直接转发纯文本。"
+        "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。\n"
         f"{schema}"
-    )
-
-
-def model_response_serialization_reminder() -> str:
-    """Keep the transport contract visible at the final user-message boundary."""
-    return (
-        "【AIR 输出格式提醒】本轮最终输出只能是符合已注入 AIR JSON Schema 的一个 JSON 对象；"
-        "不得输出 Markdown、解释或对象外文字。NO_REPLY、POKE 等控制词只能作为 JSON 的 reply 字段值，"
-        "不得裸输出。"
     )
 
 
@@ -450,7 +451,7 @@ def _validated_model_response_contract(response_contract: Any) -> dict[str, Any]
         not isinstance(response_contract, dict)
         or set(response_contract) != {"contract", "format", "strict", "schema", "field_owners"}
         or response_contract.get("contract") != MODEL_RESPONSE_CONTRACT
-        or response_contract.get("format") != "json_schema"
+        or response_contract.get("format") != "text_with_optional_json"
         or response_contract.get("strict") is not True
         or not isinstance(response_contract.get("schema"), dict)
         or not isinstance(response_contract.get("field_owners"), dict)
@@ -501,18 +502,89 @@ def _validated_model_response_contract(response_contract: Any) -> dict[str, Any]
     return response_contract
 
 
-def validate_model_response(reply: Any, response_contract: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Reject any adapter completion that does not match AIR's canonical schema."""
-    if not isinstance(reply, dict):
-        raise ValueError("AIR model response must be a JSON object")
+def _validate_model_annotation(annotation: Any, response_contract: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate the optional internal JSON object against the task snapshot."""
+    if not isinstance(annotation, dict):
+        raise ValueError("AIR model response metadata must be a JSON object")
     contract = _validated_model_response_contract(response_contract or model_response_contract())
     schema = contract["schema"]
     try:
-        Draft202012Validator(schema).validate(reply)
+        Draft202012Validator(schema).validate(annotation)
     except ValidationError as exc:
         location = ".".join(str(part) for part in exc.absolute_path) or "$"
         raise ValueError(f"AIR model response schema mismatch at {location}") from exc
-    return reply
+    return annotation
+
+
+def validate_model_response(output: Any, response_contract: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Split visible text from an optional trailing plugin JSON object.
+
+    Plain text is always a valid visible response.  A complete AIR contract at
+    the end is removed and validated for internal plugin consumption whether
+    it occupies its own line or directly follows the visible text.
+    """
+    if not isinstance(output, str):
+        raise ValueError("AIR model response must be text")
+    raw = output.strip()
+    if not raw:
+        raise ValueError("AIR model response is empty")
+    lines = raw.splitlines()
+    final_line = lines[-1].strip()
+    annotation: dict[str, Any] | None = None
+    visible_text = raw
+    decoder = json.JSONDecoder()
+    # Locate one balanced object at the exact output suffix in linear time.
+    # Scanning backwards is required because nested plugin metadata can contain
+    # arbitrary objects and braces inside JSON strings are not structural.
+    end = len(raw.rstrip())
+    start: int | None = None
+    if end and raw[end - 1] == "}":
+        depth = 0
+        in_string = False
+        for index in range(end - 1, -1, -1):
+            char = raw[index]
+            if char == '"':
+                backslashes = 0
+                cursor = index - 1
+                while cursor >= 0 and raw[cursor] == "\\":
+                    backslashes += 1
+                    cursor -= 1
+                if backslashes % 2 == 0:
+                    in_string = not in_string
+            elif not in_string:
+                if char == "}":
+                    depth += 1
+                elif char == "{":
+                    depth -= 1
+                    if depth == 0:
+                        start = index
+                        break
+    if start is not None:
+        try:
+            candidate, end = decoder.raw_decode(raw, start)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if not raw[end:].strip() and isinstance(candidate, dict) and "contract" in candidate:
+                annotation = _validate_model_annotation(candidate, response_contract)
+                visible_text = raw[:start].rstrip()
+    if annotation is None and final_line.startswith("{") and (
+        MODEL_RESPONSE_CONTRACT in final_line or '"contract"' in final_line
+    ):
+        try:
+            json.loads(final_line)
+        except json.JSONDecodeError as exc:
+            raise ValueError("AIR model response metadata JSON is invalid") from exc
+    if annotation is None:
+        annotation = _validate_model_annotation({
+            "contract": MODEL_RESPONSE_CONTRACT,
+            "safety": "ok",
+            "reason": "",
+            "metadata": {},
+        }, response_contract)
+    if len(visible_text) > 100_000:
+        raise ValueError("AIR model response text is too large")
+    return {"text": visible_text, **annotation}
 
 
 def direct_image_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -540,14 +612,15 @@ def build_model_request(
     profile = execution_profile_for_payload(prompt_payload)
     if profile.get("message_mode") == "current_user_message":
         message = str(prompt_payload.get("current_user_message") or prompt_payload.get("content") or "").strip()
+        context_sections: list[dict[str, str]] = []
     else:
-        message = message_text_for_payload(prompt_payload).strip()
+        message, context_sections = model_context_for_payload(prompt_payload)
+        message = message.strip()
     if not message:
         raise ValueError("AIR model message is empty")
     attachments = attachments_for_model_direct(image_facts)
     if len(attachments) != len(image_facts):
         raise ValueError("AIR image attachment preparation was incomplete")
-    message = f"{message}\n\n{model_response_serialization_reminder()}"
     content: list[dict[str, Any]] = [{"type": "text", "text": message}]
     content.extend({
         "type": "image",
@@ -556,16 +629,17 @@ def build_model_request(
         "name": item["fileName"],
     } for item in attachments)
     response_contract = model_response_contract(plugin_output_fields)
-    extra_system_prompt = "\n\n".join(filter(None, (
-        extra_system_prompt_for_payload(prompt_payload).strip(),
-        model_response_system_prompt(response_contract),
-    )))
+    business_instructions = extra_system_prompt_for_payload(prompt_payload).strip()
+    response_instructions = model_response_system_prompt(response_contract)
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
         "model": str(payload.get("model") or ""),
         "content": content,
-        "extra_system_prompt": extra_system_prompt,
+        "extra_system_prompt": "\n\n".join(filter(None, (business_instructions, response_instructions))),
+        "context_sections": context_sections,
+        "business_instructions": business_instructions,
+        "response_instructions": response_instructions,
         "response_contract": response_contract,
         "prompt_plan": dict(prompt_payload.get("_prompt_plan") or {}) if isinstance(prompt_payload.get("_prompt_plan"), dict) else {},
     }

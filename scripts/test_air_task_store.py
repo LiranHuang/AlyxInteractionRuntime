@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import json
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,16 @@ def _model_response(reply: str) -> dict:
         'metadata': {},
         'backend_used': 'dsh',
     }
+
+
+def _model_output(reply: str) -> str:
+    annotation = {
+        'contract': MODEL_RESPONSE_CONTRACT,
+        'safety': 'ok',
+        'reason': '',
+        'metadata': {},
+    }
+    return f"{reply}\n{json.dumps(annotation, ensure_ascii=False)}"
 
 
 def test_task_identity_account_isolation_and_reply_idempotency():
@@ -107,6 +118,62 @@ def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
     assert store.claim('alyx', 'adapter')['task_id'] == 'next'
 
 
+def test_claim_excludes_tasks_already_active_in_the_same_adapter_process():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    for task_id in ('running', 'next'):
+        store.submit(task_id, 'alyx', f'private:{task_id}', {'text': task_id})
+        store.activate(task_id, 'alyx', f'private:{task_id}')
+    running = store.claim('alyx', 'adapter')
+    assert running['task_id'] == 'running'
+
+    next_task = store.claim(
+        'alyx', 'adapter', excluded_task_ids=(running['task_id'],),
+    )
+
+    assert next_task['task_id'] == 'next'
+    assert store.status('running', 'alyx')['claim_epoch'] == running['claim_epoch']
+    recovered = store.claim('alyx', 'adapter')
+    assert recovered['task_id'] == 'running'
+    assert recovered['claim_epoch'] == running['claim_epoch'] + 1
+
+
+def test_archived_rebind_resets_the_old_backend_output_cursor():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('turn', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('turn', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('turn', 'alyx', 'adapter', 'old-backend', claim['claim_epoch'])
+    store.advance_output_cursor('alyx', 'adapter', 'group:1', 'old-backend', 197)
+
+    store.rebind_archived_session(
+        'turn', 'alyx', 'adapter', 'old-backend', 'new-backend', claim['claim_epoch'],
+    )
+
+    binding = store.list_bindings('alyx', 'adapter')[0]
+    assert binding['backend_session_id'] == 'new-backend'
+    assert binding['output_cursor'] == 0
+
+
+def test_stale_backend_cursor_reconciliation_is_guarded_by_cas_and_latest_seq():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('turn', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('turn', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('turn', 'alyx', 'adapter', 'backend', claim['claim_epoch'])
+    store.advance_output_cursor('alyx', 'adapter', 'group:1', 'backend', 197)
+
+    reconciled = store.reconcile_output_cursor(
+        'alyx', 'adapter', 'group:1', 'backend', 197, 48,
+    )
+
+    assert reconciled['output_cursor'] == 0
+    assert store.list_bindings('alyx', 'adapter')[0]['output_cursor'] == 0
+    with pytest.raises(TaskConflict):
+        store.reconcile_output_cursor('alyx', 'adapter', 'group:1', 'backend', 197, 48)
+    with pytest.raises(ValueError):
+        store.reconcile_output_cursor('alyx', 'adapter', 'group:1', 'backend', 48, 48)
+
+
 def test_delivery_poll_is_read_only_without_new_pending_work():
     store = AirTaskStore(sqlite3.connect(':memory:'))
     statements = []
@@ -182,10 +249,17 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
 
         recovered = AirTaskRuntime(path)
         assert recovered.claim('alyx', 'dsh')['backend_session_id'] == 'dsh-session-1'
-        response = _model_response('answer')
+        response = _model_output('answer')
         reclaim = recovered.claim('alyx', 'dsh')
         recovered.complete('run-1', 'alyx', 'dsh', reclaim['claim_epoch'], response)
-        assert recovered.result('run-1', 'alyx') == response
+        assert recovered.result('run-1', 'alyx') == {
+            'text': 'answer',
+            'contract': MODEL_RESPONSE_CONTRACT,
+            'safety': 'ok',
+            'reason': '',
+            'metadata': {},
+            'backend_used': 'dsh',
+        }
         assert recovered.status('run-1', 'alyx')['state'] == 'completed'
         first_delivery = recovered.claim_delivery('alyx', 'air-outbound')
         assert first_delivery and first_delivery['delivery_attempt'] == 1
@@ -203,7 +277,7 @@ def test_runtime_persists_claim_binding_and_reply_across_restart():
         assert delivered['delivery_attempts'] == 2
         assert delivered['delivery_error'] == ''
         with pytest.raises(TaskConflict):
-            recovered.complete('run-1', 'alyx', 'dsh', reclaim['claim_epoch'], _model_response('different'))
+            recovered.complete('run-1', 'alyx', 'dsh', reclaim['claim_epoch'], _model_output('different'))
         assert recovered.claim('leon', 'dsh') is None
         recovered.close()
 

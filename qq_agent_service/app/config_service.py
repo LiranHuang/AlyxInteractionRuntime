@@ -202,6 +202,18 @@ def group_message_access_decision(group_id: str | int | None) -> tuple[bool, str
     return True, ''
 
 
+def private_message_access_decision() -> tuple[bool, str]:
+    """Return the instance-wide private-message ingress/egress decision."""
+    cfg = load_runtime_config()
+    acl = cfg.get('acl') if isinstance(cfg.get('acl'), dict) else {}
+    enabled = acl.get('private_messages_enabled', True)
+    if not isinstance(enabled, bool):
+        return False, 'private_messages_config_invalid'
+    if not enabled:
+        return False, 'private_messages_disabled'
+    return True, ''
+
+
 def get_config_section(name: str, default: Any = None) -> Any:
     cfg = load_runtime_config()
     value = cfg.get(str(name or '').strip())
@@ -425,17 +437,33 @@ def get_external_dependency_roots() -> dict[str, Path]:
     else:
         project_fallback = SERVICE_ROOT / 'state' / 'plugins' / 'memory' / 'agents' / agent_id
     memory_fallback = project_fallback / 'memory'
+    plugin_state_root = SERVICE_ROOT / 'state' / 'plugins'
     project_root = _resolve_configured_path(str(agent_cfg.get('project_root', '') or ''), project_fallback)
     memory_root = _resolve_configured_path(str(agent_cfg.get('memory_root', '') or ''), memory_fallback)
     knowledge_root = _resolve_configured_path(str(agent_cfg.get('knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
     memory_knowledge_root = _resolve_configured_path(str(agent_cfg.get('memory_knowledge_root', '') or ''), memory_fallback / 'knowledge_base')
     group_memory_root = _resolve_configured_path(str(agent_cfg.get('group_memory_root', '') or ''), memory_root / 'group_memory')
+    persona_state_root = _resolve_configured_path(
+        str(agent_cfg.get('persona_state_root', '') or ''),
+        plugin_state_root / 'persona_progression',
+    )
+    arsenal_knowledge_root = _resolve_configured_path(
+        str(agent_cfg.get('arsenal_knowledge_root', '') or ''),
+        plugin_state_root / 'arsenal' / 'knowledge_base',
+    )
+    weekly_report_context_root = _resolve_configured_path(
+        str(agent_cfg.get('weekly_report_context_root', '') or ''),
+        plugin_state_root / 'weekly_legion_report' / 'group_memory',
+    )
     return {
         'project_root': project_root,
         'memory_root': memory_root,
         'knowledge_root': knowledge_root,
         'memory_knowledge_root': memory_knowledge_root,
         'group_memory_root': group_memory_root,
+        'persona_state_root': persona_state_root,
+        'arsenal_knowledge_root': arsenal_knowledge_root,
+        'weekly_report_context_root': weekly_report_context_root,
     }
 
 
@@ -457,6 +485,18 @@ def get_qqmanager_memory_knowledge_root() -> Path:
 
 def get_qqmanager_group_memory_root() -> Path:
     return get_external_dependency_roots()['group_memory_root']
+
+
+def get_persona_state_root() -> Path:
+    return get_external_dependency_roots()['persona_state_root']
+
+
+def get_arsenal_knowledge_root() -> Path:
+    return get_external_dependency_roots()['arsenal_knowledge_root']
+
+
+def get_weekly_report_context_root() -> Path:
+    return get_external_dependency_roots()['weekly_report_context_root']
 
 
 def get_bot_identity() -> dict[str, str]:

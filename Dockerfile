@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ALYX_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv ca-certificates curl \
+    && apt-get install -y --no-install-recommends python3 python3-pip python3-venv ca-certificates curl libxcb1 libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global --omit=dev "openclaw@${OPENCLAW_VERSION}" \
     && node -e "const p=require('/usr/local/lib/node_modules/openclaw/package.json'); if(p.version!=='${OPENCLAW_VERSION}') throw new Error('unexpected OpenClaw version'); require('fs').accessSync('/usr/local/lib/node_modules/openclaw/dist')"

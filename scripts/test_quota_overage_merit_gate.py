@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from plugins.economy.state import asset_service
 from qq_agent_service.app import router
 from plugins.economy import qqma_quota_overage as quota_overage
+from plugins.economy import plugin as economy_module
 from plugins.economy.plugin import EconomyPlugin
 from qqa_plugin_sdk import PluginServices
 from types import SimpleNamespace
@@ -224,6 +225,75 @@ def test_charge_daily_qqma_access_private_first_ten_free_then_every_five():
     assert {x.get('free_accesses') for x in rows} == {10}
 
 
+def test_insufficient_notice_is_once_until_the_next_positive_charge():
+    control = {'insufficient': True, 'tx': 0}
+
+    def fake_fund_receive_user(user_id, amount, reason, operator_user_id, tx_type='fund_receive'):
+        if control['insufficient']:
+            raise quota_overage.EconomyError('insufficient available merit')
+        control['tx'] += 1
+        return {'available': 4}, {'tx_id': f'tx{control["tx"]}'}
+
+    with TemporaryDirectory() as tmp:
+        state_path = Path(tmp) / 'qqma_daily_access.json'
+        lock_path = Path(tmp) / 'qqma_daily_access.lock'
+        with Patch(quota_overage, 'STATE_PATH', state_path), \
+             Patch(quota_overage, 'LOCK_PATH', lock_path), \
+             Patch(quota_overage, 'fund_receive_user', fake_fund_receive_user), \
+             Patch(quota_overage, 'get_daily_qqma_access_context', lambda *a, **k: {'wallet_available': 0}), \
+             Patch(quota_overage, 'append_audit', lambda *a, **k: None):
+            first = quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18'})
+            repeated = quota_overage.charge_qqma_extra_usage('u1', 'g1', 'image_generation', 'image-1')
+            control['insufficient'] = False
+            paid = quota_overage.charge_daily_qqma_access('u1', 'g1', quota_info={'date': '2026-05-18'})
+            control['insufficient'] = True
+            rearmed = quota_overage.charge_qqma_extra_usage('u1', 'g1', 'image_generation', 'image-2')
+            state = quota_overage._load_json(state_path, {})
+
+    assert first['ok'] is False and first['notify_insufficient'] is True
+    assert repeated['ok'] is False and repeated['notify_insufficient'] is False
+    assert paid['ok'] is True and paid['amount'] == 1 and paid['insufficient_notice_reset'] is True
+    assert rearmed['ok'] is False and rearmed['notify_insufficient'] is True
+    assert state['version'] == 4
+    assert state['insufficient_notices']['u1']['charge_type'] == 'image_generation'
+
+
+def test_economy_plugin_silences_repeated_insufficient_receipts_in_every_lane():
+    economy = EconomyPlugin({
+        'scope': {'default': 'enabled', 'enabled_groups': [], 'disabled_groups': []},
+        'qqma_access': {
+            'group_level_quota': {'enabled': True, 'default_daily_quota': 0},
+            'private_daily_free_accesses': 10,
+            'extra_usage': {'image_generation_cost': 1},
+        },
+    }, services=PluginServices(framework=SimpleNamespace(is_system_master=lambda _user: False)))
+    group_results = iter((
+        {'ok': False, 'error': 'insufficient available merit', 'access_context': {'wallet_available': 0}, 'notify_insufficient': True},
+        {'ok': False, 'error': 'insufficient available merit', 'access_context': {'wallet_available': 0}, 'notify_insufficient': False},
+    ))
+    with Patch(economy_module.group_level_quota, 'check_group_level_quota', lambda *a, **k: {'allowed': False, 'quota': 0, 'used': 1}), \
+         Patch(economy_module, 'charge_daily_qqma_access', lambda *a, **k: next(group_results)):
+        first = economy.qqma_group_access(group_id='g1', user_id='u1', content='问题1', message_id='m1')
+        repeated = economy.qqma_group_access(group_id='g1', user_id='u1', content='问题2', message_id='m2')
+    assert '功勋余额不足' in first['reply']
+    assert repeated['outcome'] == 'deny' and repeated['reply'] == 'NO_REPLY'
+    assert repeated['audit_events'][-1]['payload']['insufficient_notice_sent'] is False
+    repeated_receipt = router._turn_entitlement_receipt_or_none(repeated)
+    assert repeated_receipt is not None and repeated_receipt['allowed'] is False
+    assert repeated_receipt['reply'] == 'NO_REPLY'
+
+    silent_failure = {'ok': False, 'error': 'insufficient available merit', 'access_context': {'wallet_available': 0}, 'notify_insufficient': False}
+    with Patch(economy_module, 'charge_daily_qqma_access', lambda *a, **k: dict(silent_failure)):
+        private = economy.qqma_private_access(user_id='u1', content='私聊问题', message_id='pm1')
+    with Patch(economy_module, 'charge_qqma_extra_usage', lambda *a, **k: dict(silent_failure)):
+        extra = economy.qqma_extra_usage(
+            charge_type='image_generation', label='图片生成', scene='group',
+            user_id='u1', group_id='g1', message_id='im1',
+        )
+    assert private['outcome'] == 'deny' and private['reply'] == 'NO_REPLY'
+    assert extra['outcome'] == 'deny' and extra['reply'] == 'NO_REPLY'
+
+
 def test_private_qqma_access_handler_charges_only_after_the_free_window():
     deductions: list[dict] = []
 
@@ -283,6 +353,8 @@ if __name__ == '__main__':
     test_access_context_explains_no_checkin_and_prior_spend()
     test_charge_daily_qqma_access_charges_first_then_every_five_conversations()
     test_charge_daily_qqma_access_private_first_ten_free_then_every_five()
+    test_insufficient_notice_is_once_until_the_next_positive_charge()
+    test_economy_plugin_silences_repeated_insufficient_receipts_in_every_lane()
     test_private_qqma_access_handler_charges_only_after_the_free_window()
     test_private_qqma_master_access_uses_lightweight_context()
     print('OK: QQMA daily access merit gate verified')

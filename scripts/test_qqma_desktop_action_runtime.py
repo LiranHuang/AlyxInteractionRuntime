@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
+from qq_agent_service.app import openclaw_tool_bridge_paths as bridge_paths
 from qq_agent_service.app import qqma_desktop_action_runtime as runtime
 from plugins.arsenal import arsenal_catalog_update_runner as arsenal_runner
+from plugins.arsenal import qqma_recharge_login_worker as login_worker
+from scripts import windows_runner_broker
 
 
 def _paths(root: Path) -> dict[str, Path]:
@@ -40,6 +43,65 @@ def test_load_persist_and_current_grid_are_capture_bound(tmp_path: Path) -> None
     outside = tmp_path / "outside.png"
     runtime.persist_current_capture(paths, {"screenshot_path": str(outside)})
     assert runtime.current_capture_grid_path(paths) is None
+
+
+def test_docker_artifact_paths_project_to_the_configured_windows_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('ALYX_WINDOWS_REPO_ROOT', r'D:\OpenClawWorkspaces\QQAgent')
+    monkeypatch.setenv('ALYX_WINDOWS_ARTIFACT_ROOT', r'D:\OpenClawWorkspaces\QQAgent\artifacts')
+    monkeypatch.setattr(login_worker, 'QQAGENT_ROOT', Path('/opt/alyx'))
+
+    docker_grid = Path('/opt/alyx/artifacts/arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json')
+    expected = r'D:\OpenClawWorkspaces\QQAgent\artifacts\arsenal_catalog_update_runs\run\store_scans\frame_qqma_grid.json'
+
+    assert bridge_paths.windows_native_path(docker_grid) == expected
+    assert login_worker._windows_path(docker_grid) == expected
+    assert login_worker._local_artifact_path(expected) == docker_grid
+
+
+def test_windows_broker_stops_existing_wotb_before_steam_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    started: list[str] = []
+    stopped = SimpleNamespace(returncode=0, stdout='SUCCESS', stderr='')
+    run = Mock(return_value=stopped)
+    monkeypatch.setattr(windows_runner_broker.subprocess, 'run', run)
+    monkeypatch.setattr(windows_runner_broker.os, 'startfile', started.append)
+    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
+
+    result = windows_runner_broker.handle({
+        'request_id': 'launch-1',
+        'kind': 'steam_launch',
+        'arguments': ['steam://rungameid/444200'],
+        'working_directory': str(tmp_path),
+        'stdout_path': str(tmp_path / 'stdout.log'),
+        'stderr_path': str(tmp_path / 'stderr.log'),
+    }, roots=(tmp_path.resolve(),))
+
+    assert result['ok'] is True
+    assert result['prelaunch_wotb_stop_returncode'] == 0
+    assert run.call_args.args[0] == ['taskkill.exe', '/IM', 'wotblitz.exe', '/T', '/F']
+    assert started == ['steam://rungameid/444200']
+
+
+def test_windows_host_start_uses_the_configured_broker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.update({
+        'runner_host_dir': paths['task_root'] / 'windows_runner_host',
+        'runner_host_request': paths['task_root'] / 'windows_runner_host' / 'request.json',
+        'runner_host_response': paths['task_root'] / 'windows_runner_host' / 'response.json',
+        'runner_host_status': paths['task_root'] / 'windows_runner_host' / 'status.json',
+        'runner_host_stdout': paths['task_root'] / 'windows_runner_host' / 'stdout.log',
+        'runner_host_stderr': paths['task_root'] / 'windows_runner_host' / 'stderr.log',
+    })
+    calls: list[dict[str, object]] = []
+    monkeypatch.setenv(login_worker.WINDOWS_RUNNER_REQUEST_ROOT_ENV, str(tmp_path / 'requests'))
+    monkeypatch.setattr(login_worker, '_request_windows_process_start', lambda **kwargs: calls.append(kwargs) or {'ok': True})
+    checks = iter([False, True])
+    monkeypatch.setattr(login_worker, '_runner_host_is_ready', lambda *_args, **_kwargs: next(checks, True))
+
+    login_worker._start_windows_runner_host(paths)
+
+    assert len(calls) == 1
+    assert calls[0]['kind'] == 'runner_host'
+    assert '--session-root' in calls[0]['arguments']
 
 
 def test_prepare_command_binds_only_current_grid_and_backend_routing(tmp_path: Path) -> None:

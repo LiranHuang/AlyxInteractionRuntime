@@ -108,29 +108,23 @@ def test_mcp_is_official_authenticated_and_not_a_private_dsh_protocol() -> None:
     assert not (ROOT / "compose.dsh.yaml").exists()
 
 
-def test_release_memory_paths_are_persistent_and_instance_scoped(monkeypatch, tmp_path) -> None:
-    _prepare_openclaw_env(monkeypatch, tmp_path)
-    from plugins.memory import group_recent_context
-    from qq_agent_service.app import config_service
-
+def test_retired_memory_plugin_is_not_shipped_or_configured() -> None:
+    dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    plugin_config = (ROOT / "qq_agent_service/config/plugins.yaml").read_text(encoding="utf-8")
     template = ROOT / "release/alyx-runtime/templates/alyx-runtime.runtime-config.yaml.template"
     template_text = template.read_text(encoding="utf-8")
-    state_prefix = "/opt/alyx/qq_agent_service/state/"
-    for instance in ("alpha", "beta"):
-        instance_cfg = yaml.safe_load(
-            template_text.replace("{{ active_agent_id }}", instance).replace(state_prefix, str(tmp_path / instance) + "/")
-        )
-        assert instance_cfg["model_backend"] == {"mode": "air_mcp"}
-        assert set(instance_cfg["external_dependencies"]) == {instance}
-        paths = instance_cfg["external_dependencies"][instance]
-        assert all(paths[key].startswith(str(tmp_path / instance)) for key in ("memory_root", "knowledge_root", "memory_knowledge_root"))
-        monkeypatch.setattr(config_service, "get_active_chat_agent_id", lambda agent=instance: agent)
-        monkeypatch.setattr(config_service, "load_runtime_config", lambda cfg=instance_cfg: cfg)
-        assert group_recent_context.record_group_recent_context("987123", "12345", role="user", text=instance, message_id=instance)
-    alpha = (tmp_path / "alpha/plugins/memory/data/group_recent_context/987123.md").read_text(encoding="utf-8")
-    beta = (tmp_path / "beta/plugins/memory/data/group_recent_context/987123.md").read_text(encoding="utf-8")
-    assert "alpha" in alpha and "beta" not in alpha
-    assert "beta" in beta and "alpha" not in beta
+    assert "plugins/memory/" in dockerignore
+    assert "module: plugins.memory" not in plugin_config
+    assert "- name: memory" not in plugin_config
+    assert "/state/plugins/memory" not in template_text
+    assert "persona_state_root:" not in template_text
+    assert "arsenal_knowledge_root:" in template_text
+    assert "weekly_report_context_root:" in template_text
+    trigger_plugin = (ROOT / "plugins/interaction_trigger/plugin.py").read_text(encoding="utf-8")
+    trigger_runtime = (ROOT / "plugins/interaction_trigger/runtime.py").read_text(encoding="utf-8")
+    assert "memory_service_provider" not in trigger_plugin
+    assert "_MEMORY_SERVICE_PROVIDER" not in trigger_runtime
+    assert "qqma_group_tick10_l2_" not in trigger_runtime
 
 
 def test_selected_agent_owns_its_session_keys_and_model_policy(monkeypatch, tmp_path) -> None:

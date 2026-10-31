@@ -195,6 +195,7 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
                 'current_text': current['current_user_message'],
                 'current_user_message': current['current_user_message'],
                 'current_speaker': current['current_speaker'],
+                'reply_delivery': current['reply_delivery'],
                 'identity_augmentation': current['identity_augmentation'],
             })
         _message_text_for_payload(group)
@@ -207,8 +208,8 @@ def test_dynamic_fixed_blocks_stay_within_scene_budgets() -> None:
     assert group_blocks['plugin:relationship'] <= 540
     assert group_blocks['plugin:alyx_presence'] <= 250
     assert group_blocks['plugin:group_moderation'] <= 130
-    assert group_blocks['reply_strategy'] <= 75
-    assert group_blocks['speaker_identity'] <= 110
+    assert group_blocks['plugin:reply_strategy'] <= 75
+    assert group_blocks['plugin:speaker_identity'] <= 110
     assert private_blocks['plugin:memory_build'] <= 210
     assert '【记忆构建】' in private_message
     assert 'reason:"长期价值"}`' in private_message and 'reason:"长期价值"}}`' not in private_message

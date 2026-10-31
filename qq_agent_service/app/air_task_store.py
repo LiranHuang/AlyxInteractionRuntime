@@ -56,8 +56,16 @@ class AirTaskStore:
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_session_bindings (
             account TEXT NOT NULL, session_id TEXT NOT NULL, owner TEXT NOT NULL,
             backend_session_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
+            output_cursor INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(account, session_id)
         )''')
+        binding_columns = {
+            str(row[1]) for row in self.db.execute('PRAGMA table_info(air_session_bindings)')
+        }
+        if 'output_cursor' not in binding_columns:
+            self.db.execute(
+                'ALTER TABLE air_session_bindings ADD COLUMN output_cursor INTEGER NOT NULL DEFAULT 0'
+            )
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_conversations (
             account TEXT NOT NULL, conversation_id TEXT NOT NULL,
             session_id TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -111,6 +119,89 @@ class AirTaskStore:
         digest = hashlib.sha256(conversation_id.encode('utf-8')).hexdigest()[:32]
         return f'conversation:{digest}{suffix}'
 
+    @staticmethod
+    def _legacy_conversation_matches(canonical: str, candidate: str) -> bool:
+        if canonical.startswith('group:'):
+            group_id = canonical[6:]
+            if not group_id or ':v' in group_id:
+                return False
+            prefix = f'g:{group_id}:u:'
+            return candidate.startswith(prefix) and bool(candidate[len(prefix):])
+        if canonical.startswith('private:'):
+            peer_id = canonical[8:]
+            return bool(peer_id) and ':v' not in peer_id and candidate == f'p:{peer_id}'
+        return False
+
+    def _adopt_legacy_binding_locked(self, account: str, conversation_id: str) -> tuple[str, int, int, str] | None:
+        """Move the freshest legacy conversation onto its canonical identity.
+
+        Updating the conversation row rather than copying its binding preserves the
+        exact backend session and satisfies the unique (account, session_id) owner.
+        Superseded legacy rows stay available for audit but are no longer routed.
+        """
+        if not (conversation_id.startswith('group:') or conversation_id.startswith('private:')):
+            return None
+        candidates = self.db.execute(
+            '''SELECT c.conversation_id,c.session_id,c.generation,c.reset_revision,
+                      c.model_override,b.updated_at_ms,c.updated_at_ms,b.owner,b.backend_session_id
+                 FROM air_conversations AS c
+                 JOIN air_session_bindings AS b
+                   ON b.account=c.account AND b.session_id=c.session_id
+                WHERE c.account=?''',
+            (account,),
+        ).fetchall()
+        matches = [row for row in candidates if self._legacy_conversation_matches(conversation_id, str(row[0]))]
+        if not matches:
+            return None
+        selected = max(matches, key=lambda row: (int(row[5] or 0), int(row[6] or 0), str(row[0])))
+        generation = int(selected[2])
+        session_id = self._rotated_session_id(conversation_id, generation) if generation > 1 else conversation_id
+        now_ms = self._now_ms()
+        self.db.execute(
+            '''INSERT OR IGNORE INTO air_session_bindings(
+                   account,session_id,owner,backend_session_id,updated_at_ms
+               ) VALUES(?,?,?,?,?)''',
+            (account, session_id, str(selected[7]), str(selected[8]), now_ms),
+        )
+        self.db.execute(
+            '''UPDATE air_conversations SET conversation_id=?,session_id=?,updated_at_ms=?
+                 WHERE account=? AND conversation_id=?''',
+            (conversation_id, session_id, now_ms, account, str(selected[0])),
+        )
+        return session_id, generation, int(selected[3]), str(selected[4] or '')
+
+    def _normalize_canonical_session_locked(
+        self,
+        account: str,
+        conversation_id: str,
+        row: tuple[Any, ...],
+    ) -> tuple[str, int, int, str]:
+        session_id, generation, reset_revision, model_override = str(row[0]), int(row[1]), int(row[2]), str(row[3] or '')
+        if not (conversation_id.startswith('group:') or conversation_id.startswith('private:')):
+            return session_id, generation, reset_revision, model_override
+        canonical_session = self._rotated_session_id(conversation_id, generation) if generation > 1 else conversation_id
+        if session_id == canonical_session:
+            return session_id, generation, reset_revision, model_override
+        binding = self.db.execute(
+            '''SELECT owner,backend_session_id,updated_at_ms FROM air_session_bindings
+                 WHERE account=? AND session_id=?''',
+            (account, session_id),
+        ).fetchone()
+        now_ms = self._now_ms()
+        if binding is not None:
+            self.db.execute(
+                '''INSERT OR IGNORE INTO air_session_bindings(
+                       account,session_id,owner,backend_session_id,updated_at_ms
+                   ) VALUES(?,?,?,?,?)''',
+                (account, canonical_session, str(binding[0]), str(binding[1]), max(now_ms, int(binding[2] or 0))),
+            )
+        self.db.execute(
+            '''UPDATE air_conversations SET session_id=?,updated_at_ms=?
+                 WHERE account=? AND conversation_id=? AND session_id=?''',
+            (canonical_session, now_ms, account, conversation_id, session_id),
+        )
+        return canonical_session, generation, reset_revision, model_override
+
     def _ensure_conversation_locked(self, account: str, conversation_id: str) -> tuple[str, int, int, str]:
         row = self.db.execute(
             '''SELECT session_id,generation,reset_revision,model_override
@@ -118,6 +209,9 @@ class AirTaskStore:
             (account, conversation_id),
         ).fetchone()
         if row is None:
+            adopted = self._adopt_legacy_binding_locked(account, conversation_id)
+            if adopted is not None:
+                return adopted
             now_ms = self._now_ms()
             self.db.execute(
                 '''INSERT INTO air_conversations(
@@ -126,7 +220,7 @@ class AirTaskStore:
                 (account, conversation_id, conversation_id, 1, 0, now_ms),
             )
             return conversation_id, 1, 0, ''
-        return str(row[0]), int(row[1]), int(row[2]), str(row[3] or '')
+        return self._normalize_canonical_session_locked(account, conversation_id, row)
 
     @staticmethod
     def _conversation_result(
@@ -293,6 +387,235 @@ class AirTaskStore:
         })
         return status
 
+    def list_bindings(self, account: str, owner: str) -> list[dict[str, Any]]:
+        """Return only the backend sessions owned by one authenticated adapter."""
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        rows = self.db.execute(
+            '''SELECT session_id,backend_session_id,output_cursor,updated_at_ms
+                 FROM air_session_bindings
+                WHERE account=? AND owner=?
+                ORDER BY session_id''',
+            (account, owner),
+        ).fetchall()
+        return [
+            {
+                'session_ref': str(row[0]),
+                'backend_session_id': str(row[1]),
+                'output_cursor': int(row[2] or 0),
+                'updated_at_ms': int(row[3] or 0),
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def _unsolicited_delivery_context(
+        encoded_context: str,
+        *,
+        message_id: str,
+        account: str,
+    ) -> dict[str, Any]:
+        context = json.loads(encoded_context)
+        if not isinstance(context, dict):
+            raise TaskConflict('session delivery route is invalid')
+        request = context.get('request')
+        router = context.get('router')
+        if not isinstance(request, dict) or not isinstance(router, dict):
+            raise TaskConflict('session delivery route is incomplete')
+        request = json.loads(json.dumps(request, ensure_ascii=False))
+        router = json.loads(json.dumps(router, ensure_ascii=False))
+        envelope = request.get('envelope') if isinstance(request.get('envelope'), dict) else {}
+        metadata = envelope.get('metadata') if isinstance(envelope.get('metadata'), dict) else {}
+        envelope['message_id'] = message_id
+        metadata.update({
+            'raw_message_id': '',
+            'account_id': account,
+            'identity_trusted': True,
+        })
+        envelope['metadata'] = metadata
+        envelope['account_ref'] = {'account_id': account}
+        request.update({
+            'envelope': envelope,
+            'raw_text': '',
+            'clean_content': '',
+            'message_segments': [],
+            'ingress_started_at': time.time(),
+            'reply_to_bot_mention': False,
+        })
+        router.update({
+            'content': '',
+            'current_text': '',
+            'message_id': '',
+            'delivery_state': {'prompt_context': {}, 'delivery_effect': None},
+            'task_type': 'backend_proactive',
+        })
+        return {'request': request, 'router': router}
+
+    def advance_output_cursor(
+        self,
+        account: str,
+        owner: str,
+        session_ref: str,
+        backend_session_id: str,
+        cursor: int,
+    ) -> dict[str, Any]:
+        """Persist observation of a backend turn that intentionally has no AIR output."""
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        session_ref = self._identifier(session_ref, 'session')
+        backend_session_id = self._identifier(backend_session_id, 'backend session')
+        if type(cursor) is not int or cursor < 0:
+            raise ValueError('invalid output cursor')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                '''SELECT output_cursor FROM air_session_bindings
+                    WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
+                (account, session_ref, owner, backend_session_id),
+            ).fetchone()
+            if row is None:
+                raise TaskConflict('session binding mismatch')
+            current = int(row[0] or 0)
+            if cursor > current:
+                self.db.execute(
+                    '''UPDATE air_session_bindings SET output_cursor=?,updated_at_ms=?
+                        WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
+                    (cursor, self._now_ms(), account, session_ref, owner, backend_session_id),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return {'session_ref': session_ref, 'output_cursor': max(current, cursor)}
+
+    def reconcile_output_cursor(
+        self,
+        account: str,
+        owner: str,
+        session_ref: str,
+        backend_session_id: str,
+        expected_cursor: int,
+        observed_latest_cursor: int,
+    ) -> dict[str, Any]:
+        """CAS-reset a cursor proven to belong to an older backend event stream."""
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        session_ref = self._identifier(session_ref, 'session')
+        backend_session_id = self._identifier(backend_session_id, 'backend session')
+        if type(expected_cursor) is not int or expected_cursor < 1:
+            raise ValueError('invalid expected output cursor')
+        if type(observed_latest_cursor) is not int or observed_latest_cursor < 0 or expected_cursor <= observed_latest_cursor:
+            raise ValueError('invalid observed backend cursor')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            changed = self.db.execute(
+                '''UPDATE air_session_bindings SET output_cursor=0,updated_at_ms=?
+                    WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?
+                      AND output_cursor=?''',
+                (self._now_ms(), account, session_ref, owner, backend_session_id, expected_cursor),
+            ).rowcount
+            if changed != 1:
+                raise TaskConflict('output cursor reconciliation conflict')
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return {'session_ref': session_ref, 'output_cursor': 0}
+
+    def publish_backend_output(
+        self,
+        *,
+        account: str,
+        owner: str,
+        event_id: str,
+        session_ref: str,
+        backend_session_id: str,
+        cursor: int,
+        reply: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Turn one unsolicited bound-backend output into the canonical AIR delivery job."""
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        event_id = self._identifier(event_id, 'message')
+        session_ref = self._identifier(session_ref, 'session')
+        backend_session_id = self._identifier(backend_session_id, 'backend session')
+        if type(cursor) is not int or cursor < 1:
+            raise ValueError('invalid output cursor')
+        if not isinstance(reply, dict):
+            raise ValueError('invalid reply')
+        task_id = 'air-message-' + hashlib.sha256(
+            f'{account}\0{owner}\0{event_id}'.encode('utf-8'),
+        ).hexdigest()[:48]
+        encoded_reply = json.dumps(reply, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        payload = {
+            'task_type': 'backend_proactive',
+            'source_event_id': event_id,
+            '_air_unsolicited': True,
+        }
+        encoded_payload = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            binding = self.db.execute(
+                '''SELECT output_cursor FROM air_session_bindings
+                    WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
+                (account, session_ref, owner, backend_session_id),
+            ).fetchone()
+            if binding is None:
+                raise TaskConflict('session binding mismatch')
+            existing = self.db.execute(
+                '''SELECT account,session_id,payload,reply,backend_session_id
+                     FROM air_tasks WHERE task_id=?''',
+                (task_id,),
+            ).fetchone()
+            expected = (account, session_ref, encoded_payload, encoded_reply, backend_session_id)
+            if existing is not None:
+                if existing != expected:
+                    raise TaskConflict('message identity collision')
+            else:
+                if cursor <= int(binding[0] or 0):
+                    raise TaskConflict('backend output cursor is stale')
+                route = self.db.execute(
+                    '''SELECT delivery_context FROM air_tasks
+                        WHERE account=? AND session_id=? AND delivery_context!='{}'
+                        ORDER BY updated_at_ms DESC,rowid DESC LIMIT 1''',
+                    (account, session_ref),
+                ).fetchone()
+                if route is None:
+                    raise TaskConflict('session has no AIR delivery route')
+                delivery_context = self._unsolicited_delivery_context(
+                    str(route[0]), message_id=event_id, account=account,
+                )
+                encoded_delivery = json.dumps(
+                    delivery_context, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                )
+                now_ms = self._now_ms()
+                self.db.execute(
+                    '''INSERT INTO air_tasks(
+                           task_id,account,session_id,payload,state,owner,reply,
+                           backend_session_id,created_at_ms,updated_at_ms,
+                           delivery_context,delivery_state,delivery_updated_at_ms,priority
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (
+                        task_id, account, session_ref, encoded_payload, 'completed', owner,
+                        encoded_reply, backend_session_id, now_ms, now_ms,
+                        encoded_delivery, 'pending', now_ms, 100,
+                    ),
+                )
+            self.db.execute(
+                '''UPDATE air_session_bindings
+                      SET output_cursor=MAX(output_cursor,?),updated_at_ms=?
+                    WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
+                (cursor, self._now_ms(), account, session_ref, owner, backend_session_id),
+            )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        status = self.status(task_id, account)
+        if status is None:
+            raise RuntimeError('AIR message disappeared after publication')
+        return status
+
     def submit(
         self,
         task_id: str,
@@ -360,12 +683,17 @@ class AirTaskStore:
         *,
         lease_ms: int = 120_000,
         max_attempts: int = 3,
+        excluded_task_ids: tuple[str, ...] = (),
     ) -> dict[str, Any] | None:
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
         lease_ms = self._lease_ms(lease_ms)
         if type(max_attempts) is not int or not 1 <= max_attempts <= 100:
             raise ValueError('invalid max claim attempts')
+        if not isinstance(excluded_task_ids, tuple) or len(excluded_task_ids) > 64:
+            raise ValueError('invalid excluded task ids')
+        excluded = tuple(dict.fromkeys(self._identifier(value, 'task') for value in excluded_task_ids))
+        exclusion_sql = f" AND task_id NOT IN ({','.join('?' for _ in excluded)})" if excluded else ''
         now_ms = self._now_ms()
         lease_expires_at_ms = now_ms + lease_ms
         self.db.execute('BEGIN IMMEDIATE')
@@ -392,9 +720,9 @@ class AirTaskStore:
             # advancing the fencing epoch, so the prior process becomes stale.
             row = self.db.execute(
                 """SELECT task_id,session_id,payload,backend_session_id,claim_epoch,claim_attempts
-                     FROM air_tasks WHERE account=? AND owner=? AND state='claimed'
-                     ORDER BY priority,rowid LIMIT 1""",
-                (account, owner),
+                     FROM air_tasks WHERE account=? AND owner=? AND state='claimed'"""
+                + exclusion_sql + " ORDER BY priority,rowid LIMIT 1",
+                (account, owner, *excluded),
             ).fetchone()
             if row is not None:
                 epoch = int(row[4] or 0) + 1
@@ -407,9 +735,9 @@ class AirTaskStore:
             else:
                 row = self.db.execute(
                     """SELECT task_id,session_id,payload,backend_session_id,claim_epoch,claim_attempts
-                         FROM air_tasks WHERE account=? AND state='pending'
-                         ORDER BY priority,rowid LIMIT 1""",
-                    (account,),
+                         FROM air_tasks WHERE account=? AND state='pending'"""
+                    + exclusion_sql + " ORDER BY priority,rowid LIMIT 1",
+                    (account, *excluded),
                 ).fetchone()
                 if row:
                     epoch = int(row[4] or 0) + 1
@@ -542,7 +870,7 @@ class AirTaskStore:
             if binding != (owner, expected) or row[3] != expected:
                 raise TaskConflict('session binding mismatch')
             now = self._now_ms()
-            self.db.execute('UPDATE air_session_bindings SET backend_session_id=?,updated_at_ms=? WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?', (replacement, now, account, row[0], owner, expected))
+            self.db.execute('UPDATE air_session_bindings SET backend_session_id=?,output_cursor=0,updated_at_ms=? WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?', (replacement, now, account, row[0], owner, expected))
             self.db.execute('UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=? AND account=? AND owner=? AND state=? AND backend_session_id=?', (replacement, now, task_id, account, owner, 'claimed', expected))
             self.db.commit()
         except BaseException:

@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient
 import app as qqagent_app
 from qq_agent_service.app import config_service, outbound_service
-from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config
+from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, private_message_access_decision
 
 assert str(Path(qqagent_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
 
@@ -63,6 +63,19 @@ def test_unlisted_group_is_rejected_before_capture_and_allowed_group_passes() ->
         config_service.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
         assert group_message_access_decision('1138387947') == (False, 'group_not_allowed')
         assert group_message_access_decision('1072756612') == (True, '')
+    finally:
+        config_service.load_runtime_config = old_load
+
+
+def test_private_message_access_is_instance_wide_and_fail_closed_on_invalid_config() -> None:
+    old_load = config_service.load_runtime_config
+    try:
+        config_service.load_runtime_config = lambda: {'acl': {}}
+        assert private_message_access_decision() == (True, '')
+        config_service.load_runtime_config = lambda: {'acl': {'private_messages_enabled': False}}
+        assert private_message_access_decision() == (False, 'private_messages_disabled')
+        config_service.load_runtime_config = lambda: {'acl': {'private_messages_enabled': 'false'}}
+        assert private_message_access_decision() == (False, 'private_messages_config_invalid')
     finally:
         config_service.load_runtime_config = old_load
 
@@ -190,3 +203,47 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
         main.audit = old_audit
         main.handle_message = old_handle_message
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
+
+
+def test_private_messages_disabled_stops_ingress_and_private_reply_before_transport() -> None:
+    main = _load_main()
+    logs: list[tuple[str, dict]] = []
+    old_load = config_service.load_runtime_config
+    old_audit = main.audit
+    old_outbound_audit = outbound_service.audit
+    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
+    old_transport = outbound_service._outbound_message_transport
+    try:
+        config_service.load_runtime_config = lambda: {'acl': {'private_messages_enabled': False}}
+        main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
+        outbound_service.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
+        outbound_service._outbound_message_transport = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('disabled private delivery must not reach transport'))
+
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
+            'post_type': 'message',
+            'message_type': 'private',
+            'self_id': str(main.BRIDGE_CFG.get('trigger', {}).get('self_id') or ''),
+            'user_id': '534612161',
+            'message_id': 'unit-private-disabled',
+            'raw_message': '这条不应进入 AIR',
+            'message': [{'type': 'text', 'data': {'text': '这条不应进入 AIR'}}],
+        })
+        assert response.status_code == 200, response.text
+        assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'private_messages_disabled'}
+        assert outbound_service.send_private_text('534612161', '不应发送', source='unit-private-disabled') == {
+            'success': False, 'skipped': True, 'reason': 'private_messages_disabled', 'delivery_status': 'blocked',
+        }
+        assert outbound_service.send_private_reply('534612161', '不应回复', source='unit-private-disabled') == {
+            'success': False, 'skipped': True, 'reason': 'private_messages_disabled', 'delivery_status': 'blocked',
+        }
+        event_types = [event_type for event_type, _payload in logs]
+        assert 'inbound_private_message_reception_denied' in event_types, event_types
+        assert 'inbound_snowluma_raw' not in event_types, event_types
+        assert event_types.count('outbound_private_message_access_denied') == 2, event_types
+    finally:
+        config_service.load_runtime_config = old_load
+        main.audit = old_audit
+        outbound_service.audit = old_outbound_audit
+        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
+        outbound_service._outbound_message_transport = old_transport

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import random
 import hashlib
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -21,7 +22,6 @@ _WAKE = threading.Event()
 _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
-_MEMORY_SERVICE_PROVIDER: Callable[[], Any] | None = None
 _MODEL_TASK_SUBMITTER: Callable[..., dict[str, Any]] | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
@@ -80,15 +80,13 @@ def configure(
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     self_user_ids_provider: Callable[[], set[str]] | None = None,
-    memory_service_provider: Callable[[], Any] | None = None,
     model_task_submitter: Callable[..., dict[str, Any]] | None = None,
 ) -> None:
     """Apply the interaction trigger's runtime dependencies."""
     global _PROMPT_FRAGMENT_COLLECTOR, _SELF_USER_IDS_PROVIDER
-    global _MEMORY_SERVICE_PROVIDER, _MODEL_TASK_SUBMITTER
+    global _MODEL_TASK_SUBMITTER
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _SELF_USER_IDS_PROVIDER = self_user_ids_provider
-    _MEMORY_SERVICE_PROVIDER = memory_service_provider
     _MODEL_TASK_SUBMITTER = model_task_submitter
 
 
@@ -221,6 +219,27 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
         return {'submitted': False, 'reason': exc.__class__.__name__}
 
 
+def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> list[str]:
+    entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    rows: list[str] = []
+    for raw in entries[:10]:
+        if not isinstance(raw, dict):
+            continue
+        message_id = prompt_message_id(raw.get('message_id'))
+        user_id = str(raw.get('user_id') or '').strip()
+        text = ' '.join(str(raw.get('text') or '').split())[:420]
+        if message_id and user_id and text:
+            rows.append(f'- message_id={message_id}; user_id={user_id}; text={text}')
+    if not rows:
+        return []
+    batch_id = str(recent_ctx.get('batch_id') or '').strip()
+    return [
+        '【近期未读上下文】',
+        f'batch_id={batch_id} | group_id={group_id} | messages={len(rows)}',
+        *rows,
+    ]
+
+
 def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     poke_candidates = _active_user_ids_from_recent_context(recent_ctx)
     latest_poke_user_id = _latest_active_user_id_from_recent_context(recent_ctx)
@@ -229,18 +248,31 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
     tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
-    message = '\n'.join([
+    action_instructions = '\n'.join([
         '仅根据末尾未读上下文自行选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY；不要等待其他信息。',
         '是否回应、回应哪个话题以及采用哪种动作均由你根据上下文判断；实际回复模态遵循上方策略。',
-        '字段：接续话题填 reply 正文、metadata.user_id=对应用户、metadata.message_id=实际回答的源消息；新话题两字段留空；POKE 填 reply=POKE、user_id∈candidates、message_id 留空；NO_REPLY 填 reply=NO_REPLY 且动作字段留空。',
+        '字段：普通接续或新话题只填 reply 正文，user_id 与 message_id 均留空；明确要 @ 某用户时仅填 user_id，明确要引用某条消息时仅填 message_id；POKE 填 reply=POKE、user_id∈candidates、message_id 留空；NO_REPLY 的动作字段留空。',
         f'reply 不得内嵌字段；POKE candidates={poke_candidate_text}，preferred={preferred_poke_user_id or "none"}（仅建议）。',
     ])
+    message = '\n'.join(_recent_context_prompt_lines(group_id, recent_ctx)).strip()
     source_facts: list[dict[str, Any]] = []
     seen_source_facts: set[tuple[str, str]] = set()
     entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    allowed_reply_targets: list[dict[str, str]] = []
+    seen_reply_targets: set[tuple[str, str]] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
+        target_user_id = str(entry.get('user_id') or '').strip()
+        target_message_id = prompt_message_id(entry.get('message_id'))
+        target_pair = (target_user_id, target_message_id)
+        if (
+            re.fullmatch(r'[0-9]{5,20}', target_user_id) is not None
+            and re.fullmatch(r'-?[0-9]{1,20}', target_message_id) is not None
+            and target_pair not in seen_reply_targets
+        ):
+            seen_reply_targets.add(target_pair)
+            allowed_reply_targets.append({'user_id': target_user_id, 'message_id': target_message_id})
         for raw_fact in entry.get('source_facts') if isinstance(entry.get('source_facts'), list) else []:
             if not isinstance(raw_fact, dict):
                 continue
@@ -259,6 +291,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'content': message,
         'raw_content': message,
         'current_user_message': message,
+        'air_business_instructions': action_instructions,
         'message_id': f'proactive-topic-{batch_id}' if batch_id else f'proactive-topic-{group_id}-{tick_created_at_ms}',
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
@@ -278,7 +311,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
             'poke_rule': 'decide from context whether POKE is appropriate; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; AIR sends only the adapter poke action, no text',
-            'quote_rule': 'when replying to a user-specific prior message, set JSON message_id to the exact source group message_id that the reply actually answers, not merely the newest follow-up/echo in the same topic; set user_id to that QQ user_id so QQA can quote that message without an at segment',
+            'quote_rule': 'user_id or message_id may select a target from the current sealed batch, but never both; ordinary replies leave both empty; AIR rejects historical or unavailable targets',
             'silence_token': 'NO_REPLY',
         },
         'reply_delivery': {
@@ -294,6 +327,7 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'mention_from_metadata_user_id': False,
             'quote_from_metadata_message_id': True,
             'quote_metadata_with_at': True,
+            'allowed_reply_targets': allowed_reply_targets,
         },
     }
     collector = _PROMPT_FRAGMENT_COLLECTOR
@@ -525,11 +559,133 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
         'batch_seal': {key: batch.get(key) for key in ('seal_reason', 'window_started_at', 'window_deadline_at', 'sealed_at')},
     }
 
-def _run_group_batch_l2(batch: dict[str, Any]) -> dict[str, Any]:
-    service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
-    if service is None:
-        raise RuntimeError('memory_plugin_service_unavailable')
-    return service.build_group_batch_l2(batch=batch)
+
+def recent_unread_context_for_message(
+    *,
+    group_id: str,
+    message_id: str,
+    limit: int = GROUP_TICK_BATCH_SIZE,
+) -> dict[str, Any]:
+    """Project the trigger batch containing one direct conversation message.
+
+    Direct @/reply messages are observed before their model payload is assembled.
+    The projection is read-only and stops at the current message, so a concurrent
+    later message cannot leak into this turn's prompt.
+    """
+    gid = _safe_id(group_id)
+    mid = prompt_message_id(message_id)
+    row_limit = max(1, min(int(limit or GROUP_TICK_BATCH_SIZE), GROUP_TICK_BATCH_SIZE))
+    if not gid or not mid:
+        return {}
+
+    with _LOCK:
+        data = _read_state()
+        state = data.get('group_tick_batches') if isinstance(data.get('group_tick_batches'), dict) else {}
+        groups = state.get('groups') if isinstance(state.get('groups'), dict) else {}
+        group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
+        pending = group.get('pending') if isinstance(group.get('pending'), list) else []
+
+        candidates: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+        if pending:
+            candidates.append(({
+                'group_id': gid,
+                'batch_id': '',
+                'seal_reason': 'pending',
+                'window_started_at': group.get('pending_started_at'),
+                'window_deadline_at': group.get('pending_deadline_at'),
+            }, [row for row in pending if isinstance(row, dict)]))
+
+        history = state.get('history') if isinstance(state.get('history'), list) else []
+        for batch in reversed(history):
+            if not isinstance(batch, dict) or str(batch.get('group_id') or '') != gid:
+                continue
+            rows = [row for row in (batch.get('messages') or []) if isinstance(row, dict)]
+            candidates.append((batch, rows))
+
+        for batch, rows in candidates:
+            current_index = next(
+                (index for index, row in enumerate(rows) if prompt_message_id(row.get('message_id')) == mid),
+                -1,
+            )
+            if current_index < 0:
+                continue
+            selected = rows[max(0, current_index + 1 - row_limit):current_index + 1]
+            projection = dict(batch)
+            projection['messages'] = selected
+            projection['message_ids'] = [
+                prompt_message_id(row.get('message_id'))
+                for row in selected
+                if prompt_message_id(row.get('message_id'))
+            ]
+            return _batch_recent_context(projection)
+    return {}
+
+
+def consume_recent_unread_through_message(*, group_id: str, message_id: str) -> dict[str, Any]:
+    """Consume the unread prefix admitted by one direct @/reply AIR turn."""
+    gid = _safe_id(group_id)
+    mid = prompt_message_id(message_id)
+    if not gid or not mid:
+        return {'consumed': False, 'reason': 'missing_identity'}
+
+    with _LOCK:
+        data = _read_state()
+        state = _group_batch_state(data)
+        group = state.get('groups', {}).get(gid)
+        pending = group.get('pending') if isinstance(group, dict) and isinstance(group.get('pending'), list) else []
+        consumed_ids: list[str] = []
+
+        current_index = next(
+            (index for index, row in enumerate(pending)
+             if isinstance(row, dict) and prompt_message_id(row.get('message_id')) == mid),
+            -1,
+        )
+        if current_index >= 0:
+            consumed_ids = [
+                prompt_message_id(row.get('message_id'))
+                for row in pending[:current_index + 1]
+                if isinstance(row, dict) and prompt_message_id(row.get('message_id'))
+            ]
+            group['pending'] = pending[current_index + 1:]
+            _pending_window_metadata(group)
+        else:
+            history = state.get('history') if isinstance(state.get('history'), list) else []
+            for batch in history:
+                if not isinstance(batch, dict) or str(batch.get('group_id') or '') != gid:
+                    continue
+                rows = batch.get('messages') if isinstance(batch.get('messages'), list) else []
+                current_index = next(
+                    (index for index, row in enumerate(rows)
+                     if isinstance(row, dict) and prompt_message_id(row.get('message_id')) == mid),
+                    -1,
+                )
+                if current_index < 0:
+                    continue
+                consumed_ids = [
+                    prompt_message_id(row.get('message_id'))
+                    for row in rows[:current_index + 1]
+                    if isinstance(row, dict) and prompt_message_id(row.get('message_id'))
+                ]
+                remaining = rows[current_index + 1:]
+                if remaining:
+                    replacement = _sealed_batch(
+                        gid, remaining, seal_reason=str(batch.get('seal_reason') or 'direct_turn_remainder'),
+                        sealed_at=float(batch.get('sealed_at') or _now()),
+                        window_started_at=float(batch.get('window_started_at') or 0),
+                        window_deadline_at=float(batch.get('window_deadline_at') or 0),
+                    )
+                    batch.clear()
+                    batch.update(replacement)
+                else:
+                    history.remove(batch)
+                break
+
+        if not consumed_ids:
+            return {'consumed': False, 'reason': 'message_not_unread', 'group_id': gid, 'message_id': mid}
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_now()))
+        _write_state(data)
+        return {'consumed': True, 'group_id': gid, 'message_id': mid, 'message_ids': consumed_ids}
+
 
 def _claim_batch_side(batch: dict[str, Any], side: str, now: float) -> bool:
     batch_id = str(batch.get('batch_id') or '')
@@ -602,7 +758,7 @@ def _merge_processed_group_batches(current: dict[str, Any], processed: dict[str,
     current['group_tick_batches'] = current_state
     return current
 
-def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False, memory_state: str = 'available') -> dict[str, Any]:
+def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides: bool = False) -> dict[str, Any]:
     state = _group_batch_state(data); processed = 0
     drained = 0
     for batch in state.get('history', []):
@@ -611,9 +767,9 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
         if not isinstance(batch, dict):
             continue
         l2_claim_active = batch.get('l2_status') == 'running' and float(batch.get('l2_claim_expires_at') or 0) > now
-        if memory_state == 'disabled' and batch.get('l2_status') not in {'succeeded', 'skipped'} and not l2_claim_active:
+        if batch.get('l2_status') not in {'succeeded', 'skipped'} and not l2_claim_active:
             batch['l2_status'] = 'skipped'
-            batch['l2_result'] = {'skipped': True, 'reason': 'memory_plugin_disabled'}
+            batch['l2_result'] = {'skipped': True, 'reason': 'memory_plugin_retired'}
             batch.pop('l2_claim_expires_at', None)
             batch.pop('next_l2_attempt_at', None)
             if claim_sides:
@@ -621,8 +777,7 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
         if batch.get('tick_status') == 'succeeded' and batch.get('l2_status') in {'succeeded', 'skipped'}:
             continue
         tick_due = batch.get('tick_status') != 'succeeded' and _retry_due(batch, 'tick', now)
-        l2_due = memory_state == 'available' and batch.get('l2_status') not in {'succeeded', 'skipped'} and _retry_due(batch, 'l2', now)
-        if not tick_due and not l2_due:
+        if not tick_due:
             continue
         gid = str(batch.get('group_id') or '')
         if tick_due and (not claim_sides or _claim_batch_side(batch, 'tick', now)):
@@ -641,35 +796,13 @@ def _process_group_tick_batches(data: dict[str, Any], now: float, *, claim_sides
                 audit('qqma_group_tick10_tick_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('tick_attempts'), next_attempt_at=batch.get('next_tick_attempt_at'), error=batch.get('tick_error'))
             if claim_sides:
                 _persist_batch_side(batch, 'tick')
-        if l2_due and (not claim_sides or _claim_batch_side(batch, 'l2', now)):
-            if not claim_sides:
-                batch['l2_attempts'] = int(batch.get('l2_attempts') or 0) + 1
-            try:
-                result = _run_group_batch_l2(batch)
-                if not result.get('ok'):
-                    raise RuntimeError(str(result.get('reason') or 'l2_failed'))
-                batch['l2_status'], batch['l2_result'] = 'succeeded', result
-                batch.pop('next_l2_attempt_at', None); batch.pop('l2_claim_expires_at', None)
-                audit('qqma_group_tick10_l2_succeeded', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), source_message_ids=batch.get('message_ids'), attempts=batch.get('l2_attempts'))
-            except Exception as exc:
-                batch['l2_status'], batch['l2_error'] = 'failed', f'{exc.__class__.__name__}: {str(exc)[:240]}'
-                batch.pop('l2_claim_expires_at', None); _schedule_batch_retry(batch, 'l2', now)
-                audit('qqma_group_tick10_l2_failed', batch_id=batch.get('batch_id'), group_id=safe_group_id(gid), attempts=batch.get('l2_attempts'), next_attempt_at=batch.get('next_l2_attempt_at'), error=batch.get('l2_error'))
-            if claim_sides:
-                _persist_batch_side(batch, 'l2')
         processed += 1
         drained += 1
     return {'processed': processed, 'capped': bool(drained >= GROUP_TICK_MAX_BATCHES_PER_DRAIN)}
 
 def run_once() -> dict[str, Any]:
     now = _now()
-    try:
-        memory_service = _MEMORY_SERVICE_PROVIDER() if _MEMORY_SERVICE_PROVIDER is not None else None
-        memory_state = 'available' if memory_service is not None else 'disabled'
-    except Exception as exc:
-        memory_state = 'unavailable'
-        audit('proactive_memory_service_unavailable', error_type=exc.__class__.__name__)
-    # Batch submission and L2 summarization run outside the ingress state lock.
+    # Batch submission runs outside the ingress state lock.
     # The final merge is keyed by batch_id, so concurrent messages remain intact.
     with _LOCK:
         batch_work = _read_state()
@@ -681,7 +814,6 @@ def run_once() -> dict[str, Any]:
         batch_work,
         now,
         claim_sides=True,
-        memory_state=memory_state,
     )
     group_batch_result['sealed_timeout_batches'] = len(newly_sealed)
     group_batch_result['migrated_pending_deadlines'] = migrated_pending_deadlines

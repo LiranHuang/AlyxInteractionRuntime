@@ -5,6 +5,7 @@ from typing import Any
 
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from qq_agent_service.app.qqbot_transport import message_transport
 
@@ -21,6 +22,12 @@ ALLOWED_ACTIONS = {
 }
 MAX_ACTIONS = 8
 MAX_MUTE_SECONDS = 3 * 24 * 60 * 60
+GROUP_ADMIN_ACTIONS = {
+    'recall', 'mute', 'unmute', 'kick', 'set_group_card', 'set_essence',
+}
+GROUP_OWNER_ACTIONS = {'set_group_special_title'}
+GROUP_MANAGEMENT_ACTIONS = GROUP_ADMIN_ACTIONS | GROUP_OWNER_ACTIONS
+NON_PRIVILEGED_ACTIONS = ALLOWED_ACTIONS - GROUP_MANAGEMENT_ACTIONS
 
 # This capability is offered to QQMA for every group decision input (mentions and
 # proactive ticks alike).  It is deliberately a schema, not a classifier: QQMA
@@ -61,6 +68,61 @@ def _duration_seconds(value: Any) -> int:
 
 def _bounded_text(value: Any, max_chars: int) -> str:
     return preview_text(value, max_chars).strip()
+
+
+def _normalized_group_role(value: Any) -> str:
+    role = str(value or '').strip().lower()
+    if role in {'owner', 'group_owner', '群主'}:
+        return 'owner'
+    if role in {'admin', 'administrator', 'manager', '管理员', '管理'}:
+        return 'admin'
+    if role in {'member', '成员', '普通成员'}:
+        return 'member'
+    return 'unknown'
+
+
+def resolve_bot_group_authority(group_id: str, *, bot_user_id: str = '') -> dict[str, Any]:
+    """Resolve the active bot's real group role for prompt and execution policy."""
+    gid = _digits(group_id)
+    uid = _digits(bot_user_id) or _digits(active_snowluma_account_id(require_ready=False))
+    base = {
+        'ok': False,
+        'group_id': gid,
+        'bot_user_id': uid,
+        'role': 'unknown',
+        'can_manage_group': False,
+        'allowed_actions': sorted(NON_PRIVILEGED_ACTIONS),
+        'reason': '',
+    }
+    if not gid:
+        return {**base, 'reason': 'missing_group_id'}
+    if not uid:
+        return {**base, 'reason': 'bot_identity_unavailable'}
+    try:
+        identity = get_snowluma_client().get_group_member_identity(gid, uid, no_cache=False)
+    except Exception as exc:
+        audit(
+            'qqma_moderation_bot_group_authority_failed',
+            group_id=safe_group_id(gid), bot_user_id=safe_user_id(uid),
+            error_type=exc.__class__.__name__,
+        )
+        return {**base, 'reason': 'bot_group_role_lookup_failed'}
+    role = _normalized_group_role(identity.get('role')) if isinstance(identity, dict) and identity.get('ok') else 'unknown'
+    if role == 'owner':
+        allowed = sorted(ALLOWED_ACTIONS)
+    elif role == 'admin':
+        allowed = sorted(ALLOWED_ACTIONS - GROUP_OWNER_ACTIONS)
+    else:
+        allowed = sorted(NON_PRIVILEGED_ACTIONS)
+    ok = role != 'unknown'
+    return {
+        **base,
+        'ok': ok,
+        'role': role,
+        'can_manage_group': role in {'owner', 'admin'},
+        'allowed_actions': allowed,
+        'reason': '' if ok else str((identity or {}).get('error') or 'bot_group_role_unavailable')[:120],
+    }
 
 
 def reply_user_poke(user_id: str, *, group_id: str = '', dry_run: bool = False) -> dict[str, Any]:
@@ -178,6 +240,7 @@ def apply_qqma_moderation_actions(
     source_group_id = _digits(group_id)
     normalized = normalize_moderation_actions(actions)
     results: list[dict[str, Any]] = []
+    authority_by_group: dict[str, dict[str, Any]] = {}
     if not normalized:
         return results
     for action in normalized:
@@ -218,6 +281,19 @@ def apply_qqma_moderation_actions(
             result.update({'skipped': True, 'reason': 'missing_title'})
             results.append(result)
             continue
+        if not dry_run and kind in GROUP_MANAGEMENT_ACTIONS:
+            authority = authority_by_group.setdefault(gid, resolve_bot_group_authority(gid))
+            result['bot_group_role'] = str(authority.get('role') or 'unknown')
+            if kind in GROUP_OWNER_ACTIONS and authority.get('role') != 'owner':
+                reason = 'bot_group_permission_unavailable' if not authority.get('ok') else 'bot_group_owner_required'
+                result.update({'skipped': True, 'reason': reason})
+                results.append(result)
+                continue
+            if kind in GROUP_ADMIN_ACTIONS and authority.get('role') not in {'owner', 'admin'}:
+                reason = 'bot_group_permission_unavailable' if not authority.get('ok') else 'bot_group_admin_required'
+                result.update({'skipped': True, 'reason': reason})
+                results.append(result)
+                continue
         if dry_run:
             if kind in {'mute', 'set_group_special_title'}:
                 result['duration_seconds'] = int(action.get('duration_seconds') or 0)
@@ -315,6 +391,7 @@ def apply_qqma_moderation_actions(
             ok=bool(item.get('ok')),
             skipped=bool(item.get('skipped')),
             reason=str(item.get('reason') or ''),
+            bot_group_role=str(item.get('bot_group_role') or ''),
             duration_seconds=int(item.get('duration_seconds') or 0),
             status_code=int(item.get('status_code') or 0),
             retcode=item.get('retcode'),

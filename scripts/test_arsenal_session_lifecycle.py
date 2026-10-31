@@ -1004,6 +1004,26 @@ def test_dead_unbound_bootstrap_holds_when_session_absence_is_unproven(
     assert paths['active'].exists()
 
 
+def test_held_unbound_bootstrap_releases_after_operator_proves_session_absent(tmp_path, monkeypatch) -> None:
+    paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
+    lifecycle.hold_run(
+        'run-1',
+        reason='bootstrap_reconciliation_describe_failed:RuntimeError:gateway unavailable',
+        state='CLEANUP_FAILED_HELD',
+    )
+
+    released = lifecycle.release_unsubmitted(
+        'run-1',
+        reason='operator recovery after session absence was verified',
+    )
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert not paths['active'].exists()
+    assert lifecycle.acquire_run('run-2')['lifecycle_epoch'] == released['lifecycle_epoch'] + 1
+
+
 def test_unbound_bootstrap_reconciliation_rejects_wrong_epoch_and_bound_identity(tmp_path, monkeypatch) -> None:
     from qq_agent_service.app import alyx_session_cli as openclaw_cli
 
@@ -2438,3 +2458,80 @@ def test_air_mcp_catalog_session_is_retained_after_business_completion(tmp_path,
     assert complete['state'] == 'COMPLETE'
     assert lifecycle.load_lease()['released_at']
     assert not lifecycle.ACTIVE_RUN_PATH.exists()
+
+
+def test_bootstrap_process_zombie_is_not_alive(tmp_path, monkeypatch) -> None:
+    proc = tmp_path / 'proc' / '43210'
+    proc.mkdir(parents=True)
+    stat = '43210 (python3) Z 1 43210 43210 0 -1 0 0 0 0 0 0 0 0 0 0 20 0 1 0 98765 0 0'
+    (proc / 'stat').write_text(stat, encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_linux_boot_id', lambda: 'boot-test')
+    monkeypatch.setattr(lifecycle, '_linux_process_start_ticks', lambda pid: '98765' if pid == 43210 else '')
+    original_read_text = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if str(path) == '/proc/43210/stat':
+            return original_read_text(proc / 'stat', *args, **kwargs)
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    identity = {'pid': 43210, 'start_ticks': '98765', 'boot_id': 'boot-test'}
+    assert lifecycle._bootstrap_process_alive(identity) is False
+
+
+def test_failed_air_mcp_run_releases_only_with_exact_terminal_task_receipt(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(artifacts / 'runner_status.json', {'run_id': 'run-1', 'terminal': True, 'status': 'aborted_by_qqma'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
+    lifecycle.hold_run('run-1', reason='wrong account', state='BUSINESS_FAILED')
+
+    released = lifecycle.release_failed_retained_run(
+        'run-1', operator_user_id='operator', reason='operator requested restart',
+        air_task_status={
+            'task_id': 'air-task-1', 'state': 'failed', 'owner': 'dsh:alyx',
+            'claim_epoch': 1, 'claim_lease_expires_at_ms': 0,
+            'failure_reason': 'dsh_turn_aborted',
+        },
+    )
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert released['turn']['completion_receipt']['source'] == 'air_task_terminal'
+    assert not active.exists()
+
+
+def test_failed_air_mcp_run_rejects_nonterminal_or_foreign_task_receipt(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(artifacts / 'runner_status.json', {'run_id': 'run-1', 'terminal': True})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
+    lifecycle.hold_run('run-1', reason='wrong account', state='BUSINESS_FAILED')
+
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='air_task_not_terminal'):
+        lifecycle.release_failed_retained_run(
+            'run-1', operator_user_id='operator', reason='restart',
+            air_task_status={
+                'task_id': 'foreign-task', 'state': 'claimed', 'owner': 'dsh:alyx',
+                'claim_lease_expires_at_ms': 123,
+            },
+        )
+    assert lifecycle.load_lease()['released_at'] is None

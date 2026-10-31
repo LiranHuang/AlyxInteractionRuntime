@@ -51,6 +51,10 @@ WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS = 12.0
 WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS = 5.0
 WINDOWS_RUNNER_PYTHON_LAUNCHER = "py"
 WINDOWS_RUNNER_PYTHON_VERSION = "-3.13"
+WINDOWS_REPO_ROOT_ENV = 'ALYX_WINDOWS_REPO_ROOT'
+WINDOWS_ARTIFACT_ROOT_ENV = 'ALYX_WINDOWS_ARTIFACT_ROOT'
+WINDOWS_RUNNER_REQUEST_ROOT_ENV = 'ALYX_WINDOWS_RUNNER_REQUEST_ROOT'
+WINDOWS_RUNNER_BOOTSTRAP_POLL_SECONDS = 0.1
 
 
 def send_private_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -307,6 +311,43 @@ def _runner_host_is_ready(host_paths: dict[str, Path], *, max_age_seconds: float
     return age_seconds <= max_age_seconds
 
 
+def _request_windows_process_start(
+    *, kind: str, arguments: list[str], working_directory: str, stdout_path: Path, stderr_path: Path,
+    stdin_text: str = '', timeout_seconds: float,
+) -> dict[str, Any]:
+    root_text = str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip()
+    if not root_text:
+        raise RuntimeError(f'{WINDOWS_RUNNER_REQUEST_ROOT_ENV} is not configured')
+    request_root = Path(root_text)
+    request_root.mkdir(parents=True, exist_ok=True)
+    request_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    request_path = request_root / f'{request_id}.request.json'
+    response_path = request_root / f'{request_id}.response.json'
+    request_payload = {
+        'schema_version': 1,
+        'request_id': request_id,
+        'kind': str(kind),
+        'executable': WINDOWS_RUNNER_PYTHON_LAUNCHER,
+        'arguments': [str(item) for item in arguments],
+        'working_directory': str(working_directory),
+        'stdout_path': _windows_path(stdout_path),
+        'stderr_path': _windows_path(stderr_path),
+        'stdin_text': str(stdin_text),
+        'created_at': datetime.now(timezone.utc).isoformat(),
+    }
+    temporary = request_path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(request_payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    temporary.replace(request_path)
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    while time.monotonic() < deadline:
+        if response_path.exists():
+            response = json.loads(response_path.read_text(encoding='utf-8'))
+            if isinstance(response, dict) and str(response.get('request_id') or '') == request_id:
+                return response
+        time.sleep(WINDOWS_RUNNER_BOOTSTRAP_POLL_SECONDS)
+    raise TimeoutError(f'windows runner broker timed out for {kind}: {request_id}')
+
+
 def _start_windows_runner_host(paths: dict[str, Path]) -> None:
     if _windows_runner_host_disabled():
         raise RuntimeError('windows runner host disabled')
@@ -322,27 +363,35 @@ def _start_windows_runner_host(paths: dict[str, Path]) -> None:
     cwd = _windows_path(QQAGENT_ROOT)
     host_script = _windows_path(WINDOWS_RUNNER_HOST_PATH)
     session_root = _windows_path(host_paths['dir'])
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        f'$p = Start-Process -FilePath {_ps_quote(WINDOWS_RUNNER_PYTHON_LAUNCHER)} '
-        f'-ArgumentList @({_ps_quote(WINDOWS_RUNNER_PYTHON_VERSION)}, {_ps_quote(host_script)}, "--session-root", {_ps_quote(session_root)}, "--idle-timeout-seconds", "{WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS}") '
-        f'-WorkingDirectory {_ps_quote(cwd)} -WindowStyle Hidden -PassThru; '
-        'Write-Output $p.Id; '
-        'exit 0'
-    )
-    host_paths['stdout'].parent.mkdir(parents=True, exist_ok=True)
-    with host_paths['stdout'].open('a', encoding='utf-8') as stdout_fh, host_paths['stderr'].open('a', encoding='utf-8') as stderr_fh:
-        result = subprocess.run(
-            [_powershell_bin(), '-NoProfile', '-Command', command_text],
-            stdout=stdout_fh,
-            stderr=stderr_fh,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=15,
+    request_root = str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip()
+    if request_root:
+        response = _request_windows_process_start(
+            kind='runner_host',
+            arguments=[WINDOWS_RUNNER_PYTHON_VERSION, host_script, '--session-root', session_root,
+                       '--idle-timeout-seconds', str(WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS)],
+            working_directory=cwd,
+            stdout_path=host_paths['stdout'], stderr_path=host_paths['stderr'],
+            timeout_seconds=WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS,
         )
-    if result.returncode != 0:
-        raise RuntimeError(f'failed to start windows runner host: returncode={result.returncode}')
+        if not response.get('ok'):
+            raise RuntimeError(f'failed to start windows runner host: {response.get("error") or "broker_rejected"}')
+    else:
+        command_text = (
+            f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
+            f'$p = Start-Process -FilePath {_ps_quote(WINDOWS_RUNNER_PYTHON_LAUNCHER)} '
+            f'-ArgumentList @({_ps_quote(WINDOWS_RUNNER_PYTHON_VERSION)}, {_ps_quote(host_script)}, "--session-root", {_ps_quote(session_root)}, "--idle-timeout-seconds", "{WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS}") '
+            f'-WorkingDirectory {_ps_quote(cwd)} -WindowStyle Hidden -PassThru; '
+            'Write-Output $p.Id; '
+            'exit 0'
+        )
+        host_paths['stdout'].parent.mkdir(parents=True, exist_ok=True)
+        with host_paths['stdout'].open('a', encoding='utf-8') as stdout_fh, host_paths['stderr'].open('a', encoding='utf-8') as stderr_fh:
+            result = subprocess.run(
+                [_powershell_bin(), '-NoProfile', '-Command', command_text],
+                stdout=stdout_fh, stderr=stderr_fh, text=True, encoding='utf-8', errors='replace', timeout=15,
+            )
+        if result.returncode != 0:
+            raise RuntimeError(f'failed to start windows runner host: returncode={result.returncode}')
     deadline = time.monotonic() + WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if _runner_host_is_ready(host_paths, max_age_seconds=30.0):
@@ -422,7 +471,25 @@ def _stop_existing_wotb() -> list[dict[str, Any]]:
     return warnings
 
 
+def _configured_windows_path(path: Path | str) -> str:
+    """Project Docker repository/artifact paths onto the configured Windows roots."""
+    value = str(path).replace('\\', '/')
+    mappings = (
+        (str(QQAGENT_ROOT / 'artifacts').replace('\\', '/'), str(os.environ.get(WINDOWS_ARTIFACT_ROOT_ENV) or '').strip()),
+        (str(QQAGENT_ROOT).replace('\\', '/'), str(os.environ.get(WINDOWS_REPO_ROOT_ENV) or '').strip()),
+    )
+    for source, target in mappings:
+        if not target or (value != source and not value.startswith(source.rstrip('/') + '/')):
+            continue
+        suffix = value[len(source):].lstrip('/')
+        return str(Path(target) / Path(suffix)) if suffix else str(Path(target))
+    return ''
+
+
 def _windows_path(path: Path) -> str:
+    configured = _configured_windows_path(path)
+    if configured:
+        return configured
     try:
         result = subprocess.run(
             ['wslpath', '-w', str(path)],
@@ -443,6 +510,11 @@ def _local_artifact_path(value: str) -> Path | None:
     text = str(value or '').strip().replace('\\', '/')
     if not text:
         return None
+    windows_artifact_root = str(os.environ.get(WINDOWS_ARTIFACT_ROOT_ENV) or '').strip().replace('\\', '/')
+    local_artifact_root = str(QQAGENT_ROOT / 'artifacts').replace('\\', '/')
+    if windows_artifact_root and (text == windows_artifact_root or text.startswith(windows_artifact_root.rstrip('/') + '/')):
+        suffix = text[len(windows_artifact_root):].lstrip('/')
+        text = str(Path(local_artifact_root) / Path(suffix)).replace('\\', '/') if suffix else local_artifact_root
     drive_match = re.match(r'^([A-Za-z]):/(.+)$', text)
     if drive_match and os.name != 'nt':
         text = f'/mnt/{drive_match.group(1).lower()}/{drive_match.group(2)}'
@@ -1049,6 +1121,35 @@ def _run_windows_login(
     cwd = _windows_path(QQAGENT_ROOT)
     timing = _windows_path(timing_path)
     prelaunch_warnings: list[dict[str, Any]] = []
+    if str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip():
+        if launch_game:
+            launch = _request_windows_process_start(
+                kind='steam_launch', arguments=[f'steam://rungameid/{STEAM_WOTB_APP_ID}'],
+                working_directory=cwd, stdout_path=timing_path.with_suffix('.launch.stdout.log'),
+                stderr_path=timing_path.with_suffix('.launch.stderr.log'), timeout_seconds=15,
+            )
+            if not launch.get('ok'):
+                raise RuntimeError(f'windows runner broker failed to launch WOTB: {launch.get("error") or "broker_rejected"}')
+        arguments = [
+            WINDOWS_RUNNER_PYTHON_VERSION, _windows_path(QQAGENT_ROOT / 'scripts' / 'steam_wotb_login_once.py'),
+            '--window-title-keyword', 'Blitz', '--timing-output', timing,
+            '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))), '--wait-login-exit-timeout', '45',
+        ]
+        if str(target_server or '').strip():
+            arguments.extend(['--target-server', str(target_server).strip().lower()])
+        if agent_review_path:
+            arguments.extend(['--agent-review-output', _windows_path(agent_review_path)])
+        response = _request_windows_process_start(
+            kind='login', arguments=arguments, working_directory=cwd,
+            stdout_path=timing_path.with_suffix('.stdout.log'), stderr_path=timing_path.with_suffix('.stderr.log'),
+            stdin_text=f'{username}\n{password}\n', timeout_seconds=max(90, int(wait_launch_seconds) + 75),
+        )
+        result = subprocess.CompletedProcess(
+            args=[WINDOWS_RUNNER_PYTHON_LAUNCHER, *arguments], returncode=int(response.get('returncode') or 0),
+            stdout=str(response.get('stdout') or ''), stderr=str(response.get('stderr') or ''),
+        )
+        setattr(result, 'prelaunch_warnings', prelaunch_warnings)
+        return result
     if launch_game:
         prelaunch_warnings = _stop_existing_wotb()
         time.sleep(2)

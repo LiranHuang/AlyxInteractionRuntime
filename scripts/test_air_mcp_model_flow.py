@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import os
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,15 +30,12 @@ from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
 
 
-def _model_response(reply: str) -> dict:
-    return {
-        'contract': MODEL_RESPONSE_CONTRACT,
-        'reply': reply,
-        'safety': 'ok',
-        'reason': '',
-        'metadata': {},
-        'backend_used': 'dsh',
+def _model_response(reply: str, metadata: dict | None = None) -> str:
+    annotation = {
+        'contract': MODEL_RESPONSE_CONTRACT, 'safety': 'ok', 'reason': '',
+        'metadata': dict(metadata or {}),
     }
+    return f"{reply}\n{json.dumps(annotation, ensure_ascii=False)}"
 
 
 def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
@@ -63,8 +61,11 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             assert '_air_delivery_context' not in claimed['payload']
             assert claimed['payload']['content'] == 'hello'
             text = claimed['payload']['model_request']['content'][0]['text']
-            assert 'AIR 输出格式提醒' in text
-            assert 'NO_REPLY' in text and 'JSON 的 reply 字段值' in text
+            assert text == 'hello'
+            response_instructions = claimed['payload']['model_request']['response_instructions']
+            assert 'AIR 模型回复契约' in response_instructions
+            assert '用户可见正文直接输出为纯文本' in response_instructions
+            assert 'JSON 只供 AIR 和插件运算' in response_instructions
         finally:
             runtime.close()
 
@@ -98,7 +99,7 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
                 submitted = framework_bridge.submit_air_model_task(
                     payload, 'group', '20002', '30003', 'notice-1', '',
                 )
-            assert submitted['session_id'] == 'g:30003:u:20002'
+            assert submitted['session_id'] == 'group:30003'
             claimed = runtime.claim('10001', 'dsh')
             assert claimed is not None and claimed['task_id'] == submitted['task_id']
             assert claimed['payload']['_openclaw_ingress']['transport'] == 'plugin'
@@ -122,7 +123,7 @@ def test_air_mcp_completion_rejects_unversioned_reply() -> None:
         try:
             runtime.complete('task-1', 'alyx', 'dsh', claim['claim_epoch'], {'reply': 'legacy reply'})
         except ValueError as exc:
-            assert 'AIR model response schema mismatch' in str(exc)
+            assert str(exc) == 'AIR model response must be text'
         else:
             raise AssertionError('unversioned AIR completion was accepted')
         assert runtime.status('task-1', 'alyx')['state'] == 'claimed'
@@ -161,14 +162,12 @@ def test_candidate_validation_uses_the_task_plugin_schema_without_completing() -
         }, {'scene': 'private'})
         claim = runtime.claim('alyx', 'dsh')
         runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session', claim['claim_epoch'])
-        invalid = _model_response('invalid')
-        invalid['metadata'] = {'affinity': {'delta_affinity': 9}}
+        invalid = _model_response('invalid', {'affinity': {'delta_affinity': 9}})
         assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', claim['claim_epoch'], invalid) == {
             'valid': False, 'reason': 'model_response_contract_mismatch',
         }
         assert runtime.status(submitted['task_id'], 'alyx')['state'] == 'claimed'
-        valid = _model_response('valid')
-        valid['metadata'] = {'affinity': {'delta_affinity': 1}}
+        valid = _model_response('valid', {'affinity': {'delta_affinity': 1}})
         assert runtime.validate_completion(submitted['task_id'], 'alyx', 'dsh', claim['claim_epoch'], valid) == {
             'valid': True, 'reason': '',
         }
@@ -198,16 +197,14 @@ def test_air_mcp_completion_uses_the_exact_contract_stored_with_the_task() -> No
         claimed = runtime.claim('alyx', 'dsh')
         assert claimed is not None
         runtime.bind_session(submitted['task_id'], 'alyx', 'dsh', 'backend-session', claimed['claim_epoch'])
-        invalid = _model_response('bad')
-        invalid['metadata'] = {'affinity': {'delta_affinity': 8}}
+        invalid = _model_response('bad', {'affinity': {'delta_affinity': 8}})
         try:
             runtime.complete(submitted['task_id'], 'alyx', 'dsh', claimed['claim_epoch'], invalid)
         except ValueError as exc:
             assert 'AIR model response schema mismatch' in str(exc)
         else:
             raise AssertionError('task-specific plugin schema was not enforced')
-        valid = _model_response('good')
-        valid['metadata'] = {'affinity': {'delta_affinity': 2}}
+        valid = _model_response('good', {'affinity': {'delta_affinity': 2}})
         runtime.complete(submitted['task_id'], 'alyx', 'dsh', claimed['claim_epoch'], valid)
         assert runtime.result(submitted['task_id'], 'alyx')['metadata']['affinity']['delta_affinity'] == 2
         runtime.close()
@@ -251,10 +248,9 @@ def test_new_tasks_recompile_plugin_schema_while_old_tasks_keep_their_snapshot()
             'metadata.affinity': 'persona_progression',
         }
         runtime.bind_session(new['task_id'], 'alyx', 'dsh', 'backend-new', new_task['claim_epoch'])
-        new_reply = _model_response('new')
-        new_reply['metadata'] = {'affinity': {'delta_affinity': 2}}
+        new_reply = _model_response('new', {'affinity': {'delta_affinity': 2}})
         runtime.complete(new['task_id'], 'alyx', 'dsh', new_task['claim_epoch'], new_reply)
-        assert runtime.result(new['task_id'], 'alyx')['metadata'] == new_reply['metadata']
+        assert runtime.result(new['task_id'], 'alyx')['metadata'] == {'affinity': {'delta_affinity': 2}}
         runtime.close()
 
 
@@ -279,7 +275,7 @@ def test_model_result_finalizer_is_shared_by_sync_and_mcp_paths() -> None:
     ), patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: turns.append(args)):
         reply, observed = router.finalize_model_result(
             payload={'task_type': 'chat', 'debug_backend': 'air_mcp'},
-            result={'reply': 'answer', 'backend_used': 'dsh', 'metadata': {}},
+            result={'text': 'answer', 'backend_used': 'dsh', 'metadata': {}},
             scene='group', user_id='user-1', group_id='group-1', content='hello',
             message_id='message-1', current_text='hello',
             delivery_state={'prompt_context': {}, 'delivery_effect': None},
@@ -319,7 +315,7 @@ def test_model_result_finalizer_carries_plugin_completion_to_output_pipeline() -
                     'flag': 'flag-1',
                 },
             },
-            result={'reply': '{}', 'backend_used': 'dsh', 'metadata': {}},
+            result={'text': '{}', 'backend_used': 'dsh', 'metadata': {}},
             scene='group', user_id='user-1', group_id='group-1', content='review',
             message_id='flag-1', current_text='review',
             delivery_state={'prompt_context': {}, 'delivery_effect': None},
@@ -350,7 +346,7 @@ def test_model_result_finalizer_suppresses_plugin_handled_empty_output() -> None
     ), patch.object(router, '_append_conversation_turn', lambda *args, **kwargs: turns.append(args)):
         reply, observed = router.finalize_model_result(
             payload={'task_type': 'arsenal_catalog_update_dispatch'},
-            result={'reply': 'machine result', 'backend_used': 'dsh', 'metadata': {}},
+            result={'text': 'machine result', 'backend_used': 'dsh', 'metadata': {}},
             scene='private', user_id='user-1', group_id=None, content='catalog task',
             message_id='catalog-1', current_text='catalog task',
             delivery_state={'prompt_context': {}, 'delivery_effect': None},
@@ -373,7 +369,7 @@ def test_model_result_finalizer_keeps_fallback_for_unhandled_empty_output() -> N
     ), patch.object(router, '_append_conversation_turn', lambda *_args, **_kwargs: None):
         reply, _observed = router.finalize_model_result(
             payload={'task_type': 'chat'},
-            result={'reply': 'answer', 'backend_used': 'dsh', 'metadata': {}},
+            result={'text': 'answer', 'backend_used': 'dsh', 'metadata': {}},
             scene='private', user_id='user-1', group_id=None, content='hello',
             message_id='message-1', current_text='hello',
             delivery_state={'prompt_context': {}, 'delivery_effect': None},

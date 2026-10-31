@@ -5,11 +5,16 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.air_model_request import build_model_request, validate_model_response
+from qq_agent_service.app.air_model_request import (
+    build_model_request,
+    model_response_contract,
+    validate_model_response,
+)
 from qq_agent_service.app.air_task_store import AirTaskStore
 
 
@@ -36,6 +41,8 @@ class AirTaskRuntime:
         self.path = Path(path) if path is not None else default_task_database_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._task_available = threading.Condition(self._lock)
+        self._delivery_available = threading.Condition(self._lock)
         self._db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
         self._db.execute('PRAGMA busy_timeout=10000')
         self._db.execute('PRAGMA journal_mode=WAL')
@@ -56,7 +63,7 @@ class AirTaskRuntime:
         activate: bool,
         delivery_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        with self._lock:
+        with self._task_available:
             self._store.submit(
                 task_id, account, session_id, payload,
                 delivery_context=delivery_context,
@@ -66,6 +73,7 @@ class AirTaskRuntime:
             status = self._store.status(task_id, account)
             if status is None:
                 raise RuntimeError('AIR task disappeared after submission')
+            self._task_available.notify_all()
             return status
 
     def activate(self, task_id: str, account: str, session_id: str) -> dict[str, Any]:
@@ -80,9 +88,76 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.staged(account, limit=limit)
 
-    def claim(self, account: str, owner: str, *, lease_ms: int = 120_000, max_attempts: int = 3) -> dict[str, Any] | None:
+    def claim(self, account: str, owner: str, *, lease_ms: int = 120_000, max_attempts: int = 3, excluded_task_ids: tuple[str, ...] = ()) -> dict[str, Any] | None:
         with self._lock:
-            return self._store.claim(account, owner, lease_ms=lease_ms, max_attempts=max_attempts)
+            return self._store.claim(account, owner, lease_ms=lease_ms, max_attempts=max_attempts, excluded_task_ids=excluded_task_ids)
+
+    def wait_and_claim(
+        self,
+        account: str,
+        owner: str,
+        *,
+        lease_ms: int = 120_000,
+        max_attempts: int = 3,
+        wait_seconds: float = 20.0,
+        excluded_task_ids: tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """Claim immediately or wait for the next local durable submission.
+
+        The task store remains the sole task/lease owner.  This condition only
+        removes an idle client polling delay; callers must still reissue a
+        bounded request after timeout for restart recovery.
+        """
+        deadline = time.monotonic() + max(0.0, min(float(wait_seconds), 30.0))
+        with self._task_available:
+            while True:
+                claimed = self._store.claim(
+                    account, owner, lease_ms=lease_ms, max_attempts=max_attempts,
+                    excluded_task_ids=excluded_task_ids,
+                )
+                if claimed is not None:
+                    return claimed
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._task_available.wait(remaining)
+
+    @staticmethod
+    def _message_envelope(account: str, task: dict[str, Any]) -> dict[str, Any]:
+        return {
+            'contract': 'air-message.v1',
+            'message_id': str(task.get('task_id') or ''),
+            'account_id': account,
+            'session_ref': str(task.get('session_id') or ''),
+            'kind': 'turn',
+            'reply_to': None,
+            'payload': dict(task.get('payload') or {}),
+            'backend_session_id': str(task.get('backend_session_id') or ''),
+            'claim_epoch': int(task.get('claim_epoch') or 0),
+            'claim_attempt': int(task.get('claim_attempt') or 0),
+            'claim_lease_expires_at_ms': int(task.get('claim_lease_expires_at_ms') or 0),
+        }
+
+    def receive_message(
+        self,
+        account: str,
+        owner: str,
+        *,
+        lease_ms: int = 120_000,
+        wait_seconds: float = 20.0,
+        excluded_task_ids: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Receive one AIR turn and refresh the adapter's authoritative bindings."""
+        task = self.wait_and_claim(
+            account, owner, lease_ms=lease_ms, wait_seconds=wait_seconds,
+            excluded_task_ids=excluded_task_ids,
+        )
+        with self._lock:
+            bindings = self._store.list_bindings(account, owner)
+        return {
+            'message': self._message_envelope(account, task) if task is not None else None,
+            'bindings': bindings,
+        }
 
     def heartbeat(self, task_id: str, account: str, owner: str, claim_epoch: int, *, lease_ms: int = 120_000) -> dict[str, int]:
         with self._lock:
@@ -120,15 +195,93 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.conversation_status(account, conversation_id)
 
-    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
+    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str) -> dict[str, Any]:
+        with self._delivery_available:
             response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
-            validate_model_response(reply, response_contract)
-            self._store.complete(task_id, account, owner, claim_epoch, reply)
+            result = validate_model_response(output, response_contract)
+            result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
+            self._store.complete(task_id, account, owner, claim_epoch, result)
             status = self._store.status(task_id, account)
             if status is None:
                 raise RuntimeError('AIR task disappeared after completion')
+            self._delivery_available.notify_all()
             return status
+
+    def send_message(
+        self,
+        *,
+        account: str,
+        owner: str,
+        message_id: str,
+        session_ref: str,
+        backend_session_id: str,
+        output: str,
+        cursor: int = 0,
+        reply_to: str = '',
+        claim_epoch: int = 0,
+    ) -> dict[str, Any]:
+        """Accept a correlated reply or an unsolicited output through one contract."""
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise ValueError('AIR message identity is missing')
+        if reply_to:
+            if claim_epoch < 1:
+                raise ValueError('AIR reply has no claim epoch')
+            with self._lock:
+                claimed = self._store.status(reply_to, account)
+                if (
+                    claimed is None
+                    or claimed.get('owner') != owner
+                    or claimed.get('session_id') != session_ref
+                    or claimed.get('backend_session_id') != backend_session_id
+                    or int(claimed.get('claim_epoch') or 0) != claim_epoch
+                ):
+                    raise ValueError('AIR reply binding mismatch')
+                return self.complete(reply_to, account, owner, claim_epoch, output)
+        with self._delivery_available:
+            contract = model_response_contract(self._model_output_fields_provider())
+            result = validate_model_response(output, contract)
+            result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
+            status = self._store.publish_backend_output(
+                account=account,
+                owner=owner,
+                event_id=message_id,
+                session_ref=session_ref,
+                backend_session_id=backend_session_id,
+                cursor=cursor,
+                reply=result,
+            )
+            self._delivery_available.notify_all()
+            return status
+
+    def acknowledge_backend_cursor(
+        self,
+        *,
+        account: str,
+        owner: str,
+        session_ref: str,
+        backend_session_id: str,
+        cursor: int,
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._store.advance_output_cursor(
+                account, owner, session_ref, backend_session_id, cursor,
+            )
+
+    def reconcile_backend_cursor(
+        self,
+        *,
+        account: str,
+        owner: str,
+        session_ref: str,
+        backend_session_id: str,
+        expected_cursor: int,
+        observed_latest_cursor: int,
+    ) -> dict[str, Any]:
+        with self._lock:
+            return self._store.reconcile_output_cursor(
+                account, owner, session_ref, backend_session_id,
+                expected_cursor, observed_latest_cursor,
+            )
 
     def fail(self, task_id: str, account: str, owner: str, claim_epoch: int, reason: str) -> dict[str, Any]:
         with self._lock:
@@ -138,12 +291,12 @@ class AirTaskRuntime:
                 raise RuntimeError('AIR task disappeared after failure')
             return status
 
-    def validate_completion(self, task_id: str, account: str, owner: str, claim_epoch: int, reply: dict[str, Any]) -> dict[str, Any]:
+    def validate_completion(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str) -> dict[str, Any]:
         """Validate against the immutable task schema without changing task state."""
         with self._lock:
             response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
             try:
-                validate_model_response(reply, response_contract)
+                validate_model_response(output, response_contract)
             except ValueError:
                 return {'valid': False, 'reason': 'model_response_contract_mismatch'}
             return {'valid': True, 'reason': ''}
@@ -159,6 +312,21 @@ class AirTaskRuntime:
     def claim_delivery(self, account: str, owner: str) -> dict[str, Any] | None:
         with self._lock:
             return self._store.claim_delivery(account, owner)
+
+    def wait_and_claim_delivery(
+        self, account: str, owner: str, *, wait_seconds: float = 20.0,
+    ) -> dict[str, Any] | None:
+        """Claim a completed task immediately after its durable transition."""
+        deadline = time.monotonic() + max(0.0, min(float(wait_seconds), 30.0))
+        with self._delivery_available:
+            while True:
+                claimed = self._store.claim_delivery(account, owner)
+                if claimed is not None:
+                    return claimed
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._delivery_available.wait(remaining)
 
     def release_delivery(self, task_id: str, account: str, owner: str, error: str) -> None:
         with self._lock:

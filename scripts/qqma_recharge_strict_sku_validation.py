@@ -166,6 +166,7 @@ class StrictSkuValidator:
         run_id: str,
         start_index: int,
         end_index: int,
+        target_sku: str = "",
     ) -> None:
         if not email or not password:
             raise ValueError("QQMA_VALIDATION_EMAIL and QQMA_VALIDATION_PASSWORD are required")
@@ -176,6 +177,7 @@ class StrictSkuValidator:
         self.run_id = run_id
         self.start_index = start_index
         self.end_index = end_index
+        self.target_sku = str(target_sku or "").strip()
         self.order_run_token = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"N{time.time_ns()}P{os.getpid()}"
         self.report_path = RUN_ARTIFACT_ROOT / run_id / "report.json"
         self.report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -393,7 +395,16 @@ class StrictSkuValidator:
 
     def run(self) -> int:
         products = arsenal_catalog.list_products()
-        selected = [(index, products[index - 1]) for index in range(self.start_index, min(self.end_index, len(products)) + 1)]
+        if self.target_sku:
+            selected = [(index, product) for index, product in enumerate(products, start=1) if str(product.get("sku") or "") == self.target_sku]
+            if len(selected) != 1:
+                print(f"TARGET_SKU_NOT_FOUND {self.target_sku}", flush=True)
+                return 3
+        else:
+            selected = [(index, products[index - 1]) for index in range(self.start_index, min(self.end_index, len(products)) + 1)]
+            if not selected:
+                print(f"EMPTY_SELECTION {self.start_index}..{self.end_index} catalog_size={len(products)}", flush=True)
+                return 3
         for index, product in selected:
             print(f"RUN_SKU {index} {product.get('name')} tag={self.product_tag(product)} ${product_price(product)}", flush=True)
             record = self.run_one(index, product)
@@ -406,8 +417,9 @@ class StrictSkuValidator:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run strict QQMA SKU validation without final Steam authorization click.")
-    parser.add_argument("--start-index", type=int, required=True)
-    parser.add_argument("--end-index", type=int, required=True)
+    parser.add_argument("--start-index", type=int, default=1)
+    parser.add_argument("--end-index", type=int, default=0)
+    parser.add_argument("--target-sku", default="", help="Select exactly one catalog product by stable SKU; preferred for acceptance runs.")
     parser.add_argument("--run-id", default=f"{STRICT_RUN_ID_PREFIX}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
     parser.add_argument("--operator-user-id", default=DEFAULT_OPERATOR_USER_ID)
     parser.add_argument("--target-server", default=DEFAULT_TARGET_SERVER)
@@ -416,14 +428,20 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    email = os.environ.get("QQMA_VALIDATION_EMAIL", "")
+    password = os.environ.get("QQMA_VALIDATION_PASSWORD", "")
+    if not email and not password:
+        from plugins.arsenal.arsenal_catalog_update_runner import load_catalog_update_credentials
+        email, password = load_catalog_update_credentials()
     validator = StrictSkuValidator(
-        email=os.environ.get("QQMA_VALIDATION_EMAIL", ""),
-        password=os.environ.get("QQMA_VALIDATION_PASSWORD", ""),
+        email=email,
+        password=password,
         operator_user_id=args.operator_user_id,
         target_server=args.target_server,
         run_id=args.run_id,
         start_index=args.start_index,
         end_index=args.end_index,
+        target_sku=args.target_sku,
     )
     return validator.run()
 

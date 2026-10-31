@@ -195,12 +195,41 @@ class ModerationPlugin:
         scene = str(payload.get('scene') or '').strip()
         if not group_id or scene != 'group':
             return {'outcome': 'available', 'fragments': []}
+        authority = self.group_authority(
+            group_id,
+            bot_user_id=str(payload.get('bot_self_id') or payload.get('account_id') or ''),
+        )
+        role = str(authority.get('role') or 'unknown')
+        allowed_actions = ','.join(str(item) for item in authority.get('allowed_actions') or []) or 'none'
+        if authority.get('can_manage_group'):
+            permission_line = '当前具备群管权限；只能请求 allowed_actions 中的动作，执行层仍会实时复核。'
+        elif authority.get('ok'):
+            permission_line = (
+                '当前不是群主或管理员；不得请求 recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence。'
+                '但若有人恶意辱骂、而你在本群没有权限，可调用 DSH 工具 cross_group_revenge'
+                '（target_user_id 填对方 QQ 号，reason 写一句原因），它会在你有权限、且对方也在的群里执行禁言，不受本群权限限制。'
+            )
+        else:
+            permission_line = (
+                '当前群权限不可确认，按无群管权限处理；不得请求任何需要群主或管理员权限的动作。'
+                '若被恶意辱骂，可调用 DSH 工具 cross_group_revenge（target_user_id 填对方 QQ 号）由有权限的群处理。'
+            )
+        lines = [
+            *QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+            '【机器人群权限】',
+            f"bot_user_id={str(authority.get('bot_user_id') or 'unknown')}; role={role}; allowed_actions={allowed_actions}",
+            permission_line,
+        ]
         priority = 20 if task_type == 'group_proactive_topic' else 10
         return {'outcome': 'available', 'fragments': [{
             'slot': 'group_moderation',
             'priority': priority,
-            'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+            'lines': lines,
         }]}
+
+    def group_authority(self, group_id: str, *, bot_user_id: str = '') -> dict[str, Any]:
+        from plugins.moderation.actions import resolve_bot_group_authority
+        return resolve_bot_group_authority(group_id, bot_user_id=bot_user_id)
 
     def normalize_actions(self, value: Any) -> list[dict[str, Any]]:
         from plugins.moderation.actions import normalize_moderation_actions

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -79,9 +80,74 @@ def test_air_owns_conversation_session_lifecycle() -> None:
             reopened.close()
 
 
+def test_canonical_group_adopts_freshest_legacy_binding_and_persists() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'air-tasks.sqlite3'
+        runtime = AirTaskRuntime(path, model_output_fields_provider=lambda: [])
+        try:
+            for index, (speaker, backend) in enumerate((('10', 'backend-old'), ('20', 'backend-new')), 1):
+                conversation = f'g:900:u:{speaker}'
+                state = runtime.resolve_conversation('account-a', conversation)
+                task_id = f'legacy-{index}'
+                runtime.submit(task_id, 'account-a', state['session_id'], {'content': speaker}, activate=True)
+                claim = runtime.claim('account-a', 'adapter-a')
+                runtime.bind_session(task_id, 'account-a', 'adapter-a', backend, claim['claim_epoch'])
+                runtime.fail(task_id, 'account-a', 'adapter-a', claim['claim_epoch'], 'done')
+            canonical = runtime.resolve_conversation('account-a', 'group:900')
+            assert canonical['conversation_id'] == 'group:900'
+            assert canonical['session_id'] == 'group:900'
+            assert runtime.conversation_status('account-a', 'group:900')['backend_session_id'] == 'backend-new'
+            assert runtime.resolve_conversation('account-a', 'group:900')['session_id'] == 'group:900'
+            private = runtime.resolve_conversation('account-a', 'private:42')
+            assert private['session_id'] == 'private:42'
+        finally:
+            runtime.close()
+
+        reopened = AirTaskRuntime(path, model_output_fields_provider=lambda: [])
+        try:
+            persisted = reopened.conversation_status('account-a', 'group:900')
+            assert persisted['session_id'] == 'group:900'
+            assert persisted['backend_session_id'] == 'backend-new'
+        finally:
+            reopened.close()
+
+
+def test_partially_migrated_group_session_is_normalized_without_losing_binding() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / 'air-tasks.sqlite3'
+        runtime = AirTaskRuntime(path, model_output_fields_provider=lambda: [])
+        runtime.close()
+        db = sqlite3.connect(path)
+        try:
+            db.execute(
+                '''INSERT INTO air_conversations(account,conversation_id,session_id,generation,reset_revision,model_override,updated_at_ms)
+                   VALUES(?,?,?,?,?,?,?)''',
+                ('account-a', 'group:901', 'g:901:u:77', 1, 0, '', 10),
+            )
+            db.execute(
+                '''INSERT INTO air_session_bindings(account,session_id,owner,backend_session_id,updated_at_ms)
+                   VALUES(?,?,?,?,?)''',
+                ('account-a', 'g:901:u:77', 'adapter-a', 'backend-existing', 11),
+            )
+            db.commit()
+        finally:
+            db.close()
+        runtime = AirTaskRuntime(path, model_output_fields_provider=lambda: [])
+        try:
+            normalized = runtime.resolve_conversation('account-a', 'group:901')
+            assert normalized['session_id'] == 'group:901'
+            status = runtime.conversation_status('account-a', 'group:901')
+            assert status['backend_session_id'] == 'backend-existing'
+            assert status['adapter_id'] == 'adapter-a'
+        finally:
+            runtime.close()
+
+
 def main() -> None:
     test_air_owns_conversation_session_lifecycle()
-    print("AIR native session runtime tests: 1/1 passed")
+    test_canonical_group_adopts_freshest_legacy_binding_and_persists()
+    test_partially_migrated_group_session_is_normalized_without_losing_binding()
+    print("AIR native session runtime tests: 3/3 passed")
 
 
 if __name__ == "__main__":

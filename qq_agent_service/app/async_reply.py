@@ -5,7 +5,7 @@ from collections import defaultdict
 
 from qq_agent_service.app.config_service import load_runtime_config
 from qq_agent_service.app.manager_client import classify_task_type
-from qq_agent_service.app.state import conversation_key
+from qq_agent_service.app.state import model_conversation_key
 
 _LOCK = threading.Lock()
 _RUNNING: dict[str, int] = defaultdict(int)
@@ -17,7 +17,7 @@ def load_config() -> dict:
 
 def should_async(scene: str, content: str, user_id: str | None, group_id: str | None, skip_cache: bool = False) -> tuple[bool, str, str, bool]:
     # Legacy deferred replies bypassed QQMA's canonical prompt and delivery path.
-    return False, classify_task_type(content), conversation_key(user_id, group_id), False
+    return False, classify_task_type(content), model_conversation_key(user_id, group_id), False
 
 
 def try_acquire(conversation_id: str) -> bool:

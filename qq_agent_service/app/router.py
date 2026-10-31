@@ -237,7 +237,7 @@ def finalize_model_result(
     state = dict(delivery_state) if isinstance(delivery_state, dict) else {
         'prompt_context': {}, 'delivery_effect': None,
     }
-    reply = str(result.get('reply', '') or '这个我现在不太确定喵。')
+    reply = str(result.get('text', '') or '')
     result_profile = result.get('profile') if isinstance(result.get('profile'), dict) else {}
     result_tools = result_profile.get('manager_tools') if isinstance(result_profile.get('manager_tools'), dict) else {}
     allowed, entitlement_reply, state = _apply_qqma_turn_entitlement(
@@ -668,6 +668,7 @@ def _build_current_speaker(
     sender_card: str,
     nickname: str,
     *,
+    message_id: str = '',
     sender_title: str = '',
     sender_role: str = '',
     group_member_identity: dict[str, Any] | None = None,
@@ -681,6 +682,7 @@ def _build_current_speaker(
     role = str(member.get('role') or sender_role or '')[:40]
     return {
         'user_id': uid,
+        'message_id': str(message_id or '').strip(),
         'group_id': gid,
         'display_name': str(display_name or nick or uid)[:80],
         'card': card,
@@ -1549,7 +1551,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         display_name=display_name, sender_card=sender_card, nickname=nickname,
         sender_title=sender_title, sender_role=sender_role,
     )
-    current_speaker = _build_current_speaker(scene, user_id, group_id, display_name, sender_card, nickname, sender_title=sender_title, sender_role=sender_role, group_member_identity=group_member_identity)
+    inbound_qq_message_id = _current_inbound_qq_message_id(message_id, raw_message_id)
+    current_speaker = _build_current_speaker(
+        scene, user_id, group_id, display_name, sender_card, nickname,
+        message_id=inbound_qq_message_id, sender_title=sender_title,
+        sender_role=sender_role, group_member_identity=group_member_identity,
+    )
     recent_identity = _recent_identity_from_speaker(current_speaker, display_name=display_name, sender_card=sender_card, nickname=nickname)
     _append_conversation_turn(
         user_id,
@@ -1792,12 +1799,17 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if segment_current_text and current_text and qq_at_segment_hit:
             current_text = segment_current_text
         if scene == 'group' and has_bot_mention and str(user_id or '').strip():
-            inbound_qq_message_id = _current_inbound_qq_message_id(message_id, raw_message_id)
             payload['message_id'] = inbound_qq_message_id or str(message_id or raw_message_id or '').strip()
             payload['reply_delivery'] = {
                 'direct_bot_mention': True,
                 'mention_source': mention_source,
                 'quote_message_id': inbound_qq_message_id,
+                'quote_from_metadata_message_id': True,
+                'quote_metadata_with_at': True,
+                'allowed_reply_targets': ([{
+                    'user_id': str(user_id or '').strip(),
+                    'message_id': inbound_qq_message_id,
+                }] if inbound_qq_message_id else []),
             }
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
@@ -1904,6 +1916,18 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'task_id': str(result.get('task_id') or ''),
                 'reason': str(result.get('reason', '') or ''),
             }})
+            if (
+                str(result.get('reason') or '') == 'air_task_pending'
+                and scene == 'group'
+                and bool((payload.get('reply_delivery') or {}).get('direct_bot_mention'))
+            ):
+                from plugins.interaction_trigger.runtime import consume_recent_unread_through_message
+
+                consumed = consume_recent_unread_through_message(
+                    group_id=str(group_id or ''),
+                    message_id=str(payload.get('message_id') or message_id or ''),
+                )
+                audit_events.append({'event_type': 'direct_turn_recent_unread_consumed', 'payload': consumed})
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
         return finalize_model_result(

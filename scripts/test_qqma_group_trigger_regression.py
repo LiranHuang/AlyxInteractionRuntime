@@ -277,7 +277,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         @staticmethod
         def resolve_conversation(account_id, conversation_id):
             assert account_id and conversation_id == 'group:g1'
-            return {'session_id': 'g:g1:u:u1', 'model_override': ''}
+            return {'session_id': 'group:g1', 'model_override': ''}
 
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
@@ -314,7 +314,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: SessionRuntime()),
         patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {
             'reply': '', 'reply_suppressed': True, 'reason': 'air_task_pending',
-            'backend_used': 'air_mcp', 'task_id': 'task-1', 'session_key': 'g:g1:u:u1',
+            'backend_used': 'air_mcp', 'task_id': 'task-1', 'session_key': 'group:g1',
         }, create=True),
     ]
     cases = [
@@ -334,11 +334,20 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         assert reply == '__NO_REPLY__', (reply, events)
         assert submitted[-1]['payload']['content'] == f'{label} 铁血 hello'
         assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
-        assert submitted[-1]['payload']['_air_session_id'] == 'g:g1:u:u1'
+        assert submitted[-1]['payload']['_air_session_id'] == 'group:g1'
         assert submitted[-1]['payload']['_air_delivery_context']['request']['scene'] == 'group'
         assert any(item['event_type'] == 'air_task_queued' for item in events)
         assert prompt_contexts[-1]['reply_delivery']['direct_bot_mention'] is True
-        assert any(f['slot'] == 'reply_strategy' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
+        assert prompt_contexts[-1]['reply_delivery']['allowed_reply_targets'] == [{
+            'user_id': 'u1', 'message_id': inbound_id,
+        }]
+        assert prompt_contexts[-1]['current_speaker']['message_id'] == inbound_id
+        speaker_fragment = next(
+            item for item in submitted[-1]['payload']['plugin_prompt_fragments']
+            if item['slot'] == 'speaker_identity'
+        )
+        assert f'message_id={inbound_id}' in '\n'.join(speaker_fragment['lines'])
+        assert any(f['slot'] == 'speaker_identity' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
         assert observations[-1][0] == 'observed-conversation-message'
         assert observations[-1][1]['message_id'] == inbound_id
 
@@ -378,6 +387,101 @@ def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> N
         '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
     })).to_legacy()
     assert result['decision']['wrote'] is False and len(rows) == 1
+
+
+def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatch, tmp_path) -> None:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger import runtime as trigger_runtime
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    monkeypatch.setattr(trigger_runtime, 'STATE_PATH', tmp_path / 'trigger-state.json')
+    monkeypatch.setattr(trigger_runtime, '_SELF_USER_IDS_PROVIDER', lambda: {'2267236706'})
+
+    assert trigger_runtime.record_group_batch_message(
+        group_id='1149589927', user_id='123456789', message_id='-1001', text='前一条普通群消息',
+    )['recorded'] is True
+    assert trigger_runtime.record_group_batch_message(
+        group_id='1149589927', user_id='987654321', message_id='-1002', text='@Alyx 当前问题',
+    )['recorded'] is True
+
+    projection = trigger_runtime.recent_unread_context_for_message(
+        group_id='1149589927', message_id='-1002',
+    )
+    assert [row['message_id'] for row in projection['entries']] == ['-1001', '-1002']
+
+    result = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': {
+            'task_type': 'chat',
+            'message_id': '-1002',
+            'group': {'group_id': '1149589927'},
+            'current_speaker': {'group_id': '1149589927', 'message_id': '-1002'},
+            'reply_delivery': {'direct_bot_mention': True},
+        },
+    })).to_legacy()['decision']
+    fragment = next(item for item in result['fragments'] if item['slot'] == 'tick_batch_context')
+    rendered = '\n'.join(fragment['lines'])
+    assert '【近期未读上下文】' in rendered
+    assert 'user_id=123456789; text=前一条普通群消息' in rendered
+    assert '@Alyx 当前问题' not in rendered
+    assert 'message_id=' not in rendered
+
+    non_direct = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': {
+            'task_type': 'chat',
+            'message_id': '-1002',
+            'group': {'group_id': '1149589927'},
+            'reply_delivery': {'direct_bot_mention': False},
+        },
+    })).to_legacy()['decision']
+    assert all(item['slot'] != 'tick_batch_context' for item in non_direct['fragments'])
+
+
+def test_direct_turn_consumes_unread_prefix_after_admission(monkeypatch, tmp_path) -> None:
+    from plugins.interaction_trigger import runtime as trigger_runtime
+
+    monkeypatch.setattr(trigger_runtime, 'STATE_PATH', tmp_path / 'consumed-trigger-state.json')
+    monkeypatch.setattr(trigger_runtime, '_SELF_USER_IDS_PROVIDER', lambda: {'2267236706'})
+    for message_id, text in (('-3001', '旧消息'), ('-3002', '@Alyx 当前问题'), ('-3003', '稍后消息')):
+        assert trigger_runtime.record_group_batch_message(
+            group_id='1149589927', user_id='123456789', message_id=message_id, text=text,
+        )['recorded'] is True
+
+    consumed = trigger_runtime.consume_recent_unread_through_message(
+        group_id='1149589927', message_id='-3002',
+    )
+    assert consumed['consumed'] is True
+    assert consumed['message_ids'] == ['-3001', '-3002']
+    assert trigger_runtime.recent_unread_context_for_message(
+        group_id='1149589927', message_id='-3002',
+    ) == {}
+    projection = trigger_runtime.recent_unread_context_for_message(
+        group_id='1149589927', message_id='-3003',
+    )
+    assert [row['message_id'] for row in projection['entries']] == ['-3003']
+
+
+def test_direct_mention_projection_survives_count_seal(monkeypatch, tmp_path) -> None:
+    from plugins.interaction_trigger import runtime as trigger_runtime
+
+    monkeypatch.setattr(trigger_runtime, 'STATE_PATH', tmp_path / 'sealed-trigger-state.json')
+    monkeypatch.setattr(trigger_runtime, '_SELF_USER_IDS_PROVIDER', lambda: {'2267236706'})
+    for index in range(10):
+        result = trigger_runtime.record_group_batch_message(
+            group_id='1149589927',
+            user_id=str(123456780 + index),
+            message_id=str(-2000 - index),
+            text=f'message {index}',
+        )
+        assert result['recorded'] is True
+
+    projection = trigger_runtime.recent_unread_context_for_message(
+        group_id='1149589927', message_id='-2009',
+    )
+    assert len(projection['entries']) == 10
+    assert projection['entries'][-1]['message_id'] == '-2009'
+    assert projection['batch_seal']['seal_reason'] == 'count_10'
 
 
 def test_declared_group_observation_dispatch_reaches_trigger_without_memory() -> None:

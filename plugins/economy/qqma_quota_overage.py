@@ -64,7 +64,7 @@ def _save_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _empty_state() -> dict[str, Any]:
-    return {'version': 2, 'charges': []}
+    return {'version': 4, 'charges': [], 'insufficient_notices': {}}
 
 
 def _day_key(day: str | None = None) -> str:
@@ -85,6 +85,46 @@ def _extra_charges(data: dict[str, Any]) -> list[dict[str, Any]]:
         data['extra_charges'] = []
         return data['extra_charges']
     return raw
+
+
+def _insufficient_notices(data: dict[str, Any]) -> dict[str, Any]:
+    raw = data.setdefault('insufficient_notices', {})
+    if not isinstance(raw, dict):
+        data['insufficient_notices'] = {}
+        return data['insufficient_notices']
+    return raw
+
+
+def _claim_insufficient_notice(user_id: str, *, group_id: str, charge_type: str) -> bool:
+    """Return true only for the first insufficient notice since a paid charge."""
+    uid = str(user_id or '').strip()
+    if not uid:
+        return False
+    claimed = False
+    with OverageLock():
+        data = _load_json(STATE_PATH, _empty_state())
+        notices = _insufficient_notices(data)
+        if uid not in notices:
+            notices[uid] = {
+                'notified_at': beijing_iso(),
+                'group_id': str(group_id or '').strip(),
+                'charge_type': str(charge_type or '').strip(),
+            }
+            data['version'] = max(4, int(data.get('version', 0) or 0))
+            _save_json(STATE_PATH, data)
+            claimed = True
+    append_audit(
+        'qqma_insufficient_notice_claimed' if claimed else 'qqma_insufficient_notice_suppressed',
+        {'user_id': uid, 'group_id': str(group_id or '').strip(), 'charge_type': str(charge_type or '').strip()},
+    )
+    return claimed
+
+
+def _clear_insufficient_notice(data: dict[str, Any], user_id: str) -> bool:
+    uid = str(user_id or '').strip()
+    if not uid:
+        return False
+    return _insufficient_notices(data).pop(uid, None) is not None
 
 
 def _extra_charge_key(charge_type: str, message_id: str) -> str:
@@ -126,6 +166,7 @@ def charge_qqma_extra_usage(user_id: str, group_id: str | None, charge_type: str
     day = _day_key()
     key = _extra_charge_key(kind, mid)
     label = _extra_charge_label(kind)
+    insufficient_notice_reset = False
     try:
         with OverageLock():
             data = _load_json(STATE_PATH, _empty_state())
@@ -152,13 +193,24 @@ def charge_qqma_extra_usage(user_id: str, group_id: str | None, charge_type: str
             extras.append(row)
             if len(extras) > 5000:
                 del extras[:-5000]
-            data['version'] = max(3, int(data.get('version', 2) or 2))
+            insufficient_notice_reset = _clear_insufficient_notice(data, uid)
+            data['version'] = max(4, int(data.get('version', 2) or 2))
             _save_json(STATE_PATH, data)
     except EconomyError as exc:
-        return {'ok': False, 'error': str(exc), 'amount': cost, 'access_context': get_daily_qqma_access_context(uid, gid, quota_info={'date': day}), 'event_key': key}
+        return {
+            'ok': False, 'error': str(exc), 'amount': cost,
+            'access_context': get_daily_qqma_access_context(uid, gid, quota_info={'date': day}),
+            'event_key': key,
+            'notify_insufficient': _claim_insufficient_notice(uid, group_id=gid, charge_type=kind),
+        }
     wallet_available = int((wallet or {}).get('available', 0) or 0)
     append_audit('qqma_extra_usage_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'charge_type': kind, 'amount': cost, 'message_id': mid, 'tx_id': tx.get('tx_id')})
-    return {'ok': True, 'amount': cost, 'wallet_available': wallet_available, 'tx_id': str(tx.get('tx_id') or ''), 'event_key': key, 'access_context': {**context_before, 'charged_amount': cost, 'wallet_available_after': wallet_available}}
+    return {
+        'ok': True, 'amount': cost, 'wallet_available': wallet_available,
+        'tx_id': str(tx.get('tx_id') or ''), 'event_key': key,
+        'insufficient_notice_reset': insufficient_notice_reset,
+        'access_context': {**context_before, 'charged_amount': cost, 'wallet_available_after': wallet_available},
+    }
 
 
 def _charge_due_for_access(access_index: int, *, free_accesses: int = 0) -> bool:
@@ -278,6 +330,7 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
     if not uid:
         return {'ok': False, 'error': 'missing_user_id', 'amount': amount}
     day = _day_key(str((quota_info or {}).get('date') or ''))
+    insufficient_notice_reset = False
     try:
         with OverageLock():
             data = _load_json(STATE_PATH, _empty_state())
@@ -306,13 +359,28 @@ def charge_daily_qqma_access(user_id: str, group_id: str | None, cost: int = 1, 
             })
             if len(charges) > 5000:
                 del charges[:-5000]
-            data['version'] = 2
+            if charged_amount > 0:
+                insufficient_notice_reset = _clear_insufficient_notice(data, uid)
+            data['version'] = max(4, int(data.get('version', 0) or 0))
             _save_json(STATE_PATH, data)
     except EconomyError as exc:
-        return {'ok': False, 'error': str(exc), 'amount': amount, 'access_context': get_daily_qqma_access_context(uid, gid, quota_info=quota_info)}
+        return {
+            'ok': False, 'error': str(exc), 'amount': amount,
+            'access_context': get_daily_qqma_access_context(uid, gid, quota_info=quota_info),
+            'notify_insufficient': _claim_insufficient_notice(uid, group_id=gid, charge_type='daily_access'),
+        }
     if charged_amount > 0:
         append_audit('qqma_daily_access_charged', {'user_id': uid, 'group_id': gid, 'date': day, 'access_index': access_index, 'amount': charged_amount, 'tx_id': tx.get('tx_id')})
-        return {'ok': True, 'amount': charged_amount, 'wallet_available': int((wallet or {}).get('available', 0) or 0), 'tx_id': str(tx.get('tx_id') or ''), 'access_index': access_index, 'access_context': {**context_before, 'charged_amount': charged_amount, 'wallet_available_after': int((wallet or {}).get('available', 0) or 0)}}
+        return {
+            'ok': True, 'amount': charged_amount,
+            'wallet_available': int((wallet or {}).get('available', 0) or 0),
+            'tx_id': str(tx.get('tx_id') or ''), 'access_index': access_index,
+            'insufficient_notice_reset': insufficient_notice_reset,
+            'access_context': {
+                **context_before, 'charged_amount': charged_amount,
+                'wallet_available_after': int((wallet or {}).get('available', 0) or 0),
+            },
+        }
     append_audit('qqma_daily_access_reused', {'user_id': uid, 'group_id': gid, 'date': day, 'access_index': access_index})
     return {'ok': True, 'amount': 0, 'wallet_available': None, 'tx_id': '', 'already_unlocked': True, 'access_index': access_index, 'access_context': {**context_before, 'charged_amount': 0}}
 

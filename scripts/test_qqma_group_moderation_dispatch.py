@@ -45,7 +45,12 @@ def _topic_payload() -> dict:
     InteractionTriggerPlugin().setup(PluginServices(
         qqma_prompt_fragment_collector=lambda _payload: [{
             'slot': 'group_moderation', 'priority': 20,
-            'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+            'lines': [
+                *QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
+                '【机器人群权限】',
+                'bot_user_id=unknown; role=unknown; allowed_actions=niuniu_penalty,poke',
+                '当前群权限不可确认，按无群管权限处理；不得请求任何需要群主或管理员权限的动作。',
+            ],
             'owner': 'moderation',
             'manifest_position': _moderation_prompt_manifest_position(),
         }],
@@ -80,7 +85,9 @@ def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
     moderation_fragments = [fragment for fragment in payload['plugin_prompt_fragments'] if fragment.get('owner') == 'moderation']
     assert len(moderation_fragments) == 1
     assert moderation_fragments[0]['priority'] == 10
-    assert moderation_fragments[0]['lines'] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
+    assert moderation_fragments[0]['lines'][:3] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
+    assert moderation_fragments[0]['lines'][3] == '【机器人群权限】'
+    assert 'role=unknown' in moderation_fragments[0]['lines'][4]
     assert _message_text_for_payload(payload).count('【QQMA群管上下文】') == 1
 
 
@@ -99,11 +106,13 @@ def test_tick_carries_plugin_moderation_fragment_and_queues_air_task() -> None:
         fragment for fragment in payload["plugin_prompt_fragments"]
         if fragment.get("owner") == "moderation"
     ]
-    assert moderation_fragments == [{
-        "slot": "group_moderation", "priority": 20,
-        "lines": QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
-        "owner": "moderation", "manifest_position": _moderation_prompt_manifest_position(),
-    }]
+    assert len(moderation_fragments) == 1
+    assert moderation_fragments[0]['slot'] == 'group_moderation'
+    assert moderation_fragments[0]['priority'] == 20
+    assert moderation_fragments[0]['owner'] == 'moderation'
+    assert moderation_fragments[0]['manifest_position'] == _moderation_prompt_manifest_position()
+    assert moderation_fragments[0]['lines'][:3] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
+    assert 'role=unknown' in moderation_fragments[0]['lines'][4]
     rendered = _message_text_for_payload(payload)
     assert rendered.count("【QQMA群管上下文】") == 1
     assert payload["quoted_context"]["present"] is False
@@ -207,6 +216,130 @@ def test_moderation_declares_and_consumes_its_model_action_field() -> None:
     assert decision['state']['audit_events'][-1]['event_type'] == 'qqma_moderation_actions_processed'
 
 
+def test_prompt_exposes_real_bot_group_role_and_available_actions() -> None:
+    plugin = ModerationPlugin(services=PluginServices())
+    plugin.group_authority = lambda group_id, **kwargs: {
+        'ok': True, 'group_id': group_id, 'bot_user_id': kwargs.get('bot_user_id'),
+        'role': 'admin', 'can_manage_group': True,
+        'allowed_actions': ['mute', 'poke', 'recall'], 'reason': '',
+    }
+    decision = plugin.qqma_prompt_fragments({
+        'task_type': 'chat', 'scene': 'group', 'group_id': '123456789',
+        'bot_self_id': '2267236706',
+    })
+    lines = decision['fragments'][0]['lines']
+    assert 'bot_user_id=2267236706; role=admin; allowed_actions=mute,poke,recall' in lines
+    assert any('当前具备群管权限' in line for line in lines)
+
+
+def test_executor_blocks_privileged_action_when_bot_is_only_a_member() -> None:
+    calls = []
+    old_authority = actions.resolve_bot_group_authority
+    old_client = actions.get_snowluma_client
+    try:
+        actions.resolve_bot_group_authority = lambda _group_id: {
+            'ok': True, 'role': 'member', 'can_manage_group': False,
+            'allowed_actions': ['poke', 'niuniu_penalty'],
+        }
+        actions.get_snowluma_client = lambda: (_ for _ in ()).throw(AssertionError('transport must not be called'))
+        results = actions.apply_qqma_moderation_actions(
+            [{'action': 'mute', 'target_user_id': '123456', 'duration_seconds': 60, 'reason': 'test'}],
+            group_id='987654', source_user_id='654321', source_message_id='message-1',
+        )
+        calls.append(results)
+    finally:
+        actions.resolve_bot_group_authority = old_authority
+        actions.get_snowluma_client = old_client
+    assert calls[0][0]['ok'] is False
+    assert calls[0][0]['skipped'] is True
+    assert calls[0][0]['reason'] == 'bot_group_admin_required'
+    assert calls[0][0]['bot_group_role'] == 'member'
+
+
+def test_executor_fails_closed_when_bot_group_role_is_unknown() -> None:
+    old_authority = actions.resolve_bot_group_authority
+    old_client = actions.get_snowluma_client
+    try:
+        actions.resolve_bot_group_authority = lambda _group_id: {
+            'ok': False, 'role': 'unknown', 'can_manage_group': False,
+            'allowed_actions': ['poke', 'niuniu_penalty'],
+        }
+        actions.get_snowluma_client = lambda: (_ for _ in ()).throw(AssertionError('transport must not be called'))
+        result = actions.apply_qqma_moderation_actions(
+            [{'action': 'kick', 'target_user_id': '123456', 'reason': 'test'}],
+            group_id='987654', source_user_id='654321', source_message_id='message-1',
+        )[0]
+    finally:
+        actions.resolve_bot_group_authority = old_authority
+        actions.get_snowluma_client = old_client
+    assert result['ok'] is False
+    assert result['skipped'] is True
+    assert result['reason'] == 'bot_group_permission_unavailable'
+    assert result['bot_group_role'] == 'unknown'
+
+
+def test_bot_group_authority_resolves_active_account_role() -> None:
+    class FakeClient:
+        def get_group_member_identity(self, group_id, user_id, no_cache=False):
+            assert (group_id, user_id, no_cache) == ('987654', '2267236706', False)
+            return {'ok': True, 'role': 'admin'}
+
+    old_account = actions.active_snowluma_account_id
+    old_client = actions.get_snowluma_client
+    try:
+        actions.active_snowluma_account_id = lambda **_kwargs: '2267236706'
+        actions.get_snowluma_client = lambda: FakeClient()
+        authority = actions.resolve_bot_group_authority('987654')
+    finally:
+        actions.active_snowluma_account_id = old_account
+        actions.get_snowluma_client = old_client
+    assert authority['ok'] is True
+    assert authority['bot_user_id'] == '2267236706'
+    assert authority['role'] == 'admin'
+    assert authority['can_manage_group'] is True
+    assert 'mute' in authority['allowed_actions']
+    assert 'set_group_special_title' not in authority['allowed_actions']
+
+
+def test_admin_bot_executes_admin_action_but_not_owner_only_action() -> None:
+    calls = []
+
+    class FakeClient:
+        def get_group_member_identity(self, *_args, **_kwargs):
+            return {'ok': True, 'role': 'member'}
+
+        def set_group_ban(self, group_id, user_id, duration):
+            calls.append(('mute', group_id, user_id, duration))
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
+
+        def set_group_special_title(self, *_args, **_kwargs):
+            raise AssertionError('admin must not execute owner-only title action')
+
+    client = FakeClient()
+    old_authority = actions.resolve_bot_group_authority
+    old_client = actions.get_snowluma_client
+    old_transport = actions.message_transport
+    try:
+        actions.resolve_bot_group_authority = lambda _group_id: {
+            'ok': True, 'role': 'admin', 'can_manage_group': True,
+            'allowed_actions': ['mute', 'poke'],
+        }
+        actions.get_snowluma_client = lambda: client
+        actions.message_transport = lambda *_args, **_kwargs: ('snowluma', client)
+        results = actions.apply_qqma_moderation_actions([
+            {'action': 'mute', 'target_user_id': '123456', 'duration_seconds': 60, 'reason': 'test'},
+            {'action': 'set_group_special_title', 'target_user_id': '123456', 'title': 'test', 'reason': 'test'},
+        ], group_id='987654', source_user_id='654321', source_message_id='message-1')
+    finally:
+        actions.resolve_bot_group_authority = old_authority
+        actions.get_snowluma_client = old_client
+        actions.message_transport = old_transport
+    assert calls == [('mute', '987654', '123456', 60)]
+    assert results[0]['ok'] is True and results[0]['bot_group_role'] == 'admin'
+    assert results[1]['ok'] is False and results[1]['skipped'] is True
+    assert results[1]['reason'] == 'bot_group_owner_required'
+
+
 if __name__ == "__main__":
     test_direct_group_carries_manifest_moderation_fragment_once()
     test_root_runtime_exposes_the_single_prompt_fragment_collector()
@@ -214,4 +347,9 @@ if __name__ == "__main__":
     test_tick_isolates_prompt_fragment_collection_failure()
     test_tick_submission_does_not_execute_group_moderation_inline()
     test_moderation_declares_and_consumes_its_model_action_field()
+    test_prompt_exposes_real_bot_group_role_and_available_actions()
+    test_executor_blocks_privileged_action_when_bot_is_only_a_member()
+    test_executor_fails_closed_when_bot_group_role_is_unknown()
+    test_bot_group_authority_resolves_active_account_role()
+    test_admin_bot_executes_admin_action_but_not_owner_only_action()
     print("OK: QQMA tick moderation dispatch and no-action behavior")

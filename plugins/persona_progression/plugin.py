@@ -10,6 +10,7 @@ from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
 from qq_agent_service.app.snowluma_client import get_snowluma_client
 from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
+from plugins.persona_progression.scenes import get_possible_scenes, update_possible_scene
 from plugins.persona_progression.profile_service import PersonaProfileService
 from plugins.persona_progression import sticker_presentation
 from plugins.economy import cat_feeding
@@ -605,7 +606,7 @@ class PersonaProgressionPlugin:
         current_outfit = wardrobe.get('current_outfit') if isinstance(wardrobe.get('current_outfit'), dict) else None
         outfits = wardrobe.get('outfits') if isinstance(wardrobe.get('outfits'), list) else []
         try:
-            candidate_scenes = self.services.memory_service().get_possible_scenes(
+            candidate_scenes = get_possible_scenes(
                 user_id=user_id,
                 group_id=group_id,
             ) if user_id or group_id else []
@@ -1199,7 +1200,7 @@ class PersonaProgressionPlugin:
 
     def _apply_possible_scene_metadata(self, payload: dict[str, Any]) -> PluginResult:
         try:
-            result = self.services.memory_service().update_possible_scene(
+            result = update_possible_scene(
                 user_id=payload.get('user_id'),
                 group_id=payload.get('group_id'),
                 scene=payload.get('scene'),

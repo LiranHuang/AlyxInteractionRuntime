@@ -26,7 +26,7 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.audit_logger import safe_user_id
-from qq_agent_service.app.config_service import get_feature_config, get_qqmanager_group_memory_root, get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_arsenal_knowledge_root, get_feature_config, get_weekly_report_context_root
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.economy.state.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -213,7 +213,7 @@ WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE = '8-10'
 WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE = '4-6'
 WEEKLY_AVATAR_CACHE_DIR = STATE_BASE / 'avatar_cache'
 QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
-KB_BASE = get_qqmanager_memory_knowledge_root()
+KB_BASE = get_arsenal_knowledge_root()
 SUBGROUPS_PATH = KB_BASE / '军团战略/subgroups.json'
 MASTER_USER_ID = '534612161'
 BOT_USER_ID = '2267236706'
@@ -3793,7 +3793,7 @@ def _weekly_memory_corpus_group_ids(group_id: str | None = None) -> list[str]:
 
 
 def _weekly_group_memory_window(week_id: str, group_id: str | None = None, *, days: int = 7) -> dict[str, Any]:
-    root = get_qqmanager_group_memory_root()
+    root = get_weekly_report_context_root()
     report_group_ids = _weekly_memory_corpus_group_ids(group_id)
     today = datetime.now(timezone.utc).date()
     try:
@@ -3993,7 +3993,7 @@ def _weekly_qqma_analyzer_base_context(
     memory_context = {
         'group_ids': list(memory_window.get('group_ids') or []),
         'groups': list(memory_window.get('groups') or []),
-        'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
+        'path': str(memory_window.get('root') or get_weekly_report_context_root()),
         'status': 'previous_week_weekly_report_enabled_groups_window',
     }
     return (
@@ -4141,8 +4141,8 @@ def _weekly_analyzer_payload(
         'group_memory_context': {
             'group_ids': list(memory_window.get('group_ids') or []),
             'groups': list(memory_window.get('groups') or []),
-            'path': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
-            'address': str(memory_window.get('root') or get_qqmanager_group_memory_root()),
+            'path': str(memory_window.get('root') or get_weekly_report_context_root()),
+            'address': str(memory_window.get('root') or get_weekly_report_context_root()),
             'status': 'previous_week_weekly_report_enabled_groups_window',
         },
     }

@@ -388,6 +388,7 @@ class EconomyPlugin:
                 'group_id': gid, 'user_id': uid, 'amount': charge.get('amount'),
                 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'),
                 'access_context': quota_info.get('access_context'),
+                'insufficient_notice_reset': bool(charge.get('insufficient_notice_reset')),
             }})
             if int(charge.get('amount') or 0) > 0:
                 quota_info['billing_note'] = daily_access_charge_text(
@@ -401,14 +402,15 @@ class EconomyPlugin:
                 recipient_user_id=uid,
                 audit_events=events,
             )
+        notify_insufficient = bool(charge.get('notify_insufficient', True))
         events.append({'event_type': 'qqma_daily_access_charge_failed', 'payload': {
             'group_id': gid, 'user_id': uid, 'error': str(charge.get('error') or '')[:160],
-            'access_context': quota_info.get('access_context'),
+            'access_context': quota_info.get('access_context'), 'insufficient_notice_sent': notify_insufficient,
         }})
         return self._qqma_turn_entitlement_receipt(
             allowed=False,
             access_context=quota_info.get('access_context'),
-            reply=daily_access_insufficient_text(quota_info.get('access_context')),
+            reply=(daily_access_insufficient_text(quota_info.get('access_context')) if notify_insufficient else 'NO_REPLY'),
             audit_events=events,
         )
 
@@ -457,16 +459,20 @@ class EconomyPlugin:
                 note = f'{label}额外扣除 {int(charge.get("amount") or 0)} 功勋。' + (f'当前可用功勋 {balance}。' if balance is not None else '')
             return self._qqma_turn_entitlement_receipt(allowed=True, billing_note=note, recipient_user_id=uid, audit_events=[{
                 'event_type': event_type,
-                'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'event_key': charge.get('event_key')},
+                'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'event_key': charge.get('event_key'), 'insufficient_notice_reset': bool(charge.get('insufficient_notice_reset'))},
             }])
         access_context = charge.get('access_context') if isinstance(charge.get('access_context'), dict) else get_daily_qqma_access_context(uid, gid, quota_info={})
+        notify_insufficient = bool(charge.get('notify_insufficient', True))
         return self._qqma_turn_entitlement_receipt(
             allowed=False,
             access_context=access_context,
-            reply=qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(normalized_scene == 'private')),
+            reply=(
+                qqma_extra_usage_insufficient_text(label, amount, access_context, include_private_menu_return=(normalized_scene == 'private'))
+                if notify_insufficient else 'NO_REPLY'
+            ),
             audit_events=[{
                 'event_type': f'qqma_{charge_type}_extra_charge_failed',
-                'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': access_context},
+                'payload': {'scene': normalized_scene, 'group_id': gid, 'user_id': uid, 'message_id': str(message_id or ''), 'error': str(charge.get('error') or '')[:160], 'access_context': access_context, 'insufficient_notice_sent': notify_insufficient},
             }],
         )
 
@@ -508,16 +514,20 @@ class EconomyPlugin:
                 recipient_user_id=uid,
                 audit_events=[{
                     'event_type': event_type,
-                    'payload': {'user_id': uid, 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120]},
+                    'payload': {'user_id': uid, 'amount': charge.get('amount'), 'wallet_available': charge.get('wallet_available'), 'tx_id': charge.get('tx_id'), 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or ''), 'content_preview': str(content or '')[:120], 'insufficient_notice_reset': bool(charge.get('insufficient_notice_reset'))},
                 }],
             )
+        notify_insufficient = bool(charge.get('notify_insufficient', True))
         return self._qqma_turn_entitlement_receipt(
             allowed=False,
             access_context=quota_info.get('access_context'),
-            reply=daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True),
+            reply=(
+                daily_access_insufficient_text(quota_info.get('access_context'), include_private_menu_return=True)
+                if notify_insufficient else 'NO_REPLY'
+            ),
             audit_events=[{
                 'event_type': 'private_qqma_daily_access_charge_failed',
-                'payload': {'user_id': uid, 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or '')},
+                'payload': {'user_id': uid, 'error': str(charge.get('error') or '')[:160], 'access_context': quota_info.get('access_context'), 'message_id': str(message_id or ''), 'insufficient_notice_sent': notify_insufficient},
             }],
         )
 

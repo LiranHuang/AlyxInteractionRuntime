@@ -162,7 +162,8 @@ def reply_target_request(audit_events: list[dict], *, scene: str, group_id: str)
         set(payload) != {'message_id', 'user_id', 'mention_user', 'group_id'}
         or str(scene or '').strip() != 'group'
         or target_group != str(group_id or '').strip()
-        or _REPLY_TARGET_MESSAGE_ID.fullmatch(message_id) is None
+        or (not message_id and not user_id)
+        or (message_id and _REPLY_TARGET_MESSAGE_ID.fullmatch(message_id) is None)
         or (user_id and _ADAPTER_ACTION_TARGET_ID.fullmatch(user_id) is None)
         or type(mention_user) is not bool
         or (mention_user and not user_id)

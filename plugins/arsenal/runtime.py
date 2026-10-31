@@ -13,7 +13,7 @@ from plugins.arsenal import arsenal_catalog, arsenal_orders, qqma_recharge_queue
 from plugins.economy.state import asset_service
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user
-from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
+from qq_agent_service.app.config_service import get_arsenal_knowledge_root
 from qq_agent_service.app.time_service import beijing_iso, berlin_now
 from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
 from plugins.help import runtime as help_command
@@ -39,7 +39,7 @@ def _frontend_recharge_flow_label() -> str:
     return qqma_recharge_queue.FLOW_NOTICE_LABELS[_frontend_recharge_flow_mode()]
 AUTO_PAYMENT_CONFIRM_OPERATOR = 'auto_payment_window'
 AUTO_PAYMENT_CONFIRM_WINDOW_LABEL = '24小时自动确认收款'
-QQMA_KNOWLEDGE_BASE_ROOT = get_qqmanager_memory_knowledge_root()
+QQMA_KNOWLEDGE_BASE_ROOT = get_arsenal_knowledge_root()
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
 LEGION_GIFT_CODE_PATH = asset_service.STATE_DIR / 'legion_gift_codes.json'
@@ -1595,7 +1595,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
         merit = 0
         if text == '1':
             merit = int(arsenal_orders.calculate_discount(float(product.get('base_price_cny') or 0), int(wallet.get('available') or 0)).get('merit_used') or 0)
-        elif text != '2':
+        elif text not in {'2', '下单'}:
             if not text.isdigit():
                 _forward_private_normal_text_to_qqma(user_id, session)
                 return None

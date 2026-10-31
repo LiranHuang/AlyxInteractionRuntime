@@ -18,6 +18,8 @@ rate_limit:
 acl:
   # The installer or administrator must explicitly set permitted group IDs.
   allowed_groups: []
+  # Disable to make this AIR instance ignore private ingress and block private replies.
+  private_messages_enabled: true
 groups: {}
 roles: {}
 security: {}
@@ -29,9 +31,11 @@ agent_runtime:
   active_agent_id: '{{ active_agent_id }}'
 model_backend:
   mode: air_mcp
+outbound:
+  # Send model-output paragraphs separated by a blank line as ordered QQ messages.
+  split_model_reply_on_newlines: false
 # These paths are inside this instance's AIR state volume, not the image layer.
 external_dependencies:
   '{{ active_agent_id }}':
-    memory_root: /opt/alyx/qq_agent_service/state/plugins/memory/data
-    knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
-    memory_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/memory/data/knowledge_base
+    arsenal_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/arsenal/knowledge_base
+    weekly_report_context_root: /opt/alyx/qq_agent_service/state/plugins/weekly_legion_report/group_memory

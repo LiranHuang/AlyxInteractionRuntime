@@ -12,7 +12,7 @@ from typing import Any
 
 from app.adapter_runtime import active_qq_adapter_runtime
 from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision
+from qq_agent_service.app.config_service import get_bot_identity, group_message_access_decision, private_message_access_decision
 from qq_agent_service.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
 from qq_agent_service.app.reply_normalizer import normalize_outbound_reply, final_outbound_text_guard
@@ -229,29 +229,8 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
 
 
 def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
-    """Return one container-readable file URI for every local Snowluma image."""
-    resolved = candidate.resolve()
-    file_size = int(resolved.stat().st_size)
-    shared_root = SNOWLUMA_SHARED_MEDIA_ROOT.resolve()
-    try:
-        resolved.relative_to(shared_root)
-        staged = resolved
-    except ValueError:
-        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:20]
-        suffix = resolved.suffix.lower() or '.bin'
-        OUTBOUND_MEDIA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        staged = (OUTBOUND_MEDIA_CACHE_DIR / f'{digest}{suffix}').resolve()
-        if not staged.exists() or int(staged.stat().st_size) != file_size:
-            shutil.copyfile(resolved, staged)
-    file_uri = staged.as_uri()
-    audit(
-        'outbound_local_media_file_uri_prepared',
-        source=str(source or ''),
-        original_path=preview_text(str(resolved), 200),
-        shared_path=preview_text(str(staged), 200),
-        file_size=file_size,
-    )
-    return file_uri, file_size
+    """Return image bytes independent of the AIR and Snowluma mount namespaces."""
+    return _base64_local_media_for_outbound(candidate, source=source)
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -1224,6 +1203,10 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
 
 
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+    allowed, deny_reason = private_message_access_decision()
+    if not allowed:
+        audit('outbound_private_message_access_denied', source=str(source or ''), user_id=safe_user_id(user_id), reason=deny_reason)
+        return {'success': False, 'skipped': True, 'reason': deny_reason, 'delivery_status': 'blocked'}
     prepared = _prepare_text(str(text or ''), source)
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
@@ -1387,6 +1370,10 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
 
 
 def send_private_text(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+    allowed, deny_reason = private_message_access_decision()
+    if not allowed:
+        audit('outbound_private_message_access_denied', source=str(source or ''), user_id=safe_user_id(user_id), reason=deny_reason)
+        return {'success': False, 'skipped': True, 'reason': deny_reason, 'delivery_status': 'blocked'}
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), user_id=safe_user_id(user_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from typing import Any
 from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
@@ -11,8 +10,6 @@ from qq_agent_service.app.mention_rendering import (
     render_group_observation_text,
 )
 
-QQMA_REPLY_MODE_THRESHOLD = 0.2
-QQMA_REPLY_MODE_ROLL_SALT = 'qqma-reply-modality-roll-v1'
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'interaction_trigger.qqma_prompt_fragments.v1'
 QQMA_OUTPUT_ACTION_OPERATION = 'interaction_trigger.qqma_output_action.v1'
 
@@ -101,55 +98,61 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _reply_strategy_prompt_lines(payload: dict) -> list[str]:
-    task_type = str(payload.get('task_type') or '').strip()
-    reply_delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
-    group_obj = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+def _current_speaker_prompt_lines(payload: dict[str, Any]) -> list[str]:
+    """Render the identity for the one user who triggered this interaction."""
     speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_id = str(group_obj.get('group_id') or speaker.get('group_id') or payload.get('group_id') or '').strip()
+    user_id = str(speaker.get('user_id') or '').strip()
+    if not user_id:
+        return []
+    group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()
     if group_id.lower() == 'private':
         group_id = ''
-    is_topic_tick = task_type == 'group_proactive_topic'
-    is_direct_group_mention = bool(group_id and reply_delivery.get('direct_bot_mention'))
-    is_private_direct = bool(str(speaker.get('user_id') or '').strip() and not group_id)
-    if not (is_topic_tick or is_direct_group_mention or is_private_direct):
-        return []
-
-    batch_id = str(payload.get('batch_id') or '').strip()
-    message_id = str(payload.get('message_id') or '').strip()
-    batch_message_ids = [str(value).strip() for value in (payload.get('batch_message_ids') or []) if str(value).strip()]
-    current = str(payload.get('current_user_message') or payload.get('current_text') or payload.get('content') or '').strip()
-    if is_topic_tick and batch_id:
-        roll_key_source, roll_key = 'batch_id', batch_id
-    elif message_id:
-        roll_key_source, roll_key = 'message_id', message_id
-    elif batch_message_ids:
-        roll_key_source, roll_key = 'batch_message_ids', '|'.join(batch_message_ids)
-    else:
-        roll_key_source = 'content_fallback'
-        roll_key = hashlib.sha256(current.encode()).hexdigest()
-    roll_hex = hashlib.sha256(
-        f'{QQMA_REPLY_MODE_ROLL_SALT}|{task_type}|{group_id}|{roll_key}'.encode()
-    ).hexdigest()[:13]
-    reply_mode_roll = int(roll_hex, 16) / float((16 ** 13) - 1)
-    reply_mode = 'text' if reply_mode_roll > QQMA_REPLY_MODE_THRESHOLD else 'voice'
-    payload['_reply_strategy'] = {
-        'general_reply_mode_roll': round(reply_mode_roll, 6),
-        'threshold': QQMA_REPLY_MODE_THRESHOLD,
-        'reply_mode': reply_mode,
-        'roll_key_source': roll_key_source,
-    }
-    return [
-        '【本轮回复策略】',
-        f'roll={reply_mode_roll:.6f}；>0.2文本，≤0.2用Alyx语音技能；仅实际回复，NO_REPLY/POKE不变。',
-    ]
+    roles = speaker.get('roles') if isinstance(speaker.get('roles'), list) else []
+    role_text = '/'.join(str(item) for item in roles if str(item).strip())[:120] or 'normal'
+    fields = [f'uid={user_id}']
+    message_id = str(speaker.get('message_id') or '').strip()
+    if message_id:
+        fields.append(f'message_id={message_id}')
+    if group_id:
+        fields.append(f'gid={group_id}')
+        for label, value in (
+            ('card', speaker.get('card')),
+            ('title', speaker.get('title') or speaker.get('special_title')),
+            ('grole', speaker.get('group_role')),
+        ):
+            text = str(value or '').strip()
+            if text:
+                fields.append(f'{label}={text}')
+    nickname = str(speaker.get('nickname') or '').strip()
+    if nickname:
+        fields.append(f'qq={nickname}')
+    fields.append(f'role={role_text}')
+    return ['【当前发言人】', ';'.join(fields)]
 
 
 def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
-    """Render the sealed interaction batch without depending on Memory."""
-    if str(payload.get('task_type') or '').strip() != 'group_proactive_topic':
+    """Render the trigger-owned unread batch without depending on Memory."""
+    task_type = str(payload.get('task_type') or '').strip()
+    is_tick = task_type == 'group_proactive_topic'
+    delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
+    is_direct_group_turn = bool(delivery.get('direct_bot_mention') is True)
+    if not is_tick and not is_direct_group_turn:
         return []
-    recent = payload.get('group_recent_context') if isinstance(payload.get('group_recent_context'), dict) else {}
+
+    group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
+    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
+    group_id = str(group.get('group_id') or speaker.get('group_id') or payload.get('group_id') or '').strip()
+    current_message_id = str(payload.get('message_id') or speaker.get('message_id') or '').strip()
+    recent = (
+        payload.get('group_recent_context')
+        if is_tick and isinstance(payload.get('group_recent_context'), dict)
+        else proactive_runtime.recent_unread_context_for_message(
+            group_id=group_id,
+            message_id=current_message_id,
+        )
+        if is_direct_group_turn and group_id and current_message_id
+        else {}
+    )
     entries = recent.get('entries') if isinstance(recent.get('entries'), list) else []
     rows: list[str] = []
     for raw in entries[:10]:
@@ -160,16 +163,22 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
         text = ' '.join(str(raw.get('text') or '').split())[:420]
         if not message_id or not user_id or not text:
             continue
-        rows.append(f'- message_id={message_id}; user_id={user_id}; text={text}')
-    if not rows:
+        if not is_tick and message_id == current_message_id:
+            continue
+        rows.append(
+            f'- message_id={message_id}; user_id={user_id}; text={text}'
+            if is_tick
+            else f'- user_id={user_id}; text={text}'
+        )
+    if not rows or is_tick:
         return []
-    batch_id = str(payload.get('batch_id') or recent.get('batch_id') or '').strip()
-    group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    group_id = str(group.get('group_id') or recent.get('group_id') or '').strip()
+    return ['【近期未读上下文】', *rows]
+
+
+def _reply_target_contract_lines() -> list[str]:
     return [
-        '【近期未读上下文】',
-        f'batch_id={batch_id} | group_id={group_id} | messages={len(rows)}',
-        *rows,
+        'JSON目标字段：普通文本回复的 metadata.user_id 与 metadata.message_id 均留空；'
+        '仅明确要 @ 某用户时填写 user_id，或明确要引用某条消息时填写 message_id，二者不得同时非空；POKE 仅填写 user_id。',
     ]
 
 
@@ -199,7 +208,7 @@ def _reply_target_decision(
     metadata: dict[str, Any] | None,
     turn: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Project the plugin-owned topic target onto AIR's generic reply surface."""
+    """Validate model-selected targets against this turn's exact target scope."""
     clean_reply = str(text or '').strip().upper()
     if not clean_reply or clean_reply in {'NO_REPLY', '__NO_REPLY__', 'POKE'}:
         return {}
@@ -207,11 +216,35 @@ def _reply_target_decision(
     if delivery.get('quote_from_metadata_message_id') is not True:
         return {}
     message_id = str((metadata or {}).get('message_id') or '').strip()
-    if re.fullmatch(r'-?[0-9]{1,20}', message_id) is None:
-        return {}
     user_id = str((metadata or {}).get('user_id') or '').strip()
+    if not message_id and not user_id:
+        return {}
+    if message_id and user_id:
+        return {'rejected': True, 'reason': 'reply_target_fields_mutually_exclusive', 'message_id': message_id, 'user_id': user_id}
+    if message_id and re.fullmatch(r'-?[0-9]{1,20}', message_id) is None:
+        return {'rejected': True, 'reason': 'invalid_message_id', 'message_id': message_id, 'user_id': user_id}
     if user_id and re.fullmatch(r'[0-9]{5,20}', user_id) is None:
-        user_id = ''
+        return {'rejected': True, 'reason': 'invalid_user_id', 'message_id': message_id, 'user_id': user_id}
+    allowed_pairs: set[tuple[str, str]] = set()
+    for raw in delivery.get('allowed_reply_targets') if isinstance(delivery.get('allowed_reply_targets'), list) else []:
+        if not isinstance(raw, dict):
+            continue
+        allowed_user_id = str(raw.get('user_id') or '').strip()
+        allowed_message_id = str(raw.get('message_id') or '').strip()
+        if (
+            re.fullmatch(r'[0-9]{5,20}', allowed_user_id) is not None
+            and re.fullmatch(r'-?[0-9]{1,20}', allowed_message_id) is not None
+        ):
+            allowed_pairs.add((allowed_user_id, allowed_message_id))
+    target_allowed = (
+        (user_id, message_id) in allowed_pairs
+        if user_id and message_id
+        else any(allowed_message_id == message_id for _, allowed_message_id in allowed_pairs)
+        if message_id
+        else any(allowed_user_id == user_id for allowed_user_id, _ in allowed_pairs)
+    )
+    if not target_allowed:
+        return {'rejected': True, 'reason': 'target_not_allowed_for_turn', 'message_id': message_id, 'user_id': user_id}
     return {
         'message_id': message_id,
         'user_id': user_id,
@@ -246,7 +279,6 @@ class InteractionTriggerPlugin:
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
             self_user_ids_provider=getattr(framework, 'self_user_ids', None),
-            memory_service_provider=services.optional_memory_service,
             model_task_submitter=getattr(framework, 'submit_air_model_task', None),
         )
 
@@ -305,7 +337,14 @@ class InteractionTriggerPlugin:
                         }})
                 else:
                     reply_target = _reply_target_decision(str(state.get('reply') or ''), state['metadata'], turn)
-                    if reply_target:
+                    if reply_target.get('rejected') is True:
+                        state['audit_events'].append({'event_type': 'air_reply_target_rejected', 'payload': {
+                            'reason': str(reply_target.get('reason') or 'target_rejected'),
+                            'message_id': str(reply_target.get('message_id') or ''),
+                            'user_id': str(reply_target.get('user_id') or ''),
+                            'group_id': group_id,
+                        }})
+                    elif reply_target:
                         state['audit_events'].append({'event_type': 'air_reply_target_requested', 'payload': {
                             **reply_target,
                             'group_id': group_id,
@@ -315,13 +354,17 @@ class InteractionTriggerPlugin:
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
-            fragments = []
+            fragments = [{
+                'slot': 'reply_target_contract',
+                'priority': 98,
+                'lines': _reply_target_contract_lines(),
+            }]
+            speaker_lines = _current_speaker_prompt_lines(payload)
+            if speaker_lines:
+                fragments.append({'slot': 'speaker_identity', 'priority': 65, 'lines': speaker_lines})
             batch_lines = _tick_batch_prompt_lines(payload)
             if batch_lines:
                 fragments.append({'slot': 'tick_batch_context', 'priority': 99, 'lines': batch_lines})
-            lines = _reply_strategy_prompt_lines(payload)
-            if lines:
-                fragments.append({'slot': 'reply_strategy', 'priority': 15, 'lines': lines})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': fragments}})
         if operation == CONVERSATION_TRIGGER_OPERATION:
             payload = context.extras.get('_qqa_internal_payload')

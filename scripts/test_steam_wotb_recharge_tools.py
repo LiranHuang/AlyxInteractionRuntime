@@ -35,6 +35,10 @@ def load_script(name: str):
 
 def load_repo_module(path: str):
     full_path = ROOT / path
+    if not full_path.exists() and path.startswith("qq_agent_service/app/"):
+        canonical_plugin_path = ROOT / "plugins" / "arsenal" / Path(path).name
+        if canonical_plugin_path.exists():
+            full_path = canonical_plugin_path
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     spec = importlib.util.spec_from_file_location(full_path.stem, full_path)
@@ -5680,6 +5684,53 @@ def test_strict_sku_validation_uses_ordered_shop_category_candidates() -> None:
 
     assert validator.shop_category_candidates(product) == ["discount"]
     assert validator.product_tag(product) == "discount"
+
+
+def test_strict_sku_validation_selects_exact_stable_sku() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_exact_sku",
+        start_index=99,
+        end_index=99,
+        target_sku="sku-target",
+    )
+    original_products = runner.arsenal_catalog.list_products
+    captured: list[tuple[int, str]] = []
+    runner.arsenal_catalog.list_products = lambda: [
+        {"sku": "sku-other", "name": "Other"},
+        {"sku": "sku-target", "name": "Target"},
+    ]
+    validator.run_one = lambda index, product: captured.append((index, product["sku"])) or {  # type: ignore[method-assign]
+        "target_product_name": product["name"], "tag": "discount", "status": "ok", "duration_seconds": 0,
+    }
+    try:
+        assert validator.run() == 0
+    finally:
+        runner.arsenal_catalog.list_products = original_products
+    assert captured == [(2, "sku-target")]
+
+
+def test_strict_sku_validation_rejects_empty_positional_selection() -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    validator = runner.StrictSkuValidator(
+        email="validation@example.invalid",
+        password="unused",
+        operator_user_id=1,
+        target_server="asia",
+        run_id="test_strict_empty_range",
+        start_index=13,
+        end_index=13,
+    )
+    original_products = runner.arsenal_catalog.list_products
+    runner.arsenal_catalog.list_products = lambda: [{"sku": "only", "name": "Only"}]
+    try:
+        assert validator.run() == 3
+    finally:
+        runner.arsenal_catalog.list_products = original_products
 
 
 def test_strict_sku_validation_starts_runner_and_submits_qqma_main_control_session() -> None:
@@ -12927,7 +12978,15 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "降落伞吊箱=活动优惠" in prompt
     assert "闪光切面钻石=当红爆款/hot" in prompt
     assert "重叠百分比便签=优惠/discount" in prompt
-    assert "坦克剪影=坦克/tank" in prompt
+    assert "坦克入口是白色横向低矮坦克侧视剪影" in prompt
+    assert "上层是较短的炮塔和向右伸出的细炮管" in prompt
+    assert "下层是更长更厚的车体/履带" in prompt
+    assert "左后部呈阶梯状，两层轮廓都朝右" in prompt
+    assert "上短下长" in prompt
+    assert "竖立拳击手套具有腕带和弯曲手指轮廓=社区俱乐部，绝不是坦克" in prompt
+    assert "禁止把拳套内部黑白块误认为履带或炮塔" in prompt
+    assert "横向长轴明显大于高度、炮口朝右的扁平车辆轮廓" in prompt
+    assert "不得猜测坦克、不得凭位置点击" in prompt
     assert "立方盒子=集装箱/container" in prompt
     assert "7/8/9/10 visible category cases" not in prompt
     assert "7=当红爆款" not in prompt

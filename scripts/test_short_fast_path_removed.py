@@ -57,13 +57,16 @@ def test_legacy_async_setting_cannot_bypass_qqma_and_locks_are_per_conversation(
     second = async_reply.should_async('private', '解释这件事情', 'u2', '')
     group = async_reply.should_async('group', '解释这件事情', 'u1', 'g1')
     assert first[0] is False and second[0] is False and group[0] is False
-    assert first[2] == 'p:u1' and second[2] == 'p:u2' and group[2] == 'g:g1:u:u1'
+    assert first[2] == 'private:u1' and second[2] == 'private:u2' and group[2] == 'group:g1'
+    same_group_other_user = async_reply.should_async('group', '另一条消息', 'u2', 'g1')
+    assert same_group_other_user[2] == group[2]
     assert async_reply.try_acquire(first[2]) and not async_reply.try_acquire(first[2])
     assert async_reply.try_acquire(second[2]) and async_reply.try_acquire(group[2])
+    assert not async_reply.try_acquire(same_group_other_user[2])
     async_reply.release(first[2]); async_reply.release(second[2]); async_reply.release(group[2])
     monkeypatch.setattr(async_reply, 'load_config', lambda: {'async_reply': {'enabled': False}})
-    assert async_reply.should_async('private', '你好', 'u1', '')[2] == 'p:u1'
-    assert async_reply.should_async('private', '你好', 'u2', '')[2] == 'p:u2'
+    assert async_reply.should_async('private', '你好', 'u1', '')[2] == 'private:u1'
+    assert async_reply.should_async('private', '你好', 'u2', '')[2] == 'private:u2'
     source = __import__('pathlib').Path(router.__file__).read_text(encoding='utf-8')
     assert 'wait_briefly_or_defer' not in source and 'send_deferred_result' not in source
 

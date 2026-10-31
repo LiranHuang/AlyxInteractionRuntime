@@ -38,7 +38,7 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, resolve_bridge_config_path  # type: ignore
+from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, private_message_access_decision, resolve_bridge_config_path  # type: ignore
 from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.acl import is_system_master
@@ -170,6 +170,12 @@ QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
 
 def staging_outbound_dry_run() -> bool:
     return bool((CFG.get('staging', {}) or {}).get('outbound_dry_run', False) or (CFG.get('outbound', {}) or {}).get('dry_run', False))
+
+
+def split_model_reply_on_newlines() -> bool:
+    config = load_runtime_config()
+    outbound = config.get('outbound') if isinstance(config.get('outbound'), dict) else {}
+    return bool(outbound.get('split_model_reply_on_newlines', False))
 
 
 def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
@@ -467,6 +473,11 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         request,
         str(prepared.get('reply') or ''),
         list(prepared.get('audit_events') or []),
+        reply_segments=(
+            list(result.get('segments') or [])
+            if isinstance(result.get('segments'), list) else None
+        ),
+        split_reply_on_newlines=split_model_reply_on_newlines(),
         delivery_source=f'air_task:{task_id}',
         dedupe_ttl_seconds=7 * 24 * 60 * 60,
         model_output_task_type=str(router_data.get('task_type') or ''),
@@ -701,6 +712,16 @@ async def _adapter_webhook(request: Request):
             audit('inbound_group_message_reception_denied', {
                 'reason': deny_reason,
                 'group_id': str(body.get('group_id', '') or ''),
+                'user_id': str(body.get('user_id', '') or ''),
+                'message_id': str(body.get('message_id', '') or ''),
+            })
+            return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
+
+    if route.is_message and str(body.get('message_type', '') or '') == 'private':
+        allowed, deny_reason = private_message_access_decision()
+        if not allowed:
+            audit('inbound_private_message_reception_denied', {
+                'reason': deny_reason,
                 'user_id': str(body.get('user_id', '') or ''),
                 'message_id': str(body.get('message_id', '') or ''),
             })

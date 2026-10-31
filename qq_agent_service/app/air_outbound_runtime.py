@@ -44,6 +44,7 @@ async def run_air_outbound_delivery(
     account_provider: Callable[[], str] = _active_account_id,
     audit_event: Callable[..., Any] = audit,
     idle_seconds: float = 0.2,
+    wait_seconds: float = 20.0,
     retry_seconds: float = 1.0,
     max_attempts: int | None = None,
 ) -> None:
@@ -59,9 +60,11 @@ async def run_air_outbound_delivery(
         if not account:
             await _pause(stop, idle_seconds)
             continue
-        claimed = await asyncio.to_thread(task_runtime.claim_delivery, account, DELIVERY_OWNER)
+        claimed = await asyncio.to_thread(
+            task_runtime.wait_and_claim_delivery, account, DELIVERY_OWNER,
+            wait_seconds=max(0.01, min(float(wait_seconds), 30.0)),
+        )
         if claimed is None:
-            await _pause(stop, idle_seconds)
             continue
         task_id = str(claimed.get('task_id') or '')
         delivery_attempt = int(claimed.get('delivery_attempt') or 0)

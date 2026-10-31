@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from plugins.economy import cat_feeding
-from qq_agent_service.app.config_service import PROJECT_ROOT, get_qqmanager_memory_root
+from qq_agent_service.app.config_service import PROJECT_ROOT, get_persona_state_root
 from qq_agent_service.app.document_storage import (
     UserProfileDocumentLock,
     UserProfileStorageError,
@@ -19,9 +19,9 @@ from qq_agent_service.app.document_storage import (
     read_json_object,
 )
 
-MEMORY_ROOT = get_qqmanager_memory_root()
-PROFILE_ROOT = MEMORY_ROOT / 'user_profile_v2'
-ARCHIVE_ROOT = MEMORY_ROOT / 'archive/user_profile_v2'
+PERSONA_STATE_ROOT = get_persona_state_root()
+PROFILE_ROOT = PERSONA_STATE_ROOT / 'user_profile_v2'
+ARCHIVE_ROOT = PERSONA_STATE_ROOT / 'archive/user_profile_v2'
 LOG_PATH = PROJECT_ROOT / 'qq_agent_service/logs/qqagent.log'
 V2_PROFILE_SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 RUNTIME_PROFILE_SCHEMA_VERSION = 'qqma_user_profile_runtime_v1'

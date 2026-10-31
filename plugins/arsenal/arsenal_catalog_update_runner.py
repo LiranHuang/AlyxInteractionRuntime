@@ -632,9 +632,18 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     pre_shop = (scan_progress.get('next_target_category') == TARGET_CATEGORIES[0]
                 and not scan_progress.get('current_category')
                 and not scan_progress.get('completed_categories'))
-    phase_guidance = (CATALOG_POPUP_CONTRACT if pre_shop else
-                      QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
-                      + _catalog_category_phase_guidance(scan_progress))
+    if pre_shop:
+        phase_guidance = CATALOG_POPUP_CONTRACT
+    elif scan_progress.get('current_category') or scan_progress.get('next_target_category'):
+        phase_guidance = (
+            QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
+            + _catalog_category_phase_guidance(scan_progress)
+        )
+    else:
+        # A bridge without scan state must stay transport-compact.  The task
+        # prompt owns the full rail contract; do not duplicate it here until
+        # an actual phase exists.
+        phase_guidance = ''
     guidance = (
         _TURN_VISUAL_CONTRACT + ' Use coordinate_click for controls including the model-selected rail icon; open_product_detail for cards under its same-card binding schema. '
         + phase_guidance + ' '
@@ -661,7 +670,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
         if next_label:
             guidance += (
                 f' Last result already marked {completed_label} complete; do not call category_complete for {completed_label} again. '
-                f'Next action: reclassify the returned frame. If {next_label} is already orange-selected and its central title is visible, continue scanning it without another rail click; otherwise use coordinate_click with the current-frame category grid_cell for {next_label}.'
+                f'Mandatory next action: reclassify the returned frame, then immediately use coordinate_click with the current-frame category grid_cell for {next_label}. '
+                'Do not scroll, open a product, wait, or inspect an unrelated section first.'
             )
         else:
             guidance += (
@@ -801,7 +811,7 @@ def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *,
     }
     result = submit_air_model_task_via_mcp(
         payload,
-        account_id=active_snowluma_account_id(),
+        account_id=active_snowluma_account_id(require_ready=False),
         session_id=session_key,
         scene='private',
         user_id=operator_user_id,
@@ -1347,20 +1357,22 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
             )
             fraction = ''.join(re.sub(r'\s+', '', str(item.get('text') or '')).replace('／', '/')
                                for item in tokens)
-            if not re.fullmatch(r'\d+/\d+', fraction):
-                continue
+            marker_text = fraction if re.fullmatch(r'\d+/\d+', fraction) else '__purchase_count_badge__'
             if any(
-                re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(item.get('text') or ''))
+                (re.fullmatch(r'\s*\d+\s*[/／]\s*\d+\s*', str(item.get('text') or ''))
+                 or str(item.get('text') or '') == '__purchase_count_badge__')
                 and abs(float(item.get('left') or 0) - marker_left) < width * .08
                 and abs(float(item.get('top') or 0) - marker_top) < height * .08
                 for item in augmented
             ):
                 continue
             augmented.append({
-                'text': fraction, 'left': marker_left, 'top': marker_top,
+                'text': marker_text, 'left': marker_left, 'top': marker_top,
                 'width': marker_width, 'height': marker_height,
                 'confidence': min((float(item.get('confidence') or 0) for item in tokens), default=0),
-                'source': 'secondary_purchase_marker_ocr',
+                'source': ('secondary_purchase_marker_ocr'
+                           if marker_text != '__purchase_count_badge__'
+                           else 'purchase_count_badge_visual'),
             })
     return augmented
 
@@ -1601,7 +1613,8 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
     for marker in words:
         marker_text = str(marker.get('text') or '').strip()
         match = marker_pattern.fullmatch(marker_text)
-        if not match:
+        visual_badge = marker_text == '__purchase_count_badge__'
+        if not match and not visual_badge:
             continue
         left = float(marker.get('left') or 0)
         top = float(marker.get('top') or 0)
@@ -1611,7 +1624,7 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
         title_candidates = []
         for word in words:
             title = str(word.get('text') or '').strip()
-            if not title or word is marker or '$' in title or marker_pattern.fullmatch(title):
+            if not title or word is marker or '$' in title or marker_pattern.fullmatch(title) or title == '__purchase_count_badge__':
                 continue
             tx = float(word.get('left') or 0) + float(word.get('width') or 0) / 2
             ty = float(word.get('top') or 0)
@@ -1629,7 +1642,7 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
             # cards, whose title-above relationship was handled first.
             for word in words:
                 title = str(word.get('text') or '').strip()
-                if not title or word is marker or '$' in title or marker_pattern.fullmatch(title):
+                if not title or word is marker or '$' in title or marker_pattern.fullmatch(title) or title == '__purchase_count_badge__':
                     continue
                 tx = float(word.get('left') or 0)
                 ty = float(word.get('top') or 0)
@@ -1665,7 +1678,7 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
             if len(family_groups) == 1:
                 matching_groups = family_groups
         marker_fields = {
-            'purchase_count_text': f'{match.group(1)}/{match.group(2)}',
+            'purchase_count_text': (f'{match.group(1)}/{match.group(2)}' if match else 'badge_detected'),
             'requires_detail_reason': 'purchase_count_marker',
         }
         if len(matching_groups) == 1:
@@ -2276,11 +2289,15 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     detail_source = _detail_source_category(state)
     capture = _current_bound_detail_capture(paths)
     if not capture and detail_source == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
-        # A login/entry popup has no preceding product-card click. The model's
-        # recording call asserts that the current pixels are a product detail;
-        # the backend supplies only phase-based category and frame identity.
-        capture = _bind_product_detail_candidate(
-            paths, _load_current_page_fact(paths), {'source_category': detail_source})
+        # A pre-shop push offer has no preceding product-card click, but phase
+        # alone must not turn an arbitrary garage/login frame into a detail.
+        # QQMA must first make a same-frame, non-payment view/details click on
+        # the popup; that executed coordinate_click is the provenance owner.
+        current = _load_current_page_fact(paths)
+        source_action = str(current.get('source_action') or '').strip()
+        if source_action == 'coordinate_click':
+            capture = _bind_product_detail_candidate(
+                paths, current, {'source_category': detail_source})
     if not capture:
         return {'ok': False, 'reason': 'current_detail_capture_required',
                 'recovery_hint': 'A waiting refresh or ordinary coordinate_click cannot enter a detail. If the prior open was known/already recorded and skipped_click=true, the current frame remains the shop: continue scanning or category_complete; do not record or close it. For an unknown visible USD card, use open_product_detail and record only after its executed result binds the returned detail frame. Do not abort.'}
@@ -2419,6 +2436,8 @@ def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
                 )
         _reconcile_committed_ledger_facts(state, category, committed_facts)
         _save_scan_state(paths, state)
+        enriched.setdefault('reason', 'Recording succeeded. Close the detail directly and continue the category scan; do not navigate the family again.')
+        enriched.setdefault('required_action', 'coordinate_click')
     capture = _load_current_page_fact(paths)
     enriched.setdefault('status', 'product_recorded' if enriched.get('recorded') else 'product_recording_rejected')
     enriched.setdefault('terminal', False)
@@ -2479,9 +2498,19 @@ def _coordinate_grid_blocker(paths: dict[str, Path], payload: dict[str, Any]) ->
     if not raw_grid:
         return 'missing_grid_json'
     readable = Path(raw_grid)
-    if not readable.is_file():
-        readable = Path(openclaw_readable_path(raw_grid))
     task_root = paths['task_root']
+    if not readable.is_file():
+        translated = Path(openclaw_readable_path(raw_grid))
+        # A same-run native path may legitimately be waiting for the grid
+        # writer.  Keep that identity while polling instead of replacing it
+        # with a non-existent cross-platform projection.
+        try:
+            readable.resolve().relative_to(task_root.resolve())
+            native_same_run = True
+        except ValueError:
+            native_same_run = False
+        if translated.is_file() or not native_same_run:
+            readable = translated
     if not readable.is_file():
         initial_frame_grid = _current_capture_grid_path(paths)
         if initial_frame_grid is None or readable != initial_frame_grid:
@@ -2868,11 +2897,12 @@ def _is_family_navigation_control_click(payload: dict[str, Any]) -> bool:
     return any(label in reason for label in ('上一个', '上个', '下一个', '下个'))
 
 
-def _complete_paged_family_cycle(paths: dict[str, Path], state: dict[str, Any],
-                                 traversal: dict[str, Any], payload: dict[str, Any],
-                                 observed: list[dict[str, Any]]) -> dict[str, Any]:
-    """Persist a proven cycle until the recorder atomically commits and clears it."""
+def _complete_paged_family_collection(paths: dict[str, Path], state: dict[str, Any],
+                                      traversal: dict[str, Any], payload: dict[str, Any],
+                                      observed: list[dict[str, Any]], completion_key: str) -> dict[str, Any]:
+    """Persist an explicitly finished collection until atomic recorder commit."""
     traversal['completion_pending_commit'] = True
+    traversal['completion_member_key'] = completion_key
     traversal['completed_member_keys'] = [
         arsenal_catalog_update_recording.family_member_key(item) for item in observed
     ]
@@ -2889,10 +2919,11 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     key = arsenal_catalog_update_recording.family_member_key(member)
     traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
     observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
+    collection_complete = payload.get('family_collection_complete') is True
     result = {'ok': True, 'run_id': run_id, 'recorded': False, 'recording_pending': True,
               'terminal': False, 'status': 'family_member_observed',
-              'reason': 'current member recorded in pending family; use a visible next/previous control in the same direction, then record the new current member',
-              'required_action': 'coordinate_click'}
+              'reason': 'current member recorded in pending family; if this is the last visible member, resubmit it with family_collection_complete=true, otherwise use one visible family control and record the new member',
+              'required_action': 'recording_product_or_coordinate_click'}
     capacity_error = {**result, 'ok': False, 'status': 'family_traversal_limit_exceeded',
                       'reason': 'family member capacity reached; an extra distinct member remains unrecorded',
                       'required_action': 'recording_product',
@@ -2907,54 +2938,43 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
         else:
             return capacity_error
     if traversal.get('completion_pending_commit'):
-        if key != traversal.get('first_member_key'):
+        if key != traversal.get('completion_member_key'):
             return {**result, 'ok': False, 'status': 'family_completed_member_mismatch',
-                    'reason': 'the completed family cycle may only retry its first member commit',
+                    'reason': 'the completed family collection may only retry its final member commit',
                     'required_action': 'recording_product'}
         payload['family_members'] = observed
         return {'ok': True}
     if traversal and member['screenshot_path'] == traversal.get('last_recorded_frame'):
+        if collection_complete and key == traversal.get('current_member_key'):
+            return _complete_paged_family_collection(
+                paths, state, traversal, payload, observed, key)
         return {**result, 'ok': False, 'status': 'family_recording_same_frame',
-                'reason': 'do not repeat recording on the same frame; member observation requires a new bound screenshot',
-                'required_action': 'coordinate_click',
-                'recovery_hint': 'Use a visible family navigation control with ordinary coordinate_click, then inspect and record the returned member. The existing pending record is preserved.'}
+                'reason': 'do not repeat recording on the same frame unless declaring the final already-seen member with family_collection_complete=true',
+                'required_action': 'recording_product_or_coordinate_click',
+                'recovery_hint': 'If every visible family member is already recorded, resubmit this current member with family_collection_complete=true. Otherwise use one visible family navigation control, then inspect and record the returned member.'}
     if not observed:
         traversal = {'first_member_key': key, 'current_member_key': key,
                      'observed_members': [member], 'unchanged_count': 0,
                      'first_member_frame_digest': str(member.get('_frame_digest') or ''),
                      'navigation_frame_digests': [],
                      'entry_product': dict(state.get('active_ledger_product') or {})}
+        observed = traversal['observed_members']
     elif key == traversal.get('current_member_key'):
-        current_digest = str(member.get('_frame_digest') or '')
-        first_digest = str(traversal.get('first_member_frame_digest') or '')
-        intervening = {
-            str(item) for item in traversal.get('navigation_frame_digests') or []
-            if str(item) and str(item) not in {first_digest, current_digest}
-        }
-        if (key == traversal.get('first_member_key') and len(observed) == 1
-                and current_digest and intervening):
-            # A mixed-currency paged family may contain only one recordable USD
-            # member.  Backend-observed distinct detail frames prove traversal;
-            # the model-confirmed return to the first USD member closes it.
-            return _complete_paged_family_cycle(paths, state, traversal, payload, observed)
-        # A->A is not a wrap, even if a click returned a newly captured image.
         misses = int(traversal.get('unchanged_count') or 0) + 1
         traversal['unchanged_count'] = misses
-        result.update(status='family_member_unchanged', reason='member did not change; re-locate the visible control and retry once under Click recovery')
+        result.update(status='family_member_unchanged', reason='member did not change; re-locate the visible control and retry once')
         if misses > 1:
             return {**result, 'ok': False, 'status': 'family_navigation_retry_exhausted',
-                    'reason': 'member still unchanged after one re-located retry', 'required_action': 'coordinate_click',
-                    'recovery_hint': 'Do not repeat the exhausted click. Reinspect the latest image and try a different visible family control or route; preserve the pending members and complete a real cycle back to the first member.'}
-    elif key == traversal.get('first_member_key') and len(observed) >= 2:
-        # Only recording A after a distinct B closes the observed sequence.
-        # The existing recorder owns the atomic final record and state cleanup.
-        return _complete_paged_family_cycle(paths, state, traversal, payload, observed)
+                    'reason': 'member still unchanged after one re-located retry',
+                    'required_action': 'abort_scan',
+                    'recovery_hint': 'Do not repeat the exhausted click. Report the navigation blocker with abort_scan; already recorded members remain preserved.'}
     else:
         observed_keys = {arsenal_catalog_update_recording.family_member_key(item) for item in observed}
         if key in observed_keys:
-            return {**result, 'ok': False, 'status': 'family_recording_ambiguous_cycle',
-                    'reason': 'returned to a non-first family member', 'required_action': 'coordinate_click',
-                    'recovery_hint': 'This is not a completed cycle. Recheck the current member and continue visible family navigation to the first member; previously collected members remain preserved.'}
+            return {**result, 'ok': False, 'status': 'family_recording_repeated_member',
+                    'reason': 'this family member was already recorded; completion had to be declared on the prior final member before revisiting any seen member',
+                    'required_action': 'abort_scan',
+                    'recovery_hint': 'Do not navigate around the family again or use a revisited member as closure proof. Report the missed final-member declaration with abort_scan; previously collected members remain preserved.'}
         if len(observed) >= arsenal_catalog_update_recording.MAX_FAMILY_NAVIGATION_COUNT:
             traversal['unrecorded_member'] = dict(member)
             state['family_traversal'] = traversal
@@ -2965,6 +2985,9 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     traversal['last_recorded_frame'] = member['screenshot_path']
     state['family_traversal'] = traversal
     _save_scan_state(paths, state)
+    if collection_complete:
+        return _complete_paged_family_collection(
+            paths, state, traversal, payload, observed, key)
     return result
 
 
@@ -3269,6 +3292,14 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
     last_actions[completed_category] = 'category_complete'
     state['category_last_actions'] = last_actions
     state['last_boundary_status'] = boundary_status
+    remaining = [key for key in TARGET_CATEGORIES if key not in completed]
+    if remaining:
+        # Completion must hand control directly to acquisition of the next
+        # canonical rail. Until that click executes, no scroll/card action is
+        # valid on the old category frame.
+        state['required_next_category'] = remaining[0]
+    else:
+        state.pop('required_next_category', None)
     _save_scan_state(paths, state)
     capture = _load_current_page_fact(paths)
     completed_scan = not _completion_blocker(paths, run_id=run_id)
@@ -3424,6 +3455,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload.pop('relative_point', None)
     elif action == 'scroll_store':
         delta = payload.get('wheel_delta')
+        # Forward catalog scanning is one canonical full-page movement. Tiny
+        # negative model deltas used to produce hundreds of visually unchanged
+        # frames while still advancing backend viewport state. Preserve small
+        # positive reverse recovery, but normalize every forward request here.
+        if type(delta) is int and delta < 0:
+            delta = -1800
         payload = {
             'action': action,
             'run_id': payload.get('run_id'),
@@ -3567,6 +3604,38 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         write_runner_status(paths['status'], result)
         return result
     required_recovery_action = str(state.get('required_recovery_action') or '')
+    required_next_category = _category_key(str(state.get('required_next_category') or ''))
+    direct_next_category_click = bool(
+        required_next_category
+        and action == 'coordinate_click'
+        and target_type == 'shop_category'
+        and source_category == required_next_category
+    )
+    if required_next_category and not direct_next_category_click and action != 'abort_scan':
+        capture_now = _load_current_page_fact(paths)
+        result = {
+            'ok': False,
+            'status': 'next_category_acquisition_required',
+            'run_id': run_id,
+            'terminal': False,
+            'executed': False,
+            'required_action': 'coordinate_click',
+            'required_next_category': required_next_category,
+            'reason': 'a completed category must transition directly to the next canonical shop rail',
+            'recovery_hint': (
+                f'Reclassify the newest frame and immediately use coordinate_click on the visible rail icon for '
+                f'{TARGET_CATEGORY_LABEL_BY_KEY.get(required_next_category, required_next_category)}. '
+                'Do not scroll, open a product, wait, or inspect an unrelated section before acquiring that rail.'
+            ),
+            '_openclaw_tool_result_bridge': bridge_for_capture(
+                capture_now, state=state,
+                last_action='next_category_acquisition_required',
+                source_category=required_next_category,
+            ),
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
     family_entry = traversal.get('entry_product') if isinstance(traversal.get('entry_product'), dict) else {}
     family_entry_title = str(
@@ -3584,6 +3653,32 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     )
     family_exit_blocked = action in {'category_complete', 'category_unavailable', 'logout_account'}
     family_shop_action_blocked = page_type == 'shop_page' and action not in {'scroll_store', 'waiting'}
+    declared_family_wrap = bool(
+        traversal and action == 'coordinate_click' and page_type == 'product_detail_page'
+        and _is_family_navigation_control_click(payload)
+        and any(label in re.sub(r'\s+', '', reason).casefold() for label in (
+            '返回首', '回到首', '返回已', '回到已', '重访', '再访', '绕回', '闭合', '闭环',
+            '已见成员', 'revisit', 'cycleback', 'returntofirst', 'returntoseen',
+        ))
+    )
+    if declared_family_wrap:
+        result = {
+            'ok': False,
+            'status': 'family_completion_required_before_wrap',
+            'run_id': run_id,
+            'terminal': False,
+            'executed': False,
+            'required_action': 'recording_product',
+            'reason': 'the declared next/previous click would revisit a seen family member; the current member is final',
+            'recovery_hint': 'Do not click the family control. Record or reaffirm the current visible member with family_display_mode=paged_next and family_collection_complete=true. The backend will atomically commit every observed member and close the detail after recorded=true.',
+            '_openclaw_tool_result_bridge': bridge_for_capture(
+                _load_current_page_fact(paths), state=state,
+                last_action='family_completion_required_before_wrap', source_category=source_category,
+            ),
+        }
+        _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+        write_runner_status(paths['status'], result)
+        return result
     if traversal and not family_reopen and (family_exit_blocked or family_shop_action_blocked):
         result = {
             'ok': False,
@@ -4114,7 +4209,38 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         _advance_ledger_viewport_generation(state)
+        required_category = _category_key(str(state.get('required_next_category') or ''))
+        observed_headings = {
+            TARGET_CATEGORY_KEY_BY_LABEL.get(str(item.get('label') or '').strip(), '')
+            for item in _ledger_category_headings(_capture_backend_ledger_frame(paths, capture))
+            if isinstance(item, dict)
+        }
+        if required_category and required_category not in observed_headings:
+            result = {
+                'ok': False,
+                'status': 'next_category_acquisition_unverified',
+                'run_id': run_id,
+                'terminal': False,
+                'executed': True,
+                'required_action': 'coordinate_click',
+                'required_next_category': required_category,
+                'reason': 'the rail click executed but the returned frame does not verify the required central category heading',
+                'recovery_hint': (
+                    f'The required category remains {TARGET_CATEGORY_LABEL_BY_KEY.get(required_category, required_category)}. '
+                    'Reclassify the returned frame and retry its visible rail icon once; do not scroll, open products, wait, or detour.'
+                ),
+                '_openclaw_tool_result_bridge': bridge_for_capture(
+                    capture, state=state, last_action='next_category_acquisition_unverified',
+                    source_category=required_category,
+                ),
+            }
+            _append_command_history(paths, command, result, model_declaration=model_declaration)
+            write_runner_status(paths['status'], result)
+            _save_scan_state(paths, state)
+            return result
         _mark_category_visited(state, source_category)
+        if required_category == source_category:
+            state.pop('required_next_category', None)
         directions = dict(state.get('category_last_scroll_delta') or {})
         directions.pop(source_category, None)
         state['category_last_scroll_delta'] = directions

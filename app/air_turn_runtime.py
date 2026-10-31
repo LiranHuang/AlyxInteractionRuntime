@@ -14,6 +14,21 @@ from app.qqma_delivery_projection import adapter_action_requests, post_primary_d
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
 
 
+def _outbound_result_is_terminal(result: Any, *, delivered: bool) -> bool:
+    """Stop retrying receipts that the outbound policy has permanently blocked."""
+    if delivered:
+        return True
+    return isinstance(result, dict) and str(result.get('delivery_status') or '').strip().lower() == 'blocked'
+
+
+def _outbound_terminal_reason(result: Any, *, delivered: bool, terminal: bool) -> str:
+    if delivered:
+        return 'delivered'
+    if terminal and isinstance(result, dict):
+        return str(result.get('reason') or '').strip() or 'delivery_blocked'
+    return 'delivery_failed'
+
+
 class AsyncTurnTracker:
     """Track accepted adapter turns until graceful shutdown has drained them."""
 
@@ -137,6 +152,8 @@ class AirTurnRuntime:
         dedupe_ttl_seconds: int | None = None,
         model_output_task_type: str = '',
         model_output_correlation: dict[str, str] | None = None,
+        reply_segments: list[str] | None = None,
+        split_reply_on_newlines: bool = False,
     ) -> dict[str, Any]:
         """Run the one AIR-owned outbound path for a completed local or MCP turn."""
         deps = self._deps
@@ -196,16 +213,19 @@ class AirTurnRuntime:
                 release(False)
                 raise
             primary_delivered = deps.outbound_result_confirms_delivery(result)
+            terminal = _outbound_result_is_terminal(result, delivered=primary_delivered)
             release(primary_delivered)
             deps.audit('adapter_action_completed', {
                 'action': action['action'], 'scene': request.scene,
                 'group_id': request.group_id, 'target_id': action['target_id'],
-                'delivered': bool(primary_delivered),
+                'delivered': bool(primary_delivered), 'terminal': bool(terminal),
             })
             return {
-                'terminal': bool(primary_delivered),
+                'terminal': bool(terminal),
                 'delivered': bool(primary_delivered),
-                'reason': 'delivered' if primary_delivered else 'delivery_failed',
+                'reason': _outbound_terminal_reason(
+                    result, delivered=primary_delivered, terminal=terminal,
+                ),
                 'receipt': dict(result) if isinstance(result, dict) else {},
             }
 
@@ -219,7 +239,38 @@ class AirTurnRuntime:
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
             return {'terminal': True, 'delivered': False, 'reason': 'empty_reply', 'receipt': {}}
-        final_reply = deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。'
+        explicit_segments = reply_segments is not None
+        requested_segments = [str(item).strip() for item in (reply_segments or []) if isinstance(item, str) and item.strip()]
+        if not explicit_segments and split_reply_on_newlines:
+            normalized_newlines = raw_reply.replace('\r\n', '\n').replace('\r', '\n')
+            paragraph_segments = [
+                item.strip()
+                for item in normalized_newlines.split('\n\n')
+                if item.strip()
+            ]
+            if len(paragraph_segments) > 1:
+                if len(paragraph_segments) > 8:
+                    paragraph_segments = paragraph_segments[:7] + ['\n\n'.join(paragraph_segments[7:])]
+                requested_segments = paragraph_segments
+                deps.audit('air_reply_newline_split', {
+                    'scene': request.scene, 'user_id': request.user_id,
+                    'group_id': request.group_id, 'message_id': inbound_message_id,
+                    'segment_count': len(requested_segments),
+                })
+        segmented_delivery = bool(requested_segments)
+        if requested_segments:
+            if explicit_segments and (len(requested_segments) > 8 or any(len(item) > 12_000 for item in requested_segments)):
+                raise ValueError('AIR reply segments are invalid')
+            final_replies = [
+                deps.adapter_runtime.format_group_reply(item, request.user_id, request.scene, delivery_context).strip()
+                for item in requested_segments
+            ]
+            final_replies = [item for item in final_replies if item]
+            if not final_replies:
+                raise ValueError('AIR reply segments are empty after formatting')
+        else:
+            final_replies = [deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。']
+        final_reply = final_replies[0]
         outbound_target_id = str(request.group_id or request.user_id)
         runtime = deps.runtime_from_events(audit_events, request.scene, deps.dry_run())
         runtime['debug_skip_rate_limit_used'] = bool(request.allow_debug_skip_rate_limit)
@@ -279,24 +330,43 @@ class AirTurnRuntime:
         }
         if dedupe_ttl_seconds is not None:
             send_kwargs['dedupe_ttl_seconds'] = max(1, int(dedupe_ttl_seconds))
+        results: list[dict[str, Any]] = []
         try:
-            if request.scene == 'group':
-                mention_user_ids = (
-                    [str(reply_target['user_id'])]
-                    if reply_target.get('mention_user') is True and reply_target.get('user_id')
-                    else []
-                )
-                result = deps.send_group_reply(
-                    outbound_target_id, final_reply,
-                    **send_kwargs, mention_user_ids=mention_user_ids, mention_sender=False,
-                )
-            else:
-                result = deps.send_private_reply(outbound_target_id, final_reply, **send_kwargs)
+            for index, segment in enumerate(final_replies):
+                segment_kwargs = dict(send_kwargs)
+                if segmented_delivery:
+                    segment_kwargs['source'] = f"{send_kwargs['source']}:segment:{index + 1}"
+                    if index > 0:
+                        segment_kwargs['context'] = {**reply_context, 'suppress_quote': True}
+                if request.scene == 'group':
+                    mention_user_ids = (
+                        [str(reply_target['user_id'])]
+                        if index == 0 and reply_target.get('mention_user') is True and reply_target.get('user_id')
+                        else []
+                    )
+                    result = deps.send_group_reply(
+                        outbound_target_id, segment,
+                        **segment_kwargs, mention_user_ids=mention_user_ids, mention_sender=False,
+                    )
+                else:
+                    result = deps.send_private_reply(outbound_target_id, segment, **segment_kwargs)
+                results.append(dict(result) if isinstance(result, dict) else {})
+                deps.audit('perf_marker', {
+                    'stage': 'outbound_send', 'message_id': inbound_message_id,
+                    'segment_index': index + 1, 'segment_count': len(final_replies),
+                    'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000),
+                    'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id,
+                    'status_code': result.get('status_code') if isinstance(result, dict) else None,
+                })
+                if not deps.outbound_result_confirms_delivery(result):
+                    break
         except Exception:
             release(False)
             raise
-        deps.audit('perf_marker', {'stage': 'outbound_send', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'status_code': result.get('status_code')})
-        primary_delivered = deps.outbound_result_confirms_delivery(result)
+        result = results[-1] if results else {}
+        primary_delivered = len(results) == len(final_replies) and all(
+            deps.outbound_result_confirms_delivery(item) for item in results
+        )
         if primary_delivered:
             for effect in delivery_effects:
                 effect_context = dict(reply_context)
@@ -355,13 +425,19 @@ class AirTurnRuntime:
                     'message_id': inbound_message_id,
                     'error_type': exc.__class__.__name__,
                 })
+        terminal = _outbound_result_is_terminal(result, delivered=primary_delivered)
         release(primary_delivered)
         deps.audit('unified_runtime_response', {'content': request.clean_content[:120], 'runtime': runtime, 'scene': request.scene})
         return {
-            'terminal': bool(primary_delivered),
+            'terminal': bool(terminal),
             'delivered': bool(primary_delivered),
-            'reason': 'delivered' if primary_delivered else 'delivery_failed',
-            'receipt': dict(result) if isinstance(result, dict) else {},
+            'reason': _outbound_terminal_reason(
+                result, delivered=primary_delivered, terminal=terminal,
+            ),
+            'receipt': (
+                {'last': dict(result) if isinstance(result, dict) else {}, 'segments': results}
+                if segmented_delivery else dict(result) if isinstance(result, dict) else {}
+            ),
         }
 
     def guarded(self, request: AdapterTurnRequest) -> None:

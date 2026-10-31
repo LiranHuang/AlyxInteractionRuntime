@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_root
+from qq_agent_service.app.config_service import get_persona_state_root
 
 SCHEMA_VERSION = 'alyx_wardrobe_v2'
 OWNER_USER_ID = '534612161'
@@ -19,7 +19,7 @@ def wardrobe_store_path() -> Path:
     override = str(os.environ.get('QQMA_ALYX_WARDROBE_PATH') or '').strip()
     if override:
         return Path(override).expanduser()
-    return get_qqmanager_memory_root() / 'alyx_wardrobe.json'
+    return get_persona_state_root() / 'alyx_wardrobe.json'
 
 
 def list_outfits(*, path: Path | None = None) -> list[dict[str, Any]]:

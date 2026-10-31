@@ -3414,6 +3414,17 @@ def test_arsenal_category_menu_command_no_longer_opens_old_tabs():
 def test_shop_front_menu_is_curated_and_series_expandable():
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
+        arsenal_catalog.PAYMENT_QR_PATH.write_text(json.dumps({
+            'version': 1,
+            'payment_qr': {
+                'default': {
+                    'payment_method': 'qr_alipay_wechat',
+                    'payment_qr_id': 'test_qr',
+                    'display_text': '请使用下方支付宝或微信收款码付款。',
+                    'image_paths': ['/tmp/payment_qr.png'],
+                },
+            },
+        }, ensure_ascii=False), encoding='utf-8')
         arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({
             'version': 1,
             'products': [
@@ -3675,6 +3686,12 @@ def test_shop_front_menu_is_curated_and_series_expandable():
         assert '7. 占卜机 x50｜¥448' in fortune, fortune
         selected = assert_handled(route('1'), '占卜机 x1')
         assert 'MEDIA:/tmp/fortune_machine_series.jpg' in selected, selected
+        direct_order = assert_handled(route('下单'), '订单已创建')
+        assert '请扫码付款' in direct_order, direct_order
+        assert 'MEDIA:' in direct_order, direct_order
+        order = only_order()
+        assert order['sku'] == 'wotb_ingame_fortune_machine_x1_cn', order
+        assert order['merit_used'] == 0, order
 
 
 def test_fixed_usd_rate_formula_pricing_anchor():

@@ -136,13 +136,20 @@ def _bootstrap_process_alive(identity: dict[str, Any]) -> bool:
         return False
     expected_ticks = str(identity.get('start_ticks') or '').strip()
     expected_boot = str(identity.get('boot_id') or '').strip()
-    return bool(
+    if not (
         pid > 0
         and expected_ticks
         and expected_boot
         and _linux_boot_id() == expected_boot
         and _linux_process_start_ticks(pid) == expected_ticks
-    )
+    ):
+        return False
+    try:
+        raw = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
+        suffix = raw.rsplit(')', 1)[1].strip().split()
+    except (OSError, IndexError, ValueError):
+        return False
+    return bool(suffix and suffix[0] != 'Z')
 
 
 def _same_bootstrap_process(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -739,7 +746,11 @@ def release_unsubmitted(run_id: str, *, reason: str) -> dict[str, Any]:
             return record
         turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
         if (
-            record.get('state') != 'LEASED'
+            record.get('state') not in {'LEASED', 'CLEANUP_FAILED_HELD'}
+            or (
+                record.get('state') == 'CLEANUP_FAILED_HELD'
+                and not str(record.get('failure_reason') or '').startswith('bootstrap_reconciliation_describe_failed:')
+            )
             or record.get('openclaw_run_id')
             or record.get('expected_session_id')
             or record.get('expected_lifecycle_revision')
@@ -1287,6 +1298,155 @@ def record_delete_error(run_id: str, error: Exception) -> dict[str, Any]:
         record['state'] = state
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
+        return record
+
+
+def reconcile_retained_nonterminal_turn_end(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    air_task_status: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist a failed retained AIR turn that ended without business terminal.
+
+    Retained AIR MCP sessions have no Gateway snapshot to reconcile.  The
+    durable AIR task row is therefore the authoritative terminal fence, but it
+    may only close the exact run owned by this lifecycle record.  This records
+    failure evidence; it never applies catalog data or releases the lease.
+    """
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    status = dict(air_task_status or {})
+    if not requested or not operator:
+        raise LifecycleInvariantError('retained_turn_end_identity_missing')
+    with _locked():
+        record = _owned_record(requested)
+        if not _retained_session_backend(record):
+            raise LifecycleInvariantError('retained_turn_end_requires_retained_run')
+        if record.get('state') not in {'TURN_RUNNING', 'BUSINESS_FAILED'}:
+            raise LifecycleInvariantError('retained_turn_end_invalid_state')
+        if operator != str(record.get('operator_user_id') or '').strip():
+            raise LifecycleInvariantError('retained_turn_end_operator_mismatch')
+        task_id = str(record.get('openclaw_run_id') or '').strip()
+        task_state = str(status.get('state') or '').strip()
+        if (
+            not task_id
+            or str(status.get('task_id') or '').strip() != task_id
+            or task_state not in {'failed', 'completed'}
+            or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
+            or int(status.get('claim_lease_expires_at_ms') or 0) != 0
+        ):
+            raise LifecycleInvariantError('retained_turn_end_air_task_not_terminal')
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if identity and _bootstrap_process_alive(identity):
+            raise LifecycleInvariantError('retained_turn_end_bootstrap_alive')
+        failure_reason = str(status.get('failure_reason') or '').strip()
+        if not failure_reason:
+            failure_reason = 'air_retained_turn_stopped_without_business_terminal'
+        receipt = {
+            'source': 'air_task_terminal',
+            'task_id': task_id,
+            'task_state': task_state,
+            'failure_reason': failure_reason,
+            'claim_epoch': int(status.get('claim_epoch') or 0),
+            'observed_at': now_iso(),
+        }
+        status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+        runner_status = _read_json(status_path)
+        if not (
+            runner_status.get('terminal') is True
+            and str(runner_status.get('run_id') or '').strip() == requested
+        ):
+            runner_status.update({
+                'run_id': requested,
+                'task_type': 'arsenal_catalog_update_dispatch',
+                'ok': False,
+                'terminal': True,
+                'submitted': True,
+                'status': 'air_retained_turn_failed_without_business_terminal',
+                'reason': failure_reason,
+                'openclaw_run_id': task_id,
+                'air_task_terminal': receipt,
+                'updated_at': now_iso(),
+            })
+            _write_json(status_path, runner_status)
+        turn = dict(record.get('turn') or {})
+        turn.update({
+            'active_run_ids': [],
+            'no_inflight_tools_observed_at': now_iso(),
+            'completion_receipt': receipt,
+            'final_delivery_status': 'failed_terminal_observed',
+        })
+        record['turn'] = turn
+        record['state'] = 'BUSINESS_FAILED'
+        record['failure_reason'] = failure_reason[:240]
+        record['updated_at'] = now_iso()
+        _write_json(_record_path(requested), record)
+        return record
+
+
+def release_failed_retained_run(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    reason: str,
+    air_task_status: dict[str, Any],
+) -> dict[str, Any]:
+    """Release one failed retained AIR task after exact durable terminal proof.
+
+    AIR MCP/DSH sessions are deliberately retained and therefore have no
+    Gateway session object to delete.  Their authoritative cleanup receipt is
+    the durable AIR task status, fenced to this lifecycle record and a dead
+    bootstrap process.  This path never marks business success and never
+    accepts a running or foreign task.
+    """
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    explanation = str(reason or '').strip()
+    status = dict(air_task_status or {})
+    if not requested or not operator or not explanation:
+        raise LifecycleInvariantError('retained_failure_release_identity_missing')
+    with _locked():
+        record = _owned_record(requested)
+        if record.get('state') != 'BUSINESS_FAILED' or not _retained_session_backend(record):
+            raise LifecycleInvariantError('retained_failure_release_requires_failed_retained_run')
+        if operator != str(record.get('operator_user_id') or '').strip():
+            raise LifecycleInvariantError('retained_failure_release_operator_mismatch')
+        artifact_status = _read_json(Path(str(record.get('artifact_root') or '')) / 'runner_status.json')
+        if artifact_status.get('terminal') is not True or str(artifact_status.get('run_id') or '').strip() != requested:
+            raise LifecycleInvariantError('retained_failure_release_requires_terminal_runner')
+        task_id = str(record.get('openclaw_run_id') or '').strip()
+        if (
+            str(status.get('task_id') or '').strip() != task_id
+            or str(status.get('state') or '').strip() not in {'failed', 'completed'}
+            or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
+            or int(status.get('claim_lease_expires_at_ms') or 0) != 0
+        ):
+            raise LifecycleInvariantError('retained_failure_release_air_task_not_terminal')
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if identity and _bootstrap_process_alive(identity):
+            raise LifecycleInvariantError('retained_failure_release_bootstrap_alive')
+        receipt = {
+            'source': 'air_task_terminal',
+            'task_id': task_id,
+            'task_state': str(status.get('state') or '').strip(),
+            'failure_reason': str(status.get('failure_reason') or '').strip(),
+            'claim_epoch': int(status.get('claim_epoch') or 0),
+            'observed_at': now_iso(),
+        }
+        record['retained_failure_cleanup'] = {
+            'operator_user_id': operator,
+            'reason': explanation[:500],
+            'air_task_receipt': receipt,
+            'verified_at': now_iso(),
+        }
+        turn = dict(record.get('turn') or {})
+        turn['completion_receipt'] = receipt
+        turn['final_delivery_status'] = 'failed_terminal_observed'
+        turn['active_run_ids'] = []
+        turn['no_inflight_tools_observed_at'] = now_iso()
+        record['turn'] = turn
+        _release_verified_lease(record)
         return record
 
 

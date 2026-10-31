@@ -569,8 +569,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
         payload = scheduler._topic_payload('1072756612', recent)
     fragments = payload['plugin_prompt_fragments']
     assert [(f['owner'], f['slot']) for f in fragments] == [
-        ('interaction_trigger', 'reply_strategy'),
-        ('interaction_trigger', 'tick_batch_context'),
+        ('interaction_trigger', 'reply_target_contract'),
     ]
     rendered = message_text_for_payload(payload)
     assert '【QQA主动协作任务】' not in rendered
@@ -579,17 +578,18 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert rendered.count('【近期未读上下文】') == 1
     assert 'message_id=9001; user_id=1001; text=这车今天又被秒了' in rendered
     assert 'message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}' in rendered
-    assert [b['block_id'] for b in payload['_prompt_plan']['blocks']].count('plugin:reply_strategy') == 1
-    assert rendered.index('【本轮回复策略】') < rendered.index('【当前任务消息】') < rendered.index('【近期未读上下文】')
-    task_text = rendered.split('【当前任务消息】\n', 1)[1].split('\n【近期未读上下文】', 1)[0]
-    assert task_text.count('\n') == 3
+    assert '【本轮回复策略】' not in rendered
+    assert rendered.startswith('【当前任务消息】\n【近期未读上下文】')
+    task_text = payload['current_user_message']
+    assert task_text.startswith('【近期未读上下文】')
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
-    assert 'roll=' not in task_text and 'threshold=' not in task_text and 'mode=' not in task_text
-    assert '均由你根据上下文判断' in task_text
-    assert 'metadata.message_id=实际回答的源消息' in task_text
+    assert '仅根据末尾未读上下文' not in task_text
+    assert 'POKE candidates=' not in task_text
+    assert '均由你根据上下文判断' in payload['air_business_instructions']
+    assert 'POKE candidates=' in payload['air_business_instructions']
     assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
     assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
-    assert rendered.rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
+    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
 
 
 
@@ -648,7 +648,7 @@ def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
     }]
 
 
-def test_interaction_trigger_projects_model_message_id_into_generic_reply_target() -> None:
+def test_interaction_trigger_rejects_combined_user_and_message_targets() -> None:
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
@@ -667,6 +667,9 @@ def test_interaction_trigger_projects_model_message_id_into_generic_reply_target
                 'reply_delivery': {
                     'quote_from_metadata_message_id': True,
                     'quote_metadata_with_at': True,
+                    'allowed_reply_targets': [{
+                        'user_id': '534612161', 'message_id': '-1641305113',
+                    }],
                 },
             },
         },
@@ -680,12 +683,127 @@ def test_interaction_trigger_projects_model_message_id_into_generic_reply_target
 
     assert result['reply'] == '接着说这个话题'
     assert result['audit_events'] == [{
+        'event_type': 'air_reply_target_rejected',
+        'payload': {
+            'reason': 'reply_target_fields_mutually_exclusive',
+            'message_id': '-1641305113', 'user_id': '534612161',
+            'group_id': '1072756612',
+        },
+    }]
+
+
+def _interaction_reply_target_events(metadata: dict[str, str]) -> list[dict]:
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    payload = {
+        'state': {
+            'reply': '继续这个话题', 'metadata': dict(metadata),
+            'audit_events': [], 'media': [], 'delivery_effects': [],
+        },
+        'context': {
+            'scene': 'group', 'group_id': '1072756612',
+            'source_kind': 'air_model_reply',
+            'turn_context': {
+                'task_type': 'group_proactive_topic',
+                'reply_delivery': {
+                    'quote_from_metadata_message_id': True,
+                    'quote_metadata_with_at': True,
+                    'allowed_reply_targets': [
+                        {'user_id': '534612161', 'message_id': '-1641305113'},
+                        {'user_id': '1736651719', 'message_id': '-2143729816'},
+                    ],
+                },
+            },
+        },
+    }
+    state = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
+        PluginContext.from_legacy('', {
+            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_qqa_internal_payload': payload,
+        })
+    ).payload['decision']['state']
+    return state['audit_events']
+
+
+def test_interaction_trigger_scopes_reply_target_fields_independently() -> None:
+    quote_only = _interaction_reply_target_events({'message_id': '-1641305113'})
+    assert quote_only == [{
         'event_type': 'air_reply_target_requested',
         'payload': {
-            'message_id': '-1641305113', 'user_id': '534612161',
+            'message_id': '-1641305113', 'user_id': '',
+            'mention_user': False, 'group_id': '1072756612',
+        },
+    }]
+
+    mention_only = _interaction_reply_target_events({'user_id': '534612161'})
+    assert mention_only == [{
+        'event_type': 'air_reply_target_requested',
+        'payload': {
+            'message_id': '', 'user_id': '534612161',
             'mention_user': True, 'group_id': '1072756612',
         },
     }]
+    assert _interaction_reply_target_events({}) == []
+    assert _interaction_reply_target_events({'user_id': '', 'message_id': ''}) == []
+
+
+def test_interaction_trigger_rejects_historical_or_mismatched_reply_targets() -> None:
+    stale = _interaction_reply_target_events({
+        'user_id': '3816479476',
+    })
+    assert stale[0]['event_type'] == 'air_reply_target_rejected'
+    assert stale[0]['payload']['reason'] == 'target_not_allowed_for_turn'
+
+    mismatched = _interaction_reply_target_events({
+        'message_id': '-1727859428',
+    })
+    assert mismatched[0]['event_type'] == 'air_reply_target_rejected'
+    assert mismatched[0]['payload']['reason'] == 'target_not_allowed_for_turn'
+
+
+def test_tick_reply_targets_are_exactly_the_current_sealed_batch_pairs() -> None:
+    recent = _recent('1072756612')
+    recent['entries'] = [
+        {'user_id': '534612161', 'message_id': '-1641305113', 'text': '第一条'},
+        {'user_id': '1736651719', 'message_id': '-2143729816', 'text': '第二条'},
+    ]
+    payload = scheduler._topic_payload('1072756612', recent)
+    assert payload['reply_delivery']['allowed_reply_targets'] == [
+        {'user_id': '534612161', 'message_id': '-1641305113'},
+        {'user_id': '1736651719', 'message_id': '-2143729816'},
+    ]
+    assert '普通接续或新话题只填 reply 正文，user_id 与 message_id 均留空' in payload['content']
+    assert '明确要 @ 某用户时仅填 user_id' in payload['content']
+    assert '明确要引用某条消息时仅填 message_id' in payload['content']
+
+
+def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> None:
+    import yaml
+    from qqa_plugin_sdk import PluginContext
+    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
+
+    for path in (
+        ROOT / 'qq_agent_service/config/plugins.yaml',
+        Path(r'D:\AIRInstances\alyx\runtime\plugins.yaml'),
+        Path(r'D:\AIRInstances\leonyellow\runtime\plugins.yaml'),
+    ):
+        manifests = yaml.safe_load(path.read_text(encoding='utf-8'))['plugins']
+        trigger = next(item for item in manifests if item.get('name') == 'interaction_trigger')
+        schema = trigger['qqma_model_output_schema']
+        assert schema['user_id']['default'] == ''
+        assert schema['message_id']['default'] == ''
+        assert '普通回复必须为空' in schema['user_id']['description']
+        assert '普通回复必须为空' in schema['message_id']['description']
+
+    decision = InteractionTriggerPlugin().on_message(PluginContext.from_legacy('', {
+        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_qqa_internal_payload': {'task_type': 'chat', 'current_speaker': {'user_id': '534612161'}},
+    })).payload['decision']
+    contract = next(item for item in decision['fragments'] if item['slot'] == 'reply_target_contract')
+    text = '\n'.join(contract['lines'])
+    assert '普通文本回复的 metadata.user_id 与 metadata.message_id 均留空' in text
+    assert '二者不得同时非空' in text
 
 
 def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:

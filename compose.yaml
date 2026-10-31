@@ -30,10 +30,15 @@ services:
       OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/openclaw/media/inbound
       OPENCLAW_WORKSPACE_ROOT: /opt
+      ALYX_WINDOWS_REPO_ROOT: ${ALYX_WINDOWS_REPO_ROOT:-}
+      ALYX_WINDOWS_ARTIFACT_ROOT: ${ALYX_WINDOWS_ARTIFACT_ROOT:-}
+      ALYX_WINDOWS_RUNNER_REQUEST_ROOT: ${ALYX_WINDOWS_RUNNER_REQUEST_ROOT:-}
     volumes:
       - ${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/run/alyx/runtime:ro
       - ${ALYX_OPENCLAW_CONFIG_HOST:?set ALYX_OPENCLAW_CONFIG_HOST}:/run/alyx/openclaw:ro
       - ${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state
+      - ${ALYX_HOST_STATE_ROOT_HOST:-./state}:/opt/alyx/state
+      - ${ALYX_ARTIFACT_ROOT_HOST:-./artifacts}:/opt/alyx/artifacts
       - ${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs
       - ${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/run/alyx/legacy-audit:ro
       - ${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media

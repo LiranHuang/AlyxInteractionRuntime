@@ -840,15 +840,15 @@ def main() -> None:
 
 def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
     from qqa_plugin_sdk import PluginContext
-    from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _reply_strategy_prompt_lines
+    from plugins.cosyvoice_tts.plugin import CosyVoiceTTSPlugin, _reply_strategy_prompt_lines
     from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 
-    instance = InteractionTriggerPlugin()
+    instance = CosyVoiceTTSPlugin()
     class Runtime:
         def qqma_prompt_contributors(self):
-            return [{'plugin': 'interaction_trigger', 'operation': 'interaction_trigger.qqma_prompt_fragments.v1', 'enabled': True, 'manifest_position': 0}]
+            return [{'plugin': 'cosyvoice_tts', 'operation': 'cosyvoice_tts.qqma_prompt_fragments.v1', 'enabled': True, 'manifest_position': 0}]
         def dispatch_named_legacy(self, name, content, context):
-            assert name == 'interaction_trigger'
+            assert name == 'cosyvoice_tts'
             return instance.on_message(PluginContext(content=content, extras=context)).to_legacy()
 
     def render(payload):
@@ -867,7 +867,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
         result = render(payload)
         assert result.count('【本轮回复策略】') == 1
         fragment = next(f for f in payload['plugin_prompt_fragments'] if f['slot'] == 'reply_strategy')
-        assert fragment['owner'] == 'interaction_trigger' and fragment['priority'] == 15
+        assert fragment['owner'] == 'cosyvoice_tts' and fragment['priority'] == 15
         facts = dict(payload); _reply_strategy_prompt_lines(facts); strategy = facts['_reply_strategy']
         assert strategy['roll_key_source'] == expected_key
         if expected_mode: assert strategy['reply_mode'] == expected_mode
@@ -889,7 +889,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
             current_text='私聊', raw_content='私聊', user_id='1001', group_id='', display_name='',
             sender_card='', nickname='', current_speaker={'user_id': '1001', 'group_id': ''}, recent=[],
         )
-    assert any(f['owner'] == 'interaction_trigger' and f['slot'] == 'reply_strategy' for f in private['plugin_prompt_fragments'])
+    assert any(f['owner'] == 'cosyvoice_tts' and f['slot'] == 'reply_strategy' for f in private['plugin_prompt_fragments'])
     assert '【本轮回复策略】' in _message_text_for_payload(private)
 
     generic_task = {'task_type': 'another_plugin_task', 'current_user_message': 'generic task',

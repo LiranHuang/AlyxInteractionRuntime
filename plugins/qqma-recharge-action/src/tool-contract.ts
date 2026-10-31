@@ -53,7 +53,7 @@ const ARSENAL_SHOP_SCROLL_DELTA = Type.Union([
   Type.Integer({ minimum: -1800, maximum: -1 }),
   Type.Integer({ minimum: 1, maximum: 1800 }),
 ], {
-  description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Use a small positive reverse scroll only to reveal a clipped title or recover the current card association; the model owns direction from the newest frame.",
+  description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Do not use tiny negative forward steps to reveal a clipped price; one full forward step prevents no-progress loops. Use a small positive reverse scroll only to recover the current clipped title/card association; the model owns direction from the newest frame.",
 });
 export const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: ARSENAL_SHOP_SCROLL_DELTA, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 const PAYMENT_SCROLL_DELTA = Type.Union([
@@ -133,8 +133,11 @@ const RECORDING_PAGED_NEXT_PARAMETERS = Type.Object({
   price_text: USD_PRICE,
   is_family_product: Type.Literal(true),
   family_display_mode: Type.Literal("paged_next", {
-    description: "详情页底部只要出现中文分页控件“上个”“上一个”“下个”“下一个”中的任意一个，或与这些文字同组的左右箭头、页码圆点，就必须使用 paged_next 家族商品策略。逐页记录当前可见的 USD 成员；后端按每轮截图绑定并汇总家族。金币或免费成员不入账：检查后继续用普通 coordinate_click 沿同一方向翻页，回到首个 USD 成员后再次提交该成员。后端已观察到的中间详情帧可闭合只有一个 USD 成员的家族；否则必须在经过另一个不同 USD 成员并回到首个 USD 成员后，等待 recording 返回 recorded=true。成员未变化表示点击未生效，不表示遍历完成；按 Click recovery 重试。paged_next 禁止提交 family_members 或截图路径。",
+    description: "详情页底部出现中文分页控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或继续点击“下个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。",
   }),
+  family_collection_complete: Type.Optional(Type.Boolean({
+    description: "Set true when this call records or reaffirms the final visible member and every visible family member has been inspected. Page dots showing the last page, or a next action that would return to any seen member, mean the current member is final. This hard-stops traversal; never click previous/next to revisit a seen member for proof.",
+  })),
 }, { additionalProperties: false });
 
 // This is the public recording_product schema and the exact branch embedded in
@@ -144,7 +147,7 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
   RECORDING_ALL_VISIBLE_PARAMETERS,
   RECORDING_PAGED_NEXT_PARAMETERS,
 ], {
-  description: "Choose the recording branch from the WHOLE current detail image, including its bottom offer selectors, not just the selected title. Multiple quantity/variant buttons with their USD prices visible together => is_family_product=true, family_display_mode=all_visible: submit EVERY visible USD option once in family_members, pairing each quantity/title with its own price; omit gold/free options. A default x1 title or a previously recorded selected member does not make the whole family ordinary or complete. Do not click offer buttons merely to rename the selected title, and do not close/reopen the card to collect these already-visible options. 详情页底部只要出现中文分页控件“上个”“上一个”“下个”“下一个”中的任意一个，或与这些文字同组的左右箭头、页码圆点，就必须设置 is_family_product=true、family_display_mode=paged_next，逐页记录 USD 成员、跳过金币或免费成员，并遵守该分支的完整遍历契约。 Only a single USD offer with no uncollected USD variants uses is_family_product=false. If the offer layout is unclear, refresh/reinspect before recording; never guess ordinary to bypass family collection. In reason identify the visible layout and the USD options covered. OCR does not choose this branch.",
+  description: "Choose from the whole current detail image. Visible USD options together use all_visible and include every option once. Paged controls, grouped arrows, or page dots use paged_next: record each USD page and skip gold/free pages. Page dots showing the last page, or a next action that would revisit any seen member, make the current page final: set family_collection_complete=true now so the backend commits and the detail closes immediately. Never click previous or next to revisit a seen page as completion proof. Only one USD offer with no uncollected variants is ordinary. If layout is unclear, refresh and inspect rather than bypassing family collection.",
 });
 
 const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });

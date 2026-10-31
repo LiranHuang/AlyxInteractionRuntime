@@ -11,11 +11,21 @@ RATE_LIMIT_PATH = SERVICE_ROOT / 'state' / 'rate_limit_state.json'
 
 
 def conversation_key(user_id: str | None, group_id: str | None) -> str:
+    """Legacy per-speaker state key for recent context and rate limits."""
     uid = str(user_id or '').strip()
     gid = str(group_id or '').strip()
     if gid:
         return f'g:{gid}:u:{uid}'
     return f'p:{uid}'
+
+
+def model_conversation_key(user_id: str | None, group_id: str | None) -> str:
+    """Canonical AIR conversation: one shared session per group, one per private peer."""
+    uid = str(user_id or '').strip()
+    gid = str(group_id or '').strip()
+    if gid:
+        return f'group:{gid}'
+    return f'private:{uid}'
 
 
 def _load() -> dict[str, Any]:

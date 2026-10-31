@@ -68,6 +68,7 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
     price_text: Type.TString;
     is_family_product: Type.TLiteral<true>;
     family_display_mode: Type.TLiteral<"paged_next">;
+    family_collection_complete: Type.TOptional<Type.TBoolean>;
     product_title: Type.TString;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;

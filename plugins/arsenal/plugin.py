@@ -251,11 +251,11 @@ class ArsenalRouteService:
                 'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
                 'Follow the task/tool-result Click recovery contract: a missed click or nonterminal backend rejection does not end the task; try a different safe strategy in this same turn. '
                 'Use arsenal_catalog_action for coordinate_click, open_product_detail, scroll_store, category_complete, category_unavailable, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
-                'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
+                'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. On the last visible paged member set family_collection_complete=true, then after recorded=true close X directly; never navigate back to the first member as proof. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
                 'For catalog-listed products already represented in canonical scan state, the backend skips opening detail, except 当红爆款的优选礼包、独家特供、必备礼包：these three require an actual detail open and recording on every run. '
                 'Every action reason must state the visible evidence and intended outcome. Follow the tool schema grid_cell grounding contract for each current-frame control; it is the sole coordinate-reading rule. A reason is not a substitute for recording_product. '
                 f'{shop_category_contract} '
-                'Follow the task-provided target category order starting with 活动优惠, but a pending target is not proof that its rail exists. Confirm the orange-selected rail icon and central category title using icon semantics. If dynamic 活动优惠 has no parachute-box icon and another central title is visible, use category_unavailable with both same-frame facts; never click or bind a substitute category. Otherwise scan forward with wheel_delta=-1800 after checking current USD cards. Use small negative steps to reveal clipped prices or small positive steps (e.g. +240) to recover titles clipped above, then re-read that frame. Reverse recovery remains available while the ledger is unresolved. A newly visible bottom heading outside this category is its boundary; product-card titles never count. Follow category_complete schema for actual boundary evidence; after reverse recovery resume forward scanning. Required products recorded or an empty ledger does not establish an end, and a clipped last card means further scanning is needed. '
+                'Follow the task-provided target category order starting with 活动优惠, but a pending target is not proof that its rail exists. Confirm the orange-selected rail icon and central category title using icon semantics. If dynamic 活动优惠 has no parachute-box icon and another central title is visible, use category_unavailable with both same-frame facts; never click or bind a substitute category. Otherwise scan forward with wheel_delta=-1800 after checking current USD cards. Use small negative steps to reveal clipped prices or small positive steps (e.g. +240) to recover titles clipped above, then re-read that frame. Reverse recovery remains available while the ledger is unresolved. A newly visible bottom heading outside this category is its boundary; product-card titles never count. Follow category_complete schema for actual boundary evidence; after reverse recovery resume forward scanning. Required products recorded or an empty ledger does not establish an end, and a clipped last card means further scanning is needed. After category_complete succeeds, the very next action must click the next canonical category rail shown by next_target_category; do not scroll, open products, wait, or inspect an unrelated section first. '
                 'Record pre-shop USD popup details before closing; follow the task popup refusal contract. After all target categories are complete, return using coordinate_click on the newest-frame visible exit control; only call logout_account after garage/login is visible. '
                 'Use the scan contract only; enumerate visible catalog items, not single-product order search.'
             ),
@@ -494,6 +494,14 @@ class ArsenalRouteService:
             },
         }
 
+    def health_projection(self, *, ensure: bool = False) -> dict[str, Any]:
+        """Return only the closed manifest-declared health projection keys."""
+        status = self.lifecycle_status(ensure=ensure)
+        return {
+            'arsenal_session_lifecycle': dict(status['arsenal_session_lifecycle']),
+            'qqma_recharge_session_lifecycle': dict(status['qqma_recharge_session_lifecycle']),
+        }
+
     def handle_launch_notice(self, body: dict[str, Any]) -> dict[str, Any]:
         return handle_arsenal_launch_notice_gate(body)
 
@@ -647,7 +655,7 @@ class ArsenalPlugin:
         user_id = str(payload.get('user_id') or '')
         if operation == ARSENAL_LIFECYCLE_STATUS_OPERATION:
             try:
-                result = self.service.lifecycle_status(ensure=payload.get('ensure') is True)
+                result = self.service.health_projection(ensure=payload.get('ensure') is True)
                 if not isinstance(result, dict):
                     raise TypeError('arsenal_lifecycle_status_result_invalid')
             except Exception as exc:

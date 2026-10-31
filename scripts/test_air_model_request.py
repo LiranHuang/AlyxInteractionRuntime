@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
 import yaml
@@ -13,8 +14,10 @@ from qq_agent_service.app.air_model_request import (
     validate_model_response,
 )
 from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _current_speaker_prompt_lines
+from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
 from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
-from qqa_plugin_sdk import PluginManifest, PluginServices
+from qqa_plugin_sdk import PluginContext, PluginManifest, PluginServices
 
 
 def _affinity_output_field() -> dict:
@@ -35,23 +38,33 @@ def _affinity_output_field() -> dict:
 
 
 def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt() -> None:
+    speaker = {
+        "user_id": "42",
+        "group_id": "100",
+        "nickname": "tester",
+        "roles": ["member"],
+    }
     payload = {
         "task_type": "chat",
         "current_user_message": "回答当前问题",
-        "current_speaker": {
-            "user_id": "42",
-            "group_id": "100",
-            "nickname": "tester",
-            "roles": ["member"],
-        },
+        "current_speaker": speaker,
         "quoted_context": {"present": True, "user_id": "7", "text": "被引用文本"},
-        "plugin_prompt_fragments": [{
-            "slot": "memory",
-            "priority": 20,
-            "lines": ["【记忆】", "蓝色的猫"],
-            "owner": "memory",
-            "manifest_position": 1,
-        }],
+        "plugin_prompt_fragments": [
+            {
+                "slot": "memory",
+                "priority": 20,
+                "lines": ["【记忆】", "蓝色的猫"],
+                "owner": "memory",
+                "manifest_position": 1,
+            },
+            {
+                "slot": "speaker_identity",
+                "priority": 65,
+                "lines": _current_speaker_prompt_lines({"current_speaker": speaker}),
+                "owner": "interaction_trigger",
+                "manifest_position": 2,
+            },
+        ],
         "_air_execution_profile": {"extra_system_prompt": "只输出最终回复"},
     }
 
@@ -60,20 +73,66 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert request["contract"] == MODEL_REQUEST_CONTRACT
     assert request["task_type"] == "chat"
     assert request["extra_system_prompt"].startswith("只输出最终回复\n\n【AIR 模型回复契约】")
+    assert request["business_instructions"] == "只输出最终回复"
+    assert request["response_instructions"].startswith("【AIR 模型回复契约】")
     assert MODEL_RESPONSE_CONTRACT in request["extra_system_prompt"]
     assert request["response_contract"] == model_response_contract()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
-    assert text.index("【记忆】") < text.index("【被引用内容】") < text.index("【当前发言人】") < text.index("【当前用户消息】")
-    assert "【当前发言人】\nuid=42;gid=100;qq=tester;role=member" in text
-    assert "【当前发言人】uid=" not in text
-    assert "蓝色的猫" in text and "被引用文本" in text and "回答当前问题" in text
+    assert text.startswith("回答当前问题")
+    context = {block["id"]: block for block in request["context_sections"]}
+    assert context["plugin:memory"]["text"] == "【记忆】\n蓝色的猫"
+    assert "被引用文本" in context["quoted_context"]["text"]
+    assert "【当前发言人】\nuid=42;gid=100;qq=tester;role=member" in context["plugin:speaker_identity"]["text"]
     assert [block["block_id"] for block in request["prompt_plan"]["blocks"]] == [
-        "plugin:memory", "quoted_context", "speaker_identity", "current_message",
+        "plugin:memory", "quoted_context", "plugin:speaker_identity", "current_message",
     ]
 
 
-def test_task_tail_fragment_follows_current_task_while_user_message_remains_terminal() -> None:
+def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
+    plugin = InteractionTriggerPlugin()
+
+    class Runtime:
+        def qqma_prompt_contributors(self):
+            return [{
+                "plugin": "interaction_trigger",
+                "operation": "interaction_trigger.qqma_prompt_fragments.v1",
+                "enabled": True,
+                "manifest_position": 0,
+            }]
+
+        def dispatch_named_legacy(self, name, content, context):
+            assert name == "interaction_trigger"
+            return plugin.on_message(PluginContext.from_legacy(content, context)).to_legacy()
+
+    payload = {
+        "task_type": "chat",
+        "current_user_message": "你好",
+        "current_speaker": {
+            "user_id": "42", "group_id": "100", "nickname": "tester", "roles": ["member"],
+        },
+    }
+    fragments = collect_qqma_prompt_fragments(payload, runtime=Runtime())
+    by_slot = {fragment["slot"]: fragment for fragment in fragments}
+    assert by_slot["speaker_identity"] == {
+        "slot": "speaker_identity",
+        "priority": 65,
+        "lines": ["【当前发言人】", "uid=42;gid=100;qq=tester;role=member"],
+        "owner": "interaction_trigger",
+        "manifest_position": 0,
+    }
+    assert "普通文本回复的 metadata.user_id 与 metadata.message_id 均留空" in "\n".join(
+        by_slot["reply_target_contract"]["lines"]
+    )
+    payload["plugin_prompt_fragments"] = fragments
+    request = build_model_request(payload)
+    context_text = "\n".join(block["text"] for block in request["context_sections"])
+    assert request["content"][0]["text"].count("【当前发言人】") == 0
+    assert context_text.count("【当前发言人】") == 1
+    assert context_text.count("JSON目标字段：") == 1
+
+
+def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> None:
     tail = {
         "slot": "recent_unread_context",
         "priority": 99,
@@ -83,15 +142,19 @@ def test_task_tail_fragment_follows_current_task_while_user_message_remains_term
     }
     task_payload = {
         "task_type": "group_proactive_topic",
-        "current_user_message": "压缩后的任务说明",
+        "current_user_message": "【近期未读上下文】\n- message_id=1; user_id=2; text=未读消息",
+        "air_business_instructions": "压缩后的任务说明",
         "current_speaker": {},
-        "plugin_prompt_fragments": [tail],
+        "plugin_prompt_fragments": [],
         "_air_execution_profile": {},
     }
     task_request = build_model_request(task_payload)
     task_text = task_request["content"][0]["text"]
-    assert task_text.index("【当前任务消息】") < task_text.index("【近期未读上下文】")
-    assert task_request["prompt_plan"]["blocks"][-1]["block_id"] == "plugin:recent_unread_context"
+    assert task_text.startswith("【近期未读上下文】")
+    assert "未读消息" in task_text
+    assert "压缩后的任务说明" not in task_text
+    assert task_request["context_sections"] == []
+    assert "压缩后的任务说明" in task_request["business_instructions"]
 
     chat_payload = {
         "task_type": "chat",
@@ -102,8 +165,20 @@ def test_task_tail_fragment_follows_current_task_while_user_message_remains_term
     }
     chat_request = build_model_request(chat_payload)
     chat_text = chat_request["content"][0]["text"]
-    assert chat_text.index("【近期未读上下文】") < chat_text.index("【当前用户消息】")
+    assert chat_text.startswith("当前问题")
+    assert chat_request["context_sections"][-1]["id"] == "plugin:recent_unread_context"
     assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
+
+    direct_payload = {
+        **chat_payload,
+        "plugin_prompt_fragments": [{**tail, "slot": "tick_batch_context"}],
+        "reply_delivery": {"direct_bot_mention": True},
+    }
+    direct_request = build_model_request(direct_payload)
+    direct_text = direct_request["content"][0]["text"]
+    assert direct_text.startswith("【近期未读上下文】")
+    assert "【当前用户消息】\n当前问题" in direct_text
+    assert all(section["id"] != "plugin:tick_batch_context" for section in direct_request["context_sections"])
 
 
 def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Path) -> None:
@@ -146,39 +221,48 @@ def test_model_request_fails_closed_when_declared_image_is_unreadable(tmp_path: 
 
 
 def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
-    valid = {
-        "contract": MODEL_RESPONSE_CONTRACT,
-        "reply": "结构化回复",
-        "safety": "ok",
-        "reason": "",
-        "metadata": {},
+    plain = validate_model_response("结构化回复")
+    assert plain == {
+        "text": "结构化回复", "contract": MODEL_RESPONSE_CONTRACT,
+        "safety": "ok", "reason": "", "metadata": {},
     }
-    assert validate_model_response(valid) is valid
+
+    annotation = {
+        "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok", "reason": "", "metadata": {},
+    }
+    valid = "结构化回复\n" + json.dumps(annotation, ensure_ascii=False)
+    assert validate_model_response(valid)["text"] == "结构化回复"
+
+    adjacent_annotation = {
+        **annotation,
+        "reason": '内部字符串包含 {花括号} 和 "引号"',
+    }
+    adjacent = "紧邻结构化回复" + json.dumps(adjacent_annotation, ensure_ascii=False)
+    assert validate_model_response(adjacent) == {
+        "text": "紧邻结构化回复", **adjacent_annotation,
+    }
+
+    ordinary_json = '普通正文紧邻 {"example":{"contract":"not-an-air-contract"}}'
+    assert validate_model_response(ordinary_json)["text"] == ordinary_json
+
+    incomplete = '普通正文紧邻 {"contract":"air-model-response.v1"'
+    assert validate_model_response(incomplete)["text"] == incomplete
 
     for invalid in (
-        {key: value for key, value in valid.items() if key != "metadata"},
-        {**valid, "unexpected": True},
-        {**valid, "safety": "unknown"},
-        {
-            **valid,
-            "reply": (
-                "话题动作：user_id=534612161；message_id=-772505911；"
-                "reply=好，等你拿到功勋商店名单，我们再一起挑喵"
-            ),
-        },
+        {key: value for key, value in annotation.items() if key != "metadata"},
+        {**annotation, "unexpected": True},
+        {**annotation, "safety": "unknown"},
+        {**annotation, "reply": "正文不能放在 JSON"},
     ):
         try:
-            validate_model_response(invalid)
+            validate_model_response("正文\n" + json.dumps(invalid, ensure_ascii=False))
         except ValueError as exc:
             assert "AIR model response schema mismatch" in str(exc)
         else:
             raise AssertionError("invalid AIR model response was accepted")
 
-    ordinary_text = {
-        **valid,
-        "reply": "不要把 user_id=1；message_id=2；reply=3 这种调试文本当作真正字段。",
-    }
-    assert validate_model_response(ordinary_text) is ordinary_text
+    ordinary_text = "不要把 user_id=1；message_id=2；reply=3 这种调试文本当作真正字段。"
+    assert validate_model_response(ordinary_text)["text"] == ordinary_text
 
 
 def test_plugin_declarations_extend_the_same_strict_response_contract() -> None:
@@ -191,19 +275,17 @@ def test_plugin_declarations_extend_the_same_strict_response_contract() -> None:
         "properties": {"affinity": fields[0]["schema"]},
     }
     valid = {
-        "contract": MODEL_RESPONSE_CONTRACT,
-        "reply": "结构化回复",
-        "safety": "ok",
-        "reason": "",
+        "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok", "reason": "",
         "metadata": {"affinity": {"delta_affinity": 1, "confidence": 0.9}},
     }
-    assert validate_model_response(valid, contract) is valid
+    output = "结构化回复\n" + json.dumps(valid, ensure_ascii=False)
+    assert validate_model_response(output, contract)["metadata"] == valid["metadata"]
     for invalid in (
         {**valid, "metadata": {"affinity": {"delta_affinity": 9, "confidence": 0.9}}},
         {**valid, "metadata": {"moderation_actions": []}},
     ):
         try:
-            validate_model_response(invalid, contract)
+            validate_model_response("结构化回复\n" + json.dumps(invalid, ensure_ascii=False), contract)
         except ValueError as exc:
             assert "AIR model response schema mismatch" in str(exc)
         else:
@@ -228,13 +310,10 @@ def test_response_contract_rejects_inconsistent_field_ownership() -> None:
         },
     ):
         try:
-            validate_model_response({
-                "contract": MODEL_RESPONSE_CONTRACT,
-                "reply": "结构化回复",
-                "safety": "ok",
-                "reason": "",
+            validate_model_response("结构化回复\n" + json.dumps({
+                "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok", "reason": "",
                 "metadata": {"affinity": {"delta_affinity": 1, "confidence": 0.9}},
-            }, invalid)
+            }, ensure_ascii=False), invalid)
         except ValueError as exc:
             assert str(exc) == "invalid AIR model response contract"
         else:
@@ -310,25 +389,19 @@ def test_configured_plugins_compile_one_owned_model_output_contract() -> None:
     assert contract["field_owners"] == {
         "metadata.item_changes": "economy",
         "metadata.meme_learning": "meme_learning",
-        "metadata.memory_build_evidence": "memory",
         "metadata.user_id": "interaction_trigger",
         "metadata.message_id": "interaction_trigger",
-        "metadata.affinity": "persona_progression",
-        "metadata.scene": "persona_progression",
         "metadata.moderation_actions": "moderation",
     }
 
     response = {
-        "contract": MODEL_RESPONSE_CONTRACT,
-        "reply": "好，等你拿到功勋商店名单，我们再一起挑喵",
-        "safety": "ok",
-        "reason": "",
-        "metadata": {
-            "user_id": "534612161",
-            "message_id": "-772505911",
-        },
+        "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok", "reason": "",
+        "metadata": {"message_id": "-772505911"},
     }
-    assert validate_model_response(response, contract) is response
+    output = "好，等你拿到功勋商店名单，我们再一起挑喵\n" + json.dumps(response, ensure_ascii=False)
+    normalized = validate_model_response(output, contract)
+    assert normalized["text"].startswith("好，等你拿到")
+    assert normalized["metadata"] == response["metadata"]
 
 
 def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_path: Path) -> None:
@@ -357,8 +430,8 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
     assert request["task_type"] == "chat"
     assert len(request["content"]) == 1
     assert request["content"][0]["type"] == "text"
-    assert request["content"][0]["text"].startswith("hello adapter\n\n【AIR 输出格式提醒】")
-    assert "NO_REPLY" in request["content"][0]["text"]
+    assert request["content"][0]["text"] == "hello adapter"
+    assert "AIR 输出格式" not in request["content"][0]["text"]
     assert request["extra_system_prompt"].startswith("【AIR 模型回复契约】")
     assert request["response_contract"] == model_response_contract(fields)
     assert request["prompt_plan"] == {}

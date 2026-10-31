@@ -599,101 +599,6 @@ plugins:
       max_candidates: 500
     feedback:
       auto_promote_score: 3
-- name: memory
-  qqma_event_metadata_keys: [memory_build_evidence]
-  module: plugins.memory.plugin
-  factory: create_plugin
-  priority: 47
-  enabled: true
-  qqma_prompt_injection:
-    operation: memory.qqma_prompt_fragments.v1
-    required_task_types: [group_proactive_topic]
-  qqma_model_output_schema:
-    memory_build_evidence:
-      type: object
-      additionalProperties: false
-      required: [subject_user_id, group_id, evidence_message_ids, confidence, reason]
-      properties:
-        subject_user_id: {type: string, pattern: '^[0-9]{5,20}$'}
-        group_id: {type: string, pattern: '^([0-9]{5,20})?$'}
-        evidence_message_ids:
-          type: array
-          minItems: 1
-          maxItems: 8
-          items: {type: string, minLength: 1, maxLength: 80}
-        confidence: {type: number, minimum: 0, maximum: 1}
-        reason: {type: string, maxLength: 180}
-  qqma_output_postprocessors:
-  - name: memory_topic_guard
-    operation: memory.qqma_output_topic_guard.v1
-    order: 0
-    metadata_keys: []
-  permissions:
-  - memory.status
-  - memory.recall_debug
-  - memory.prompt_debug
-  - memory.retention
-  - memory.reliability
-  - memory.maintenance
-  - memory.manage
-  state_dir: qq_agent_service/state/plugins/memory
-  config:
-    router_capabilities:
-    - name: message-task-classification
-      operation: memory.classify_task.v1
-    admitted_message_actions:
-    - action: router-turn-context
-      operation: memory.record_router_turn_context.v1
-      receipt: wrote_boolean
-    - action: observed-group-message
-      operation: memory.group_capture.v1
-      receipt: wrote_boolean
-    - action: router-instruction-interaction
-      operation: memory.mark_router_instruction_interaction.v1
-      receipt: wrote_boolean
-    - action: expanded-forward-message
-      operation: memory.record_forward_incident.v1
-      receipt: wrote_boolean
-    owner_user_ids:
-    - '534612161'
-    scope:
-      default: enabled
-      enabled_groups: []
-      disabled_groups: []
-    recall:
-      l2_top_k: 8
-      l3_top_k: 5
-    retention:
-      l1_days: 7
-      l2_status: active
-    reliability:
-      daily_audit_enabled: true
-      rebuild_requires_approval: true
-    maintenance:
-      poll_seconds: 15
-    lifecycle:
-      startup:
-        checkpoint: startup.plugins
-        order: 10
-        operation: memory.lifecycle_start.v1
-        dispatch: sync
-        success: {keys: [outcome, result], outcomes: [started], value_types: {result: mapping}}
-        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
-        on_missing: fatal
-        on_invalid: fatal
-        on_failed: fatal
-        on_dispatch_error: fatal
-      shutdown:
-        checkpoint: shutdown.plugins
-        order: 20
-        operation: memory.lifecycle_stop.v1
-        dispatch: sync
-        success: {keys: [outcome, result], outcomes: [stopped], value_types: {result: mapping}}
-        failure: {keys: [outcome, error], outcome: failed, value_types: {error: nonempty_string}}
-        on_missing: ignore
-        on_invalid: ignore
-        on_failed: fatal
-        on_dispatch_error: fatal
 - name: all_members_counter
   module: plugins.all_members_counter.plugin
   factory: create_plugin
@@ -886,11 +791,13 @@ plugins:
     user_id:
       type: string
       pattern: '^([0-9]{5,20})?$'
-      description: '话题回复或 POKE 的目标 QQ user_id；开新话题或无目标动作时为空字符串。'
+      default: ''
+      description: '普通回复必须为空；仅在明确要 @ 本轮当前消息或封存批次中的某个用户时填写 QQ user_id，并保持 message_id 为空。POKE 也仅填写此字段。'
     message_id:
       type: string
       pattern: '^(-?[0-9]{1,20})?$'
-      description: '话题回复实际回答的源 QQ message_id；开新话题、POKE 或无目标动作时为空字符串。'
+      default: ''
+      description: '普通回复必须为空；仅在明确要引用本轮当前消息或封存批次中的某条源消息时填写 QQ message_id，并保持 user_id 为空。'
   qqma_output_postprocessors:
   - name: interaction_trigger_output_action
     operation: interaction_trigger.qqma_output_action.v1

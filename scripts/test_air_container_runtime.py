@@ -35,6 +35,7 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         'manager: {enabled: false}\n'
         'agent_runtime: {active_agent_id: qqmanageragent}\n'
         'model_backend: {mode: air_mcp}\n'
+        'outbound: {split_model_reply_on_newlines: true}\n'
         'async_reply: {enabled: false}\n'
         'external_dependencies: {}\n',
         encoding='utf-8',
@@ -183,7 +184,7 @@ async def check():
   async with Client(streamable_http_client("http://127.0.0.1:18911/mcp", http_client=http)) as client:
    tools = await client.list_tools()
    names = sorted(tool.name for tool in tools.tools)
-   expected = ["air.runtime_status", "air.session.bind", "air.session.rebind_archived", "air.task.claim", "air.task.complete", "air.task.fail", "air.task.heartbeat", "air.task.result", "air.task.status", "air.task.submit", "air.task.validate"]
+   expected = ["air.message.ack", "air.message.receive", "air.message.reconcile_cursor", "air.message.send", "air.runtime_status", "air.session.bind", "air.session.rebind_archived", "air.task.claim", "air.task.complete", "air.task.fail", "air.task.heartbeat", "air.task.result", "air.task.status", "air.task.submit", "air.task.validate", "air.task.wait_claim"]
    assert names == expected, names
    submitted = value(await client.call_tool("air.task.submit", {{"account_id":"{self_id}","session_id":"private:contract-probe","scene":"private","user_id":"987654","message_id":"mcp-contract-probe","payload":{{"task_type":"chat","content":"hello","current_user_message":"hello","current_speaker":{{"user_id":"987654"}}}}}}))
    assert submitted["status"]["state"] == "pending"
@@ -307,7 +308,8 @@ class Handler(BaseHTTPRequestHandler):
   if self.path == '/generate':
    session = body['session_key']; run = 'mock-run-' + account
    print(json.dumps({'path': '/generate', 'session_key': session, 'submit_only': body.get('submit_only'), 'strategy_present': '【本轮回复策略】' in str(body.get('message') or '')}), flush=True)
-   output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': json.dumps({'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','metadata':{}})}
+   annotation = json.dumps({'contract':'air-model-response.v1','safety':'ok','reason':'','metadata':{}})
+   output = {'id': 'mock-output-' + account, 'run_id': run, 'timestamp_ms': int(time.time()*1000), 'text': 'MOCK_MODEL_' + account + '\\n' + annotation}
    events.append({'kind': 'output', 'session_key': session, 'run_id': run, 'cursor': 1, 'event_id': 'mock-event-' + account, 'output': output})
    data = {'ok': True, 'reply_suppressed': True, 'run_id': run, 'event_stream_id': 'mock-stream-' + account, 'event_connection_generation': 1}
    raw = json.dumps(data).encode(); self.send_response(200); self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw); return
@@ -344,15 +346,16 @@ async def connected():
      await anyio.sleep(0.1); continue
     request=task['payload']['model_request']; response_contract=request['response_contract']
     assert request['contract']=='air-model-request.v1' and response_contract['contract']=='air-model-response.v1'
-    assert response_contract['format']=='json_schema' and response_contract['strict'] is True
+    assert response_contract['format']=='text_with_optional_json' and response_contract['strict'] is True
+    assert 'reply' not in response_contract['schema']['properties']
     assert 'air-model-response.v1' in request['extra_system_prompt']
     session=task.get('backend_session_id') or ('mock-session-'+task['session_id'])
     if not task.get('backend_session_id'):
      value(await client.call_tool('air.session.bind',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'backend_session_id':session,'claim_epoch':task['claim_epoch']}))
-    result={'contract':'air-model-response.v1','reply':'MOCK_MODEL_'+account,'safety':'ok','reason':'','backend_used':'mock_mcp_adapter','metadata':{}}
-    validation=value(await client.call_tool('air.task.validate',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'reply':result}))
+    output='MOCK_MODEL_'+account+'_LINE_1\\nMOCK_MODEL_'+account+'_LINE_2\\n'+json.dumps({'contract':'air-model-response.v1','safety':'ok','reason':'','metadata':{}})
+    validation=value(await client.call_tool('air.task.validate',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'output':output}))
     assert validation=={'valid':True,'reason':''}
-    value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'reply':result}))
+    value(await client.call_tool('air.task.complete',{'task_id':task['task_id'],'account_id':account,'adapter_id':adapter,'claim_epoch':task['claim_epoch'],'output':output}))
     print(json.dumps({'task_id':task['task_id'],'session_id':task['session_id'],'backend_session_id':session}),flush=True)
 async def main():
  while True:
@@ -412,10 +415,10 @@ def _wait_mock_delivery(name: str, path: str, *, contains: str = '') -> dict:
     raise AssertionError(f'mock_delivery_missing:{name}')
 
 
-def _wait_mock_delivery_after(name: str, path: str, previous_count: int, *, contains: str = '') -> dict:
+def _wait_mock_delivery_after(name: str, path: str, previous_count: int, *, contains: str = '', minimum_advance: int = 1) -> dict:
     for _ in range(30):
         events = _mock_delivery_events(name, path, contains=contains)
-        if len(events) > previous_count:
+        if len(events) >= previous_count + max(1, int(minimum_advance)):
             return events[-1]
         time.sleep(1)
     raise AssertionError(f'mock_delivery_did_not_advance:{name}:{path}:{previous_count}')
@@ -483,13 +486,26 @@ def main() -> None:
                 assert _post_group_message(ports[idx], self_id, 20 + idx, mention=True)['accepted'] is True
                 delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg')
                 assert str(delivery.get('group_id')) == '987123' and 'pong' in json.dumps(delivery, ensure_ascii=False)
+                model_group_before = len(_mock_delivery_events(mocks[idx], '/send_group_msg', contains=f'MOCK_MODEL_{self_id}'))
                 assert _post_group_message(ports[idx], self_id, 30 + idx, mention=True, text='model boundary probe')['accepted'] is True
-                delivery = _wait_mock_delivery(mocks[idx], '/send_group_msg', contains=f'MOCK_MODEL_{self_id}')
+                delivery = _wait_mock_delivery_after(
+                    mocks[idx], '/send_group_msg', model_group_before,
+                    contains=f'MOCK_MODEL_{self_id}', minimum_advance=2,
+                )
                 assert str(delivery.get('group_id')) == '987123'
-                assert f'MOCK_MODEL_{self_id}' in json.dumps(delivery, ensure_ascii=False)
+                group_parts = _mock_delivery_events(mocks[idx], '/send_group_msg', contains=f'MOCK_MODEL_{self_id}')[-2:]
+                assert f'MOCK_MODEL_{self_id}_LINE_1' in json.dumps(group_parts[0], ensure_ascii=False)
+                assert f'MOCK_MODEL_{self_id}_LINE_2' in json.dumps(group_parts[1], ensure_ascii=False)
+                model_private_before = len(_mock_delivery_events(mocks[idx], '/send_private_msg', contains=f'MOCK_MODEL_{self_id}'))
                 assert _post_private_ping(ports[idx], self_id, 40 + idx, text='private model boundary probe')['accepted'] is True
-                private_delivery = _wait_mock_delivery(mocks[idx], '/send_private_msg', contains=f'MOCK_MODEL_{self_id}')
+                private_delivery = _wait_mock_delivery_after(
+                    mocks[idx], '/send_private_msg', model_private_before,
+                    contains=f'MOCK_MODEL_{self_id}', minimum_advance=2,
+                )
                 assert str(private_delivery.get('user_id')) == '987654'
+                private_parts = _mock_delivery_events(mocks[idx], '/send_private_msg', contains=f'MOCK_MODEL_{self_id}')[-2:]
+                assert f'MOCK_MODEL_{self_id}_LINE_1' in json.dumps(private_parts[0], ensure_ascii=False)
+                assert f'MOCK_MODEL_{self_id}_LINE_2' in json.dumps(private_parts[1], ensure_ascii=False)
                 adapter_log = _docker('logs', adapters[idx]).stdout
                 completed = [json.loads(line) for line in adapter_log.splitlines() if '"task_id"' in line]
                 assert len(completed) >= 2
