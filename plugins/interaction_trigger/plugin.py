@@ -306,7 +306,10 @@ class InteractionTriggerPlugin:
             )
             wrote = False
             if text and not group_observation_contains_sensitive_text(text):
-                username = str(payload.get('nickname') or payload.get('display_name') or payload.get('sender_card') or '').strip()
+                # `username` means the account-level QQ nickname. Group cards and
+                # derived display names are separate identity fields and must not
+                # silently change this value.
+                username = str(payload.get('nickname') or '').strip()
                 result = self.record_group_batch_message(group_id=group_id, user_id=str(payload.get('user_id') or ''), message_id=message_id, text=text, username=username, source_facts=sources)
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
@@ -403,7 +406,7 @@ class InteractionTriggerPlugin:
                     user_id=str(record.get('user_id') or ''),
                     message_id=str(record.get('message_id') or ''),
                     text=str(record.get('text') or ''),
-                    username=str(record.get('username') or record.get('sender_card') or record.get('display_name') or record.get('nickname') or ''),
+                    username=str(record.get('username') or record.get('nickname') or ''),
                     source_facts=list(record['source_facts']),
                 )
             except Exception as exc:

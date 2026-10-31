@@ -378,17 +378,22 @@ def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> N
     assert result['decision'] == {'outcome': 'success', 'wrote': True}
     assert rows[0]['message_id'] == '-660845153' and rows[0]['group_id'] == '1149589927'
     assert rows[0]['username'] == 'LeonYellow'
+    payload.update({'raw_text': 'second', 'nickname': '', 'display_name': 'Derived Name', 'sender_card': 'M团 Group Card'})
+    plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+    }))
+    assert rows[1]['username'] == ''
     payload['raw_text'] = 'password: private'
     plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
     }))
-    assert len(rows) == 1
+    assert len(rows) == 2
     payload['raw_text'] = 'hello'
     plugin.config = {'scope': {'default': 'disabled', 'enabled_groups': [], 'disabled_groups': []}}
     result = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
     })).to_legacy()
-    assert result['decision']['wrote'] is False and len(rows) == 1
+    assert result['decision']['wrote'] is False and len(rows) == 2
 
 
 def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatch, tmp_path) -> None:
