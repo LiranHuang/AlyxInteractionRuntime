@@ -610,7 +610,8 @@ def build_model_request(
     image_facts = image_facts_for_payload(payload)
     prompt_payload = direct_image_payload(payload) if image_facts else dict(payload)
     profile = execution_profile_for_payload(prompt_payload)
-    if profile.get("message_mode") == "current_user_message":
+    direct_delivery = prompt_payload.get("reply_delivery") if isinstance(prompt_payload.get("reply_delivery"), dict) else {}
+    if profile.get("message_mode") == "current_user_message" and direct_delivery.get("direct_bot_mention") is not True:
         message = str(prompt_payload.get("current_user_message") or prompt_payload.get("content") or "").strip()
         context_sections: list[dict[str, str]] = []
     else:

@@ -12986,6 +12986,8 @@ def test_qqma_recharge_tool_decision_prompt_uses_minimal_page_first_contract() -
     assert "竖立拳击手套具有腕带和弯曲手指轮廓=社区俱乐部，绝不是坦克" in prompt
     assert "禁止把拳套内部黑白块误认为履带或炮塔" in prompt
     assert "横向长轴明显大于高度、炮口朝右的扁平车辆轮廓" in prompt
+    assert "此语义只用于已进入 shop_page 后识别左侧栏目按钮" in prompt
+    assert "绝不能用于 garage_page 的左侧功能栏或车库中央真实坦克" in prompt
     assert "不得猜测坦克、不得凭位置点击" in prompt
     assert "立方盒子=集装箱/container" in prompt
     assert "7/8/9/10 visible category cases" not in prompt

@@ -79,7 +79,7 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert request["response_contract"] == model_response_contract()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
-    assert text.startswith("回答当前问题")
+    assert text.startswith("【当前用户消息】\n回答当前问题")
     context = {block["id"]: block for block in request["context_sections"]}
     assert context["plugin:memory"]["text"] == "【记忆】\n蓝色的猫"
     assert "被引用文本" in context["quoted_context"]["text"]
@@ -165,7 +165,7 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     }
     chat_request = build_model_request(chat_payload)
     chat_text = chat_request["content"][0]["text"]
-    assert chat_text.startswith("当前问题")
+    assert chat_text.startswith("【当前用户消息】\n当前问题")
     assert chat_request["context_sections"][-1]["id"] == "plugin:recent_unread_context"
     assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
 
@@ -179,6 +179,10 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     assert direct_text.startswith("【近期未读上下文】")
     assert "【当前用户消息】\n当前问题" in direct_text
     assert all(section["id"] != "plugin:tick_batch_context" for section in direct_request["context_sections"])
+
+    direct_payload["_air_execution_profile"] = {"message_mode": "current_user_message"}
+    profiled_request = build_model_request(direct_payload)
+    assert profiled_request["content"][0]["text"] == direct_text
 
 
 def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Path) -> None:
