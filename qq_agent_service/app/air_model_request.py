@@ -284,8 +284,12 @@ def model_context_for_payload(payload: dict[str, Any]) -> tuple[str, list[dict[s
     if plan is None:
         return base, []
     ordered = plan.ordered_blocks()
-    visible_block_ids = {"current_message", "current_task", "plugin:tick_batch_context"}
+    visible_block_ids = {"current_message", "plugin:tick_batch_context"}
     visible_blocks = [block.content for block in ordered if block.block_id in visible_block_ids]
+    if plan.scene == "task" and not visible_blocks:
+        # Task routing is already implicit in the AIR envelope. Keep only the
+        # task payload itself visible; never expose the synthetic task wrapper.
+        visible_blocks.append(base)
     sections = []
     for block in ordered:
         if block.block_id in visible_block_ids:

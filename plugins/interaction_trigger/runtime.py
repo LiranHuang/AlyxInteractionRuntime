@@ -227,9 +227,11 @@ def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> l
             continue
         message_id = prompt_message_id(raw.get('message_id'))
         user_id = str(raw.get('user_id') or '').strip()
+        username = ' '.join(str(raw.get('username') or '').split())[:120]
         text = ' '.join(str(raw.get('text') or '').split())[:420]
         if message_id and user_id and text:
-            rows.append(f'- message_id={message_id}; user_id={user_id}; text={text}')
+            identity = f'user_id={user_id}; username={username}' if username else f'user_id={user_id}'
+            rows.append(f'- message_id={message_id}; {identity}; text={text}')
     if not rows:
         return []
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
@@ -494,7 +496,7 @@ def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
     return sealed
 
-def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', username: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     gid, uid, mid = _safe_id(group_id), normalize_decimal_identifier(user_id), prompt_message_id(message_id)
     self_ids = _self_user_ids()
     if not self_ids: return {'recorded': False, 'reason': 'self_identity_unavailable'}
@@ -509,7 +511,7 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
         sealed.extend(_seal_due_partial_batches(data, now))
         state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
-        pending.append({'message_id': mid, 'user_id': uid, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
+        pending.append({'message_id': mid, 'user_id': uid, 'username': str(username or '').strip()[:120], 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
         group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
         started_at, deadline_at = _pending_window_metadata(group)
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
@@ -544,6 +546,7 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
         entries.append({
             'message_id': mid,
             'user_id': str(row.get('user_id') or ''),
+            'username': str(row.get('username') or ''),
             'group_id': gid,
             'role': 'user',
             'text': str(row.get('text') or ''),

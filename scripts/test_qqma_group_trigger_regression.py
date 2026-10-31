@@ -370,12 +370,14 @@ def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> N
     monkeypatch.setattr(plugin, 'prepare_inbound_image_sources', lambda *args, **kwargs: ([], []))
     monkeypatch.setattr(plugin, 'record_group_batch_message', lambda **kwargs: rows.append(kwargs) or {'recorded': True})
     payload = {'group_id': '1149589927', 'user_id': '123456', 'message_id': '-660845153',
-               'raw_text': '@Alyx hello', 'self_id': '2267236706', 'message_segments': []}
+               'raw_text': '@Alyx hello', 'self_id': '2267236706', 'message_segments': [],
+               'sender_card': 'M团 LeonYellow', 'display_name': 'M团 LeonYellow', 'nickname': 'LeonYellow'}
     result = plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
     })).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'wrote': True}
     assert rows[0]['message_id'] == '-660845153' and rows[0]['group_id'] == '1149589927'
+    assert rows[0]['username'] == 'LeonYellow'
     payload['raw_text'] = 'password: private'
     plugin.on_message(PluginContext(content='', extras={
         '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
@@ -398,7 +400,7 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     monkeypatch.setattr(trigger_runtime, '_SELF_USER_IDS_PROVIDER', lambda: {'2267236706'})
 
     assert trigger_runtime.record_group_batch_message(
-        group_id='1149589927', user_id='123456789', message_id='-1001', text='前一条普通群消息',
+        group_id='1149589927', user_id='123456789', message_id='-1001', text='前一条普通群消息', username='LeonYellow',
     )['recorded'] is True
     assert trigger_runtime.record_group_batch_message(
         group_id='1149589927', user_id='987654321', message_id='-1002', text='@Alyx 当前问题',
@@ -422,7 +424,7 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     fragment = next(item for item in result['fragments'] if item['slot'] == 'tick_batch_context')
     rendered = '\n'.join(fragment['lines'])
     assert '【近期未读上下文】' in rendered
-    assert 'user_id=123456789; text=前一条普通群消息' in rendered
+    assert 'user_id=123456789; username=LeonYellow; text=前一条普通群消息' in rendered
     assert '@Alyx 当前问题' not in rendered
     assert 'message_id=' not in rendered
 

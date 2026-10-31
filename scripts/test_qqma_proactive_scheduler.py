@@ -126,8 +126,8 @@ def _recent(group_id: str = '1072756612', *, now: float = 10_000.0, old: bool = 
         'group_id': group_id,
         'path': '/tmp/group_recent_context.md',
         'entries': [
-            {'ts': _iso(base), 'role': 'user', 'user_id': '1001', 'text': '这车今天又被秒了', 'message_id': '9001'},
-            {'ts': _iso(base + 30), 'role': 'user', 'user_id': '1002', 'text': '刚才那个话题还没说完 {sticker}', 'message_id': '9002'},
+            {'ts': _iso(base), 'role': 'user', 'user_id': '1001', 'username': '车长甲', 'text': '这车今天又被秒了', 'message_id': '9001'},
+            {'ts': _iso(base + 30), 'role': 'user', 'user_id': '1002', 'username': '车长乙', 'text': '刚才那个话题还没说完 {sticker}', 'message_id': '9002'},
         ],
     }
 
@@ -553,7 +553,7 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
 def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> None:
     from qqa_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
-    from qq_agent_service.app.air_model_request import message_text_for_payload
+    from qq_agent_service.app.air_model_request import build_model_request, message_text_for_payload
     from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
     instance = InteractionTriggerPlugin()
     class Runtime:
@@ -576,10 +576,13 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'task_type: group_proactive_topic' not in rendered
     assert '【本轮封存消息】' not in rendered
     assert rendered.count('【近期未读上下文】') == 1
-    assert 'message_id=9001; user_id=1001; text=这车今天又被秒了' in rendered
-    assert 'message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}' in rendered
+    assert 'message_id=9001; user_id=1001; username=车长甲; text=这车今天又被秒了' in rendered
+    assert 'message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
     assert '【本轮回复策略】' not in rendered
     assert rendered.startswith('【当前任务消息】\n【近期未读上下文】')
+    model_text = build_model_request(payload)['content'][0]['text']
+    assert model_text.startswith('【近期未读上下文】')
+    assert '【当前任务消息】' not in model_text
     task_text = payload['current_user_message']
     assert task_text.startswith('【近期未读上下文】')
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
@@ -589,7 +592,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'POKE candidates=' in payload['air_business_instructions']
     assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
     assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
-    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; user_id=1002; text=刚才那个话题还没说完 {sticker}')
+    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}')
 
 
 

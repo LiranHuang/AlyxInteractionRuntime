@@ -160,15 +160,17 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
             continue
         message_id = str(raw.get('message_id') or '').strip()
         user_id = str(raw.get('user_id') or '').strip()
+        username = ' '.join(str(raw.get('username') or '').split())[:120]
         text = ' '.join(str(raw.get('text') or '').split())[:420]
         if not message_id or not user_id or not text:
             continue
         if not is_tick and message_id == current_message_id:
             continue
+        identity = f'user_id={user_id}; username={username}' if username else f'user_id={user_id}'
         rows.append(
-            f'- message_id={message_id}; user_id={user_id}; text={text}'
+            f'- message_id={message_id}; {identity}; text={text}'
             if is_tick
-            else f'- user_id={user_id}; text={text}'
+            else f'- {identity}; text={text}'
         )
     if not rows or is_tick:
         return []
@@ -304,7 +306,8 @@ class InteractionTriggerPlugin:
             )
             wrote = False
             if text and not group_observation_contains_sensitive_text(text):
-                result = self.record_group_batch_message(group_id=group_id, user_id=str(payload.get('user_id') or ''), message_id=message_id, text=text, source_facts=sources)
+                username = str(payload.get('nickname') or payload.get('display_name') or payload.get('sender_card') or '').strip()
+                result = self.record_group_batch_message(group_id=group_id, user_id=str(payload.get('user_id') or ''), message_id=message_id, text=text, username=username, source_facts=sources)
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:
@@ -400,6 +403,7 @@ class InteractionTriggerPlugin:
                     user_id=str(record.get('user_id') or ''),
                     message_id=str(record.get('message_id') or ''),
                     text=str(record.get('text') or ''),
+                    username=str(record.get('username') or record.get('sender_card') or record.get('display_name') or record.get('nickname') or ''),
                     source_facts=list(record['source_facts']),
                 )
             except Exception as exc:
