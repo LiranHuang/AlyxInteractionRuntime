@@ -19,6 +19,10 @@ def test_help_no_longer_advertises_qqa_memory_commands() -> None:
     combined = f'{basic}\n{master}'
     for forbidden in ['我的记忆', '查看我的记忆', '清除我的记忆', '记忆清理预览', '执行记忆清理', '查看记忆', '更新记忆', '记住：<内容>', '忘记：<内容>']:
         assert forbidden not in combined, forbidden
+    for stale in ['重建资料索引', '查看 worker 状态', '查看最近错误', '查看功能开关', '查看群注册表', '用户画像 / 好感度维护']:
+        assert stale not in master, stale
+    for owned in ['查看系统状态', '重置本群上下文', '干部列表', '授权团长 @用户', '撤销副团长 @用户']:
+        assert owned in master, owned
 
 
 if __name__ == '__main__':

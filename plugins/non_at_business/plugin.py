@@ -63,12 +63,16 @@ class NonAtBusinessPlugin:
                     'source': source,
                     'media_first': local.get('media_first') is True,
                 }
+            audit_events = local.get('audit_events')
+            decision = {
+                'outcome': 'handled',
+                'reply': reply,
+                'delivery': delivery,
+            }
+            if isinstance(audit_events, list) and all(isinstance(event, dict) for event in audit_events):
+                decision['audit_events'] = [dict(event) for event in audit_events]
             return PluginResult.reply_('', plugin=self.name, payload={
-                'decision': {
-                    'outcome': 'handled',
-                    'reply': reply,
-                    'delivery': delivery,
-                },
+                'decision': decision,
             })
         if operation == NON_AT_BUSINESS_HANDLE_OPERATION:
             try:

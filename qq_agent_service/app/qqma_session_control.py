@@ -30,6 +30,7 @@ RESET_ALIASES = {
     '重置本群上下文': 'group',
     '重置我的私聊上下文': 'private',
 }
+STATUS_ALIASES = frozenset({'查看系统状态'})
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -230,6 +231,11 @@ def _reset_command_result(
 def _handle_command(*, scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '') -> tuple[bool, str, str, dict[str, Any] | None]:
     """Return ``(handled, reply, reason, reservation)`` for the native owner path."""
     text = str(content or '').strip()
+    if text in STATUS_ALIASES:
+        if not is_system_master(user_id):
+            _log('qqma_session_control_denied', {'command': text, 'user_id': str(user_id or ''), 'group_id': str(group_id or '')})
+            return True, '该指令仅限主人使用喵。', 'master_required', None
+        return True, _status_reply(scene, user_id, group_id), 'status', None
     reset_scope = RESET_ALIASES.get(text)
     if reset_scope:
         if not is_system_master(user_id):

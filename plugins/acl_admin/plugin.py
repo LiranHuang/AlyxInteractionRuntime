@@ -36,8 +36,12 @@ def _parse_acl_command(content: str) -> tuple[str | None, str | None]:
     ):
         if text == prefix:
             return action, None
-        if text.startswith(prefix + ' '):
-            return action, _extract_acl_target(text, prefix + ' ')
+        # SnowLuma preserves an @ segment separately, while normalized text is
+        # commonly rendered as ``授权团长@123456`` without an intervening
+        # space.  The command owner must accept both representations; target
+        # authorization still comes from the structured actor identity.
+        if text.startswith(prefix + ' ') or text.startswith(prefix + '@'):
+            return action, _extract_acl_target(text, prefix)
     return None, None
 
 
@@ -259,11 +263,11 @@ class AclAdminPlugin:
         return {'outcome': 'handled', 'reply': f'已撤销该用户的{label}权限喵。', 'audit_events': events}
 
     def _non_at_handle(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Own the local ACL-list command lane without exposing policy to AIR."""
+        """Own every ACL command before observation/model routing."""
         if self._classify(payload) != {'outcome': 'recognized'}:
             return {'outcome': 'pass'}
         try:
-            decision = self._handle({**payload, 'allowed_actions': ['list']})
+            decision = self._handle(payload)
         except Exception:
             decision = None
         if (
@@ -276,12 +280,13 @@ class AclAdminPlugin:
             return {'outcome': 'handled', 'result': {
                 'handled': True,
                 'reply': str(decision['reply']),
-                'action': 'acl_list',
+                'action': f'acl_{_parse_acl_command(str(payload.get("content") or ""))[0]}',
+                'audit_events': list(decision['audit_events']),
             }}
         return {'outcome': 'handled', 'result': {
             'handled': True,
             'reply': '权限管理功能暂不可用，请稍后再试喵。',
-            'action': 'acl_list_unavailable',
+            'action': 'acl_command_unavailable',
         }}
 
     def on_message(self, context: PluginContext) -> PluginResult:

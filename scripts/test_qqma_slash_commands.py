@@ -174,6 +174,16 @@ def test_status_command_uses_current_session_status() -> None:
     status.assert_called_once_with('group', '534612161', 'group-1')
 
 
+def test_chinese_status_alias_uses_the_same_native_owner() -> None:
+    with (
+        patch.object(runtime, 'is_system_master', return_value=True),
+        patch.object(runtime, '_status_reply', return_value='SESSION_STATUS') as status,
+    ):
+        decision = _decision(scene='group', group_id='group-1', content='查看系统状态')
+    assert decision == {'outcome': 'handled', 'reply': 'SESSION_STATUS', 'reason': 'status'}
+    status.assert_called_once_with('group', '534612161', 'group-1')
+
+
 def test_status_reads_the_air_owned_session_without_worker_or_gateway() -> None:
     session_runtime = SimpleNamespace(conversation_status=lambda account, conversation: {
         'session_id': 'group:group-1:v2', 'generation': 2, 'reset_revision': 1,
@@ -529,6 +539,7 @@ def main() -> None:
     test_rotate_session_delegates_to_canonical_backend_owner()
     test_models_command_lists_configured_candidates()
     test_status_command_uses_current_session_status()
+    test_chinese_status_alias_uses_the_same_native_owner()
     test_status_reads_the_air_owned_session_without_worker_or_gateway()
     test_pending_model_selection_updates_agent_default()
     test_unrecognized_ordinary_content_passes()
@@ -544,7 +555,7 @@ def main() -> None:
     test_snowluma_non_mentioned_disabled_slash_is_accepted_without_delivery()
     test_snowluma_non_mentioned_group_entry_uses_the_same_native_control()
     test_native_framework_has_the_single_session_control_owner()
-    print('qqma native session-control tests: 25/25 passed')
+    print('qqma native session-control tests: 26/26 passed')
 
 
 if __name__ == '__main__':

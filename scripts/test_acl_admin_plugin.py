@@ -99,20 +99,62 @@ def test_router_pre_gate_terminal_preserves_authorized_actor_identity() -> None:
     assert any(event.get('event_type') == 'fail_closed_terminal_command_handled' for event in events)
 
 
-def test_acl_plugin_owns_non_at_list_only_receipt() -> None:
+def test_router_projects_structured_bot_and_target_mentions_only_for_terminal_commands() -> None:
+    segments = [
+        {'type': 'at', 'data': {'qq': 'bot-1', 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': '授权团长'}},
+        {'type': 'at', 'data': {'qq': '1239258344'}},
+    ]
+    assert router._terminal_command_content('@Alyx授权团长@1239258344', segments, 'bot-1') == '授权团长 @1239258344'
+    assert router._terminal_command_content('@Alyx 普通聊天', segments[:2], 'bot-1') == '授权团长'
+    assert router._terminal_command_content('授权团长@1239258344', segments[1:], 'bot-1') == '授权团长@1239258344'
+
+
+def test_structured_bot_mention_reaches_the_acl_terminal_candidate() -> None:
+    bot_id = router._bot_self_id()
+    captured: list[dict] = []
+    segments = [
+        {'type': 'at', 'data': {'qq': bot_id, 'name': 'Alyx'}},
+        {'type': 'text', 'data': {'text': '授权团长'}},
+        {'type': 'at', 'data': {'qq': '1239258344'}},
+    ]
+    original_session = router.handle_qqma_session_control
+    original_dispatch = router.shared_dispatch_configured_fail_closed_terminal_commands
+    try:
+        router.handle_qqma_session_control = lambda **_kwargs: None
+        router.shared_dispatch_configured_fail_closed_terminal_commands = lambda payload, *, phase: (
+            captured.append(dict(payload)) or {'plugin': 'acl_admin', 'reply': '授权团长成功喵。'}
+        ) if phase == 'pre_gate' else None
+        reply, _events = router.handle_message(
+            'group', 'owner', 'group-1', '@Alyx授权团长@1239258344',
+            message_id='acl-structured-at', message_segments=segments,
+        )
+    finally:
+        router.handle_qqma_session_control = original_session
+        router.shared_dispatch_configured_fail_closed_terminal_commands = original_dispatch
+    assert reply == '授权团长成功喵。'
+    assert captured and captured[0]['content'] == '授权团长 @1239258344'
+    assert captured[0]['message_segments'] == segments
+
+
+def test_acl_plugin_owns_every_non_at_acl_command_and_preserves_audit() -> None:
     plugin = AclAdminPlugin()
     with Patch(plugin, '_handle', lambda payload: (
-        {'outcome': 'handled', 'reply': '列表', 'audit_events': []}
-        if payload['allowed_actions'] == ['list'] else {'outcome': 'pass'}
+        {'outcome': 'handled', 'reply': '已处理', 'audit_events': [{'event_type': 'acl-test', 'payload': {}}]}
     )):
-        assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '干部列表'}) == {
+        assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '授权团长@1239258344'}) == {
             'outcome': 'handled',
-            'result': {'handled': True, 'reply': '列表', 'action': 'acl_list'},
+            'result': {
+                'handled': True,
+                'reply': '已处理',
+                'action': 'acl_grant_leader',
+                'audit_events': [{'event_type': 'acl-test', 'payload': {}}],
+            },
         }
     with Patch(plugin, '_handle', lambda _payload: {'outcome': 'pass'}):
         assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '干部列表'}) == {
             'outcome': 'handled',
-            'result': {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_list_unavailable'},
+            'result': {'handled': True, 'reply': '权限管理功能暂不可用，请稍后再试喵。', 'action': 'acl_command_unavailable'},
         }
     assert _decision(plugin, ACL_ADMIN_NON_AT_HANDLE_OPERATION, {'content': '普通聊天'}) == {'outcome': 'pass'}
 
@@ -139,6 +181,8 @@ if __name__ == '__main__':
     test_admitted_terminal_command_is_plugin_owned_and_strict()
     test_router_uses_only_the_generic_pre_gate_contract()
     test_router_pre_gate_terminal_preserves_authorized_actor_identity()
-    test_acl_plugin_owns_non_at_list_only_receipt()
+    test_router_projects_structured_bot_and_target_mentions_only_for_terminal_commands()
+    test_structured_bot_mention_reaches_the_acl_terminal_candidate()
+    test_acl_plugin_owns_every_non_at_acl_command_and_preserves_audit()
     test_configured_acl_admin_target_load_has_no_wotb_dependency()
     print('OK: ACL administration plugin boundary')

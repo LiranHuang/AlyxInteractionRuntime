@@ -17,7 +17,7 @@ from qq_agent_service.app import snowluma_forward_records
 from qq_agent_service.app.async_reply import release, should_async, try_acquire
 from qq_agent_service.app.manager_client import build_manager_payload, call_manager_agent, filter_manager_output, manager_settings
 from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample
+from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, render_text_with_at_mentions, trigger_message_segments, trigger_text_sample
 from qq_agent_service.app.model_backend import generate_reply as generate_model_reply, uses_air_task_runtime
 from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT as QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from qq_agent_service.app.audit_logger import audit as plugin_audit
@@ -157,6 +157,30 @@ def _dispatch_fail_closed_terminal_commands(payload: dict[str, Any], *, phase: s
             ]
         return response
     return None
+
+
+def _terminal_command_content(content: str, message_segments: list[dict] | None, bot_self_id: str) -> str:
+    """Project structured addressing only for local terminal-command matching.
+
+    The ordinary model input keeps the provider's original text.  This narrow
+    projection removes the bot's own @ segment and retains a target @ segment,
+    so ``@bot + 授权团长 + @target`` reaches the same ACL command owner as the
+    equivalent non-addressed command.
+    """
+    self_id = str(bot_self_id or '').strip()
+    segments = [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)]
+    addressed_to_self = bool(self_id) and any(
+        segment.get('type') == 'at'
+        and str((segment.get('data') or {}).get('qq') or '').strip() == self_id
+        for segment in segments
+        if isinstance(segment.get('data'), dict)
+    )
+    if not addressed_to_self:
+        return str(content or '')
+    projected = render_text_with_at_mentions(
+        str(content or ''), segments, exclude_user_ids={self_id},
+    )
+    return projected or str(content or '')
 
 
 def _resolve_pre_qqma_terminal_command(payload: dict[str, Any], *, phase: str) -> str | None:
@@ -1439,12 +1463,13 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         }})
         return str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。'), audit_events
 
+    terminal_content = _terminal_command_content(content, message_segments, bot_self_id)
     pre_gate_terminal = _dispatch_fail_closed_terminal_commands({
         'scene': scene,
         'user_id': str(user_id or ''),
         'actor_user_id': str(user_id or ''),
         'group_id': str(group_id or ''),
-        'content': str(content or ''),
+        'content': terminal_content,
         'message_segments': [dict(segment) for segment in (message_segments or []) if isinstance(segment, dict)],
         'bot_self_id': bot_self_id,
         'message_id': str(message_id or ''),

@@ -31,11 +31,70 @@ def _handle(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
     return result['decision']
 
 
+def _handle_non_at(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
+    result = plugin.on_message(PluginContext(content='', extras={
+        '_qqa_internal_operation': acl_admin.ACL_ADMIN_NON_AT_HANDLE_OPERATION,
+        '_qqa_internal_payload': payload,
+    })).to_legacy()
+    assert isinstance(result, dict) and isinstance(result.get('decision'), dict)
+    return result['decision']
+
+
 def test_legacy_self_service_acl_commands_are_not_parsed() -> None:
     assert acl_admin._parse_acl_command('授权 123456 old-code') == (None, None)
     assert acl_admin._parse_acl_command('撤销 123456 old-code') == (None, None)
     assert acl_admin._parse_acl_command('授权' + 'admin 123456 old-code') == (None, None)
     assert acl_admin._parse_acl_command('干部列表') == ('list', None)
+
+
+def test_snowluma_normalized_adjacent_at_targets_are_parsed() -> None:
+    assert acl_admin._parse_acl_command('授权团长@1239258344') == ('grant_leader', '1239258344')
+    assert acl_admin._parse_acl_command('授权副团长@1239258344') == ('grant_deputy', '1239258344')
+    assert acl_admin._parse_acl_command('撤销团长@1239258344') == ('revoke_leader', '1239258344')
+    assert acl_admin._parse_acl_command('撤销副团长@1239258344') == ('revoke_deputy', '1239258344')
+
+
+def test_non_at_master_command_matrix_uses_the_canonical_acl_writer() -> None:
+    members = {'system_master': {'owner'}, 'leader': set(), 'deputy': set()}
+    writes: list[tuple[str, str, str]] = []
+
+    def grant(target: str, role: str) -> None:
+        members[role].add(str(target))
+        writes.append(('grant', str(target), str(role)))
+
+    def revoke(target: str, role: str) -> None:
+        members[role].discard(str(target))
+        writes.append(('revoke', str(target), str(role)))
+
+    plugin = _plugin(
+        is_master=lambda user_id: str(user_id) == 'owner',
+        members=lambda role: sorted(members.get(role, set())),
+        grant=grant,
+        revoke=revoke,
+    )
+    cases = (
+        ('授权团长@111111', 'grant', '111111', 'leader'),
+        ('授权副团长', 'grant', '222222', 'deputy'),
+        ('撤销团长@111111', 'revoke', '111111', 'leader'),
+        ('撤销副团长', 'revoke', '222222', 'deputy'),
+    )
+    for command, verb, target, role in cases:
+        payload = {'content': command, 'actor_user_id': 'owner'}
+        if '@' not in command:
+            payload['message_segments'] = [{'type': 'at', 'data': {'qq': target}}]
+        decision = _handle_non_at(plugin, payload)
+        assert decision['outcome'] == 'handled'
+        assert decision['result']['handled'] is True
+        assert decision['result']['action'] == f'acl_{verb}_{role}'
+        assert decision['result']['audit_events']
+    assert writes == [
+        ('grant', '111111', 'leader'),
+        ('grant', '222222', 'deputy'),
+        ('revoke', '111111', 'leader'),
+        ('revoke', '222222', 'deputy'),
+    ]
+    listing = _handle_non_at(plugin, {'content': '干部列表', 'actor_user_id': 'owner'})
+    assert listing['outcome'] == 'handled' and listing['result']['action'] == 'acl_list'
 
 
 def test_non_master_cannot_use_invite_code_to_grant_role() -> None:
@@ -147,6 +206,8 @@ def test_acl_list_and_mutation_degrade_safely_when_wotb_is_unavailable_or_malfor
 
 if __name__ == '__main__':
     test_legacy_self_service_acl_commands_are_not_parsed()
+    test_snowluma_normalized_adjacent_at_targets_are_parsed()
+    test_non_at_master_command_matrix_uses_the_canonical_acl_writer()
     test_non_master_cannot_use_invite_code_to_grant_role()
     test_missing_duplicate_and_system_master_target_are_denied_without_writes()
     test_role_members_exposes_normalized_masters_in_primary_order()
