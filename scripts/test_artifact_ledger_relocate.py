@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import tempfile
@@ -105,6 +106,38 @@ def main() -> None:
             assert after['global_revision'] == 3
             market_after = next(item for item in after['artifacts'] if item['artifact_id'] == 'market')
             assert market_after['location'] == str(destination.resolve()) and market_after['entry_revision'] == 2
+
+            source_a, source_b = root / 'a.py', root / 'b.py'
+            destination_a, destination_b = root / 'moved' / 'a.py', root / 'moved' / 'b.py'
+            source_a.write_text('a', encoding='utf-8'); source_b.write_text('b', encoding='utf-8')
+            manifest_path = root / 'manifest.json'
+            entries = [
+                {'artifact_id': name, 'source': str(source), 'destination': str(destination),
+                 'sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'purpose': f'{name} source'}
+                for name, source, destination in (
+                    ('batch-a', source_a, destination_a), ('batch-b', source_b, destination_b),
+                )
+            ]
+            manifest_path.write_text(json.dumps({'schema': 'air.artifact-migration.v1', 'entries': entries}), encoding='utf-8')
+            adopted = ledger.apply_closed_manifest(argparse.Namespace(
+                manifest=str(manifest_path), phase='adopt', owner='test-owner', producer='test-suite',
+                actor='test-suite', evidence='adopt manifest', expected_global_revision=3,
+            ))
+            assert adopted['members'] == 2 and adopted['global_revision'] == 4
+            destination_a.parent.mkdir(parents=True); source_a.replace(destination_a); source_b.replace(destination_b)
+            relocated = ledger.apply_closed_manifest(argparse.Namespace(
+                manifest=str(manifest_path), phase='relocate', owner='test-owner', producer='test-suite',
+                actor='test-suite', evidence='relocate manifest', expected_global_revision=4,
+            ))
+            assert relocated['members'] == 2 and relocated['global_revision'] == 5
+            accepted = ledger.apply_closed_manifest(argparse.Namespace(
+                manifest=str(manifest_path), phase='accept', owner='test-owner', producer='test-suite',
+                actor='test-suite', evidence='accept manifest', expected_global_revision=5,
+            ))
+            assert accepted['members'] == 2 and accepted['global_revision'] == 6
+            final = _snapshot()
+            assert {item['artifact_id']: item['state'] for item in final['artifacts']}['batch-a'] == 'accepted'
+            assert {item['artifact_id']: item['location'] for item in final['artifacts']}['batch-b'] == str(destination_b.resolve())
     finally:
         ledger.DB_PATH, ledger.GOVERNED_ROOTS = original_path, original_roots
     print('OK: artifact ledger relocate preserves identity and rejects conflicting moves')

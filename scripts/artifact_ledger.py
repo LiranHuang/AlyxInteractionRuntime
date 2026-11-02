@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
@@ -295,6 +296,122 @@ def reassign_owner(args: argparse.Namespace) -> dict[str, Any]:
         con.close()
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def apply_closed_manifest(args: argparse.Namespace) -> dict[str, Any]:
+    """Atomically adopt, relocate, or accept every member of a closed file manifest."""
+    manifest_path = Path(args.manifest).resolve(strict=True)
+    payload = json.loads(manifest_path.read_text(encoding='utf-8'))
+    if payload.get('schema') != 'air.artifact-migration.v1':
+        raise ValueError('artifact_manifest_schema_invalid')
+    entries = payload.get('entries')
+    if not isinstance(entries, list) or not entries:
+        raise ValueError('artifact_manifest_entries_required')
+    normalized: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_sources: set[str] = set()
+    seen_destinations: set[str] = set()
+    for raw in entries:
+        if not isinstance(raw, dict):
+            raise ValueError('artifact_manifest_entry_invalid')
+        entry = {
+            'artifact_id': str(raw.get('artifact_id') or '').strip(),
+            'source': str(Path(str(raw.get('source') or '')).resolve()),
+            'destination': str(Path(str(raw.get('destination') or '')).resolve()),
+            'sha256': str(raw.get('sha256') or '').strip().lower(),
+            'purpose': str(raw.get('purpose') or 'AIR identity migration member').strip(),
+        }
+        if not entry['artifact_id'] or len(entry['sha256']) != 64:
+            raise ValueError('artifact_manifest_identity_invalid')
+        if entry['artifact_id'] in seen_ids or entry['source'] in seen_sources or entry['destination'] in seen_destinations:
+            raise ValueError('artifact_manifest_duplicate_member')
+        seen_ids.add(entry['artifact_id']); seen_sources.add(entry['source']); seen_destinations.add(entry['destination'])
+        normalized.append(entry)
+
+    phase = str(args.phase)
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        meta = con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()
+        current_global = int(meta['global_revision'])
+        if current_global != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current_global}')
+        now = _now(); committed_global = current_global + 1
+        results: list[dict[str, Any]] = []
+        for entry in normalized:
+            source = Path(entry['source']); destination = Path(entry['destination'])
+            observed_path = source if phase == 'adopt' else destination
+            if not observed_path.is_file() or _sha256(observed_path) != entry['sha256']:
+                raise RuntimeError(f'artifact_manifest_hash_mismatch:{entry["artifact_id"]}')
+            row = con.execute('SELECT * FROM artifacts WHERE artifact_id=?', (entry['artifact_id'],)).fetchone()
+            location_row = con.execute('SELECT artifact_id FROM artifacts WHERE location=?', (entry['source'],)).fetchone()
+            if phase == 'adopt':
+                if row is None and location_row is None:
+                    entry_revision = 1
+                    con.execute('''INSERT INTO artifacts(
+                        artifact_id,location,owner,producer,purpose,classification,state,entry_revision,created_at,updated_at,
+                        references_json,cleanup_trigger_json,retention_basis,live_consumer,review_condition,retirement_condition
+                    ) VALUES (?,?,?,?,?,'long_term','active',1,?,?, '[]',NULL,?,?,?,?)''', (
+                        entry['artifact_id'], entry['source'], args.owner, args.producer, entry['purpose'], now, now,
+                        'Retained as tracked AIR source', 'Alyx Interaction Runtime',
+                        'Review when the tracked source is replaced', 'Retire only through a governed Git lifecycle change',
+                    ))
+                    operation = 'manifest_register'
+                else:
+                    if row is None or str(row['location']) != entry['source'] or (location_row and str(location_row['artifact_id']) != entry['artifact_id']):
+                        raise RuntimeError(f'artifact_manifest_identity_conflict:{entry["artifact_id"]}')
+                    entry_revision = int(row['entry_revision']) + 1
+                    con.execute('UPDATE artifacts SET state=?,entry_revision=?,updated_at=? WHERE artifact_id=?',
+                                ('active', entry_revision, now, entry['artifact_id']))
+                    operation = 'manifest_adopt'
+            elif phase == 'relocate':
+                if row is None or str(row['location']) != entry['source']:
+                    raise RuntimeError(f'artifact_manifest_source_mismatch:{entry["artifact_id"]}')
+                occupied = con.execute('SELECT artifact_id FROM artifacts WHERE location=?', (entry['destination'],)).fetchone()
+                if occupied is not None and str(occupied['artifact_id']) != entry['artifact_id']:
+                    raise RuntimeError(f'artifact_manifest_destination_conflict:{entry["artifact_id"]}')
+                entry_revision = int(row['entry_revision']) + 1
+                con.execute('UPDATE artifacts SET location=?,entry_revision=?,updated_at=? WHERE artifact_id=?',
+                            (entry['destination'], entry_revision, now, entry['artifact_id']))
+                operation = 'manifest_relocate'
+            elif phase == 'accept':
+                if row is None or str(row['location']) != entry['destination']:
+                    raise RuntimeError(f'artifact_manifest_destination_mismatch:{entry["artifact_id"]}')
+                entry_revision = int(row['entry_revision']) + 1
+                con.execute('UPDATE artifacts SET state=?,entry_revision=?,updated_at=?,terminal_evidence=? WHERE artifact_id=?',
+                            ('accepted', entry_revision, now, args.evidence, entry['artifact_id']))
+                operation = 'manifest_accept'
+            else:
+                raise ValueError('artifact_manifest_phase_invalid')
+            event_evidence = json.dumps({
+                'manifest': str(manifest_path), 'source': entry['source'], 'destination': entry['destination'],
+                'sha256': entry['sha256'], 'reason': str(args.evidence),
+            }, ensure_ascii=False, separators=(',', ':'))
+            con.execute('''INSERT INTO artifact_events(
+                artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+                committed_global_revision,committed_entry_revision,created_at,evidence
+            ) VALUES (?,?,?,?,?,?,?,?,?)''', (
+                entry['artifact_id'], args.actor, operation, current_global,
+                None if operation == 'manifest_register' else entry_revision - 1,
+                committed_global, entry_revision, now, event_evidence,
+            ))
+            results.append({'artifact_id': entry['artifact_id'], 'entry_revision': entry_revision})
+        con.execute('UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1', (committed_global, now))
+        con.commit()
+        return {'phase': phase, 'manifest': str(manifest_path), 'members': len(results),
+                'global_revision': committed_global, 'artifacts': results}
+    except Exception:
+        con.rollback(); raise
+    finally:
+        con.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
@@ -323,11 +440,18 @@ def main() -> int:
     reassign.add_argument('--actor', required=True); reassign.add_argument('--evidence', required=True)
     reassign.add_argument('--expected-global-revision', type=int, required=True)
     reassign.add_argument('--expected-entry-revision', type=int, required=True)
+    manifest = sub.add_parser('apply-manifest')
+    manifest.add_argument('--manifest', required=True)
+    manifest.add_argument('--phase', choices=('adopt', 'relocate', 'accept'), required=True)
+    manifest.add_argument('--owner', required=True); manifest.add_argument('--producer', required=True)
+    manifest.add_argument('--actor', required=True); manifest.add_argument('--evidence', required=True)
+    manifest.add_argument('--expected-global-revision', type=int, required=True)
     args = parser.parse_args()
     result = (
         init() if args.command == 'init' else status() if args.command == 'status' else
         register(args) if args.command == 'register' else transition(args) if args.command == 'transition' else
-        relocate(args) if args.command == 'relocate' else reassign_owner(args)
+        relocate(args) if args.command == 'relocate' else reassign_owner(args) if args.command == 'reassign-owner' else
+        apply_closed_manifest(args)
     )
     print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
 
