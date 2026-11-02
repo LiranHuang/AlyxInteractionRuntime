@@ -277,8 +277,60 @@ def test_weekly_image_parse_queues_air_mcp_task_after_submission_is_persisted():
         assert calls
         assert result == {'status': 'queued', 'task_id': 'task-1', 'session_id': 'business:weekly-report-image:111840729'}
         validation = meta['items'][0]['image_validation']
+        assert validation['image_validation_status'] == 'air_mcp_pending'
+        assert validation['reason'] == 'air_mcp_pending'
         assert validation['air_task_status'] == 'queued'
         assert validation['air_task_id'] == 'task-1'
+
+
+def test_weekly_image_parse_pending_ack_does_not_claim_recognition_failure():
+    original_feature = weekly.is_feature_enabled
+    original_deputy = weekly.is_deputy_or_above
+    original_processed = weekly._is_processed_message
+    original_mark = weekly._mark_processed_message
+    original_store = weekly._store_item
+    try:
+        weekly.is_feature_enabled = lambda _group_id, _feature: True
+        weekly.is_deputy_or_above = lambda _user_id: True
+        weekly._is_processed_message = lambda _message_id: False
+        weekly._mark_processed_message = lambda _message_id, _group_id: None
+        def pending_item(ctx):
+            return {
+                'submission_id': weekly._submission_id(ctx),
+                'subgroup': 'HHC-L',
+                'download_status': 'downloaded',
+                'image_validation': {
+                    'is_valid': False,
+                    'image_validation_status': 'air_mcp_pending',
+                    'reason': 'air_mcp_pending',
+                    'air_task_status': 'queued',
+                },
+            }
+
+        weekly._store_item = pending_item
+        reply = weekly.try_handle('L团进度', {
+            'scene': 'group',
+            'group_id': '469117293',
+            'user_id': '534612161',
+            'content': 'L团进度',
+            'raw_text': '@Alyx L团进度',
+            'has_bot_mention': True,
+            'message_id': 'msg-pending',
+            'media': {'images': [{'file_id': 'img-pending'}]},
+            'message_segments': [
+                {'type': 'at', 'data': {'qq': '2267236706'}},
+                {'type': 'image', 'data': {'file_id': 'img-pending'}},
+            ],
+        })
+    finally:
+        weekly.is_feature_enabled = original_feature
+        weekly.is_deputy_or_above = original_deputy
+        weekly._is_processed_message = original_processed
+        weekly._mark_processed_message = original_mark
+        weekly._store_item = original_store
+
+    assert reply == '收到 HHC-L 本周汇报截图喵，正在识别进度；完成后会自动回送结果。'
+    assert '还没能可靠识别' not in reply
 
 
 def test_weekly_image_parse_completion_adopts_same_submission_and_returns_notice():
@@ -337,6 +389,51 @@ def test_weekly_image_parse_completion_adopts_same_submission_and_returns_notice
         assert item['image_validation']['air_task_status'] == 'completed'
         assert item['image_validation']['ranking_members'][0]['name'] == 'Ace'
         assert item['image_validation_cache']['air_mcp_completed'] is True
+
+
+def test_weekly_image_parse_completion_preserves_known_specific_subgroup():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        image = root / 'weekly.png'
+        image.write_bytes(b'fake-weekly-image')
+        original_state = weekly.STATE_BASE
+        try:
+            weekly.STATE_BASE = root / 'state'
+            weekly._save_json(weekly.metadata_path('2026-W20', '469117293'), {
+                'week_id': '2026-W20',
+                'group_id': '469117293',
+                'items': [{
+                    'submission_id': 'sub-l',
+                    'message_id': 'msg-l',
+                    'subgroup': 'HHC-L',
+                    'subgroup_source': 'text',
+                    'image_path': str(image),
+                    'download_status': 'downloaded',
+                    'image_validation': {
+                        'image_validation_status': 'air_mcp_pending',
+                        'air_task_status': 'queued',
+                        'request_marker': 'marker-l',
+                    },
+                }],
+            })
+            result = weekly.complete_weekly_image_parse({
+                'operation': weekly.WEEKLY_IMAGE_COMPLETION_OPERATION,
+                'group_id': '469117293',
+                'week_id': '2026-W20',
+                'submission_id': 'sub-l',
+                'image_path': str(image),
+                'request_marker': 'marker-l',
+            }, json.dumps({
+                '军团': 'HHC',
+                '进度': '9/10',
+                '贡献排行': [],
+            }, ensure_ascii=False))
+        finally:
+            weekly.STATE_BASE = original_state
+
+    assert result['status'] == 'validated'
+    assert result['subgroup'] == 'HHC-L'
+    assert result['reply_text'] == '复验完成喵：HHC-L 本周汇报截图已识别为 9/10。'
 
 def test_weekly_quote_bubble_layout_uses_image2_asset_tail_anchor():
     width = 1080
@@ -1558,11 +1655,12 @@ def test_weekly_upload_replies_when_qqma_parse_pending():
             weekly.PROCESSED_MESSAGES_PATH = original_processed_path
         assert isinstance(result, str)
         assert '收到 HHC-B 本周汇报截图' in result
-        assert '待复验' in result
+        assert '正在识别进度' in result
+        assert '完成后会自动回送结果' in result
         meta = json.loads(meta_path.read_text(encoding='utf-8'))
         item = meta['items'][0]
         assert item['subgroup'] != 'unknown'
-        assert item['image_validation']['image_validation_status'] == 'qqma_parse_failed'
+        assert item['image_validation']['image_validation_status'] == 'air_mcp_pending'
         assert item['image_validation']['air_task_status'] == 'queued'
         assert item['image_validation']['is_valid'] is False
 

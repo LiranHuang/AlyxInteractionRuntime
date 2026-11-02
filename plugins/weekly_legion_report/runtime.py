@@ -261,7 +261,7 @@ WEEKLY_REQUIRED_ANALYZER_SECTIONS = (
     'member_portraits',
     'chat_quality_review',
 )
-QQMA_PARSE_PENDING_STATUSES = {'qqma_parse_failed', 'pending_download'}
+QQMA_PARSE_PENDING_STATUSES = {'air_mcp_pending', 'qqma_parse_failed', 'pending_download'}
 
 
 def _log(event_type: str, payload: dict) -> None:
@@ -1300,7 +1300,7 @@ def _queue_weekly_image_parse(group_id: str, week_id: str, submission_id: str, *
         checksum = compute_image_checksum(str(candidate))[:16] or candidate.stem
         message_id = f'weekly-image:{week_id}:{submission_id}:{checksum}:{VALIDATOR_VERSION}:{request_marker}'
         session_id = f'business:weekly-report-image:{group_id_norm}'
-        pending = _empty_validation('air_mcp_pending', 'qqma_parse_failed')
+        pending = _empty_validation('air_mcp_pending', 'air_mcp_pending')
         pending.update({
             'analysis_backend': 'air_mcp',
             'air_task_status': 'queueing',
@@ -1465,7 +1465,7 @@ def _validate_and_cache_item(item: dict, image_path_value: str, counters: dict[s
         counters['rerun_count'] = int(counters.get('rerun_count', 0) or 0) + 1
     _log('weekly_validation_cache_miss', {'message_id': str(item.get('message_id', '') or ''), 'image_name': Path(str(image_path_value)).name, 'reason': reason})
     _log('weekly_validation_rerun_reason', {'message_id': str(item.get('message_id', '') or ''), 'image_name': Path(str(image_path_value)).name, 'reason': reason})
-    validation = _empty_validation('air_mcp_queue_required', 'qqma_parse_failed')
+    validation = _empty_validation('air_mcp_queue_required', 'air_mcp_pending')
     validation.update({
         'analysis_backend': 'air_mcp',
         'air_task_status': 'needs_queue',
@@ -1600,6 +1600,7 @@ def complete_weekly_image_parse(completion: dict[str, Any], raw_output: str) -> 
         image_path=image_path_value,
         request_marker=request_marker,
     )
+    resolved_subgroup = ''
     lock = _lock_for(GROUP_LOCKS, group_id_norm)
     with lock:
         meta_path = metadata_path(week_id, group_id_norm)
@@ -1624,6 +1625,7 @@ def complete_weekly_image_parse(completion: dict[str, Any], raw_output: str) -> 
             if changed_by_image:
                 item['subgroup'] = reconciled_subgroup
                 item['subgroup_source'] = 'air_mcp_image_parse' if str(item.get('subgroup_source') or '') == 'unknown' else f"{item.get('subgroup_source')}+air_mcp_image_parse"
+            resolved_subgroup = normalize_weekly_subgroup(str(item.get('subgroup') or reconciled_subgroup or ''))
             final_validation = dict(validation)
             final_validation['analysis_backend'] = 'air_mcp'
             final_validation['air_task_status'] = 'completed' if validation.get('is_valid') else 'failed'
@@ -1636,10 +1638,9 @@ def complete_weekly_image_parse(completion: dict[str, Any], raw_output: str) -> 
                 'air_mcp_completed': True,
             }
             item['image_validation_completed_at'] = datetime.now(timezone.utc).isoformat()
-            subgroup = normalize_weekly_subgroup(str(validation.get('subgroup_from_image') or ''))
             progress = str(validation.get('detected_progress') or '').strip()
             item['image_validation_reply_text'] = (
-                f'复验完成喵：{subgroup or "该分团"} 本周汇报截图已识别为 {progress or "进度已确认"}。'
+                f'复验完成喵：{resolved_subgroup or "该分团"} 本周汇报截图已识别为 {progress or "进度已确认"}。'
                 if validation.get('is_valid') else ''
             )
             matched_item = item
@@ -1649,7 +1650,7 @@ def complete_weekly_image_parse(completion: dict[str, Any], raw_output: str) -> 
         metadata['items'] = items
         _save_json(meta_path, metadata)
 
-    subgroup = normalize_weekly_subgroup(str(validation.get('subgroup_from_image') or ''))
+    subgroup = resolved_subgroup or normalize_weekly_subgroup(str(validation.get('subgroup_from_image') or ''))
     progress = str(validation.get('detected_progress') or '').strip()
     status = 'validated' if validation.get('is_valid') else str(validation.get('image_validation_status') or 'invalid')
     _log('weekly_qqma_image_parse_completed', {'group_id': group_id_norm, 'week_id': week_id, 'submission_id': submission_id, 'status': status, 'progress': progress})
@@ -1704,7 +1705,7 @@ def _store_item(context: dict) -> dict:
 
     validation = _empty_validation('image_not_ready', 'pending_download' if download_status == 'pending_download' else 'download_failed')
     if download_status == 'downloaded' and image_path_value:
-        validation = _empty_validation('air_mcp_queue_required', 'qqma_parse_failed')
+        validation = _empty_validation('air_mcp_queue_required', 'air_mcp_pending')
         validation.update({
             'analysis_backend': 'air_mcp',
             'air_task_status': 'needs_queue',
@@ -5762,6 +5763,11 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
             return reply
         if not validation.get('is_valid'):
             validation_status = str(validation.get('image_validation_status') or '')
+            air_task_status = str(validation.get('air_task_status') or '')
+            if validation_status == 'air_mcp_pending' or air_task_status in {'queueing', 'queued'}:
+                reply = f'收到 {subgroup} 本周汇报截图喵，正在识别进度；完成后会自动回送结果。'
+                _log('weekly_report_single_ack_sent', {'message_id': message_id, 'group_id': group_id, 'subgroup': subgroup, 'reply_kind': 'air_mcp_pending', 'validation_status': validation_status, 'reason': str(validation.get('reason', '') or '')[:120]})
+                return reply
             if validation_status in QQMA_PARSE_PENDING_STATUSES:
                 reply = f'收到 {subgroup} 本周汇报截图喵，但这张图我还没能可靠识别进度，先记为待复验。'
                 _log('weekly_report_single_ack_sent', {'message_id': message_id, 'group_id': group_id, 'subgroup': subgroup, 'reply_kind': 'pending_qqma_parse', 'validation_status': validation_status, 'reason': str(validation.get('reason', '') or '')[:120]})
