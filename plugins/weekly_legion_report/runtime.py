@@ -26,7 +26,9 @@ from qqa_plugin_sdk import FrameworkBridge
 
 from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
 from qq_agent_service.app.audit_logger import safe_user_id
-from qq_agent_service.app.config_service import get_arsenal_knowledge_root, get_feature_config, get_weekly_report_context_root
+from qq_agent_service.app.config_service import get_arsenal_knowledge_root, get_feature_config
+from qq_agent_service.app.conversation_archive import conversation_archive_root, find_group_archive_files, read_archive_records
+from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
 from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.economy.state.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
 from qq_agent_service.app.snowluma_client import get_snowluma_client
@@ -2613,6 +2615,15 @@ def _weekly_group_memory_counters(memory_window: dict[str, Any]) -> dict[str, in
         return counters
     active_user_ids: set[str] = set()
     for path in files:
+        if path.suffix == '.jsonl':
+            records = read_archive_records([path])
+            counters['message_count'] += len(records)
+            for record in records:
+                sender = record.get('sender') if isinstance(record.get('sender'), dict) else {}
+                user_id = str(sender.get('user_id') or '').strip()
+                if user_id and user_id != BOT_USER_ID:
+                    active_user_ids.add(user_id)
+            continue
         try:
             text = path.read_text(encoding='utf-8', errors='ignore')
         except Exception as exc:
@@ -2649,10 +2660,24 @@ def _weekly_group_memory_daily_activity(memory_window: dict[str, Any]) -> list[d
     }
     files = [Path(str(p)) for p in list(memory_window.get('files') or []) if str(p).strip()]
     for path in files:
-        match = re.search(r'_(\d{4}-\d{2}-\d{2})\.md$', path.name)
-        day_key = match.group(1) if match else ''
+        if path.suffix == '.jsonl':
+            day_key = path.stem
+        else:
+            match = re.search(r'_(\d{4}-\d{2}-\d{2})\.md$', path.name)
+            day_key = match.group(1) if match else ''
         row = rows.get(day_key)
         if row is None:
+            continue
+        if path.suffix == '.jsonl':
+            records = read_archive_records([path])
+            row['message_count'] = int(row['message_count']) + len(records)
+            active_user_ids = row['_active_user_ids']
+            if isinstance(active_user_ids, set):
+                for record in records:
+                    sender = record.get('sender') if isinstance(record.get('sender'), dict) else {}
+                    uid = str(sender.get('user_id') or '').strip()
+                    if uid and uid != BOT_USER_ID:
+                        active_user_ids.add(uid)
             continue
         try:
             text = path.read_text(encoding='utf-8', errors='ignore')
@@ -3794,7 +3819,7 @@ def _weekly_memory_corpus_group_ids(group_id: str | None = None) -> list[str]:
 
 
 def _weekly_group_memory_window(week_id: str, group_id: str | None = None, *, days: int = 7) -> dict[str, Any]:
-    root = get_weekly_report_context_root()
+    root = conversation_archive_root()
     report_group_ids = _weekly_memory_corpus_group_ids(group_id)
     today = datetime.now(timezone.utc).date()
     try:
@@ -3804,14 +3829,22 @@ def _weekly_group_memory_window(week_id: str, group_id: str | None = None, *, da
     except Exception:
         end_date = today - timedelta(days=1)
     start_date = end_date - timedelta(days=max(1, int(days)) - 1)
+    account_id = active_snowluma_account_id()
+    canonical_by_group = find_group_archive_files(
+        report_group_ids,
+        start_date,
+        end_date,
+        account_id=account_id,
+        root=root,
+    ) if account_id else {report_gid: {} for report_gid in report_group_ids}
     files: list[str] = []
     groups: list[dict[str, Any]] = []
     files_by_group: dict[str, list[str]] = {report_gid: [] for report_gid in report_group_ids}
     day = start_date
     while day <= end_date:
         for report_gid in report_group_ids:
-            p = root / f'group_memory_{report_gid}_{day.isoformat()}.md'
-            if p.exists():
+            p = canonical_by_group.get(report_gid, {}).get(day.isoformat())
+            if p is not None and p.exists():
                 path = str(p)
                 files.append(path)
                 files_by_group.setdefault(report_gid, []).append(path)
@@ -3824,6 +3857,8 @@ def _weekly_group_memory_window(week_id: str, group_id: str | None = None, *, da
     return {
         'group_ids': report_group_ids,
         'root': str(root),
+        'account_id': account_id,
+        'contract': 'air-conversation-archive.v1',
         'start_date': start_date.isoformat(),
         'end_date': end_date.isoformat(),
         'groups': groups,
@@ -3859,6 +3894,7 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     memory_retrieval_request = {
         'scope': 'previous_week_weekly_report_enabled_groups',
         'group_ids': list(memory_window.get('group_ids') or []),
+        'conversation_archive_root': memory_window['root'],
         'group_memory_root': memory_window['root'],
         'start_date': memory_window['start_date'],
         'end_date': memory_window['end_date'],
@@ -3866,7 +3902,7 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
         'files': memory_window['files'],
         'required': True,
         'owner': 'qqma',
-        'contract': 'qqma_memory_retrieval_then_section_json',
+        'contract': 'qqma_conversation_archive_retrieval_then_section_json',
     }
     return {
         'type': 'weekly_report_dynamic_content_request',
@@ -3994,14 +4030,14 @@ def _weekly_qqma_analyzer_base_context(
     memory_context = {
         'group_ids': list(memory_window.get('group_ids') or []),
         'groups': list(memory_window.get('groups') or []),
-        'path': str(memory_window.get('root') or get_weekly_report_context_root()),
+        'path': str(memory_window.get('root') or conversation_archive_root()),
         'status': 'previous_week_weekly_report_enabled_groups_window',
     }
     return (
         '通用边界：你是 QQManagerAgent 的单栏目周报 analyzer。QQAgent 只编排、验收和渲染；栏目内容必须由 QQMA 自己检索 memory 后生成。\n'
         '禁止调用 message 或发送任何可见群/私聊消息；本任务只把严格 JSON 返回给调用方。\n'
         '禁止读取 QQAgent 代码、周报 schema/layout/asset 文件或渲染器实现；这些不属于内容证据。\n'
-        '只能检索/读取 group_memory_retrieval_request 列出的 group_memory 文件；不要读取未列出的群，不要把触发群/干部群当作语料边界。\n'
+        '只能检索/读取 retrieval request 列出的 AIR conversation archive JSONL；不要读取旧 memory 文件、未列出的群，也不要把触发群/干部群当作语料边界。\n'
         'QQAgent 不提供话题候选池、高能发言候选池或群友画像答案；统计元数据只用于理解范围和验收辅助，不能替代 memory 证据。\n'
         f'周报标题建议：{report_title}\n'
         f'分团贡献规则：{contribution_rule_text}\n'
@@ -4142,8 +4178,8 @@ def _weekly_analyzer_payload(
         'group_memory_context': {
             'group_ids': list(memory_window.get('group_ids') or []),
             'groups': list(memory_window.get('groups') or []),
-            'path': str(memory_window.get('root') or get_weekly_report_context_root()),
-            'address': str(memory_window.get('root') or get_weekly_report_context_root()),
+            'path': str(memory_window.get('root') or conversation_archive_root()),
+            'address': str(memory_window.get('root') or conversation_archive_root()),
             'status': 'previous_week_weekly_report_enabled_groups_window',
         },
     }

@@ -43,6 +43,7 @@ from qq_agent_service.app.mention_rendering import render_text_preserving_contex
 from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from qq_agent_service.app.acl import is_system_master
 from qq_agent_service.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
+from qq_agent_service.app.conversation_archive import archive_admitted_message
 from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from qq_agent_service.app.outbound_service import perform_adapter_action_once, send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
 from qq_agent_service.app.security import ensure_safe_path  # type: ignore
@@ -762,6 +763,18 @@ async def _adapter_webhook(request: Request):
             })
             return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'inbound_duplicate'})
 
+        route_key = QQ_ADAPTER_RUNTIME.route_key_for_message_type(body.get('message_type'))
+        envelope = QQ_ADAPTER_RUNTIME.normalize_admitted_event(body, route_key, admission)
+        archive_result = archive_admitted_message(envelope)
+        audit('inbound_conversation_archived', {
+            'transport': ingress_transport,
+            'scene': scene_for_dedupe,
+            'group_id': str(body.get('group_id') or ''),
+            'user_id': str(body.get('user_id') or ''),
+            'message_id': str(body.get('message_id') or ''),
+            **archive_result,
+        })
+
         if is_disabled_qqma_session_control_input(dedupe_content):
             audit('qqma_session_control_suppressed', {
                 'scene': scene_for_dedupe,
@@ -780,8 +793,9 @@ async def _adapter_webhook(request: Request):
         ):
             return JSONResponse({'accepted': True, 'handled': True, ingress_gate['response_key']: ingress_gate['result']})
 
-    route_key = QQ_ADAPTER_RUNTIME.route_key_for_message_type(body.get('message_type'))
-    envelope = QQ_ADAPTER_RUNTIME.normalize_admitted_event(body, route_key, admission)
+    if not route.is_message:
+        route_key = QQ_ADAPTER_RUNTIME.route_key_for_message_type(body.get('message_type'))
+        envelope = QQ_ADAPTER_RUNTIME.normalize_admitted_event(body, route_key, admission)
     audit('inbound_snowluma_raw', {
         'transport': ingress_transport,
         'onebot_runtime': configured_onebot_runtime,
