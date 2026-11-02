@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import build_default_plugin_host
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_runtime import build_default_plugin_host
+from alyx_plugin_sdk import PluginContext
 
 EXPECTED_TAIL = [
     'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin',
@@ -37,21 +37,21 @@ def test_pluginization_completion_gate() -> None:
     assert 'legacy_skills' not in names
 
     main_imports = _imports(ROOT / 'app/main.py')
-    assert not any(name.startswith('qq_agent_service.skills') for name in main_imports)
+    assert not any(name.startswith('alyx_interaction_runtime.skills') for name in main_imports)
 
     for path in (ROOT / 'plugins').glob('*/*.py'):
-        assert not any(name.startswith('qq_agent_service.skills') for name in _imports(path)), path
+        assert not any(name.startswith('alyx_interaction_runtime.skills') for name in _imports(path)), path
 
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'assemble_qqma_tick_memory_prompt' not in backend_source
     assert 'mark_l1_prompt_injected_everywhere' not in backend_source
-    assert not (ROOT / 'qq_agent_service' / 'skills').exists()
+    assert not (ROOT / 'alyx_interaction_runtime' / 'skills').exists()
     assert not (ROOT / 'plugins' / 'legacy_skills').exists()
     for alias in (
-        ROOT / 'qq_agent_service' / 'app' / 'meme_learning.py',
-        ROOT / 'qq_agent_service' / 'app' / 'qqma_moderation_actions.py',
-        ROOT / 'qq_agent_service' / 'app' / 'qqma_proactive_scheduler.py',
-        ROOT / 'qq_agent_service' / 'app' / 'spam_guard.py',
+        ROOT / 'alyx_interaction_runtime' / 'app' / 'meme_learning.py',
+        ROOT / 'alyx_interaction_runtime' / 'app' / 'qqma_moderation_actions.py',
+        ROOT / 'alyx_interaction_runtime' / 'app' / 'qqma_proactive_scheduler.py',
+        ROOT / 'alyx_interaction_runtime' / 'app' / 'spam_guard.py',
     ):
         assert not alias.exists(), alias
 

@@ -10,7 +10,7 @@ from plugins.economy.state.merit_wallet import grant_merit, get_wallet
 from plugins.economy import runtime_merit as merit_system
 from plugins.title.plugin import TitlePlugin
 from plugins.title import runtime as title_customization
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 class FakeClient:
@@ -70,7 +70,7 @@ def test_permission_failure_mentions_group_owner():
             bridge = FrameworkBridge(
                 feature_config=lambda _feature: {},
                 project_root=Path(__file__).resolve().parents[1],
-                service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+                service_root=Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime',
                 session_key=lambda value: value,
                 audit_event=lambda _event, _payload: None,
                 preview_text=lambda value, _limit: value,
@@ -127,7 +127,7 @@ def test_expiry_failure_notifies_owner_without_mention_when_owner_lookup_is_empt
             bridge = FrameworkBridge(
                 feature_config=lambda _feature: {},
                 project_root=Path(__file__).resolve().parents[1],
-                service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+                service_root=Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime',
                 session_key=lambda value: value,
                 audit_event=lambda _event, _payload: None,
                 preview_text=lambda value, _limit: value,

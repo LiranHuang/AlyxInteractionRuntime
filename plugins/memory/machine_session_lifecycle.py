@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from zoneinfo import ZoneInfo
 
-from qq_agent_service.app.config_service import active_agent_session_key, get_active_chat_agent_id
-from qq_agent_service.app import alyx_session_cli as session_cli
+from alyx_interaction_runtime.app.config_service import active_agent_session_key, get_active_chat_agent_id, get_state_root
+from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 
 
 MACHINE_SESSION_TIMEZONE = ZoneInfo('Asia/Shanghai')
@@ -28,8 +28,8 @@ MACHINE_SESSION_MAX_TOTAL_TOKENS = 48_000
 MACHINE_SESSION_MAX_HISTORY_MESSAGES = 48
 MACHINE_SESSION_MAX_COMPLETED_EVENTS = 32
 
-STATE_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'qqma_memory_machine_sessions.json'
-LOCK_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'qqma_memory_machine_sessions.lock'
+STATE_PATH = get_state_root() / 'qqma_memory_machine_sessions.json'
+LOCK_PATH = get_state_root() / 'qqma_memory_machine_sessions.lock'
 STATE_SCHEMA_VERSION = 1
 ARCHIVE_LIMIT_ERROR = 'Archive exceeds 268435456 bytes during encoding'
 

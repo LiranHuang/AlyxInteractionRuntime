@@ -205,10 +205,10 @@ def _scenario_cross_process_atomic_writes(root: Path) -> None:
 
 
 def main() -> None:
-    parent = os.environ.get("QQA_ASSET_FAULT_ROOT") or None
+    parent = os.environ.get("ALYX_ASSET_FAULT_ROOT") or None
     if parent:
         Path(parent).mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="qqa-asset-faults-", dir=parent) as td:
+    with tempfile.TemporaryDirectory(prefix="alyx-asset-faults-", dir=parent) as td:
         root = Path(td)
         old = _patch_paths(root)
         try:

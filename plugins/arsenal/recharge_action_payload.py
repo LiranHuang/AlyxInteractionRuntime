@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
-from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
 
 # This is deliberately the only public movement contract. Geometry, identity and routing
 # are backend/runner-owned and never accepted from the model.

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(SERVICE_ROOT))
 
@@ -32,7 +32,7 @@ os.environ.update({
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
 
-from qq_agent_service.app import outbound_service  # noqa: E402
+from alyx_interaction_runtime.app import outbound_service  # noqa: E402
 
 
 def test_normal_outbound_uses_selected_adapter_actions_without_legacy_transport() -> None:

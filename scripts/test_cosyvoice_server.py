@@ -114,9 +114,9 @@ def main() -> int:
     assert startup_source.index('_require_cuda(torch, model)') > startup_source.index('AutoModel')
     assert startup_source.index('return exit_code') < startup_source.index('AutoModel')
 
-    frontend_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/cli/frontend.py').read_text(encoding='utf-8')
-    onnx_helper_source = (ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py').read_text(encoding='utf-8')
-    unit_source = (ROOT / 'deploy/systemd/qqagent-cosyvoice.service').read_text(encoding='utf-8')
+    frontend_source = (ROOT / 'alyx_interaction_runtime/state/models/cosyvoice/repo/cosyvoice/cli/frontend.py').read_text(encoding='utf-8')
+    onnx_helper_source = (ROOT / 'alyx_interaction_runtime/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py').read_text(encoding='utf-8')
+    unit_source = (ROOT / 'deploy/systemd/alyx-cosyvoice.service').read_text(encoding='utf-8')
     assert 'CPUExecutionProvider' not in frontend_source
     assert frontend_source.count('cuda_inference_session(') == 2
     assert onnx_helper_source.count('cuda_inference_session(') == 3
@@ -127,11 +127,11 @@ def main() -> int:
     assert "INVALID_PROTOBUF_RETRY_DELAY_SECONDS = 0.2" in onnx_helper_source
     assert 'Restart=on-failure' in unit_source
     assert 'RestartPreventExitStatus=78' in unit_source
-    assert 'Environment=LD_LIBRARY_PATH=%h/.local/share/qqagent/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib' in unit_source
+    assert 'Environment=LD_LIBRARY_PATH=%h/.local/share/alyx/cosyvoice/venv/lib/python3.10/site-packages/nvidia/cu13/lib' in unit_source
 
     helper_spec = importlib.util.spec_from_file_location(
         'test_cosyvoice_onnx_helper',
-        ROOT / 'qq_agent_service/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py',
+        ROOT / 'alyx_interaction_runtime/state/models/cosyvoice/repo/cosyvoice/utils/onnx.py',
     )
     assert helper_spec is not None and helper_spec.loader is not None
     helper = importlib.util.module_from_spec(helper_spec)

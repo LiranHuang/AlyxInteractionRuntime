@@ -28,7 +28,7 @@ from plugins.arsenal.plugin import (
     PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS,
     _private_main_menu_proactive_qqma_content,
 )
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +43,7 @@ def main() -> None:
     assert router._validated_private_menu_proactive_content('') is None
     assert router._validated_private_menu_proactive_content(['not', 'text']) is None
     assert router._validated_private_menu_proactive_content('x' * (router.PRIVATE_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS + 1)) is None
-    source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'router.py').read_text(encoding='utf-8')
     assert 'PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_PREFIX' not in source
     assert 'PRIVATE_MENU_PROACTIVE_QQMA_PROMPT_SUFFIX' not in source
     assert '泛代充意图只提示用户发送' not in source

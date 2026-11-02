@@ -35,7 +35,7 @@ def load_script(name: str):
 
 def load_repo_module(path: str):
     full_path = ROOT / path
-    if not full_path.exists() and path.startswith("qq_agent_service/app/"):
+    if not full_path.exists() and path.startswith("alyx_interaction_runtime/app/"):
         canonical_plugin_path = ROOT / "plugins" / "arsenal" / Path(path).name
         if canonical_plugin_path.exists():
             full_path = canonical_plugin_path
@@ -126,7 +126,7 @@ def test_store_runner_fallback_category_points_match_live_left_rail_centers() ->
 
 
 def test_login_worker_coordinate_click_does_not_force_surface_contract() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         history = Path(td) / "history"
@@ -204,7 +204,7 @@ def test_main_control_capture_result_keeps_inference_fields_after_logout() -> No
 
 
 def test_page_fact_from_metadata_strips_ocr_and_category_fields() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     payload = worker._page_fact_from_metadata(
         {
@@ -575,7 +575,7 @@ def test_store_runner_grid_cell_adds_client_area_origin_offset() -> None:
 
 
 def test_login_worker_visual_grid_excludes_window_title_bar_client_area() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     from PIL import Image
 
     with tempfile.TemporaryDirectory() as td:
@@ -1807,7 +1807,7 @@ def test_login_once_removed_append_debug_cli_paths() -> None:
     assert "password text appended" not in source
 
 
-def sample_qqa_order() -> dict:
+def sample_alyx_order() -> dict:
     return {
         "task_id": "task-1",
         "source_order_id": "ARM202606040001",
@@ -1827,35 +1827,35 @@ def sample_qqa_order() -> dict:
     }
 
 
-def test_qqa_dispatch_gate_requires_exact_master_payment_confirmation() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    result = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001")
+def test_alyx_dispatch_gate_requires_exact_master_payment_confirmation() -> None:
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    result = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040001")
     assert result.ok is True
     assert result.status == "dispatch_ready"
     assert result.dispatch_json is not None
     assert result.dispatch_json["payment_confirmation"]["confirmed_order_id"] == "ARM202606040001"
 
 
-def test_qqa_dispatch_gate_blocks_without_master_payment_confirmation() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    result = gate.evaluate_dispatch_gate(sample_qqa_order(), "已收款 ARM202606040001")
+def test_alyx_dispatch_gate_blocks_without_master_payment_confirmation() -> None:
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    result = gate.evaluate_dispatch_gate(sample_alyx_order(), "已收款 ARM202606040001")
     assert result.ok is False
     assert result.dispatch_json is None
     assert "master reply must exactly match: 确认收款 <ARM订单号>" in result.blockers
 
 
-def test_qqa_dispatch_gate_blocks_mismatched_arm_order_id() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    result = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040999")
+def test_alyx_dispatch_gate_blocks_mismatched_arm_order_id() -> None:
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    result = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040999")
     assert result.ok is False
     assert result.dispatch_json is None
     assert any("master confirmation order id mismatch" in blocker for blocker in result.blockers)
 
 
 def test_qqma_task_schema_accepts_confirmed_authorized_dispatch() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
     schema = load_script("steam_wotb_qqma_task_schema.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
+    dispatch = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
 
     result = schema.validate_task(dispatch, now=datetime(2026, 6, 5, tzinfo=timezone.utc))
@@ -1869,7 +1869,7 @@ def test_qqma_task_schema_accepts_confirmed_authorized_dispatch() -> None:
 
 def test_qqma_task_schema_rejects_missing_payment_confirmation() -> None:
     schema = load_script("steam_wotb_qqma_task_schema.py")
-    task = sample_qqa_order()
+    task = sample_alyx_order()
 
     result = schema.validate_task(task, now=datetime(2026, 6, 5, tzinfo=timezone.utc))
 
@@ -1879,9 +1879,9 @@ def test_qqma_task_schema_rejects_missing_payment_confirmation() -> None:
 
 
 def test_qqma_task_schema_rejects_expired_order_authorization() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
     schema = load_script("steam_wotb_qqma_task_schema.py")
-    order = sample_qqa_order()
+    order = sample_alyx_order()
     order["order_authorization"]["expires_at"] = "2026-06-04T00:00:00+00:00"
     dispatch = gate.evaluate_dispatch_gate(order, "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
@@ -1893,9 +1893,9 @@ def test_qqma_task_schema_rejects_expired_order_authorization() -> None:
 
 
 def test_qqma_task_schema_rejects_raw_credentials() -> None:
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
     schema = load_script("steam_wotb_qqma_task_schema.py")
-    order = sample_qqa_order()
+    order = sample_alyx_order()
     order["username"] = "user@example.com"
     dispatch = gate.evaluate_dispatch_gate(order, "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
@@ -3223,8 +3223,10 @@ def test_store_page_runner_returns_native_input_failure_without_replay(tmp_path,
     for name, data in [('dispatch', dispatch), ('command', command), ('metadata', metadata)]:
         (tmp_path / f'{name}.json').write_text(json.dumps(data))
     output = tmp_path / 'result.json'
+    host.ARTIFACT_ROOT = tmp_path.resolve()
+    host.RUNTIME_ROOT = tmp_path.resolve()
     with patch.object(runner, 'build_store_page_action', return_value=report):
-        response = host._handle_store_page_action(runner, {'dispatch_path': str(tmp_path / 'dispatch.json'), 'command_path': str(tmp_path / 'command.json'), 'metadata_path': str(tmp_path / 'metadata.json'), 'output_path': str(output), 'capture_dir': str(tmp_path)})
+        response = host._handle_store_page_action(runner, {'dispatch_path': '@artifact:dispatch.json', 'command_path': '@artifact:command.json', 'metadata_path': '@artifact:metadata.json', 'output_path': '@artifact:result.json', 'capture_dir': '@artifact:.'})
     assert response['returncode'] == 2
     assert json.loads(response['stdout']) == json.loads(output.read_text())
     assert response['result_payload']['executed'] is False
@@ -5250,7 +5252,7 @@ def test_store_page_runner_switch_purchase_page_hovers_before_click() -> None:
 
 
 def test_qqma_runner_allows_switch_purchase_page_with_target_and_decision() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     ok, blockers, normalized = runner.validate_runner_command(
         {
             "schema_version": "qqma_runner_command_v1",
@@ -5797,7 +5799,7 @@ def test_strict_sku_validation_starts_runner_and_submits_qqma_main_control_sessi
 
 
 def test_runner_launcher_resets_volatile_artifacts_before_same_task_rerun() -> None:
-    launcher = load_repo_module("qq_agent_service/app/qqma_recharge_runner_launcher.py")
+    launcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner_launcher.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -5843,7 +5845,7 @@ def test_runner_launcher_resets_volatile_artifacts_before_same_task_rerun() -> N
 
         original_artifact_paths = launcher.artifact_paths
         original_popen = launcher.subprocess.Popen
-        original_root = launcher.QQAGENT_ROOT
+        original_root = launcher.ALYX_ROOT
 
         class DummyProc:
             pid = 4321
@@ -5856,7 +5858,7 @@ def test_runner_launcher_resets_volatile_artifacts_before_same_task_rerun() -> N
 
         launcher.artifact_paths = lambda _task_id: paths
         launcher.subprocess.Popen = fake_popen
-        launcher.QQAGENT_ROOT = root
+        launcher.ALYX_ROOT = root
         try:
             result = launcher.start_autonomous_login_runner(
                 {"task_id": "qqma-recharge-ARMTEST", "source_order_id": "ARMTEST"},
@@ -5865,7 +5867,7 @@ def test_runner_launcher_resets_volatile_artifacts_before_same_task_rerun() -> N
         finally:
             launcher.artifact_paths = original_artifact_paths
             launcher.subprocess.Popen = original_popen
-            launcher.QQAGENT_ROOT = original_root
+            launcher.ALYX_ROOT = original_root
 
         assert result["started"] is True
         assert json.loads(paths["dispatch"].read_text(encoding="utf-8"))["source_order_id"] == "ARMTEST"
@@ -6251,7 +6253,7 @@ def test_store_page_runner_allows_series_entry_select_product_for_quantity_targe
 
 
 def test_login_worker_payment_authorization_marker_accepts_visual_authorize_coordinate_click() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {"event": root / "task_runner_event.json"}
@@ -6274,7 +6276,7 @@ def test_login_worker_payment_authorization_marker_accepts_visual_authorize_coor
 
 
 def test_login_worker_legacy_capture_retries_after_vsock_timeout() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
     original_run = worker.subprocess.run
     original_sleep = worker.time.sleep
@@ -6303,7 +6305,7 @@ def test_login_worker_legacy_capture_retries_after_vsock_timeout() -> None:
 
 
 def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     host_calls: list[dict[str, Any]] = []
     legacy_calls: list[dict[str, Path]] = []
     original_host_call = worker._call_windows_runner_host
@@ -6386,7 +6388,7 @@ def test_windows_runner_host_initializes_dpi_before_loading_runner() -> None:
 
 
 def test_login_worker_capture_current_page_falls_back_to_legacy_when_host_fails() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     legacy_calls: list[dict[str, Path]] = []
     original_host_call = worker._call_windows_runner_host
     original_legacy = worker._run_windows_capture_current_page_legacy
@@ -6443,7 +6445,7 @@ def test_store_runner_capture_current_page_reuses_inprocess_capture_sample() -> 
 
 
 def test_login_worker_store_page_action_prefers_windows_runner_host_with_existing_metadata() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     host_calls: list[dict[str, Any]] = []
     fallback_calls: list[Path] = []
     original_host_call = worker._call_windows_runner_host
@@ -6502,7 +6504,7 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
 
 @pytest.mark.parametrize('host_error', [TimeoutError('host timed out'), RuntimeError('host unavailable')])
 def test_login_worker_store_page_action_never_replays_uncertain_host_input(host_error, monkeypatch) -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     monkeypatch.setattr(worker, '_windows_path', lambda path: str(path))
     monkeypatch.setattr(worker, 'audit', lambda *_args, **_kwargs: None)
     host_calls: list[str] = []
@@ -6539,7 +6541,7 @@ def test_login_worker_store_page_action_never_replays_uncertain_host_input(host_
 
 
 def test_login_worker_capture_payload_persists_enriched_ocr_metadata() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         metadata_path = root / "raw_observation.json"
@@ -6606,7 +6608,7 @@ def test_login_worker_capture_payload_persists_enriched_ocr_metadata() -> None:
 
 
 def test_login_worker_main_control_capture_discards_nonterminal_runner_page_type() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     capture = worker._main_control_capture_for_qqma({
         "page_type": "lobby_page",
@@ -6628,7 +6630,7 @@ def test_login_worker_main_control_capture_discards_nonterminal_runner_page_type
 
 
 def test_login_worker_coordinate_click_purchase_option_reveals_payment_page_immediately() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         screenshot_path = root / "fresh-shop.png"
@@ -6706,7 +6708,7 @@ def test_login_worker_coordinate_click_purchase_option_reveals_payment_page_imme
 
 def test_qqma_recharge_tool_builds_dismiss_popup_safe_action_from_agent_point() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -6737,7 +6739,7 @@ def test_qqma_recharge_tool_builds_dismiss_popup_safe_action_from_agent_point() 
 
 def test_qqma_recharge_tool_auto_closes_news_and_task_popup_by_screen_id() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -6773,7 +6775,7 @@ def test_qqma_recharge_tool_auto_closes_news_and_task_popup_by_screen_id() -> No
 
 def test_qqma_recharge_tool_auto_closes_product_popup_by_close_x() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -6808,7 +6810,7 @@ def test_qqma_recharge_tool_auto_closes_product_popup_by_close_x() -> None:
 
 def test_qqma_recharge_tool_uses_green_confirm_button_for_task_popup_dismiss() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -6850,7 +6852,7 @@ def test_qqma_recharge_tool_uses_green_confirm_button_for_task_popup_dismiss() -
 
 def test_qqma_recharge_tool_accepts_metadata_json_object_for_popup_macro() -> None:
     tool = load_script("qqma_recharge_tool.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -6883,7 +6885,7 @@ def test_qqma_recharge_tool_accepts_metadata_json_object_for_popup_macro() -> No
 
 
 def test_login_worker_ignores_local_dispatch_override_without_explicit_env() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         override_path = root / "qqma-recharge-ARMTEST_dispatch_override.json"
@@ -6911,7 +6913,7 @@ def test_login_worker_ignores_local_dispatch_override_without_explicit_env() -> 
 
 
 def test_login_worker_loads_explicit_env_dispatch_override() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         override_path = Path(td) / "dispatch_override.json"
         override = {
@@ -6937,7 +6939,7 @@ def test_login_worker_loads_explicit_env_dispatch_override() -> None:
 
 
 def test_arsenal_orders_validation_dispatch_forces_skip_click() -> None:
-    orders = load_repo_module("qq_agent_service/app/arsenal_orders.py")
+    orders = load_repo_module("alyx_interaction_runtime/app/arsenal_orders.py")
 
     captured: dict[str, Any] = {}
     original_get_order = orders.get_order
@@ -7251,7 +7253,7 @@ def test_qqma_recharge_watchdog_is_disabled_by_default() -> None:
 
 
 def test_login_worker_terminal_result_closes_intervention_report() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {
@@ -7284,7 +7286,7 @@ def test_login_worker_terminal_result_closes_intervention_report() -> None:
 
 
 def test_recharge_runner_control_contract_exposes_named_parallel_flows() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     contract = runner.build_runner_control_contract("qqma-recharge-ARMTEST", "ARMTEST")
     autonomous_flow = contract["autonomous_full_recharge_flow"]
     intervention_flow = contract["qqma_intervention_recharge_flow"]
@@ -7362,8 +7364,8 @@ def test_recharge_runner_control_contract_exposes_named_parallel_flows() -> None
 
 
 def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
-    flow_module = load_repo_module("qq_agent_service/app/qqma_recharge_order_flow.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
+    flow_module = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_order_flow.py")
     doc_path = Path(flow_module.CANONICAL_ORDER_FLOW_DOC)
 
     assert doc_path.exists()
@@ -7382,7 +7384,7 @@ def test_recharge_order_flow_canonical_doc_exists_and_is_sync_source() -> None:
 
 def test_capture_sample_labels_cover_canonical_screen_anchor_pages() -> None:
     capture = load_script("steam_wotb_capture_sample.py")
-    flow_module = load_repo_module("qq_agent_service/app/qqma_recharge_order_flow.py")
+    flow_module = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_order_flow.py")
 
     missing = set(flow_module.SCREEN_VISUAL_ANCHORS) - set(capture.PAGE_TYPES)
 
@@ -7441,12 +7443,16 @@ def test_windows_runner_host_capture_uses_inprocess_imagegrab_path() -> None:
             captured.update(kwargs)
             return {"ok": True, "metadata_path": "C:/tmp/capture.json"}
 
-    result = host._handle_capture_current_page(FakeCapture(), {"output_dir": "C:/tmp/captures"})
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td).resolve()
+        host.ARTIFACT_ROOT = root
+        host.RUNTIME_ROOT = root
+        result = host._handle_capture_current_page(FakeCapture(), {"output_dir": "@artifact:captures"})
 
     assert result["returncode"] == 0
     assert "capture_session" not in captured
     assert captured["page_type"] == "unknown"
-    assert captured["output_dir"] == Path("C:/tmp/captures")
+    assert captured["output_dir"] == root / "captures"
 
 
 def test_capture_sample_rejects_identical_frame_when_game_log_advances() -> None:
@@ -7603,9 +7609,9 @@ def test_capture_sample_unknown_screen_uses_raw_observation_artifact_prefix() ->
 
 
 def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    dispatch = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
     dispatch["qqma_runner_control"] = {
         "allowed_commands": ["advance_runner", "select_product", "select_product_variant"],
@@ -7675,7 +7681,7 @@ def test_login_worker_post_login_overlay_requests_qqma_intervention() -> None:
 
 
 def test_login_worker_post_login_news_popup_prefers_green_cta() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     captures = iter([
         {
@@ -7744,7 +7750,7 @@ def test_login_worker_post_login_news_popup_prefers_green_cta() -> None:
 
 
 def test_login_worker_post_login_news_popup_falls_back_to_green_cta_without_close_x() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     captures = iter([
         {
@@ -7813,7 +7819,7 @@ def test_login_worker_post_login_news_popup_falls_back_to_green_cta_without_clos
 
 
 def test_login_worker_post_login_task_popup_prefers_green_confirm_over_close_x() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     captures = iter([
         {
@@ -7884,7 +7890,7 @@ def test_login_worker_post_login_task_popup_prefers_green_confirm_over_close_x()
 
 
 def test_login_worker_post_login_task_popup_without_confirm_semantics_falls_back_to_close_x() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     captures = iter([
         {
@@ -7957,7 +7963,7 @@ def test_login_worker_post_login_task_popup_without_confirm_semantics_falls_back
 
 
 def test_login_worker_post_login_product_popup_falls_back_to_close_x() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     captures = iter([
         {
@@ -8031,7 +8037,7 @@ def test_login_worker_post_login_product_popup_falls_back_to_close_x() -> None:
 
 
 def test_login_worker_post_login_retries_immediately_after_followup_popup() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     reports = iter([
         {
             "dismissed": True,
@@ -8082,7 +8088,7 @@ def test_login_worker_post_login_retries_immediately_after_followup_popup() -> N
 
 
 def test_login_worker_post_login_popup_is_not_treated_as_login_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     original_login = worker._looks_like_wotb_login_page
     try:
@@ -8100,7 +8106,7 @@ def test_login_worker_post_login_popup_is_not_treated_as_login_page() -> None:
 
 
 def test_login_worker_main_control_post_login_does_not_auto_dismiss_popup() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     clicks: list[dict[str, Any]] = []
     capture_calls: list[dict[str, Any]] = []
 
@@ -8163,7 +8169,7 @@ def test_login_worker_main_control_post_login_does_not_auto_dismiss_popup() -> N
 
 
 def test_login_worker_main_control_capture_ocr_disabled_until_authorization_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     dispatch = {"recharge_flow_mode": "qqma_intervention_recharge_flow"}
 
     assert worker._main_control_capture_enrich_with_ocr(
@@ -8187,7 +8193,7 @@ def test_login_worker_main_control_capture_ocr_disabled_until_authorization_page
 
 
 def test_login_worker_main_control_waits_10s_then_hands_off_first_frame() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     sleep_calls: list[float] = []
     observed_calls: list[dict[str, object]] = []
 
@@ -8228,7 +8234,7 @@ def test_login_worker_main_control_waits_10s_then_hands_off_first_frame() -> Non
 
 
 def test_login_worker_main_control_retries_failed_first_capture_before_handoff() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     sleep_calls: list[float] = []
     captures = iter([
         {"ok": False, "returncode": 9, "page_type": "unknown", "screenshot_path": ""},
@@ -8257,7 +8263,7 @@ def test_login_worker_main_control_retries_failed_first_capture_before_handoff()
 
 
 def test_login_worker_main_control_does_not_mark_failed_capture_ready() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     original_sleep = worker.time.sleep
     original_observe = worker._observe_current_page
     try:
@@ -8327,9 +8333,9 @@ def test_safe_action_plan_execute_click_uses_settle_before_mouse_down() -> None:
 
 
 def test_login_worker_returns_user_to_credential_collection_after_three_login_failures() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    dispatch = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
     dispatch["region"] = "asia"
     order = {
@@ -8435,9 +8441,9 @@ def test_login_worker_returns_user_to_credential_collection_after_three_login_fa
 
 
 def test_login_worker_suppresses_credential_prompt_for_validation_dispatch_login_failure() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
-    gate = load_script("steam_wotb_qqa_dispatch_gate.py")
-    dispatch = gate.evaluate_dispatch_gate(sample_qqa_order(), "确认收款 ARM202606040001").dispatch_json
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
+    gate = load_script("steam_wotb_alyx_dispatch_gate.py")
+    dispatch = gate.evaluate_dispatch_gate(sample_alyx_order(), "确认收款 ARM202606040001").dispatch_json
     assert dispatch is not None
     dispatch["target_server"] = "asia"
     dispatch["credential_resolution"] = {"owner": "validation_runtime_encrypted"}
@@ -8525,7 +8531,7 @@ def test_login_worker_suppresses_credential_prompt_for_validation_dispatch_login
 
 
 def test_return_to_credential_collection_releases_processing_slot_for_next_order() -> None:
-    orders = load_repo_module("qq_agent_service/app/arsenal_orders.py")
+    orders = load_repo_module("alyx_interaction_runtime/app/arsenal_orders.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -8598,7 +8604,7 @@ def test_return_to_credential_collection_releases_processing_slot_for_next_order
 
 
 def test_login_worker_runs_post_login_shop_bootstrap_before_qqma_loop() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     actions: list[str] = []
 
     def fake_store_page_action(paths, command_path):
@@ -8684,7 +8690,7 @@ def test_login_worker_runs_post_login_shop_bootstrap_before_qqma_loop() -> None:
 
 
 def test_login_worker_defaults_post_login_bootstrap_to_visible_shop_cart() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     actions: list[str] = []
 
     def fake_store_page_action(paths, command_path):
@@ -8734,7 +8740,7 @@ def test_login_worker_defaults_post_login_bootstrap_to_visible_shop_cart() -> No
 
 
 def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     actions: list[dict] = []
     fast_clicks: list[dict] = []
 
@@ -8855,7 +8861,7 @@ def test_login_worker_runs_target_category_bootstrap_after_shop_entry() -> None:
 
 
 def test_login_worker_skips_target_category_bootstrap_for_discount_default_shop_entry() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         @staticmethod
@@ -8920,7 +8926,7 @@ def test_login_worker_skips_target_category_bootstrap_for_discount_default_shop_
 
 
 def test_post_login_target_category_bootstrap_switches_from_hot_to_discount() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("hot", "当红爆款"), ("discount", "优惠")]
@@ -9013,7 +9019,7 @@ def test_post_login_target_category_bootstrap_switches_from_hot_to_discount() ->
 
 
 def test_autonomous_runner_scrolls_after_target_category_entry_without_visual_handoff() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
@@ -9093,7 +9099,7 @@ def test_autonomous_runner_scrolls_after_target_category_entry_without_visual_ha
 
 
 def test_autonomous_runner_treats_discount_as_default_shop_entry_without_switch() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
@@ -9176,7 +9182,7 @@ def test_autonomous_runner_treats_discount_as_default_shop_entry_without_switch(
 
 
 def test_autonomous_runner_merges_entered_categories_from_command_history() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
@@ -9259,7 +9265,7 @@ def test_autonomous_runner_merges_entered_categories_from_command_history() -> N
 
 
 def test_post_login_target_category_bootstrap_starts_first_category_visit_without_reset_pending() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         @staticmethod
@@ -9338,7 +9344,7 @@ def test_post_login_target_category_bootstrap_starts_first_category_visit_withou
 
 
 def test_autonomous_runner_does_not_overscroll_up_on_second_visit() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠")]
@@ -9411,7 +9417,7 @@ def test_autonomous_runner_does_not_overscroll_up_on_second_visit() -> None:
 
 
 def test_autonomous_runner_uses_dispatch_shop_category_candidate_order() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("hot", "当红爆款"), ("container", "集装箱")]
@@ -9489,7 +9495,7 @@ def test_autonomous_runner_uses_dispatch_shop_category_candidate_order() -> None
 
 
 def test_autonomous_runner_switches_only_after_observing_other_shop_category_title() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
@@ -9560,7 +9566,7 @@ def test_autonomous_runner_switches_only_after_observing_other_shop_category_tit
 
 
 def test_autonomous_runner_uses_state_current_category_when_metadata_lacks_selected_column() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("discount", "优惠"), ("container", "集装箱")]
@@ -9626,7 +9632,7 @@ def test_autonomous_runner_uses_state_current_category_when_metadata_lacks_selec
 
 
 def test_autonomous_runner_switches_to_discount_when_shop_page_starts_on_hot() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("hot", "当红爆款"), ("discount", "优惠"), ("container", "集装箱")]
@@ -9693,7 +9699,7 @@ def test_autonomous_runner_switches_to_discount_when_shop_page_starts_on_hot() -
 
 
 def test_autonomous_runner_confirms_visual_highlight_before_scrolling_shop_home() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         SHOP_CATEGORY_SLOTS = [("hot", "当红爆款"), ("discount", "优惠"), ("container", "集装箱")]
@@ -9767,19 +9773,19 @@ def test_autonomous_runner_confirms_visual_highlight_before_scrolling_shop_home(
 
 
 def test_login_worker_autonomous_category_keys_stay_limited_to_catalog_scan_targets() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     assert worker.AUTONOMOUS_CATEGORY_KEYS == {"hot", "discount", "tank", "container"}
     assert "esports" not in worker.AUTONOMOUS_CATEGORY_KEYS
 
 
 def test_recharge_dispatcher_has_no_intervention_prompt_submitter() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     assert not hasattr(dispatcher, "submit_intervention_report")
 
 
 def test_recharge_dispatcher_uses_order_isolated_session() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: dict[str, object] = {}
 
     def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
@@ -9788,7 +9794,7 @@ def test_recharge_dispatcher_uses_order_isolated_session() -> None:
         captured["timeout_seconds"] = timeout_seconds
         return {"run_id": "sync-run-1", "session_key": captured["session_key"]}
 
-    from qq_agent_service.app import model_backend
+    from alyx_interaction_runtime.app import model_backend
 
     original_generate_reply = model_backend.generate_reply
     try:
@@ -9810,7 +9816,7 @@ def test_recharge_dispatcher_uses_order_isolated_session() -> None:
 
 
 def test_recharge_dispatcher_uses_qqma_default_model_without_gateway_override() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: dict[str, object] = {}
 
     def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
@@ -9818,7 +9824,7 @@ def test_recharge_dispatcher_uses_qqma_default_model_without_gateway_override() 
         session_key = str(payload.get("persistent_session_key") or "")
         return {"run_id": "sync-run-1", "session_key": session_key}
 
-    from qq_agent_service.app import model_backend
+    from alyx_interaction_runtime.app import model_backend
 
     original_generate_reply = model_backend.generate_reply
     try:
@@ -9836,7 +9842,7 @@ def test_recharge_dispatcher_uses_qqma_default_model_without_gateway_override() 
 
 
 def test_recharge_first_turn_requires_tool_before_no_reply() -> None:
-    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+    rules = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_main_control_rules.py")
     prompt = rules.qqma_main_control_system_prompt()
     combined = prompt + "\n" + rules.qqma_main_control_dispatch_rulebook_text()
 
@@ -9847,7 +9853,7 @@ def test_recharge_first_turn_requires_tool_before_no_reply() -> None:
 
 
 def test_recharge_dispatcher_has_no_watchdog_poke_submitter() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
 
     assert not hasattr(dispatcher, "submit_recharge_watchdog_poke")
 
@@ -9874,7 +9880,7 @@ def _stub_fixed_recharge_lifecycle(dispatcher: Any):
 
 
 def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
 
     def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None) -> dict[str, Any]:
@@ -9937,13 +9943,13 @@ def test_recharge_dispatcher_keeps_runner_monitor_prompt_for_intervention_flow()
 
 
 def test_recharge_queue_defaults_to_qqma_intervention_flow() -> None:
-    queue = load_repo_module("qq_agent_service/app/qqma_recharge_queue.py")
+    queue = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_queue.py")
 
     assert queue.DEFAULT_RECHARGE_FLOW == queue.QQMA_INTERVENTION_RECHARGE_FLOW
 
 
 def test_recharge_dispatcher_does_not_treat_persistent_unavailable_as_submitted() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     calls = {"count": 0}
 
     def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
@@ -9953,7 +9959,7 @@ def test_recharge_dispatcher_does_not_treat_persistent_unavailable_as_submitted(
             "session_key": str(payload.get("persistent_session_key") or ""),
         }
 
-    from qq_agent_service.app import model_backend
+    from alyx_interaction_runtime.app import model_backend
 
     original_generate_reply = model_backend.generate_reply
     original_sleep = dispatcher.time.sleep
@@ -9976,7 +9982,7 @@ def test_recharge_dispatcher_does_not_treat_persistent_unavailable_as_submitted(
 
 
 def test_recharge_dispatcher_retries_persistent_unavailable_then_succeeds() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     calls = {"count": 0}
 
     def fake_generate_reply(payload: dict, timeout_seconds: int = 8) -> dict:
@@ -9993,7 +9999,7 @@ def test_recharge_dispatcher_retries_persistent_unavailable_then_succeeds() -> N
             "reply_suppressed": True,
         }
 
-    from qq_agent_service.app import model_backend
+    from alyx_interaction_runtime.app import model_backend
 
     original_generate_reply = model_backend.generate_reply
     original_sleep = dispatcher.time.sleep
@@ -10017,7 +10023,7 @@ def test_recharge_dispatcher_retries_persistent_unavailable_then_succeeds() -> N
 
 
 def test_recharge_backend_uses_runner_command_contract_not_qq_chat_json() -> None:
-    backend = load_repo_module("qq_agent_service/app/openclaw_persistent_backend.py")
+    backend = load_repo_module("alyx_interaction_runtime/app/openclaw_persistent_backend.py")
     prompt = backend._extra_system_prompt_for_payload({"task_type": "qqma_recharge_dispatch"})
 
     assert "Recharge tool-loop only" in prompt
@@ -10030,12 +10036,12 @@ def test_recharge_backend_uses_runner_command_contract_not_qq_chat_json() -> Non
     assert "user_id/reply/safety/affinity/impression/item_changes" not in prompt
     assert "select_product -> observe_page" not in prompt
     assert "The top-level schema is fixed and integrated" not in prompt
-    assert "QQMA_QQA_TOOL_ACCESS_SYSTEM_PROMPT" not in prompt
+    assert "QQMA_AIR_TOOL_ACCESS_SYSTEM_PROMPT" not in prompt
     assert len(prompt) < 500
 
 
 def test_recharge_backend_uses_main_control_prompt_for_intervention_mode() -> None:
-    backend = load_repo_module("qq_agent_service/app/openclaw_persistent_backend.py")
+    backend = load_repo_module("alyx_interaction_runtime/app/openclaw_persistent_backend.py")
     prompt = backend._extra_system_prompt_for_payload({
         "task_type": "qqma_recharge_dispatch",
         "recharge_prompt_mode": "qqma_main_control_runner_vision_v1",
@@ -10056,7 +10062,7 @@ def test_recharge_backend_uses_main_control_prompt_for_intervention_mode() -> No
 
 
 def test_login_worker_recovers_gold_visual_anchor_overscroll_before_switching_category() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image
     except Exception as exc:
@@ -10098,7 +10104,7 @@ def test_login_worker_recovers_gold_visual_anchor_overscroll_before_switching_ca
 
 
 def test_login_worker_sanitizes_abort_report_after_logout_to_login_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {
@@ -10147,7 +10153,7 @@ def test_login_worker_sanitizes_abort_report_after_logout_to_login_page() -> Non
 
 
 def test_login_worker_write_logout_marker_overwrites_stale_capture() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {"logout_marker": root / "logout_marker.json"}
@@ -10192,7 +10198,7 @@ def test_login_worker_write_logout_marker_overwrites_stale_capture() -> None:
 
 
 def test_login_worker_capture_payload_promotes_logged_out_start_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image, ImageDraw
     except Exception as exc:
@@ -10225,7 +10231,7 @@ def test_login_worker_capture_payload_promotes_logged_out_start_page() -> None:
 
 
 def test_login_worker_logout_completed_trusts_verified_terminal_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {"logout_marker": root / "logout_marker.json"}
@@ -10247,7 +10253,7 @@ def test_login_worker_logout_completed_trusts_verified_terminal_page() -> None:
 
 
 def test_login_worker_write_current_selection_state_strips_store_stage_planner_guidance() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {
@@ -10283,7 +10289,7 @@ def test_login_worker_write_current_selection_state_strips_store_stage_planner_g
 
 
 def test_login_worker_shop_page_flow_state_is_facts_only_without_planner_dependency() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         @staticmethod
@@ -10363,7 +10369,7 @@ def test_login_worker_shop_page_flow_state_is_facts_only_without_planner_depende
 
 
 def test_login_worker_payment_page_flow_state_is_facts_only_without_planner_dependency() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     class FakeRunner:
         @staticmethod
@@ -10420,7 +10426,7 @@ def test_login_worker_payment_page_flow_state_is_facts_only_without_planner_depe
 
 
 def test_login_worker_keeps_pre_continue_detail_surface_as_product_popup() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     plan = worker._current_selection_state(
         {"target_product_name": "VIII Caernarvon Action X", "expected_usd_price": "8.99"},
@@ -10432,7 +10438,7 @@ def test_login_worker_keeps_pre_continue_detail_surface_as_product_popup() -> No
 
 
 def test_login_worker_keeps_post_continue_detail_surface_as_product_detail_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         history = Path(td) / "history"
@@ -10451,7 +10457,7 @@ def test_login_worker_keeps_post_continue_detail_surface_as_product_detail_page(
 
 
 def test_login_worker_treats_push_detail_surface_as_push_product_page() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     plan = worker._current_selection_state(
         {
@@ -10468,26 +10474,26 @@ def test_login_worker_treats_push_detail_surface_as_push_product_page() -> None:
 
 
 def test_login_worker_payment_page_reveal_limit_is_bounded() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     assert worker.PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS == 3
 
 
 def test_login_worker_terminal_commands_require_verified_logout() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     assert worker._terminal_requires_logout("abort_with_report") is True
     assert worker._terminal_requires_logout("finalize_purchase_success") is True
 
 
 def test_login_worker_has_no_payment_boundary_hold_adapter() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     forbidden = "_payment_boundary_" + "pa" + "use" + "_logout_command"
     assert not hasattr(worker, forbidden)
 
 
 def test_login_worker_generates_generic_detail_variant_command() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     command = worker._autonomous_variant_command(
         {
             "task_id": "qqma-recharge-ARMTEST",
@@ -10514,7 +10520,7 @@ def test_login_worker_generates_generic_detail_variant_command() -> None:
 
 
 def test_login_worker_does_not_buy_green_button_for_quantity_variant() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     command = worker._autonomous_buy_command(
         {
             "task_id": "qqma-recharge-ARMTEST",
@@ -10535,7 +10541,7 @@ def test_login_worker_does_not_buy_green_button_for_quantity_variant() -> None:
 
 
 def test_login_worker_family_entry_select_command_uses_inferred_target_variant() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     command = worker._autonomous_select_command(
         {
             "task_id": "qqma-recharge-ARMTEST",
@@ -10561,7 +10567,7 @@ def test_login_worker_family_entry_select_command_uses_inferred_target_variant()
 
 
 def test_login_worker_default_login_path_does_not_use_retry_specific_input_flags() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     calls: list[str] = []
 
     def fake_run(args, **kwargs):
@@ -10601,7 +10607,7 @@ def test_login_worker_default_login_path_does_not_use_retry_specific_input_flags
 
 
 def test_login_worker_taskkill_timeout_still_restarts_game() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     calls: list[list[str]] = []
 
     class Result:
@@ -10651,7 +10657,7 @@ def test_login_worker_taskkill_timeout_still_restarts_game() -> None:
 
 
 def test_login_worker_taskkill_exec_error_still_restarts_game() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     calls: list[list[str]] = []
 
     class Result:
@@ -10706,7 +10712,7 @@ def test_login_worker_taskkill_exec_error_still_restarts_game() -> None:
 
 
 def test_login_worker_returns_to_shop_when_detail_has_no_usd_marker() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image, ImageDraw
     except Exception as exc:
@@ -10749,7 +10755,7 @@ def test_login_worker_returns_to_shop_when_detail_has_no_usd_marker() -> None:
 
 
 def test_login_worker_non_usd_detail_recovery_selects_next_visible_candidate() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image
     except Exception as exc:
@@ -10882,7 +10888,7 @@ def test_login_worker_non_usd_detail_recovery_selects_next_visible_candidate() -
 
 
 def test_login_worker_non_usd_detail_recovery_prefers_exact_target_quantity_hint() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image
     except Exception as exc:
@@ -10978,7 +10984,7 @@ def test_login_worker_non_usd_detail_recovery_prefers_exact_target_quantity_hint
 
 
 def test_login_worker_non_usd_detail_recovery_gets_extra_budget_and_precise_scroll() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image
     except Exception as exc:
@@ -11088,7 +11094,7 @@ def test_login_worker_non_usd_detail_recovery_gets_extra_budget_and_precise_scro
 
 
 def test_login_worker_push_detail_rechecks_after_each_next_before_return_to_shop() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image, ImageDraw
     except Exception as exc:
@@ -11180,7 +11186,7 @@ def test_login_worker_push_detail_rechecks_after_each_next_before_return_to_shop
 
 
 def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     try:
         from PIL import Image, ImageDraw
     except Exception as exc:
@@ -11238,7 +11244,7 @@ def test_login_worker_switches_detail_purchase_page_five_times_before_handoff() 
 
 
 def test_login_worker_keeps_limited_bundle_scanning_after_first_container_scroll() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {"flow_state": root / "flow_state.json"}
@@ -11275,7 +11281,7 @@ def test_login_worker_keeps_limited_bundle_scanning_after_first_container_scroll
 
 
 def test_login_worker_scrolls_limited_bundle_immediately_after_container_entry() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         paths = {"flow_state": root / "flow_state.json"}
@@ -11312,7 +11318,7 @@ def test_login_worker_scrolls_limited_bundle_immediately_after_container_entry()
 
 
 def test_login_worker_payment_boundary_stops_reveal_when_authorize_button_is_visible() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     from PIL import Image, ImageDraw
 
     class FakeRunner:
@@ -11715,11 +11721,11 @@ def test_store_page_runner_normalizes_wsl_unc_capture_paths() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     metadata = runner.normalize_metadata_paths({
         "page_type": "unknown",
-        "image_path": r"\\wsl.localhost\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.png",
-        "metadata_path": r"\\wsl$\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+        "image_path": r"\\wsl.localhost\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.png",
+        "metadata_path": r"\\wsl$\ReflexSAM-Ubuntu-24.04\home\leon\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.json",
     })
-    assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.png"
-    assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.json"
+    assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.png"
+    assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.json"
     assert metadata["windows_image_path"].startswith(r"\\wsl.localhost")
     assert metadata["windows_metadata_path"].startswith(r"\\wsl$")
 
@@ -11728,12 +11734,12 @@ def test_store_page_runner_normalizes_bare_windows_slash_wsl_paths() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     metadata = runner.normalize_metadata_paths({
         "page_type": "unknown",
-        "image_path": r"\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.png",
-        "metadata_path": r"\home\leon\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+        "image_path": r"\home\leon\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.png",
+        "metadata_path": r"\home\leon\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.json",
     })
 
-    assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.png"
-    assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/QQAgent/artifacts/store.json"
+    assert metadata["image_path"] == "/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.png"
+    assert metadata["metadata_path"] == "/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.json"
     assert metadata["windows_image_path"].startswith(r"\home\leon")
     assert metadata["windows_metadata_path"].startswith(r"\home\leon")
 
@@ -11744,16 +11750,16 @@ def test_store_page_runner_prefers_windows_capture_paths_on_windows() -> None:
     try:
         runner.platform.system = lambda: "Windows"
         metadata = runner.normalize_metadata_paths({
-            "image_path": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/store.png",
-            "metadata_path": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/store.json",
-            "windows_image_path": r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.png",
-            "windows_metadata_path": r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.json",
+            "image_path": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.png",
+            "metadata_path": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/store.json",
+            "windows_image_path": r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.png",
+            "windows_metadata_path": r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.json",
         })
     finally:
         runner.platform.system = original_system
 
-    assert metadata["image_path"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.png"
-    assert metadata["metadata_path"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\store.json"
+    assert metadata["image_path"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.png"
+    assert metadata["metadata_path"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\store.json"
 
 
 def test_store_page_runner_infers_spaced_hot_heading_as_shop_page() -> None:
@@ -13067,7 +13073,7 @@ def test_qqma_recharge_tool_shop_contract_uses_qqma_page_type_not_raw_unknown() 
 
 
 def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
 
     def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None) -> dict[str, Any]:
@@ -13123,7 +13129,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
 
 
 def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
 
     def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None) -> dict[str, Any]:
@@ -13193,7 +13199,7 @@ def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact
 
 
 def test_recharge_dispatcher_main_control_defers_submit_until_first_capture_ready() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
 
     def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None) -> dict[str, Any]:
@@ -13228,7 +13234,7 @@ def test_recharge_dispatcher_main_control_defers_submit_until_first_capture_read
 
 
 def test_recharge_dispatcher_main_control_first_capture_wait_budget_covers_live_login_capture() -> None:
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
 
     assert dispatcher.RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS >= 180.0
 
@@ -13236,7 +13242,7 @@ def test_recharge_dispatcher_main_control_first_capture_wait_budget_covers_live_
 def test_recharge_dispatcher_initial_screenshot_fact_accepts_unknown_page_type() -> None:
     import importlib
 
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
@@ -13312,7 +13318,7 @@ def test_recharge_dispatcher_initial_screenshot_fact_accepts_unknown_page_type()
 def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_paths() -> None:
     import importlib
 
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
@@ -13358,7 +13364,7 @@ def test_recharge_dispatcher_initial_screenshot_fact_normalizes_unc_capture_path
 def test_recharge_dispatcher_initial_screenshot_fact_normalizes_bare_windows_slash_paths() -> None:
     import importlib
 
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     worker = importlib.import_module("plugins.arsenal.qqma_recharge_login_worker")
 
     with tempfile.TemporaryDirectory() as td:
@@ -14014,14 +14020,14 @@ def test_qqma_recharge_tool_payment_boundary_result_sends_raw_and_grid_sources()
 
 
 def test_openclaw_tool_bridge_path_contract_is_shared_by_recharge_and_catalog() -> None:
-    paths = load_repo_module("qq_agent_service/app/openclaw_tool_bridge_paths.py")
+    paths = load_repo_module("alyx_interaction_runtime/app/openclaw_tool_bridge_paths.py")
     tool = load_script("qqma_recharge_tool.py")
 
-    windows_grid = r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.png"
-    assert paths.openclaw_readable_path(windows_grid) == "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.png"
-    assert paths.windows_native_path("/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json") == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
+    windows_grid = r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.png"
+    assert paths.openclaw_readable_path(windows_grid) == "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.png"
+    assert paths.windows_native_path("/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.json") == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.json"
     source = tool._image_source_for_path(Path(windows_grid), source="test", role="grid")
-    assert source["path"] == "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.png"
+    assert source["path"] == "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.png"
 
 
 def test_qqma_recharge_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
@@ -14032,10 +14038,10 @@ def test_qqma_recharge_coordinate_click_converts_wsl_grid_path_for_windows_runne
         {
             "target_type": "target_product",
             "page_type": "shop_page",
-            "grid_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json",
-            "visual_grid_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame_qqma_grid.json",
-            "metadata_json": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame.json",
-            "sample_metadata": "/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/frame.json",
+            "grid_json": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.json",
+            "visual_grid_json": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.json",
+            "metadata_json": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame.json",
+            "sample_metadata": "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame.json",
             "grid_cell": "R08C13",
         },
         {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
@@ -14043,10 +14049,10 @@ def test_qqma_recharge_coordinate_click_converts_wsl_grid_path_for_windows_runne
         {"recharge_flow_mode": "qqma_intervention_recharge_flow"},
     )
 
-    assert normalized["grid_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
-    assert normalized["visual_grid_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame_qqma_grid.json"
-    assert normalized["metadata_json"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame.json"
-    assert normalized["sample_metadata"] == r"D:\OpenClawWorkspaces\QQAgent\artifacts\frame.json"
+    assert normalized["grid_json"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.json"
+    assert normalized["visual_grid_json"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.json"
+    assert normalized["metadata_json"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame.json"
+    assert normalized["sample_metadata"] == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame.json"
 
 
 def test_qqma_recharge_skip_click_authorize_visible_writes_boundary_marker() -> None:
@@ -14101,7 +14107,7 @@ def test_qqma_recharge_skip_click_authorize_visible_writes_boundary_marker() -> 
 
 
 def test_login_worker_skip_click_terminal_ready_requires_boundary_marker() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -14872,7 +14878,7 @@ def test_qqma_recharge_tool_waiting_accepts_explicit_loading_page_when_local_sta
 
 
 def test_main_control_coordinate_click_no_longer_requires_page_type() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -14896,7 +14902,7 @@ def test_main_control_coordinate_click_no_longer_requires_page_type() -> None:
 
 
 def test_main_control_scroll_store_no_longer_requires_page_type() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -14919,7 +14925,7 @@ def test_main_control_scroll_store_no_longer_requires_page_type() -> None:
 
 
 def test_main_control_shop_page_scroll_store_canonicalizes_wheel_delta() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -14944,7 +14950,7 @@ def test_main_control_shop_page_scroll_store_canonicalizes_wheel_delta() -> None
 
 
 def test_main_control_payment_page_scroll_keeps_bounded_delta() -> None:
-    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+    rules = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_main_control_rules.py")
 
     normalized = rules.canonicalize_shop_scroll_decision(
         "scroll_store",
@@ -15084,7 +15090,7 @@ def test_coordinate_click_normalizes_legacy_relative_point_shapes() -> None:
 def test_qqma_recharge_tool_hides_close_page_and_normalizes_close_button_to_page_exit() -> None:
     tool = load_script("qqma_recharge_tool.py")
     wrapper = load_repo_module("plugins/arsenal/qqma_output.py")
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
 
     assert "close_page" not in tool.QQMA_MAIN_CONTROL_TOOLS
     assert "close_page" not in tool.QQMA_MAIN_CONTROL_AUTO_OBSERVE_TOOLS
@@ -15291,7 +15297,7 @@ def test_qqma_recharge_tool_keeps_main_control_detail_buy_as_coordinate_click() 
 
 
 def test_login_worker_execute_command_keeps_coordinate_click_for_steam_authorization() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -15357,7 +15363,7 @@ def test_login_worker_execute_command_keeps_coordinate_click_for_steam_authoriza
 
 
 def test_login_worker_coordinate_click_reuses_runner_payment_reveal_followup_without_extra_observation() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -15437,7 +15443,7 @@ def test_login_worker_coordinate_click_reuses_runner_payment_reveal_followup_wit
 
 
 def test_login_worker_coordinate_click_success_falls_back_to_fresh_observation_when_runner_has_no_reusable_followup() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -15502,7 +15508,7 @@ def test_login_worker_coordinate_click_success_falls_back_to_fresh_observation_w
 
 
 def test_login_worker_coordinate_click_failure_skips_followup_observation_and_keeps_runner_failure_report() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
@@ -15604,7 +15610,7 @@ def test_qqma_recharge_tool_terminal_when_ordered_categories_exhausted() -> None
 
 
 def test_login_worker_main_control_flow_skips_local_first_purchase_flow() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     @dataclass
     class FakeValidation:
@@ -15720,7 +15726,7 @@ def test_login_worker_main_control_flow_skips_local_first_purchase_flow() -> Non
 
 
 def test_login_worker_build_autonomous_next_command_disabled_for_main_control_flow() -> None:
-    worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     command = worker._build_autonomous_next_command(
         {
@@ -15815,7 +15821,7 @@ def test_qqma_recharge_tool_capture_result_restores_ocr_after_logout_marker() ->
 
 
 def test_qqma_recharge_tool_rejects_product_action_without_geometry() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15848,7 +15854,7 @@ def test_qqma_recharge_tool_rejects_product_action_without_geometry() -> None:
 
 
 def test_qqma_recharge_tool_main_control_rejects_target_type_outside_enum() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15875,7 +15881,7 @@ def test_qqma_recharge_tool_main_control_rejects_target_type_outside_enum() -> N
 
 
 def test_qqma_recharge_tool_main_control_coordinate_click_requires_grid_cell_not_relative_point() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15915,7 +15921,7 @@ def test_qqma_recharge_tool_main_control_coordinate_click_requires_grid_cell_not
 
 
 def test_qqma_recharge_runner_rejects_archived_main_control_close_page() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15941,7 +15947,7 @@ def test_qqma_recharge_runner_rejects_archived_main_control_close_page() -> None
 
 
 def test_qqma_recharge_tool_main_control_rejects_grid_cell_aliases() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15975,7 +15981,7 @@ def test_qqma_recharge_tool_main_control_rejects_grid_cell_aliases() -> None:
 
 
 def test_qqma_recharge_tool_allows_default_logout_without_agent_decision() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -15995,7 +16001,7 @@ def test_qqma_recharge_tool_allows_default_logout_without_agent_decision() -> No
 
 
 def test_qqma_runner_autofills_dispatch_identity_when_ids_missing() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -16014,7 +16020,7 @@ def test_qqma_runner_autofills_dispatch_identity_when_ids_missing() -> None:
 
 
 def test_recharge_runner_control_contract_no_longer_requires_explicit_ids() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     contract = runner.build_runner_control_contract("qqma-recharge-ARMTEST", "ARMTEST")
     required = contract["command_contract"]["required_fields"]
     assert required == ["schema_version", "action", "reason"]
@@ -16029,7 +16035,7 @@ def test_parse_recharge_action_output_waiting_envelope() -> None:
 
 
 def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
-    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+    rules = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_main_control_rules.py")
     text = rules.qqma_main_control_dispatch_rulebook_text()
     assert 'qqma_recharge_action' in text
     assert '不要输出 action JSON' in text
@@ -16069,8 +16075,8 @@ def test_main_control_rulebook_uses_internal_tool_not_action_json() -> None:
 
 
 def test_recharge_backend_main_control_agent_matches_recharge_session_namespace() -> None:
-    backend = load_repo_module("qq_agent_service/app/openclaw_persistent_backend.py")
-    dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
+    backend = load_repo_module("alyx_interaction_runtime/app/openclaw_persistent_backend.py")
+    dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     agent_id = backend._agent_id_for_payload({
         "task_type": "qqma_recharge_dispatch",
         "recharge_prompt_mode": "qqma_main_control_runner_vision_v1",
@@ -16082,7 +16088,7 @@ def test_recharge_backend_main_control_agent_matches_recharge_session_namespace(
 
 
 def test_recharge_tool_runtime_runs_script_entry() -> None:
-    runtime = load_repo_module("qq_agent_service/app/qqma_recharge_tool_runtime.py")
+    runtime = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_tool_runtime.py")
     captured: dict[str, Any] = {}
 
     class _FakeTool:
@@ -16273,7 +16279,7 @@ def test_recharge_action_wrapper_returns_safe_validation_failure() -> None:
 
 
 def test_main_control_coordinate_click_requires_explicit_qqma_page_type() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -16297,7 +16303,7 @@ def test_main_control_coordinate_click_requires_explicit_qqma_page_type() -> Non
 
 
 def test_main_control_coordinate_click_rejects_non_candidate_page_type() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -16324,7 +16330,7 @@ def test_main_control_coordinate_click_rejects_non_candidate_page_type() -> None
 
 
 def test_main_control_coordinate_click_rejects_buy_button_outside_product_detail_page() -> None:
-    runner = load_repo_module("qq_agent_service/app/qqma_recharge_runner.py")
+    runner = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_runner.py")
     dispatch = {
         "task_id": "qqma-recharge-ARMTEST",
         "source_order_id": "ARMTEST",
@@ -16352,7 +16358,7 @@ def test_main_control_coordinate_click_rejects_buy_button_outside_product_detail
 
 
 def test_main_control_rulebook_names_single_lobby_shop_entry_anchor() -> None:
-    rules = load_repo_module("qq_agent_service/app/qqma_recharge_main_control_rules.py")
+    rules = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_main_control_rules.py")
     text = rules.qqma_main_control_dispatch_rulebook_text()
     push_text = rules.qqma_main_control_dispatch_rulebook_text({"store_entry_hint": "garage_right_promo_panel"})
 

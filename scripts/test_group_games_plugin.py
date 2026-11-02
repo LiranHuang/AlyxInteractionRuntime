@@ -7,8 +7,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginServices  # noqa: E402
 from plugins.non_at_business import runtime as non_at_group_commands  # noqa: E402
 
 

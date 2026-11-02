@@ -10,7 +10,7 @@ permissions:
   - weekly_report.forward
   - weekly_report.settle
   - weekly_report.manage
-state_dir: qq_agent_service/state/plugins/weekly_legion_report
+state_dir: plugins/weekly_legion_report
 config:
   scope:
     default: enabled

@@ -9,7 +9,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_core.plugin_host import (
+from alyx_plugin_runtime.plugin_host import (
     ConfiguredPluginExternalWebhookError,
     ConfiguredPluginHttpCapabilityError,
     ConfiguredPluginOneBotInboundHookError,
@@ -17,7 +17,7 @@ from qqa_core.plugin_host import (
     PluginRuntime,
     build_default_plugin_host,
 )
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginServices
 
 
 class PassPlugin:
@@ -42,7 +42,7 @@ class NonAtReplyPlugin:
 
     def on_message(self, context):
         assert '_framework_audit' not in context.extras
-        assert '_qqa_internal_operation' not in context.extras
+        assert '_alyx_internal_operation' not in context.extras
         return {'handled': True, 'reply': 'local:' + context.content, 'source': 'untrusted'}
 
 
@@ -116,8 +116,8 @@ def test_manifest_owned_non_at_registry_overlays_target_delivery_metadata():
     result = host.dispatch_configured_non_at_handlers('hello', {
         'scene': 'group', 'group_id': 'g1', 'user_id': 'u1',
         '_framework_audit': lambda *_args, **_kwargs: None,
-        '_qqa_internal_operation': 'outer.operation.v1',
-        '_qqa_internal_payload': {'outer': True},
+        '_alyx_internal_operation': 'outer.operation.v1',
+        '_alyx_internal_payload': {'outer': True},
     })
     assert result == {
         'handled': True, 'reply': 'local:hello', 'source': 'manifest_source',
@@ -138,8 +138,8 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
             self.received_operation = None
 
         def on_message(self, context):
-            self.received = context.extras['_qqa_internal_payload']
-            self.received_operation = context.extras['_qqa_internal_operation']
+            self.received = context.extras['_alyx_internal_payload']
+            self.received_operation = context.extras['_alyx_internal_operation']
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
 
     manifest = PluginManifest(name='profile_projection', module='plugins.profile_projection', config={
@@ -186,7 +186,7 @@ def test_configured_router_capability_is_targeted_bounded_and_detached():
     plugin.decision = {'large': 'x' * 24_000}
     assert host.resolve_configured_router_capability('speaker-binding-projection', {'user_id': 'u1'}) is None
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert '_find_wotb_binding_for_user' not in source
     assert 'speaker-binding-projection' not in source
     assert "'wotb_binding'" not in source
@@ -276,7 +276,7 @@ def test_qqma_output_postprocessors_are_targeted_ordered_and_ambiguity_isolated(
 
 def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated():
     previous = {name: os.environ.get(name) for name in ('ALYX_RUNTIME_ROOT', 'OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN')}
-    module_name = 'qq_agent_service.app.plugin_dispatch'
+    module_name = 'alyx_interaction_runtime.app.plugin_dispatch'
     sys.modules.pop(module_name, None)
     try:
         with tempfile.TemporaryDirectory() as raw_root:
@@ -307,8 +307,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
 
             calls = []
             def fake_dispatch(plugin, _content, extras):
-                operation = extras['_qqa_internal_operation']
-                payload = extras['_qqa_internal_payload']
+                operation = extras['_alyx_internal_operation']
+                payload = extras['_alyx_internal_payload']
                 calls.append((plugin, operation, payload['state']['metadata']['order'][:]))
                 state = payload['state']
                 if operation == 'persona.scene.v1':
@@ -352,8 +352,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
 
             isolated_calls = []
             def isolated_dispatch(plugin, _content, extras):
-                operation = extras['_qqa_internal_operation']
-                state = extras['_qqa_internal_payload']['state']
+                operation = extras['_alyx_internal_operation']
+                state = extras['_alyx_internal_payload']['state']
                 isolated_calls.append((plugin, operation, sorted(state['metadata'])))
                 if operation == 'persona.scene.v1':
                     state['metadata']['affinity'] = {'delta': 999}
@@ -382,7 +382,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 'plugin_effects': {'economy': {'item_changes_accepted': True}},
             }
 
-            router_module = importlib.import_module('qq_agent_service.app.router')
+            router_module = importlib.import_module('alyx_interaction_runtime.app.router')
             original_postprocessors = router_module.run_qqma_output_postprocessors
             original_resolver = router_module.resolve_qqma_output_delivery_effects
             try:
@@ -419,8 +419,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 'applied': False, 'reason': 'insufficient_items', 'changes': [{'item_id': 'fish', 'delta': -1}],
             }
             economy_result = economy.on_message(PluginContext.from_legacy('', {
-                '_qqa_internal_operation': economy_module.QQMA_OUTPUT_CAT_ITEMS_OPERATION,
-                '_qqa_internal_payload': {
+                '_alyx_internal_operation': economy_module.QQMA_OUTPUT_CAT_ITEMS_OPERATION,
+                '_alyx_internal_payload': {
                     'state': {'reply': 'model reply', 'metadata': {'item_changes': [{'item_id': 'fish'}]}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                     'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                 },
@@ -442,8 +442,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
             persona_module.apply_wardrobe_update = lambda **_kwargs: {'updated': True, 'outfit_id': 'coat'}
             try:
                 scene_result = persona.on_message(PluginContext.from_legacy('', {
-                    '_qqa_internal_operation': persona_module.QQMA_OUTPUT_SCENE_WARDROBE_OPERATION,
-                    '_qqa_internal_payload': {
+                    '_alyx_internal_operation': persona_module.QQMA_OUTPUT_SCENE_WARDROBE_OPERATION,
+                    '_alyx_internal_payload': {
                         'state': {'reply': 'model reply', 'metadata': {'scene': {'outfit': {'id': 'coat'}}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                         'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                     },
@@ -466,8 +466,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                 },
             }})
             affinity_result = persona.on_message(PluginContext.from_legacy('', {
-                '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
-                '_qqa_internal_payload': {
+                '_alyx_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
+                '_alyx_internal_payload': {
                     'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                     'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                 },
@@ -494,8 +494,8 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
                     '', plugin=persona.name, payload={'decision': malformed},
                 )
                 malformed_result = persona.on_message(PluginContext.from_legacy('', {
-                    '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
-                    '_qqa_internal_payload': {
+                    '_alyx_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
+                    '_alyx_internal_payload': {
                         'state': {'reply': 'model reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
                         'context': {'actor_user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
                     },
@@ -506,7 +506,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
         for cached in tuple(sys.modules):
             if (
                 cached == module_name
-                or cached.startswith('qq_agent_service.app.')
+                or cached.startswith('alyx_interaction_runtime.app.')
                 or cached.startswith('plugins.economy')
                 or cached.startswith('plugins.persona_progression')
             ):
@@ -519,7 +519,7 @@ def test_qqma_output_postprocessor_pipeline_is_sequential_and_failure_isolated()
 
 
 def test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed():
-    from qq_agent_service.app import plugin_dispatch as dispatch_module
+    from alyx_interaction_runtime.app import plugin_dispatch as dispatch_module
 
     class Runtime:
         @staticmethod
@@ -528,14 +528,14 @@ def test_qqma_output_delivery_effects_are_plugin_owned_and_fail_closed():
 
         @staticmethod
         def dispatch_named_legacy(plugin, _content, extras):
-            if extras['_qqa_internal_operation'] == 'persona.stage.v1':
-                state = extras['_qqa_internal_payload']['state']
+            if extras['_alyx_internal_operation'] == 'persona.stage.v1':
+                state = extras['_alyx_internal_payload']['state']
                 state['delivery_effects'].append({
                     'plugin': plugin, 'operation': 'persona.notice.v1',
                     'payload': {'user_id': 'u1', 'affinity_ret': {'chapter_unlocked': True}},
                 })
                 return {'decision': {'outcome': 'available', 'state': state}}
-            assert extras['_qqa_internal_operation'] == 'persona.notice.v1'
+            assert extras['_alyx_internal_operation'] == 'persona.notice.v1'
             return {'decision': {'outcome': 'available', 'delivery': {
                 'text': '章节已解锁',
             }}}
@@ -581,10 +581,10 @@ def test_configured_http_capability_targets_only_its_manifest_plugin():
     host.plugins = [type('Loaded', (), {'manifest': target, 'instance': plugin, 'name': target.name, 'priority': target.priority})()]
     result = host.dispatch_configured_http_capability('test-http', {'value': 1})
     assert result.to_legacy()['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}}
-    assert result.to_legacy()['_qqa_internal_http_failure_detail_policy'] == ''
+    assert result.to_legacy()['_alyx_internal_http_failure_detail_policy'] == ''
     assert len(plugin.contexts) == 1
-    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'http_plugin.handle.v1'
-    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {'request': {'value': 1}, 'capability': 'test-http'}
+    assert plugin.contexts[0].extras['_alyx_internal_operation'] == 'http_plugin.handle.v1'
+    assert plugin.contexts[0].extras['_alyx_internal_payload'] == {'request': {'value': 1}, 'capability': 'test-http'}
     assert host.dispatch_configured_http_capability('missing-http', {'value': 1}).type.value == 'PASS'
 
 
@@ -614,7 +614,7 @@ def test_configured_http_capability_can_strip_only_top_level_private_keys():
         priority = 10
 
         def on_message(self, context):
-            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_qqa_internal_payload']['request']})
+            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_alyx_internal_payload']['request']})
 
     manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
         'internal_http_capabilities': {'filtered-http': {
@@ -645,7 +645,7 @@ def test_configured_http_capability_can_normalize_nonmapping_body_only_when_decl
         name = 'http_plugin'
         priority = 10
         def on_message(self, context):
-            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_qqa_internal_payload']['request']})
+            return PluginResult.reply_('', plugin=self.name, payload={'request': context.extras['_alyx_internal_payload']['request']})
     manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={'internal_http_capabilities': {'empty-body': {'operation': 'http_plugin.handle.v1', 'body_policy': 'nonmapping_to_empty_mapping'}}})
     host = PluginHost(manifests=[manifest], services=PluginServices())
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': HttpPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
@@ -662,7 +662,7 @@ def test_configured_http_capability_failure_detail_policy_is_closed_and_host_own
         def on_message(self, context):
             return PluginResult.reply_('', plugin=self.name, payload={
                 'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'x' * 350},
-                '_qqa_internal_http_failure_detail_policy': 'forged-by-plugin',
+                '_alyx_internal_http_failure_detail_policy': 'forged-by-plugin',
             })
 
     manifest = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
@@ -674,7 +674,7 @@ def test_configured_http_capability_failure_detail_policy_is_closed_and_host_own
     host = PluginHost(manifests=[manifest], services=PluginServices())
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': HttpPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
     result = host.dispatch_configured_http_capability('detail-http', {}).to_legacy()
-    assert result['_qqa_internal_http_failure_detail_policy'] == 'failed_500_detail_300'
+    assert result['_alyx_internal_http_failure_detail_policy'] == 'failed_500_detail_300'
     invalid = PluginManifest(name='http_plugin', module='plugins.http_plugin', config={
         'internal_http_capabilities': {'detail-http': {
             'operation': 'http_plugin.handle.v1', 'failure_detail_policy': 300,
@@ -769,13 +769,13 @@ def test_configured_http_capability_unavailable_response_is_closed_and_host_owne
         def on_message(self, context):
             return PluginResult.reply_('', plugin=self.name, payload={
                 'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}},
-                '_qqa_internal_http_unavailable_response': fallback,
+                '_alyx_internal_http_unavailable_response': fallback,
             })
 
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': ForgedSuccessPlugin(), 'name': manifest.name, 'priority': manifest.priority})()]
     success = host.dispatch_configured_http_capability('fallback-http', {}).to_legacy()
     assert success['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True}}
-    assert '_qqa_internal_http_unavailable_response' not in success
+    assert '_alyx_internal_http_unavailable_response' not in success
 
     class MalformedPlugin:
         name = 'http_plugin'
@@ -833,8 +833,8 @@ def test_configured_external_webhook_is_target_only_and_normalizes_legacy_contra
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
     result = host.dispatch_configured_external_webhook('telegram/recharge', ['not', 'a', 'mapping'], {'dry_run': 'YES'}).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'result': {'ok': True}}
-    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'webhook_plugin.handle.v1'
-    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {
+    assert plugin.contexts[0].extras['_alyx_internal_operation'] == 'webhook_plugin.handle.v1'
+    assert plugin.contexts[0].extras['_alyx_internal_payload'] == {
         'request': {}, 'webhook': 'telegram/recharge', 'query': {'dry_run': True},
     }
     assert host.dispatch_configured_external_webhook('not-declared/path', {}, {}).type.value == 'PASS'
@@ -912,7 +912,7 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
 
         def on_message(self, context):
             self.contexts.append(context)
-            operation = context.extras['_qqa_internal_operation']
+            operation = context.extras['_alyx_internal_operation']
             if operation == 'hook_plugin.friend.v1':
                 body = {'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True}}
             elif operation == 'hook_plugin.group_add.v1':
@@ -938,19 +938,19 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
     assert friend['decision'] == {'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': {
         'accepted': True, 'handled': True, 'status': 'approved', 'result': {'ok': True},
     }}
-    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {
+    assert plugin.contexts[0].extras['_alyx_internal_payload'] == {
         'event': {'flag': 'f1'}, 'hook': 'request.friend', 'transport': 'snowluma',
     }
     group = host.dispatch_configured_onebot_inbound_hook('request.group_add', {'flag': 'g1'}, 'snowluma').to_legacy()
     assert group['decision']['body']['status'] == 'manual_review'
-    assert plugin.contexts[1].extras['_qqa_internal_payload'] == {
+    assert plugin.contexts[1].extras['_alyx_internal_payload'] == {
         'event': {'flag': 'g1'}, 'hook': 'request.group_add', 'transport': 'snowluma',
     }
     increase = host.dispatch_configured_onebot_inbound_hook('notice.group_increase', {'user_id': 'u1'}, 'snowluma').to_legacy()
     assert increase['decision']['body'] == {
         'accepted': True, 'handled': True, 'rename_result': {'handled': True},
     }
-    assert plugin.contexts[2].extras['_qqa_internal_payload'] == {
+    assert plugin.contexts[2].extras['_alyx_internal_payload'] == {
         'event': {'user_id': 'u1'}, 'hook': 'notice.group_increase', 'transport': 'snowluma',
     }
     poke = host.dispatch_configured_onebot_inbound_hook(
@@ -961,7 +961,7 @@ def test_configured_onebot_inbound_hooks_are_target_only_and_project_declared_re
         effective_self_id='bot',
     ).to_legacy()
     assert poke['decision']['body'] == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True}
-    assert plugin.contexts[3].extras['_qqa_internal_payload'] == {
+    assert plugin.contexts[3].extras['_alyx_internal_payload'] == {
         'event': {'target_id': 'bot'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True,
         'effective_self_id': 'bot',
     }
@@ -1038,8 +1038,8 @@ def test_configured_health_projections_are_target_only_and_preserve_failure_cont
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': manifest.name, 'priority': manifest.priority})()]
     assert host.collect_configured_health_projections() == {'plugin_lane': {'alive': True}}
     assert len(plugin.contexts) == 1
-    assert plugin.contexts[0].extras['_qqa_internal_operation'] == 'health_plugin.status.v1'
-    assert plugin.contexts[0].extras['_qqa_internal_payload'] == {'ensure': True}
+    assert plugin.contexts[0].extras['_alyx_internal_operation'] == 'health_plugin.status.v1'
+    assert plugin.contexts[0].extras['_alyx_internal_payload'] == {'ensure': True}
 
     for decision in (
         {'outcome': 'success', 'result': {}},
@@ -1123,8 +1123,8 @@ def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_order
         'response_key': 'second_gate', 'result': {'handled': True, 'reason': 'approved'},
     }
     assert [name for name, _extras in calls] == ['first', 'second']
-    assert calls[0][1]['_qqa_internal_operation'] == 'first.gate.v1'
-    assert calls[0][1]['_qqa_internal_payload'] == {'event': event}
+    assert calls[0][1]['_alyx_internal_operation'] == 'first.gate.v1'
+    assert calls[0][1]['_alyx_internal_payload'] == {'event': event}
 
     for decision in ({}, {'gate_result': 'bad'}, {'gate_result': {'handled': 1}}, {'gate_result': {'handled': 'true'}}):
         calls.clear()
@@ -1168,8 +1168,22 @@ def test_configured_admitted_message_ingress_gates_are_closed_targeted_and_order
 
 def test_memory_topic_guard_is_plugin_scoped_and_generic_output_pipeline(monkeypatch):
     from plugins.memory.plugin import MemoryPlugin
-    from qq_agent_service.app.plugin_dispatch import run_qqma_output_postprocessors
-    from qq_agent_service.app import router
+    runtime_root = Path(tempfile.mkdtemp(prefix='air-plugin-dispatch-runtime-'))
+    (runtime_root / 'alyx-runtime.runtime-config.yaml').write_text(
+        (ROOT / 'alyx_interaction_runtime' / 'config' / 'config.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+    )
+    (runtime_root / 'alyx-runtime.bridge.yaml').write_text(
+        (ROOT / 'config' / 'bridge.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+    )
+    (runtime_root / 'snowluma.yaml').write_text(
+        (ROOT / 'config' / 'adapters' / 'snowluma.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+    )
+    (runtime_root / 'plugins.yaml').write_text(
+        (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+    )
+    monkeypatch.setenv('ALYX_RUNTIME_ROOT', str(runtime_root))
+    from alyx_interaction_runtime.app.plugin_dispatch import run_qqma_output_postprocessors
+    from alyx_interaction_runtime.app import router
     manifest = PluginManifest(name='memory', module='plugins.memory', qqma_output_postprocessors=[{
         'name': 'memory_topic_guard', 'operation': 'memory.qqma_output_topic_guard.v1', 'order': 0, 'metadata_keys': [],
     }])
@@ -1204,7 +1218,7 @@ def test_observation_fanout_is_plugin_declared_and_failure_isolated():
             self.name = name
             self.fail = fail
         def on_message(self, context):
-            payload = context.extras['_qqa_internal_payload']
+            payload = context.extras['_alyx_internal_payload']
             received.append((self.name, payload['text']))
             payload['text'] = 'mutated'
             if self.fail:
@@ -1263,21 +1277,21 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
     payload = {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
     assert host.dispatch_configured_admitted_message_action('group-memory-capture', payload) is True
     assert plugin.payloads == [{
-        '_qqa_internal_operation': 'memory.group_capture.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'memory.group_capture.v1', '_alyx_internal_payload': payload,
     }]
     assert host.dispatch_configured_admitted_message_action('router-instruction-interaction', payload) is True
     assert plugin.payloads[-1] == {
-        '_qqa_internal_operation': 'memory.mark_router_instruction_interaction.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'memory.mark_router_instruction_interaction.v1', '_alyx_internal_payload': payload,
     }
     assert host.dispatch_configured_admitted_message_action('router-turn-context', payload) is True
     assert plugin.payloads[-1] == {
-        '_qqa_internal_operation': 'memory.record_router_turn_context.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'memory.record_router_turn_context.v1', '_alyx_internal_payload': payload,
     }
     forward_receipt = {'outcome': 'success', 'recorded': True, 'event_id': 'incident-1'}
     plugin.decision = forward_receipt
     assert host.resolve_configured_admitted_message_action_receipt('forward-incident-record', payload) == forward_receipt
     assert plugin.payloads[-1] == {
-        '_qqa_internal_operation': 'memory.record_forward_incident.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'memory.record_forward_incident.v1', '_alyx_internal_payload': payload,
     }
     assert host.dispatch_configured_admitted_message_action('forward-incident-record', payload) is False
     for decision in (
@@ -1305,14 +1319,14 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         memory_plugin_module.record_group_recent_context = lambda *_args, **_kwargs: False
         memory_plugin_module.append_user_memory = lambda *_args, **_kwargs: False
         no_write = actual_plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'memory.record_router_turn_context.v1',
-            '_qqa_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'user', 'text': 'no-op'},
+            '_alyx_internal_operation': 'memory.record_router_turn_context.v1',
+            '_alyx_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'user', 'text': 'no-op'},
         })).to_legacy()
         assert isinstance(no_write, dict) and no_write['decision'] == {'outcome': 'success', 'wrote': False}
         memory_plugin_module.record_group_recent_context = lambda *_args, **_kwargs: True
         partial_write = actual_plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'memory.record_router_turn_context.v1',
-            '_qqa_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'assistant', 'text': 'persisted'},
+            '_alyx_internal_operation': 'memory.record_router_turn_context.v1',
+            '_alyx_internal_payload': {'user_id': 'u1', 'group_id': 'g1', 'role': 'assistant', 'text': 'persisted'},
         })).to_legacy()
         assert isinstance(partial_write, dict) and partial_write['decision'] == {'outcome': 'success', 'wrote': True}
     finally:
@@ -1357,7 +1371,7 @@ def test_configured_admitted_message_actions_are_closed_and_targeted():
         assert exc.__class__.__name__ == 'ConfiguredPluginAdmittedMessageActionError'
     else:
         raise AssertionError('duplicate action names within one plugin must fail closed')
-    router_source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'router.py').read_text(encoding='utf-8')
     assert 'memory.mark_router_instruction_interaction.v1' not in router_source
     assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in router_source
 
@@ -1392,9 +1406,8 @@ def test_configured_admitted_message_ingress_router_is_singleton_and_validates_d
         'delivery': {'mode': 'group_reply', 'source': 'commands', 'media_first': True},
     }
     assert plugin.payloads == [{
-        'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1',
-        '_qqa_internal_operation': 'commands.admitted_ingress.v1',
-        '_qqa_internal_payload': {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'},
+        '_alyx_internal_operation': 'commands.admitted_ingress.v1',
+        '_alyx_internal_payload': {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'},
     }]
     assert payload == {'content': 'command', 'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}
     plugin.decision = {'outcome': 'pass'}
@@ -1434,7 +1447,7 @@ def test_configured_admitted_message_terminal_handlers_are_ordered_reply_only_an
             self.contexts.append(context)
             if self.raises:
                 raise RuntimeError('terminal_handler_failed')
-            context.extras['_qqa_internal_payload']['identity']['mutated'] = self.name
+            context.extras['_alyx_internal_payload']['identity']['mutated'] = self.name
             return PluginResult.reply_('', plugin=self.name, payload={'decision': self.decision})
 
     payload = {
@@ -1539,11 +1552,11 @@ def test_configured_fail_closed_terminal_commands_are_targeted_and_candidate_saf
     handled = host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate')
     assert handled == {'plugin': 'commands', 'reply': 'done', 'audit_events': [{'event_type': 'changed', 'payload': {'id': 'u1'}}]}
     assert len(plugin.payloads) == 1
-    assert plugin.payloads[0]['_qqa_internal_operation'] == 'commands.admitted_terminal.v1'
-    assert plugin.payloads[0]['_qqa_internal_payload'] == {'content': 'manage roles', 'user_id': 'u1', 'nested': {'stable': True}}
+    assert plugin.payloads[0]['_alyx_internal_operation'] == 'commands.admitted_terminal.v1'
+    assert plugin.payloads[0]['_alyx_internal_payload'] == {'content': 'manage roles', 'user_id': 'u1', 'nested': {'stable': True}}
     assert plugin.payloads[0]['nested'] == {'stable': True}
     payload['nested']['stable'] = False
-    assert plugin.payloads[0]['_qqa_internal_payload']['nested']['stable'] is True
+    assert plugin.payloads[0]['_alyx_internal_payload']['nested']['stable'] is True
     plugin.decision = {'outcome': 'pass'}
     assert host.dispatch_configured_fail_closed_terminal_commands(payload, phase='pre_gate') == {
         'plugin': 'commands', 'reply': 'command unavailable',
@@ -1584,7 +1597,7 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'moderation', 'priority': 10})()]
     payload = {'scene': 'group', 'group_id': 'g1'}
     assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) == (200, {'accepted': True, 'handled': True})
-    assert plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
+    assert plugin.payloads == [{'_alyx_internal_operation': 'moderation.group_recall_policy.v1', '_alyx_internal_payload': payload}]
     for decision in ({}, {'outcome': 'pass'}, {'outcome': 'terminal', 'status': True, 'body': {}}, {'outcome': 'terminal', 'status': 99, 'body': {}}, {'outcome': 'terminal', 'status': 600, 'body': {}}, {'outcome': 'terminal', 'status': 200, 'body': 'bad'}):
         plugin.decision = decision
         assert host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) is None
@@ -1608,7 +1621,7 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
     else:
         raise AssertionError('duplicate post-normalization message gate must fail closed')
 
-    configured_host = build_default_plugin_host()
+    configured_host = build_default_plugin_host(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     configured = [item for item in configured_host.manifests if isinstance(item.config, dict) and 'post_normalization_message_gate' in item.config]
     assert [(item.name, item.config['post_normalization_message_gate']) for item in configured] == [('moderation', spec)]
     configured_manifest = configured[0]
@@ -1620,7 +1633,7 @@ def test_configured_post_normalization_message_gates_are_closed_and_targeted():
         'priority': configured_manifest.priority,
     })()]
     assert configured_host.dispatch_configured_post_normalization_message_gate('moderation-recall', payload) == (200, {'accepted': True, 'handled': True})
-    assert configured_plugin.payloads == [{'_qqa_internal_operation': 'moderation.group_recall_policy.v1', '_qqa_internal_payload': payload}]
+    assert configured_plugin.payloads == [{'_alyx_internal_operation': 'moderation.group_recall_policy.v1', '_alyx_internal_payload': payload}]
 
 
 def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure():
@@ -1650,7 +1663,7 @@ def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     assert host.resolve_configured_qqma_turn_policy(payload) == {
         'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'policy_reason',
     }
-    assert plugin.payloads == [{'_qqa_internal_operation': 'policy.qqma_turn_policy.v1', '_qqa_internal_payload': payload}]
+    assert plugin.payloads == [{'_alyx_internal_operation': 'policy.qqma_turn_policy.v1', '_alyx_internal_payload': payload}]
     neutral = {'rate_limit_exempt': False, 'quota_exempt': False, 'quota_exempt_reason': ''}
     for decision in ({}, {'outcome': 'failed'}, {'outcome': 'apply', 'extra': True}, {'outcome': 'pass', 'extra': True}):
         plugin.decision = decision
@@ -1670,7 +1683,7 @@ def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
     }})
     assert PluginHost([manifest, duplicate]).resolve_configured_qqma_turn_policy(payload) == neutral
 
-    configured_host = build_default_plugin_host()
+    configured_host = build_default_plugin_host(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     configured = [item for item in configured_host.manifests if isinstance(item.config, dict) and 'qqma_turn_policy' in item.config]
     assert [(item.name, item.config['qqma_turn_policy']) for item in configured] == [('weekly_legion_report', {
         'operation': 'weekly_legion_report.qqma_turn_policy.v1',
@@ -1691,8 +1704,8 @@ def test_configured_qqma_turn_policy_is_closed_targeted_and_neutral_on_failure()
         'rate_limit_exempt': True, 'quota_exempt': True, 'quota_exempt_reason': 'weekly_report_control',
     }
     assert configured_plugin.payloads == [{
-        '_qqa_internal_operation': 'weekly_legion_report.qqma_turn_policy.v1',
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'weekly_legion_report.qqma_turn_policy.v1',
+        '_alyx_internal_payload': payload,
     }]
 
 
@@ -1721,7 +1734,7 @@ def test_configured_qqma_turn_entitlement_is_single_provider_and_fail_closed():
     host.plugins = [type('Loaded', (), {'manifest': manifest, 'instance': plugin, 'name': 'economy', 'priority': 1})()]
     payload = {'phase': 'admission', 'scene': 'group', 'user_id': 'u1'}
     assert host.resolve_configured_qqma_turn_entitlement(payload) == receipt
-    assert plugin.payloads == [{'_qqa_internal_operation': 'economy.qqma_turn_entitlement.v1', '_qqa_internal_payload': payload}]
+    assert plugin.payloads == [{'_alyx_internal_operation': 'economy.qqma_turn_entitlement.v1', '_alyx_internal_payload': payload}]
     receipt['prompt_context']['wallet_available'] = 0
     assert host.resolve_configured_qqma_turn_entitlement(payload)['prompt_context']['wallet_available'] == 0
     for invalid in ({}, {'outcome': 'allow', 'reply': '', 'prompt_context': {}, 'delivery_effect': None, 'audit_events': [], 'extra': True}, {'outcome': 'deny', 'reply': '', 'prompt_context': {}, 'delivery_effect': None, 'audit_events': []}):
@@ -1754,8 +1767,8 @@ def test_configured_pre_qqma_terminal_command_is_closed_targeted_and_neutral_on_
     payload = {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'}
     assert host.resolve_configured_pre_qqma_terminal_command(payload, phase='late') == 'plugin-owned help'
     assert plugin.payloads == [{
-        '_qqa_internal_operation': 'help.pre_qqma_terminal_command.v1',
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'help.pre_qqma_terminal_command.v1',
+        '_alyx_internal_payload': payload,
     }]
     for decision in (
         {}, {'outcome': 'handled'}, {'outcome': 'handled', 'reply': ''},

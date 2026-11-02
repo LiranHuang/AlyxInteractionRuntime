@@ -3,11 +3,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.qqbot_transport import message_transport
+from alyx_interaction_runtime.app.acl import is_system_master
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowluma_account_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.qqbot_transport import message_transport
 
 ALLOWED_ACTIONS = {
     'recall',

@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.multimodal_companion.plugin import MultimodalCompanionPlugin
-from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResultType, PluginServices
 
 
 class MemoryStub:

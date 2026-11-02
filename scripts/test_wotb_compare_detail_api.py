@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 _TEST_ENV = tempfile.TemporaryDirectory(prefix='wotb-compare-air-mcp-')
 _RUNTIME_ROOT = Path(_TEST_ENV.name)
@@ -19,7 +19,7 @@ _RUNTIME_ROOT = Path(_TEST_ENV.name)
 (_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'plugins.yaml').write_text(
-    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
     encoding='utf-8',
 )
 (_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
@@ -32,7 +32,7 @@ os.environ.update({
 
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 from plugins.wotb.plugin import WOTB_COMPARE_OUTPUT_OPERATION, WotbPlugin  # noqa: E402
-from qqa_plugin_sdk import PluginContext  # noqa: E402
+from alyx_plugin_sdk import PluginContext  # noqa: E402
 
 
 def _bundle(account_id: int, nickname: str, battles: int, tank_name: str) -> dict:
@@ -115,7 +115,7 @@ def test_wotb_compare_queues_air_mcp_with_detailed_base_reply() -> None:
         assert 'TOP TANKS：暂无 vs 暂无' not in base_reply
         source = Path(wotb_stats.__file__).read_text(encoding='utf-8')
         assert 'generate_model_reply' not in source
-        assert 'qq_agent_service.app.model_backend' not in source
+        assert 'alyx_interaction_runtime.app.model_backend' not in source
     finally:
         wotb_stats._search_candidates = original_search  # noqa: SLF001
         wotb_stats._api_build_profile = original_api_build  # noqa: SLF001
@@ -128,8 +128,8 @@ def test_wotb_compare_output_plugin_composes_final_air_reply() -> None:
     base_reply = '基础对比\n30 DAYS CHANGE：12 BATTLES vs 20 BATTLES'
     state = {'reply': 'Alpha 更强。', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}
     result = WotbPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': WOTB_COMPARE_OUTPUT_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': WOTB_COMPARE_OUTPUT_OPERATION,
+        '_alyx_internal_payload': {
             'state': state,
             'context': {
                 'task_type': 'wotb_compare',

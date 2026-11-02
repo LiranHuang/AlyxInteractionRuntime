@@ -111,7 +111,7 @@ def test_qqma_delivery_projection_preserves_delivery_receipts_and_event_defaults
     )
     assert all(f'def {name}' not in main_source for name in retired_main_implementations)
     assert 'from app.main' not in projection_source
-    assert 'qq_agent_service.app.router' not in projection_source
+    assert 'alyx_interaction_runtime.app.router' not in projection_source
     assert 'plugins.' not in projection_source
     assert 'private_main_menu_proactive_job' not in projection_source
 

@@ -38,7 +38,7 @@ def test_deer_uses_wotb_service_for_binding_and_suggestion():
 
 def test_deer_command_resolves_enabled_wotb_service(monkeypatch):
     from plugins.deer import plugin as deer_plugin
-    from qqa_plugin_sdk import PluginContext, PluginServices
+    from alyx_plugin_sdk import PluginContext, PluginServices
 
     service = object()
     captured = []
@@ -54,7 +54,7 @@ def test_deer_command_resolves_enabled_wotb_service(monkeypatch):
 def test_farm_reads_ordered_bindings_through_wotb_service(monkeypatch):
     from plugins.farm import runtime as farm
     from plugins.wotb import plugin as wotb_plugin, runtime as wotb_runtime
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
 
     records = {'global': {'12345': {'nickname': ''}}, 'other': {'12345': {'clan_tag': 'HHC-A'}}}
     monkeypatch.setattr(wotb_runtime, '_load_json', lambda *_: records)
@@ -99,7 +99,7 @@ def test_group_card_audit_reads_wotb_service_and_fails_closed(monkeypatch):
 
 def test_wotb_paths_keep_existing_configuration_semantics(monkeypatch, tmp_path):
     from plugins.wotb import binding
-    from qq_agent_service.app import config_service
+    from alyx_interaction_runtime.app import config_service
 
     monkeypatch.setattr(binding, 'get_active_chat_agent_id', lambda: 'qqmanageragent')
     monkeypatch.setattr(binding, 'load_runtime_config', lambda: {})
@@ -155,18 +155,18 @@ def test_optional_consumer_seams_and_static_closure() -> None:
     farm = (ROOT / 'plugins/farm/runtime.py').read_text(encoding='utf-8')
     binding = (ROOT / 'plugins/wotb/binding.py').read_text(encoding='utf-8')
     runtime = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
-    retired_root = ROOT / 'qq_agent_service' / 'app'
+    retired_root = ROOT / 'alyx_interaction_runtime' / 'app'
     for module in ('binding', 'resolver', 'blitzstars_client', 'types'):
         assert not (retired_root / f'wotb_{module}.py').exists()
     assert 'from plugins.wotb' not in arsenal
     assert 'from plugins.wotb' not in farm
-    assert 'qq_agent_service.app.user_profile_service' not in binding
+    assert 'alyx_interaction_runtime.app.user_profile_service' not in binding
     assert binding.count('sync_wotb_external_identity(') == 1
     assert binding.count('remove_wotb_external_identity(') == 2
     assert 'from plugins.wotb import binding as wotb_binding' in runtime
     assert 'from plugins.wotb import resolver as wotb_resolver' in runtime
     assert 'from plugins.wotb.blitzstars_client import (' in runtime
-    assert 'qq_agent_service.app.wotb_' not in runtime
+    assert 'alyx_interaction_runtime.app.wotb_' not in runtime
     assert 'configure_wotb_service' in arsenal
     assert 'configure_wotb_service' in farm
     assert 'binding_for_user' in arsenal
@@ -204,7 +204,7 @@ def test_optional_services_preserve_consumer_failure_policy() -> None:
             from plugins.farm import runtime as farm_runtime
             from plugins.wotb import plugin as wotb_plugin
             from plugins.wotb import runtime as wotb_runtime
-            from qqa_plugin_sdk import PluginServices
+            from alyx_plugin_sdk import PluginServices
 
             class WotbService:
                 def __init__(self) -> None:

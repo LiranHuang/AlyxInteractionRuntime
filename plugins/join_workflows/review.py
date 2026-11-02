@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.runtime_paths import state_root
 
 from plugins.wotb import runtime as wotb_stats
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state/join_request'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = state_root() / 'join_request'
 PROCESSED_PATH = STATE_DIR / 'processed_requests.json'
 PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 HISTORY_PATH = STATE_DIR / 'join_request_history.jsonl'

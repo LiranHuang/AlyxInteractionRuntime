@@ -4,8 +4,8 @@ inbound:
   token: ""
   suppress_when_onebot_runtime_active: true
 outbound:
-  url: "http://127.0.0.1:18789/plugins/qqagent-qqbot/outbound"
-  action_url: "http://127.0.0.1:18789/plugins/qqagent-qqbot/action"
+  url: "http://127.0.0.1:18789/plugins/alyx-qqbot/outbound"
+  action_url: "http://127.0.0.1:18789/plugins/alyx-qqbot/action"
   timeout_seconds: 45
 identity:
   legacy_bot_id: "2267236706"

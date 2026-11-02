@@ -7,7 +7,7 @@ from pathlib import Path
 from plugins.deer import runtime as deer_checkin
 from plugins.deer.plugin import DeerPlugin
 from plugins.niuniu import runtime as niuniu_duel
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 def test_signin_alias_parses_as_self_sign():
@@ -335,7 +335,7 @@ def test_calendar_group_delivery_uses_plugin_setup_framework_bridge(tmp_path):
         sent = []
         bridge = FrameworkBridge(
             feature_config=lambda _feature: {}, project_root=Path(__file__).resolve().parents[1],
-            service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service', session_key=lambda value: value,
+            service_root=Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime', session_key=lambda value: value,
             audit_event=lambda _event, _payload: None, preview_text=lambda value, _limit: value,
             safe_group_id=lambda value: value, worker_post_json=lambda *_args: {},
             send_group_text=lambda *_args, **_kwargs: {}, mark_group_essence=lambda _message_id: {},

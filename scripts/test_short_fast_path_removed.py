@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import contextlib
 
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 class Patch:
@@ -51,7 +51,7 @@ def test_identity_question_reaches_model_route_not_fixed_reply():
 
 
 def test_legacy_async_setting_cannot_bypass_qqma_and_locks_are_per_conversation(monkeypatch):
-    from qq_agent_service.app import async_reply
+    from alyx_interaction_runtime.app import async_reply
     monkeypatch.setattr(async_reply, 'load_config', lambda: {'async_reply': {'enabled': True, 'max_concurrent_per_conversation': 1}})
     first = async_reply.should_async('private', '解释这件事情', 'u1', '')
     second = async_reply.should_async('private', '解释这件事情', 'u2', '')

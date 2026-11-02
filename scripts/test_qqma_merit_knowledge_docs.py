@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/qqagent_plugin_introduce')
-CURRENT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/qqagent_current_commands.md')
+ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/alyx_plugin_introduce')
+CURRENT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/alyx_current_commands.md')
 
 
 def test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs():
@@ -14,14 +14,14 @@ def test_qqma_identity_and_chat_charge_rules_are_in_knowledge_docs():
         'readme': (ROOT / 'README.md').read_text(encoding='utf-8'),
     }
     assert '不同运行层/内部标签，不是不同角色、姐妹、另一个机器人或第三方' in docs['current']
-    assert '不要区分“QQA 能/QQMA 不能”' in docs['current']
+    assert '不要区分“AIR 能/QQMA 不能”' in docs['current']
     assert '第 1、6、11… 次 Alyx/QQMA 对话各自动扣 1 功勋' in docs['current']
     assert '不要说“QQMA 看不到消费记录”' in docs['current']
     assert '功勋账单' in docs['current'] and '资产流水' in docs['current']
     assert '对话扣费/流水回答硬规则' in docs['assets']
     assert '不要说“QQMA 看不到消费记录”' in docs['assets']
     assert '不要说“QQMA 看不到消费记录”' in docs['index']
-    assert '不是不同角色' in docs['readme'] and '不要说“去找 QQA”' in docs['readme']
+    assert '不是不同角色' in docs['readme'] and '不要说“去找 AIR”' in docs['readme']
 
 
 def test_cat_feeding_affinity_tier_rules_are_in_qqma_knowledge_docs():

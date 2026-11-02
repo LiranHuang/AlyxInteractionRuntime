@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from qq_agent_service.app import model_backend
-from qq_agent_service.app import openclaw_persistent_backend as persistent
+from alyx_interaction_runtime.app import model_backend
+from alyx_interaction_runtime.app import openclaw_persistent_backend as persistent
 from plugins.weekly_legion_report import runtime as weekly
 
 

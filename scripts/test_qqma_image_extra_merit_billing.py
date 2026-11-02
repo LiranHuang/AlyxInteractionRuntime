@@ -10,12 +10,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import openclaw_persistent_backend as backend
-from qq_agent_service.app import router
-from qq_agent_service.app.router import _append_delivery_effect
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import router
+from alyx_interaction_runtime.app.router import _append_delivery_effect
 from plugins.economy import plugin as economy_plugin
 from plugins.economy import qqma_quota_overage as quota_overage
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 class Patch:
@@ -188,7 +188,7 @@ def test_model_result_charging_is_plugin_owned_and_scope_limited():
         return {'ok': True, 'amount': 1, 'wallet_available': 8, 'tx_id': 'tx-extra'}
     def invoke(group, facts):
         payload = {'phase': 'model_result', 'scene': 'group', 'group_id': group, 'user_id': '10001', 'message_id': 'm1', 'usage_facts': facts}
-        context = PluginContext(content='', extras={'_qqa_internal_operation': economy_plugin.QQMA_TURN_ENTITLEMENT_OPERATION, '_qqa_internal_payload': payload})
+        context = PluginContext(content='', extras={'_alyx_internal_operation': economy_plugin.QQMA_TURN_ENTITLEMENT_OPERATION, '_alyx_internal_payload': payload})
         return economy.on_message(context).to_legacy()['decision']
     with Patch(economy_plugin, 'charge_qqma_extra_usage', charge):
         assert invoke('g1', {'tool_names': ['memory_search']})['outcome'] == 'allow'
@@ -226,11 +226,11 @@ def test_private_affinity_prompt_does_not_inherit_group_image_generation_gate():
     }
 
     from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
 
     decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {
             'task_type': 'chat',
             'current_text': '',
             'user_profile_context': payload['user_profile_context'],
@@ -277,8 +277,8 @@ def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
         'identity_augmentation': {'user_id': '10001', 'augmentation': payload['user_profile_context']},
     }
     decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': fragment_payload,
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': fragment_payload,
     })).payload['decision']
     payload['plugin_prompt_fragments'] = [
         {**fragment, 'owner': 'persona_progression', 'manifest_position': 0}

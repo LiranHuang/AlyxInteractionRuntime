@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 
 from plugins.join_workflows.plugin import JoinWorkflowsPlugin, _is_review_output
-from qqa_plugin_sdk import PluginContext
-from qq_agent_service.app.plugin_dispatch import run_qqma_output_postprocessors
+from alyx_plugin_sdk import PluginContext
+from alyx_interaction_runtime.app.plugin_dispatch import run_qqma_output_postprocessors
 
 
 class Patch:
@@ -72,7 +72,7 @@ def test_review_guard_short_circuits_later_plugin_stages():
             calls.append(name)
             if name == 'join_workflows':
                 return plugin.on_message(PluginContext.from_legacy('', context)).to_legacy()
-            return {'decision': {'outcome': 'available', 'state': context['_qqa_internal_payload']['state']}}
+            return {'decision': {'outcome': 'available', 'state': context['_alyx_internal_payload']['state']}}
 
     state = {'reply': 'text', 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': []}
     result = run_qqma_output_postprocessors(state, {'raw_output_text': json.dumps(_review_payload())}, runtime=Runtime())
@@ -108,7 +108,7 @@ def test_interaction_trigger_action_respects_group_scope():
                              ({'scope': {'default': 'disabled', 'enabled_groups': ['111840729']}}, True)]:
         payload = {'state': json.loads(json.dumps(state)), 'context': context}
         result = InteractionTriggerPlugin(config=config).on_message(PluginContext.from_legacy('', {
-            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1', '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': 'interaction_trigger.qqma_output_action.v1', '_alyx_internal_payload': payload,
         })).to_legacy()['decision']['state']
         action_events = [event for event in result['audit_events'] if event.get('event_type') == 'air_adapter_action_requested']
         assert bool(action_events) is expected

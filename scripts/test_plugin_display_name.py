@@ -1,4 +1,4 @@
-from qqa_plugin_sdk.manifest import PluginManifest
+from alyx_plugin_sdk.manifest import PluginManifest
 
 
 def test_display_name_is_presentation_only_and_strict() -> None:

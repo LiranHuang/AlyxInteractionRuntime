@@ -111,7 +111,7 @@ export type ArsenalCatalogToolPayload = ArsenalCatalogToolParams extends infer P
     action: ArsenalCatalogAction;
 } ? Omit<Param, "action"> : never : never;
 export type RechargePluginConfig = {
-    qqagentActionUrl?: string;
+    alyxActionUrl?: string;
     arsenalCatalogActionUrl?: string;
     recordingProductUrl?: string;
     timeoutMs?: number;

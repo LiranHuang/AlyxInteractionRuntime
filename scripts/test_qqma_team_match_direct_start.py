@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import openclaw_persistent_backend
+from alyx_interaction_runtime.app import openclaw_persistent_backend
 from plugins.team_match import runtime as team_match
 import scripts.qqma_team_match_tool as tool
 
@@ -32,7 +32,7 @@ def _reset_state(tmp: Path, sent: list[dict]) -> None:
     team_match.TEAM_MATCH_LOCK_PATH = tmp / 'team_match.lock'
     team_match.TICK_STATUS_PATH = tmp / 'tick_status.json'
     team_match.OUTBOUND_DEDUPE_PATH = tmp / 'outbound_dedupe.json'
-    team_match.LOG_PATH = tmp / 'qqagent.log'
+    team_match.LOG_PATH = tmp / 'alyx.log'
     team_match._cfg = lambda: {'enabled': True, 'request_ttl_minutes': 30, 'invite_interval_minutes': 3, 'max_invites_per_request': 5}  # type: ignore[method-assign]
     team_match._enabled_for_group = lambda group_id: bool(group_id)  # type: ignore[method-assign]
     team_match._allowed_groups = lambda: {'g1'}  # type: ignore[method-assign]
@@ -135,13 +135,13 @@ def test_match_success_uses_at_segments_not_literal_at_text() -> None:
 
 
 def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None:
-    from qq_agent_service.app import router as app_router
+    from alyx_interaction_runtime.app import router as app_router
 
     calls: list[tuple[str, str, dict]] = []
 
     def route(name: str, content: str, context: dict):
         calls.append((name, content, context))
-        if context.get('_qqa_internal_operation') == 'team_match.keyword_classification.v1':
+        if context.get('_alyx_internal_operation') == 'team_match.keyword_classification.v1':
             return {'decision': {'keyword_hit': True}}
         return {'handled': True, 'action': 'active_join', 'reply': ''}
 
@@ -163,7 +163,7 @@ def test_observed_non_at_join_command_routes_to_team_match_before_qqma() -> None
     assert reply == '__NO_REPLY__'
     team_calls = [item for item in calls if item[0] == 'team_match']
     assert len(team_calls) == 2
-    assert team_calls[0][2]['_qqa_internal_operation'] == 'team_match.keyword_classification.v1'
+    assert team_calls[0][2]['_alyx_internal_operation'] == 'team_match.keyword_classification.v1'
     assert team_calls[1][1] == '我来'
     handled_events = [e for e in events if e.get('event_type') == 'observed_non_at_team_match_direct_handled']
     assert handled_events

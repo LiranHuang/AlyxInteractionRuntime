@@ -8,7 +8,7 @@ import types
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.append(str(ROOT / 'qq_agent_service'))
+sys.path.append(str(ROOT / 'alyx_interaction_runtime'))
 
 def _install_moderation_stub() -> None:
     actions = types.ModuleType('plugins.moderation.actions')

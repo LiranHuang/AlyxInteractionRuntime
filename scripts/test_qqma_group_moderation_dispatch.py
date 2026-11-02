@@ -15,7 +15,7 @@ _RUNTIME_ROOT = Path(_TEST_ENV.name)
 (_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'plugins.yaml').write_text(
-    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
     encoding='utf-8',
 )
 (_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
@@ -29,16 +29,16 @@ os.environ.update({
 from plugins.moderation import actions
 from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 from plugins.interaction_trigger import runtime
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
-from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT, model_response_contract, validate_model_response
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
+from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT, model_response_contract, validate_model_response
 from plugins.moderation.plugin import (
     ModerationPlugin,
     QQMA_GROUP_MODERATION_CONTEXT_BLOCK,
     QQMA_OUTPUT_ACTIONS_OPERATION,
 )
-from qqa_core import PluginHost, load_plugin_manifests
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_runtime import PluginHost, load_plugin_manifests
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 def _topic_payload() -> dict:
@@ -92,7 +92,7 @@ def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
 
 
 def test_root_runtime_exposes_the_single_prompt_fragment_collector() -> None:
-    from qq_agent_service.app import plugin_dispatch
+    from alyx_interaction_runtime.app import plugin_dispatch
 
     services = plugin_dispatch.plugin_runtime().services
     assert services.qqma_prompt_fragment_collector is plugin_dispatch._configured_qqma_prompt_fragment_collector
@@ -190,8 +190,8 @@ def test_moderation_declares_and_consumes_its_model_action_field() -> None:
     observed = []
     plugin.apply_actions = lambda value, **kwargs: observed.append((value, kwargs)) or [{'success': True}]
     context = PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_OUTPUT_ACTIONS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_OUTPUT_ACTIONS_OPERATION,
+        '_alyx_internal_payload': {
             'state': {
                 'reply': response['reply'],
                 'metadata': response['metadata'],

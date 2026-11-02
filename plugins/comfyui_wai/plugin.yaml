@@ -1,4 +1,4 @@
-# Package identity metadata. Runtime policy is owned by qq_agent_service/config/plugins.yaml.
+# Package identity metadata. Runtime policy is owned by alyx_interaction_runtime/config/plugins.yaml.
 name: comfyui_wai
 module: plugins.comfyui_wai.plugin
 factory: create_plugin

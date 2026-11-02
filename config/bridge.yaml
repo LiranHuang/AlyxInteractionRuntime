@@ -17,7 +17,7 @@ openclaw:
 
 audit:
   enabled: true
-  jsonl_path: "/home/leon/OpenClawWorkspaces/QQAgent/logs/audit.jsonl"
+  jsonl_path: "/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/logs/audit.jsonl"
 
 routing:
   routes_file: "/home/leon/OpenClawWorkspaces/message_bridge/config/routes.yaml"

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.niuniu import runtime as niuniu_duel
 
 
@@ -81,8 +81,8 @@ class NiuniuPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
-        operation = str(extras.get('_qqa_internal_operation') or '').strip()
-        payload = extras.get('_qqa_internal_payload') if isinstance(extras.get('_qqa_internal_payload'), dict) else {}
+        operation = str(extras.get('_alyx_internal_operation') or '').strip()
+        payload = extras.get('_alyx_internal_payload') if isinstance(extras.get('_alyx_internal_payload'), dict) else {}
         if operation == NIUNIU_INJECTION_COMMAND_CLASSIFICATION_OPERATION:
             text = str(payload.get('text') or '')
             legacy_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}

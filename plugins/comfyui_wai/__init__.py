@@ -1,1 +1,1 @@
-"""The sole QQA owner for WAI/ComfyUI image generation."""
+"""The sole AIR owner for WAI/ComfyUI image generation."""

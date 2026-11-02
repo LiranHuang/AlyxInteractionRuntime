@@ -19,14 +19,13 @@ import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-BASE = Path(os.environ.get('QQAGENT_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
-QQ_SERVICE_BASE = BASE / 'qq_agent_service'
+BASE = Path(os.environ.get('ALYX_REPO_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 
-from qq_agent_service.app.router import finalize_model_result, handle_message  # type: ignore
-from qq_agent_service.app.air_task_runtime import get_air_task_runtime  # type: ignore
-from qq_agent_service.app.plugin_dispatch import emit_plugin_event  # type: ignore
-from qq_agent_service.app.plugin_dispatch import plugin_runtime  # type: ignore
-from qq_agent_service.app.admin_console import (
+from alyx_interaction_runtime.app.router import finalize_model_result, handle_message  # type: ignore
+from alyx_interaction_runtime.app.air_task_runtime import get_air_task_runtime  # type: ignore
+from alyx_interaction_runtime.app.plugin_dispatch import emit_plugin_event  # type: ignore
+from alyx_interaction_runtime.app.plugin_dispatch import plugin_runtime  # type: ignore
+from alyx_interaction_runtime.app.admin_console import (
     CONSOLE_ROOT,
     PluginActionExecutionError,
     PluginActionUnavailableError,
@@ -38,16 +37,16 @@ from qq_agent_service.app.admin_console import (
     save_preferences as save_admin_preferences,
     update_plugin as admin_update_plugin,
 )
-from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, private_message_access_decision, resolve_bridge_config_path  # type: ignore
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
-from qq_agent_service.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
-from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
-from qq_agent_service.app.conversation_archive import archive_admitted_message
-from qq_agent_service.app.audit_logger import audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
-from qq_agent_service.app.outbound_service import perform_adapter_action_once, send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
-from qq_agent_service.app.security import ensure_safe_path  # type: ignore
-from qq_agent_service.app.time_service import beijing_iso  # type: ignore
+from alyx_interaction_runtime.app.config_service import get_service_log_root, group_message_access_decision, load_runtime_config, private_message_access_decision, resolve_bridge_config_path  # type: ignore
+from alyx_interaction_runtime.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
+from alyx_interaction_runtime.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
+from alyx_interaction_runtime.app.acl import is_system_master
+from alyx_interaction_runtime.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
+from alyx_interaction_runtime.app.conversation_archive import archive_admitted_message
+from alyx_interaction_runtime.app.audit_logger import AUDIT_PATH, audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
+from alyx_interaction_runtime.app.outbound_service import perform_adapter_action_once, send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
+from alyx_interaction_runtime.app.security import ensure_safe_path  # type: ignore
+from alyx_interaction_runtime.app.time_service import beijing_iso  # type: ignore
 from app.qqma_delivery_projection import (
     direct_reply_payload,
     direct_reply_user_id,
@@ -56,7 +55,7 @@ from app.qqma_delivery_projection import (
     runtime_from_events,
     skill_reply_delivery_payload,
 )
-from qq_agent_service.app.qqma_session_control import (
+from alyx_interaction_runtime.app.qqma_session_control import (
     handle_qqma_session_control,
     is_disabled_qqma_session_control_input,
 )
@@ -66,7 +65,7 @@ from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTur
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
-ensure_safe_path(str(BASE / 'qq_agent_service'))
+ensure_safe_path(str(BASE / 'alyx_interaction_runtime'))
 
 app = FastAPI(title='Alyx Unified Runtime')
 _ASYNC_TURNS = AsyncTurnTracker()
@@ -119,7 +118,7 @@ def _internal_plugin_http_response(routed: Any) -> dict[str, Any]:
     ):
         detail_limit = 300 if (
             decision['status'] == 500
-            and routed.get('_qqa_internal_http_failure_detail_policy') == 'failed_500_detail_300'
+            and routed.get('_alyx_internal_http_failure_detail_policy') == 'failed_500_detail_300'
         ) else 200
         raise HTTPException(status_code=int(decision['status']), detail=decision['detail'][:detail_limit])
     raise HTTPException(status_code=502, detail='plugin_capability_invalid_response')
@@ -165,8 +164,7 @@ async def _shutdown_plugin_lifecycle_coordinator() -> None:
         audit('adapter_turn_shutdown_drain_timed_out', {})
     await plugin_runtime().dispatch_configured_lifecycle('shutdown', 'shutdown.plugins')
     audit('plugin_lifecycle_shutdown_complete', {})
-AUDIT_PATH = BASE / 'logs/audit.jsonl'
-QQ_LOG_PATH = BASE / 'qq_agent_service/logs/qqagent.log'
+AIR_LOG_PATH = get_service_log_root() / 'alyx.log'
 
 
 def staging_outbound_dry_run() -> bool:
@@ -234,7 +232,7 @@ def audit(event_type: str, payload: dict[str, Any]) -> None:
 
 def admin_token() -> str:
     admin = CFG.get('admin', {}) or {}
-    env_name = str(admin.get('auth_token_env', 'QQAGENT_ADMIN_TOKEN'))
+    env_name = str(admin.get('auth_token_env', 'ALYX_ADMIN_TOKEN'))
     return str(os.environ.get(env_name, '') or '')
 
 
@@ -308,7 +306,7 @@ def ensure_admin_request(request: Request) -> None:
     local_only = bool(admin.get('local_only', admin.get('bind_local_only', True)))
     allowed_hosts = list(admin.get('allowed_hosts', []) or [])
     bearer = request.headers.get('Authorization', '')
-    header_token = request.headers.get('X-QQAgent-Admin-Token', '') or request.headers.get('X-Admin-Token', '')
+    header_token = request.headers.get('X-AlyxInteractionRuntime-Admin-Token', '') or request.headers.get('X-Admin-Token', '')
     query_token = request.query_params.get('token', '')
 
     audit('admin_request_received', {
@@ -504,7 +502,7 @@ async def health():
     plugin_health = plugin_runtime().collect_configured_health_projections()
     return {
         'status': 'ok',
-        'service': 'qqagent-unified',
+        'service': 'alyx-unified',
         **plugin_health,
     }
 
@@ -617,7 +615,7 @@ async def _submit_adapter_inbound(body: dict[str, Any], transport: str) -> Any:
         path='/api/v1/webhooks/snowluma',
         headers={
             QQ_ADAPTER_RUNTIME.auth.header_name: QQ_ADAPTER_RUNTIME.auth.token,
-            'x-qqagent-transport': str(transport or ''),
+            'x-alyx-transport': str(transport or ''),
         },
     )
     return await _adapter_webhook(synthetic_request)
@@ -643,7 +641,7 @@ async def _adapter_webhook(request: Request):
         raise HTTPException(status_code=401, detail='bad_adapter_token')
     admission = QQ_ADAPTER_RUNTIME.admit_inbound(
         body,
-        requested_transport=request.headers.get('x-qqagent-transport'),
+        requested_transport=request.headers.get('x-alyx-transport'),
     )
     if admission.outcome == 'rejected':
         audit('inbound_transport_rejected', {
@@ -1019,8 +1017,8 @@ async def _adapter_webhook(request: Request):
                     audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
-    header_debug = str(request.headers.get('X-QQAgent-Debug', '') or '').lower() == 'true'
-    header_skip_rl = str(request.headers.get('X-QQAgent-Debug-Skip-RateLimit', '') or '').lower() == 'true'
+    header_debug = str(request.headers.get('X-AlyxInteractionRuntime-Debug', '') or '').lower() == 'true'
+    header_skip_rl = str(request.headers.get('X-AlyxInteractionRuntime-Debug-Skip-RateLimit', '') or '').lower() == 'true'
     source_value = str(body.get('source', '') or '')
     client_host = getattr(request.client, 'host', '') or ''
     local_request = client_host in {'127.0.0.1', '::1', 'localhost'}
@@ -1251,11 +1249,11 @@ async def admin_console_preferences_update(request: Request):
 @app.get('/admin/api/status')
 async def admin_status(request: Request):
     ensure_admin_request(request)
-    from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
+    from alyx_interaction_runtime.app.snowluma_account_runtime import read_snowluma_account_state
     snowluma_state = read_snowluma_account_state()
     snowluma_health = 'ok' if bool(snowluma_state.get('api_ready')) else 'down'
     return {
-        'service': 'qqagent-unified',
+        'service': 'alyx-unified',
         'backend_mode': (CFG.get('model_backend', {}) or {}).get('mode'),
         'conversation_mode': 'inprocess',
         'async_enabled': False,
@@ -1282,7 +1280,7 @@ async def admin_logs(request: Request):
     ensure_admin_request(request)
     return {
         'audit': safe_log_excerpt(AUDIT_PATH),
-        'qqagent': safe_log_excerpt(QQ_LOG_PATH),
+        'alyx': safe_log_excerpt(AIR_LOG_PATH),
     }
 
 

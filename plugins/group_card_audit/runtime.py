@@ -9,18 +9,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above
-from qq_agent_service.app.config_service import get_feature_config
-from qq_agent_service.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.acl import is_deputy_or_above, is_leader_or_above
+from alyx_interaction_runtime.app.config_service import get_audit_root, get_feature_config, get_state_root
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-QQAGENT_ROOT = SERVICE_ROOT.parent
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+ALYX_ROOT = SERVICE_ROOT.parent
 _WOTB_SERVICE: Any | None = None
-STATE_DIR = SERVICE_ROOT / 'state' / 'group_card_audit'
+STATE_DIR = get_state_root() / 'group_card_audit'
 LAST_PREVIEW_PATH = STATE_DIR / 'last_preview.json'
 ROLLBACK_LAST_PATH = STATE_DIR / 'rollback_last.json'
 CHANGE_HISTORY_PATH = STATE_DIR / 'change_history.jsonl'
-AUDIT_LOG_PATH = QQAGENT_ROOT / 'logs' / 'audit.jsonl'
+AUDIT_LOG_PATH = get_audit_root() / 'audit.jsonl'
 MASTER_USER_ID = '534612161'
 BOT_SELF_ID = '2267236706'
 PREVIEW_COMMANDS = {'检查群名片格式', '预览群名片整改', '检查本群名片'}
@@ -139,7 +139,7 @@ def _command_kind(text: str, context: dict[str, Any]) -> str | None:
 
 
 def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
     result = get_snowluma_client().call_api(path, payload, timeout=20)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 

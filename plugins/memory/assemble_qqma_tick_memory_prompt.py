@@ -9,7 +9,7 @@ from typing import Any
 from plugins.memory.assemble_qqma_memory_prompt import _fair_allocate_recall_candidates, build_memory_recall_query, build_memory_recall_query_plan, recall_l2_for_front_prompt, render_front_memory_sections
 from plugins.memory.build_l1_packet import clean_recent_context_prompt_text, resolve_user_qq_nickname, select_l1_prompt_messages
 from plugins.memory.group_recent_context import get_group_recent_context
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from plugins.memory.recall_l3_user_profile import recall_l3_group_profile, recall_l3_user_profile
 
 DEFAULT_GROUP_RECENT_LIMIT = 16

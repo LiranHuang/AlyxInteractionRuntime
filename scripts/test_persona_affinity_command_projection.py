@@ -9,9 +9,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from plugins.persona_progression import plugin as persona_progression
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.persona_progression import profile_state as user_profile_service
-from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+from alyx_interaction_runtime.app.plugin_dispatch import request_plugin_decision
 
 
 def _request(content: str, **extra: object) -> dict | None:
@@ -273,7 +273,7 @@ def test_persona_affinity_commands_use_the_profile_service_boundary() -> None:
 
 
 def test_router_does_not_own_affinity_command_or_mention_target_policy() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for retired in (
         'def _parse_affinity_command', 'get_affinity_status_text(', 'get_memory_album_text(',
         'get_weekly_settlement_text(', 'is_affinity_external_query_protected(',

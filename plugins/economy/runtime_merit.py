@@ -12,15 +12,15 @@ from typing import Any
 from plugins.economy import asset_market
 from plugins.economy.state import asset_service
 from plugins.economy import cat_feeding
-from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
+from alyx_interaction_runtime.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, user_role
 from plugins.economy.state.merit_ledger import STATE_DIR, append_audit, read_ledger_for_user
 from plugins.economy.state.merit_economy import get_economy_summary, get_fund_monthly_flow, get_fund_recent_flow
 from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.merit_orders import MeritOrderError, cancel_order, complete_order, get_order, list_orders, refund_order
 from plugins.economy.merit_products import find_product, list_products
 from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit, list_wallets
-from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
-from qq_agent_service.app.time_service import beijing_now, beijing_iso
+from alyx_interaction_runtime.app.snowluma_account_runtime import is_bot_user_id
+from alyx_interaction_runtime.app.time_service import beijing_now, beijing_iso
 from plugins.economy.state.user_warehouse import WarehouseError, get_warehouse, item_category as warehouse_item_category, item_description as warehouse_item_description, item_label as warehouse_item_label, summary as warehouse_summary
 from plugins.title import runtime as title_customization
 from plugins.farm.render import render_farm_inventory_template
@@ -155,7 +155,7 @@ def _merge_farm_assets(item_summary: str, farm_coin_line: str) -> str:
     return f'{farm_block}\n{text.replace("【铁血农场】", "【农场仓库】")}'
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'
 ASSET_ICON_MANIFEST_PATH = ASSET_ICON_DIR / 'manifest.json'
 CAT_STORE_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'cat_store_items'

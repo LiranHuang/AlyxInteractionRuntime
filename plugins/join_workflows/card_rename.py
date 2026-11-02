@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+
+from alyx_interaction_runtime.app.runtime_paths import state_root
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state/join_request'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = state_root() / 'join_request'
 PENDING_CARD_PATH = STATE_DIR / 'pending_card_updates.json'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from plugins.startup_wake_notice import runtime
 from plugins.startup_wake_notice.plugin import LIFECYCLE_START_OPERATION, StartupWakeNoticePlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +54,7 @@ def _bridge(
     return FrameworkBridge(
         feature_config=lambda _name: dict(feature),
         project_root=ROOT,
-        service_root=ROOT / 'qq_agent_service',
+        service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda _agent: 'test-session',
         audit_event=lambda _event, _payload: None,
         preview_text=lambda text, limit: str(text)[:limit],
@@ -166,18 +166,18 @@ def test_lifecycle_operation_schedules_without_blocking_and_returns_strict_recei
 
     plugin = StartupWakeNoticePlugin(services=PluginServices(framework=_bridge(_feature(delay=17), _runtime_config())))
     with Patch(runtime.threading, 'Thread', FakeThread):
-        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+        result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
     assert result['decision'] == {'outcome': 'scheduled'}
     assert starts == [{'target': runtime._thread_entry, 'args': (17,), 'name': 'startup-wake-notice', 'daemon': True, 'started': True}]
 
     disabled_plugin = StartupWakeNoticePlugin(services=PluginServices(framework=_bridge(_feature(enabled=False), _runtime_config())))
-    disabled = disabled_plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    disabled = disabled_plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
     assert disabled['decision'] == {'outcome': 'disabled'}
 
 
 def test_missing_framework_bridge_returns_a_typed_nonterminal_failure() -> None:
     plugin = StartupWakeNoticePlugin(services=PluginServices())
-    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
+    result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': LIFECYCLE_START_OPERATION})).to_legacy()
     assert result['decision']['outcome'] == 'failed'
     assert result['decision']['error'].startswith('RuntimeError:startup wake notice framework bridge is not configured')
 

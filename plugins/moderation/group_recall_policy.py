@@ -6,12 +6,13 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 MAIN_GROUP_ID = '111840729'
 MAIN_GROUP_IMAGE_RECALL_USER_ID = '2742375406'
 TARGET_GROUP_MESSAGE_RECALL_USER_ID = '1736651719'
-STATE_PATH = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'group_message_recall_restrictions.json'
+STATE_PATH = get_state_root() / 'group_message_recall_restrictions.json'
 RECALL_DELETE_ATTEMPTS = 3
 RECALL_DELETE_RETRY_DELAY_SECONDS = 0.35
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None

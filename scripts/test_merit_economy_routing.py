@@ -3,7 +3,7 @@ from __future__ import annotations
 from scripts.help_plugin_test_support import help_services
 from plugins.help import policy
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router
+from alyx_interaction_runtime.app import router as router
 
 merit_system = router.merit_system
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.help import policy, runtime
 
 HELP_COMMAND_CLASSIFICATION_OPERATION = 'help.command_classification.v1'
@@ -30,16 +30,16 @@ class HelpPlugin:
         self.services = services
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation == HELP_COMMAND_CLASSIFICATION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             return PluginResult.reply_('', plugin=self.name, payload={
                 'help_operation': HELP_COMMAND_CLASSIFICATION_OPERATION,
                 'decision': {'is_help': self.service.is_help_command(str(payload.get('text') or ''))},
             })
         if operation == PRE_QQMA_TERMINAL_COMMAND_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             result = runtime.try_handle(
                 str(payload.get('content') or ''),

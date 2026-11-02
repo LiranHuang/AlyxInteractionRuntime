@@ -12,11 +12,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-STATE_PATH = PROJECT_ROOT / 'qq_agent_service' / 'state' / 'wotb_news_watch.json'
-STATE_LOCK_PATH = PROJECT_ROOT / 'qq_agent_service' / 'state' / 'wotb_news_watch.lock'
+STATE_PATH = get_state_root() / 'wotb_news_watch.json'
+STATE_LOCK_PATH = get_state_root() / 'wotb_news_watch.lock'
 DEFAULT_FEED_URL = 'https://wotblitz.com/en/news/'
 DEFAULT_BASE_URL = 'https://wotblitz.com'
 DEFAULT_COMMUNITY_SOURCES = [
@@ -24,7 +25,7 @@ DEFAULT_COMMUNITY_SOURCES = [
     {'id': 'wotblitzgoose_youtube', 'url': 'https://www.youtube.com/@WotBlitzGoose/posts', 'label': 'WoTBlitzGoose YouTube 社区动态'},
 ]
 DEFAULT_TARGET_GROUPS = ['111840729', '894271601']
-USER_AGENT = 'QQAgent-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
+USER_AGENT = 'AlyxInteractionRuntime-WoTBlitz-NewsWatcher/1.0 (+https://wotblitz.com/en/news/)'
 NEWS_REVIEW_COMPLETION_OPERATION = 'wotb_news_review.complete.v1'
 _LOCK = threading.RLock()
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None

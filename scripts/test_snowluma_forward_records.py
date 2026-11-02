@@ -5,14 +5,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / 'qq_agent_service'
+SERVICE = ROOT / 'alyx_interaction_runtime'
 for path in (SERVICE, ROOT):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
 from app.adapters.snowluma_adapter import snowluma_message_to_text, parse_snowluma_segments
-from qq_agent_service.app import snowluma_forward_records as fr
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
+from alyx_interaction_runtime.app import snowluma_forward_records as fr
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
 
 
 class Patch:

@@ -5,11 +5,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_PATHS = [
-    ROOT / 'qq_agent_service',
+    ROOT / 'alyx_interaction_runtime',
     ROOT / 'scripts',
 ]
 FORBIDDEN = [
-    'qq_agent_service.app.user_memory_service',
+    'alyx_interaction_runtime.app.user_memory_service',
     'append_user_memory',
     "USER_MEMORY_ROOT = MEMORY_ROOT / 'user_memories'",
     'QQManagerAgent/memory/user_memories',
@@ -41,7 +41,7 @@ def main() -> None:
         for needle in FORBIDDEN:
             if needle in text:
                 offenders.append(f'{rel}: {needle}')
-    assert not (ROOT / 'qq_agent_service/app/user_memory_service.py').exists(), 'obsolete runtime service still active'
+    assert not (ROOT / 'alyx_interaction_runtime/app/user_memory_service.py').exists(), 'obsolete runtime service still active'
     assert not offenders, '\n'.join(offenders)
     print('ok')
 

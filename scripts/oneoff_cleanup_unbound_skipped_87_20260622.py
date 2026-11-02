@@ -10,17 +10,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+ALYX_ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
-from qq_agent_service.app.snowluma_client import get_snowluma_client  # noqa: E402
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client  # noqa: E402
 
 GROUP_ID = '111840729'
 OPERATOR_USER_ID = '534612161'
-SOURCE_LIST_PATH = QQAGENT_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_unbound_skipped_87_plus_8_list_20260621.txt'
-WHITELIST_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'group_card_audit' / 'cleanup_whitelist.json'
-LOG_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'group_card_audit' / 'cleanup_unbound_skipped_87_20260622.jsonl'
+SOURCE_LIST_PATH = ALYX_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_unbound_skipped_87_plus_8_list_20260621.txt'
+WHITELIST_PATH = ALYX_ROOT / 'alyx_interaction_runtime' / 'state' / 'group_card_audit' / 'cleanup_whitelist.json'
+LOG_PATH = ALYX_ROOT / 'alyx_interaction_runtime' / 'state' / 'group_card_audit' / 'cleanup_unbound_skipped_87_20260622.jsonl'
 NOTICE_SOURCE = 'cleanup_unbound_skipped_87_20260622'
 
 NOTICE_TEXT = (

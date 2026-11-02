@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - pocket_palou.play
   - pocket_palou.manage
-state_dir: qq_agent_service/state/plugins/pocket_palou
+state_dir: plugins/pocket_palou
 config:
   legacy_handler: plugins.pocket_palou.runtime.try_handle
   scope:

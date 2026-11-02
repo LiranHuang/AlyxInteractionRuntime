@@ -9,11 +9,12 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from plugins.arsenal import arsenal_catalog_update_runner, recharge_watchdog
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'plugins' / 'arsenal' / 'maintenance.json'
-LEGACY_STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'qqma_proactive_scheduler.json'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+STATE_PATH = get_state_root() / 'plugins' / 'arsenal' / 'maintenance.json'
+LEGACY_STATE_PATH = get_state_root() / 'qqma_proactive_scheduler.json'
 CATALOG_UPDATE_HOUR = 15
 CATALOG_UPDATE_MINUTE = 10
 CATALOG_UPDATE_WEEKDAYS = frozenset(range(7))

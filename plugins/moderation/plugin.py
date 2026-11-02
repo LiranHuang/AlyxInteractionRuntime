@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'moderation.qqma_prompt_fragments.v1'
@@ -34,9 +34,9 @@ class ModerationPlugin:
         group_recall_policy.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation == QQMA_OUTPUT_ACTIONS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             try:
                 decision = self.qqma_output_actions(payload)
@@ -46,7 +46,7 @@ class ModerationPlugin:
                 'moderation_operation': operation, 'decision': decision,
             })
         if operation == GROUP_SESSION_REFUSAL_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             try:
                 decision = self.group_session_refusal(payload)
@@ -57,7 +57,7 @@ class ModerationPlugin:
             })
         if operation == GROUP_RECALL_POLICY_OPERATION:
             from plugins.moderation.group_recall_policy import GroupRecallPolicy
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             result = GroupRecallPolicy(self.services.audit).evaluate(payload if isinstance(payload, dict) else {})
             group_result = result.get('group_result') if isinstance(result, dict) else None
             if isinstance(group_result, dict) and group_result.get('handled') is True:
@@ -70,14 +70,14 @@ class ModerationPlugin:
                     }})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'pass'}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
                 'decision': self.qqma_prompt_fragments(payload),
             })
         if operation == USER_POKE_REPLY_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
             self_id = str(payload.get('effective_self_id') or event.get('self_id') or '').strip()

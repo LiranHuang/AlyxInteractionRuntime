@@ -10,10 +10,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = get_state_root() / 'plugins' / 'zombie'
 STATE_PATH = STATE_DIR / 'zombie_base.json'
 LOCK_PATH = STATE_DIR / 'zombie_base.lock'
 _FRAMEWORK: FrameworkBridge | None = None
@@ -33,7 +34,7 @@ def configure(*, framework: FrameworkBridge | None = None) -> None:
 
 def configure_state_dir(state_dir: str | Path | None) -> None:
     global STATE_DIR, STATE_PATH, LOCK_PATH
-    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    root = Path(state_dir) if state_dir else get_state_root() / 'plugins' / 'zombie'
     if not root.is_absolute():
         root = SERVICE_ROOT.parent / root
     STATE_DIR = root.resolve()

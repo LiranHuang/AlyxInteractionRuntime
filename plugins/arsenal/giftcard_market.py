@@ -10,15 +10,15 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit, preview_text
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text
 from plugins.arsenal.arsenal_orders import ARSENAL_DIR
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.time_service import beijing_iso
 
 MARKET_PATH = ARSENAL_DIR / 'giftcard_market.json'
 SOURCES_PATH = ARSENAL_DIR / 'giftcard_sources.json'
 LOCK_PATH = ARSENAL_DIR / 'giftcard_market.lock'
 
-USER_AGENT = 'QQAgent-GiftcardMarket/1.0'
+USER_AGENT = 'AlyxInteractionRuntime-GiftcardMarket/1.0'
 BLOCKED_PATTERNS = re.compile(r'登录|验证码|滑块|人机|访问受限|安全验证|captcha|verify|login', re.I)
 PRICE_PATTERNS = (
     re.compile(r'(?:¥|￥|CNY\s*)\s*([0-9]+(?:\.[0-9]{1,2})?)', re.I),

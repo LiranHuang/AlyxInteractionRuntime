@@ -145,7 +145,7 @@ def canonicalize_shop_scroll_decision(
     normalized = dict(decision) if isinstance(decision, dict) else {}
     page_type = str(normalized.get('page_type') or '').strip()
     if str(action or '').strip() == 'scroll_store' and (assume_shop_page or page_type == 'shop_page'):
-        from qq_agent_service.app.qqma_desktop_action_contract import validate_public_action
+        from alyx_interaction_runtime.app.qqma_desktop_action_contract import validate_public_action
         validate_public_action('scroll_store', {
             'page_type': 'shop_page', 'wheel_delta': normalized.get('wheel_delta'),
             'reason': str(normalized.get('reason') or 'internal shop scroll validation'),

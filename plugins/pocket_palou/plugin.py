@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.pocket_palou import runtime as pocket_palou
 
 
@@ -55,8 +55,8 @@ class PocketPalouPlugin:
         pocket_palou.configure_profile_service(profile)
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation in {POCKET_PALOU_MAINTENANCE_START_OPERATION, POCKET_PALOU_MAINTENANCE_STOP_OPERATION}:
             try:

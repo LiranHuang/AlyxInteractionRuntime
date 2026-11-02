@@ -9,18 +9,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-config_stub = types.ModuleType('qq_agent_service.app.config_service')
+config_stub = types.ModuleType('alyx_interaction_runtime.app.config_service')
 config_stub.get_active_agent_session_artifacts_dir = lambda: ROOT / 'state' / 'test-openclaw-sessions'
 config_stub.get_active_chat_agent_id = lambda: 'qqmanageragent'
 config_stub.session_key_matches_active_agent = lambda value: str(value or '').startswith('agent:qqmanageragent:')
-sys.modules['qq_agent_service.app.config_service'] = config_stub
+sys.modules['alyx_interaction_runtime.app.config_service'] = config_stub
 
-from qq_agent_service.app import qqma_session_routes
-from qq_agent_service.app.qqma_session_routes import session_key_for_route
+from alyx_interaction_runtime.app import qqma_session_routes
+from alyx_interaction_runtime.app.qqma_session_routes import session_key_for_route
 
 
-WORKER = ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker.js'
-SERVER = ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker_server.js'
+WORKER = ROOT / 'alyx_interaction_runtime' / 'node_helpers' / 'openclaw_gateway_worker.js'
+SERVER = ROOT / 'alyx_interaction_runtime' / 'node_helpers' / 'openclaw_gateway_worker_server.js'
 
 
 def _isolated_routes():
@@ -488,12 +488,12 @@ def test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishe
                 import types
                 from pathlib import Path
                 sys.path.insert(0, {str(ROOT)!r})
-                config_stub = types.ModuleType('qq_agent_service.app.config_service')
+                config_stub = types.ModuleType('alyx_interaction_runtime.app.config_service')
                 config_stub.get_active_agent_session_artifacts_dir = lambda: Path({str(root / 'sessions')!r})
                 config_stub.get_active_chat_agent_id = lambda: 'qqmanageragent'
                 config_stub.session_key_matches_active_agent = lambda value: str(value or '').startswith('agent:qqmanageragent:')
-                sys.modules['qq_agent_service.app.config_service'] = config_stub
-                from qq_agent_service.app import qqma_session_routes as routes
+                sys.modules['alyx_interaction_runtime.app.config_service'] = config_stub
+                from alyx_interaction_runtime.app import qqma_session_routes as routes
                 routes.ROUTES_PATH = Path({str(path)!r})
                 Path({str(ready)!r}).write_text('ready', encoding='utf-8')
                 routes.activate_route_polling(
@@ -553,7 +553,7 @@ def test_local_worker_http_timeout_recovers_the_same_deterministic_run_id():
         import hashlib
         from unittest.mock import patch
         import scripts.test_adapter_runtime
-        from qq_agent_service.app import openclaw_persistent_backend as backend
+        from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
 
         request = {
             'request_id': 'worker-http-timeout-test',
@@ -561,7 +561,7 @@ def test_local_worker_http_timeout_recovers_the_same_deterministic_run_id():
             'submit_only': True,
             'timeout_seconds': 1,
         }
-        expected = 'qqagent-' + hashlib.sha256(request['request_id'].encode()).hexdigest()[:32]
+        expected = 'alyx-' + hashlib.sha256(request['request_id'].encode()).hexdigest()[:32]
         with patch.object(backend.urllib.request, 'urlopen', side_effect=TimeoutError('timed out')):
             result = backend._run_server_worker(request, 'http://127.0.0.1:18916')
         assert result['reply_suppressed'] is True

@@ -23,9 +23,12 @@ from pathlib import Path
 from typing import Any
 
 
-ROOT = Path(__file__).resolve().parents[1]
-STORE_PAGE_RUNNER_PATH = ROOT / "scripts" / "steam_wotb_store_page_runner.py"
-CAPTURE_SAMPLE_PATH = ROOT / "scripts" / "steam_wotb_capture_sample.py"
+# Tests may replace these module globals.  Production assigns both from the
+# immutable instance host-runtime bundle in ``main`` before loading any helper.
+STORE_PAGE_RUNNER_PATH: Path | None = None
+CAPTURE_SAMPLE_PATH: Path | None = None
+RUNTIME_ROOT: Path | None = None
+ARTIFACT_ROOT: Path | None = None
 
 DEFAULT_POLL_INTERVAL_SECONDS = 0.10
 DEFAULT_IDLE_TIMEOUT_SECONDS = 900.0
@@ -78,7 +81,24 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _instance_path(value: str) -> Path:
+    """Resolve only broker-validated instance wire tokens."""
+    text = str(value or "").strip()
+    for prefix, root in (("@runtime:", RUNTIME_ROOT), ("@artifact:", ARTIFACT_ROOT)):
+        if text.startswith(prefix) and root is not None:
+            relative = Path(text.removeprefix(prefix))
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError("instance path token escapes root")
+            candidate = (root / relative).resolve()
+            if candidate != root and root not in candidate.parents:
+                raise ValueError("instance path token escapes root")
+            return candidate
+    raise ValueError("instance path token required")
+
+
 def _load_store_page_runner():
+    if STORE_PAGE_RUNNER_PATH is None:
+        raise RuntimeError("Windows runner runtime bundle is not configured")
     spec = importlib.util.spec_from_file_location("steam_wotb_store_page_runner_for_windows_host", STORE_PAGE_RUNNER_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError("store page runner script not found")
@@ -92,6 +112,8 @@ def _load_store_page_runner():
 
 
 def _load_capture_sample():
+    if CAPTURE_SAMPLE_PATH is None:
+        raise RuntimeError("Windows runner runtime bundle is not configured")
     spec = importlib.util.spec_from_file_location("steam_wotb_capture_sample_for_windows_host", CAPTURE_SAMPLE_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError("capture sample script not found")
@@ -119,10 +141,10 @@ def _completed_payload(*, op: str, returncode: int, stdout: str, stderr: str, ex
 
 
 def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    dispatch_path = Path(str(payload.get("dispatch_path") or ""))
-    command_path = Path(str(payload.get("command_path") or ""))
-    output_path = Path(str(payload.get("output_path") or ""))
-    capture_dir = Path(str(payload.get("capture_dir") or ""))
+    dispatch_path = _instance_path(str(payload.get("dispatch_path") or ""))
+    command_path = _instance_path(str(payload.get("command_path") or ""))
+    output_path = _instance_path(str(payload.get("output_path") or ""))
+    capture_dir = _instance_path(str(payload.get("capture_dir") or ""))
     metadata_path_text = str(payload.get("metadata_path") or "").strip()
     execute = bool(payload.get("execute", True))
     if not dispatch_path.exists():
@@ -130,7 +152,7 @@ def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str,
     if not command_path.exists():
         raise FileNotFoundError(f"command path missing: {command_path}")
     capture_dir.mkdir(parents=True, exist_ok=True)
-    metadata = load_json(Path(metadata_path_text)) if metadata_path_text else runner.capture_current_page(capture_dir)
+    metadata = load_json(_instance_path(metadata_path_text)) if metadata_path_text else runner.capture_current_page(capture_dir)
     report = runner.build_store_page_action(
         load_json(dispatch_path),
         load_json(command_path),
@@ -150,7 +172,7 @@ def _handle_store_page_action(runner: Any, payload: dict[str, Any]) -> dict[str,
 
 
 def _handle_capture_current_page(capture_sample: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    output_dir = Path(str(payload.get("output_dir") or ""))
+    output_dir = _instance_path(str(payload.get("output_dir") or ""))
     if not str(output_dir):
         raise ValueError("output_dir is required for capture_current_page")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -193,6 +215,8 @@ def _dispatch_request(runner: Any, capture_sample: Any, request: dict[str, Any])
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Persistent Windows host for Steam WOTB runner actions.")
     parser.add_argument("--session-root", required=True)
+    parser.add_argument("--runtime-root", required=True)
+    parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--poll-interval-seconds", type=float, default=DEFAULT_POLL_INTERVAL_SECONDS)
     parser.add_argument("--idle-timeout-seconds", type=float, default=DEFAULT_IDLE_TIMEOUT_SECONDS)
     return parser.parse_args()
@@ -200,7 +224,17 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    session_root = Path(args.session_root)
+    global RUNTIME_ROOT, ARTIFACT_ROOT, STORE_PAGE_RUNNER_PATH, CAPTURE_SAMPLE_PATH
+    # Broker already resolves these tokens before process launch. Keep the
+    # child strict too: it may never receive an arbitrary host path.
+    RUNTIME_ROOT = Path(args.runtime_root).resolve()
+    ARTIFACT_ROOT = Path(args.artifact_root).resolve()
+    runtime_scripts = RUNTIME_ROOT / "scripts"
+    STORE_PAGE_RUNNER_PATH = runtime_scripts / "steam_wotb_store_page_runner.py"
+    CAPTURE_SAMPLE_PATH = runtime_scripts / "steam_wotb_capture_sample.py"
+    session_root = Path(args.session_root).resolve()
+    if session_root != ARTIFACT_ROOT and ARTIFACT_ROOT not in session_root.parents:
+        raise ValueError("session root escapes artifact root")
     session_root.mkdir(parents=True, exist_ok=True)
     request_path = session_root / "request.json"
     response_path = session_root / "response.json"

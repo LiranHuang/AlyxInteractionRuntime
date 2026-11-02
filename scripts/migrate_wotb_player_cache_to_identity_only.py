@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/state/wotb')
+ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/alyx_interaction_runtime/state/wotb')
 OLD = ROOT / 'player_cache.json'
 NEW = ROOT / 'player_id_cache.json'
 BACKUP_DIR = ROOT / 'backups'

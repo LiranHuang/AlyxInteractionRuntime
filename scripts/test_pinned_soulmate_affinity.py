@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / 'qq_agent_service'
+SERVICE = ROOT / 'alyx_interaction_runtime'
 for path in (ROOT, SERVICE):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
@@ -31,7 +31,7 @@ class Patch:
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        with Patch(ups, 'PROFILE_ROOT', root / 'profiles'), Patch(ups, 'LOG_PATH', root / 'qqagent.log'):
+        with Patch(ups, 'PROFILE_ROOT', root / 'profiles'), Patch(ups, 'LOG_PATH', root / 'alyx.log'):
             pinned = ups.load_user_profile('534612161')
             assert pinned['affinity']['score'] == 101
             assert pinned['affinity']['level'] == 'soulmate'

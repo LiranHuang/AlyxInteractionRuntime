@@ -1,5 +1,5 @@
-from qq_agent_service.app import openclaw_persistent_backend as backend
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import router
 
 
 def test_reply_context_preserves_id_sender_and_body_in_worker_payload():

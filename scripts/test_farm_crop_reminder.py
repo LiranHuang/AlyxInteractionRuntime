@@ -8,12 +8,12 @@ from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 from plugins.farm import runtime as farm
 from plugins.farm.plugin import FarmPlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 def test_crop_reminder_registers_current_fields_and_sends_once() -> None:
@@ -67,7 +67,7 @@ def test_crop_reminder_registers_current_fields_and_sends_once() -> None:
             bridge = FrameworkBridge(
                 feature_config=lambda _feature: {},
                 project_root=ROOT,
-                service_root=ROOT / 'qq_agent_service',
+                service_root=ROOT / 'alyx_interaction_runtime',
                 session_key=lambda value: value,
                 audit_event=lambda _event, _payload: None,
                 preview_text=lambda value, _limit: value,

@@ -6,8 +6,8 @@ import tempfile
 
 from PIL import Image
 
-from qq_agent_service.app import outbound_service as outbound
-from qq_agent_service.app import snowluma_client
+from alyx_interaction_runtime.app import outbound_service as outbound
+from alyx_interaction_runtime.app import snowluma_client
 
 
 def _decode_base64_media(file_value: str) -> bytes:
@@ -211,7 +211,7 @@ def test_private_forward_uses_explicit_identity_and_fails_closed_when_unknown(mo
 
 
 def test_bot_identity_never_falls_back_to_an_unrelated_account(monkeypatch, tmp_path):
-    from qq_agent_service.app import config_service
+    from alyx_interaction_runtime.app import config_service
     monkeypatch.setattr(config_service, 'active_snowluma_account_id', lambda: '')
     monkeypatch.setattr(config_service, 'resolve_bridge_config_path', lambda: tmp_path / 'missing-bridge.yaml')
     monkeypatch.setattr(config_service, 'get_snowluma_adapter_config_path', lambda: tmp_path / 'missing-adapter.yaml')

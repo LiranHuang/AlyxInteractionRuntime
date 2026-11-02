@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
-from qq_agent_service.app.air_model_request import build_model_request
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app.air_model_request import build_model_request
 
 
 def test_air_owns_conversation_session_lifecycle() -> None:

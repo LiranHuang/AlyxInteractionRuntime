@@ -7,7 +7,7 @@ permissions:
   - wotb.query
   - wotb.binding
   - wotb.identity_gate
-state_dir: qq_agent_service/state/plugins/wotb
+state_dir: plugins/wotb
 config:
   handler: plugins.wotb.runtime.try_handle
   query_provider: frontend_then_blitzstars

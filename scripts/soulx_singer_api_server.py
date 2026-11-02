@@ -19,7 +19,7 @@ from typing import Any
 MAX_BODY = 2 * 1024 * 1024
 SOULX_COMMIT = "81aeb3ae772c70093c3de74dc23c92d983801ae4"
 SOULX_REPOSITORY = "https://github.com/Soul-AILab/SoulX-Singer.git"
-SOULX_ADAPTER_ID = "qqa.soulx-singer-api-adapter"
+SOULX_ADAPTER_ID = "alyx.soulx-singer-api-adapter"
 SOULX_IMPORT_PROBE_TIMEOUT_SECONDS = 90.0
 
 
@@ -166,7 +166,7 @@ class Pipeline:
         if output != root and root not in output.parents:
             raise ValueError("soulx_output_directory_not_allowed")
         output.mkdir(parents=True, exist_ok=True)
-        prefix = str(body.get("filename_prefix") or "qqa_qqma_alyx_singing").strip()
+        prefix = str(body.get("filename_prefix") or "alyx_qqma_singing").strip()
         if not prefix or any(c in prefix for c in "/\\"):
             raise ValueError("soulx_filename_prefix_invalid")
         deadline = time.monotonic() + self.args.deadline_seconds

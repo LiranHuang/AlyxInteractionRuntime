@@ -3,8 +3,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from qq_agent_service.app import qqma_session_routes
-from qq_agent_service.app.qqma_session_routes import all_routes, route_key_for, session_key_for_route
+from alyx_interaction_runtime.app import qqma_session_routes
+from alyx_interaction_runtime.app.qqma_session_routes import all_routes, route_key_for, session_key_for_route
 
 
 def test_group_route_shared_by_group_id():

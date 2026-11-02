@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.wotb.group_identity_gate import build_group_card_identity_index
 from plugins.wotb import runtime as wotb_runtime
 from plugins.wotb import news_watcher
@@ -204,8 +204,8 @@ class WotbPlugin:
         return {'scopes': len(scopes), 'bindings': sum(len(bucket) for bucket in scopes)}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == WOTB_NEWS_REVIEW_OUTPUT_OPERATION:
             state = payload.get('state') if isinstance(payload.get('state'), dict) else None

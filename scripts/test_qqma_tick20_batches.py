@@ -10,7 +10,7 @@ import sys
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 from plugins.interaction_trigger import runtime as scheduler
@@ -387,7 +387,7 @@ def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it
 
 
 def test_batch_submission_idempotency_key_is_stable_and_scoped() -> None:
-    from qq_agent_service.app import openclaw_persistent_backend as backend
+    from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
     first = scheduler._topic_payload('g1', {'batch_id': 'qqma-g10-g1-abc', 'batch_message_ids': ['1']})
     retry = scheduler._topic_payload('g1', {'batch_id': 'qqma-g10-g1-abc', 'batch_message_ids': ['1']})
     other = scheduler._topic_payload('g1', {'batch_id': 'qqma-g10-g1-def', 'batch_message_ids': ['2']})
@@ -427,7 +427,7 @@ def test_legacy_g20_count20_batch_remains_processable_and_idempotent() -> None:
 
 
 def test_submission_acceptance_crash_reuses_gateway_key_and_run() -> None:
-    from qq_agent_service.app import openclaw_persistent_backend as backend
+    from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
     payload = scheduler._topic_payload('g1', {'batch_id': 'batch-crash', 'batch_message_ids': ['1']})
     request = backend._build_worker_request(payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     ledger = {}
@@ -448,7 +448,7 @@ def test_submission_acceptance_crash_reuses_gateway_key_and_run() -> None:
 
 def test_tick_adapter_contract_accepts_batch_ids() -> None:
     from plugins.memory.service import MemoryPluginService
-    from qqa_plugin_sdk.memory import MemoryService
+    from alyx_plugin_sdk.memory import MemoryService
     assert 'batch_message_ids' in inspect.signature(MemoryPluginService.assemble_tick_prompt).parameters
     assert 'batch_message_ids' in inspect.signature(MemoryService.assemble_tick_prompt).parameters
     captured = {}

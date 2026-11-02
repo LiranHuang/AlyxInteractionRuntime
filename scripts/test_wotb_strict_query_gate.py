@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from scripts import help_plugin_test_support as _test_support  # noqa: F401
 from plugins.wotb import runtime as wotb_stats
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 def test_strict_query_gate_rejects_natural_language_tail() -> None:

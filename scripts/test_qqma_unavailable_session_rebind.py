@@ -5,14 +5,14 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         session_map = root / "openclaw_sessions.json"
-        log_path = root / "qqagent.log"
+        log_path = root / "alyx.log"
         conversation_id = "private:534612161"
         archived_key = "agent:qqmanageragent:conv:archived"
         session_map.write_text(

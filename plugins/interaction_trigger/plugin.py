@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.interaction_trigger import runtime as proactive_runtime
 from plugins.interaction_trigger import image_context, image_sources
-from qq_agent_service.app.mention_rendering import (
+from alyx_interaction_runtime.app.mention_rendering import (
     group_observation_contains_sensitive_text,
     render_group_observation_text,
 )
@@ -285,9 +285,9 @@ class InteractionTriggerPlugin:
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation == GROUP_OBSERVATION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='group_observation_invalid')
             group_id = str(payload.get('group_id') or '').strip()
@@ -314,12 +314,12 @@ class InteractionTriggerPlugin:
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='image_context_invalid')
             return PluginResult.reply_('', plugin=self.name, payload={'decision': image_context.project_image_context(payload)})
         if operation == QQMA_OUTPUT_ACTION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             state = payload.get('state')
             output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
@@ -358,7 +358,7 @@ class InteractionTriggerPlugin:
                 state['metadata'].pop('air_output_action', None)
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             fragments = [{
                 'slot': 'reply_target_contract',
@@ -373,7 +373,7 @@ class InteractionTriggerPlugin:
                 fragments.append({'slot': 'tick_batch_context', 'priority': 99, 'lines': batch_lines})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': fragments}})
         if operation == CONVERSATION_TRIGGER_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='conversation_trigger_invalid')
             return PluginResult.reply_('', plugin=self.name, payload={'decision': classify_conversation_trigger(payload)})
@@ -395,7 +395,7 @@ class InteractionTriggerPlugin:
                 'decision': {'outcome': outcome},
             })
         if operation == GROUP_BATCH_RECORD_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             record = payload.get('record')
             if not isinstance(record, dict) or not isinstance(record.get('source_facts'), list):

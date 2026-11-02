@@ -11,22 +11,22 @@ from typing import Any
 
 import yaml
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
+ALYX_ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
 QQMA_ROOT = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent')
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
-from qq_agent_service.app.outbound_service import send_group_reply  # noqa: E402
+from alyx_interaction_runtime.app.outbound_service import send_group_reply  # noqa: E402
 from plugins.wotb.blitzstars_client import BlitzStarsClient  # noqa: E402
 from plugins.group_card_audit.runtime import _list_group_members  # noqa: E402
 
 DEFAULT_GROUP_ID = '111840729'
 BOT_USER_ID = '2267236706'
-OUT_DIR = QQAGENT_ROOT / 'artifacts' / 'main_group_hhc_audit'
+OUT_DIR = ALYX_ROOT / 'artifacts' / 'main_group_hhc_audit'
 
 
 def _load_managed_tags() -> set[str]:
-    cfg_path = QQAGENT_ROOT / 'qq_agent_service' / 'config' / 'config.yaml'
+    cfg_path = ALYX_ROOT / 'alyx_interaction_runtime' / 'config' / 'config.yaml'
     cfg = yaml.safe_load(cfg_path.read_text(encoding='utf-8')) or {}
     wotb_cfg = cfg.get('wotb_identity', {}) if isinstance(cfg, dict) else {}
     tags = {str(x).strip().upper() for x in (wotb_cfg.get('managed_clan_tags') or []) if str(x).strip()}

@@ -6,8 +6,8 @@ import tempfile
 from pathlib import Path
 
 from plugins.acl_admin import plugin as acl_admin
-from qq_agent_service.app import acl
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_interaction_runtime.app import acl
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant=lambda _user_id, _role: None, revoke=lambda _user_id, _role: None, service_lookup=None) -> acl_admin.AclAdminPlugin:
@@ -24,8 +24,8 @@ def _plugin(*, is_master=lambda _user_id: False, members=lambda _role: [], grant
 
 def _handle(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': acl_admin.ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': acl_admin.ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION,
+        '_alyx_internal_payload': payload,
     })).to_legacy()
     assert isinstance(result, dict) and isinstance(result.get('decision'), dict)
     return result['decision']
@@ -33,8 +33,8 @@ def _handle(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
 
 def _handle_non_at(plugin: acl_admin.AclAdminPlugin, payload: dict) -> dict:
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': acl_admin.ACL_ADMIN_NON_AT_HANDLE_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': acl_admin.ACL_ADMIN_NON_AT_HANDLE_OPERATION,
+        '_alyx_internal_payload': payload,
     })).to_legacy()
     assert isinstance(result, dict) and isinstance(result.get('decision'), dict)
     return result['decision']
@@ -218,7 +218,7 @@ if __name__ == '__main__':
 
 def test_acl_uses_only_explicit_master_and_fails_closed(tmp_path, monkeypatch):
     import json
-    from qq_agent_service.app import acl
+    from alyx_interaction_runtime.app import acl
 
     acl_path = tmp_path / 'acl.json'
     monkeypatch.setattr(acl, 'ACL_PATH', acl_path)

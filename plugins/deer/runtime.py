@@ -14,16 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
 from plugins.economy.state.merit_economy import EconomyError
 from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.state.merit_wallet import MeritError
-from qq_agent_service.app.time_service import beijing_now
+from alyx_interaction_runtime.app.time_service import beijing_now
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 _WOTB_SERVICE: Any | None = None
 _ECONOMY_SERVICE: Any | None = None
@@ -66,7 +67,7 @@ def send_group_segments(*args: Any, **kwargs: Any) -> dict[str, Any]:
     return _framework_bridge().send_group_segments(*args, **kwargs)
 
 
-STATE_DIR = SERVICE_ROOT / 'state'
+STATE_DIR = get_state_root() / 'plugins' / 'deer'
 STATE_PATH = STATE_DIR / 'deer_checkin.json'
 LOCK_PATH = STATE_DIR / 'deer_checkin.lock'
 IMAGE_DIR = STATE_DIR / 'deer_checkin_images'
@@ -78,7 +79,7 @@ STICKER_DIR = SERVICE_ROOT / 'assets' / 'stickers'
 def configure_state_dir(state_dir: str | Path | None) -> None:
     """Bind all mutable deer state to the plugin-owned runtime directory."""
     global STATE_DIR, STATE_PATH, LOCK_PATH, IMAGE_DIR, AVATAR_DIR
-    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    root = Path(state_dir) if state_dir else get_state_root() / 'plugins' / 'deer'
     if not root.is_absolute():
         root = SERVICE_ROOT.parent / root
     STATE_DIR = root.resolve()
@@ -693,7 +694,7 @@ def _download_avatar(user_id: str) -> Path | None:
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-DeerCheckin/1.0'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'AlyxInteractionRuntime-DeerCheckin/1.0'})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 raw = resp.read(1024 * 512)
             if len(raw) < 200:

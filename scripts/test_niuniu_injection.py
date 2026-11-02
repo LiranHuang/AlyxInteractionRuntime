@@ -360,8 +360,8 @@ def run() -> dict:
 
     def t_non_at_selector_owns_media_first_delivery_metadata():
         from plugins.non_at_business import runtime as non_at_runtime
-        from qqa_core.plugin_host import PluginHost
-        from qqa_plugin_sdk import PluginManifest, PluginServices
+        from alyx_plugin_runtime.plugin_host import PluginHost
+        from alyx_plugin_sdk import PluginManifest, PluginServices
 
         class Plugin:
             def __init__(self, reply): self.reply = reply
@@ -392,7 +392,7 @@ def run() -> dict:
             non_at_runtime.route = lambda text, _context, *, selector=None: local_calls.append(text) or None
 
             def dispatch(name, _content, payload):
-                operation = payload['_qqa_internal_operation']
+                operation = payload['_alyx_internal_operation']
                 if name == 'wotb' and operation == 'wotb.priority_handle.v1':
                     return {'decision': {'result': None}}
                 if name == 'team_match' and operation == 'team_match.due_task_processing.v1':

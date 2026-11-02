@@ -18,7 +18,7 @@ import yaml
 
 _HTTP_FIELD_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _ACTIVE_RUNTIME_LOCK = threading.RLock()
-_ACTIVE_RUNTIME: 'QQAdapterRuntime | None' = None
+_ACTIVE_RUNTIME: 'AIRdapterRuntime | None' = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +31,7 @@ class AdapterAuth:
 
 
 @dataclass(frozen=True, slots=True)
-class QQAdapterActions:
+class AIRdapterActions:
     """Provider-owned action capability for the one selected AIR adapter."""
 
     dispatch: Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
@@ -44,7 +44,7 @@ class QQAdapterActions:
 
 
 @dataclass(frozen=True, slots=True)
-class QQAdapterRuntime:
+class AIRdapterRuntime:
     """The complete provider-neutral dependency surface used by ``app.main``."""
 
     provider_id: str
@@ -66,7 +66,7 @@ class QQAdapterRuntime:
     observed_reply_delivery_context: Callable[[Mapping[str, Any]], dict[str, Any]]
     group_reply_formatter: Callable[[str, str, str, Mapping[str, Any] | None], str]
     qqbot_inbound_handler: Callable[..., Awaitable[Any]]
-    actions: QQAdapterActions
+    actions: AIRdapterActions
 
     def perform_action(self, action: str, **payload: Any) -> dict[str, Any]:
         return self.actions.invoke(action, payload)
@@ -159,25 +159,25 @@ class QQAdapterRuntime:
             audit=audit,
         )
 
-    def with_auth_enabled(self, enabled: bool) -> 'QQAdapterRuntime':
+    def with_auth_enabled(self, enabled: bool) -> 'AIRdapterRuntime':
         """Return a testable immutable projection with inbound auth toggled."""
         return replace(self, auth=replace(self.auth, enabled=bool(enabled)))
 
-    def with_client(self, client: Any) -> 'QQAdapterRuntime':
+    def with_client(self, client: Any) -> 'AIRdapterRuntime':
         """Return a testable immutable projection with a replacement client."""
         return replace(self, client=client)
 
     def with_inbound_account_validator(
         self,
         validator: Callable[[Any], tuple[bool, str, dict[str, Any]]],
-    ) -> 'QQAdapterRuntime':
+    ) -> 'AIRdapterRuntime':
         """Return a testable immutable projection with account validation injected."""
         return replace(self, validate_inbound_account=validator)
 
     def with_event_normalizer(
         self,
         normalizer: Callable[[dict[str, Any], str], dict[str, Any]],
-    ) -> 'QQAdapterRuntime':
+    ) -> 'AIRdapterRuntime':
         """Return a testable immutable projection with inbound normalization injected."""
         return replace(self, normalize_event=normalizer)
 
@@ -189,7 +189,7 @@ def _selected_adapter_id(adapter_id: str | None) -> str:
     return selected
 
 
-def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> QQAdapterRuntime:
+def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> AIRdapterRuntime:
     # These remain provider-owned imports.  The framework only consumes the
     # returned runtime surface and never parses provider configuration itself.
     from app.adapters.qqbot_adapter import handle_qqbot_inbound
@@ -205,9 +205,9 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         reply_targets_snowluma_self,
     )
 
-    from qq_agent_service.app.config_service import get_snowluma_adapter_config_path
-    from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id, validate_snowluma_inbound_account
-    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    from alyx_interaction_runtime.app.config_service import get_snowluma_adapter_config_path
+    from alyx_interaction_runtime.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id, validate_snowluma_inbound_account
+    from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 
     raw_config = yaml.safe_load(get_snowluma_adapter_config_path().read_text(encoding='utf-8')) or {}
     provider_config = raw_config.get('snowluma') if isinstance(raw_config, dict) else None
@@ -228,7 +228,7 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
     client = get_snowluma_client()
     from app.adapters.snowluma_adapter import build_snowluma_action_dispatcher
 
-    return QQAdapterRuntime(
+    return AIRdapterRuntime(
         provider_id='snowluma',
         provider_config=MappingProxyType(dict(provider_config)),
         auth=AdapterAuth(
@@ -252,11 +252,11 @@ def _build_snowluma_runtime(*, public_asset_url_resolver: Callable[[str, str], s
         observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply,
         qqbot_inbound_handler=handle_qqbot_inbound,
-        actions=QQAdapterActions(build_snowluma_action_dispatcher(client, container_name=str(provider_config.get('container_name') or ''), file_mount=provider_config.get('file_mount'))),
+        actions=AIRdapterActions(build_snowluma_action_dispatcher(client, container_name=str(provider_config.get('container_name') or ''), file_mount=provider_config.get('file_mount'))),
     )
 
 
-def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> QQAdapterRuntime:
+def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str | None]) -> AIRdapterRuntime:
     """Build the provider-owned NapCat runtime without SnowLuma fallback."""
     from app.adapters.napcat_adapter import NapCatAdapter, napcat_message_to_text, parse_napcat_segments
     from app.adapters.napcat_client import get_napcat_client
@@ -265,7 +265,7 @@ def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str
         format_group_reply, inbound_delivery_context, normalize_napcat_event,
         observed_reply_delivery_context, reply_targets_napcat_self,
     )
-    from qq_agent_service.app.config_service import get_napcat_adapter_config_path
+    from alyx_interaction_runtime.app.config_service import get_napcat_adapter_config_path
 
     raw_config = yaml.safe_load(get_napcat_adapter_config_path().read_text(encoding='utf-8')) or {}
     provider_config = raw_config.get('napcat') if isinstance(raw_config, dict) else None
@@ -296,7 +296,7 @@ def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str
     client = get_napcat_client()
     from app.adapters.napcat_adapter import build_napcat_action_dispatcher
 
-    return QQAdapterRuntime(
+    return AIRdapterRuntime(
         provider_id='napcat', provider_config=MappingProxyType(dict(provider_config)),
         auth=AdapterAuth(enabled=auth_config['enabled'], header_name=header_name, token=token),
         adapter=NapCatAdapter(raw_config, public_asset_url_resolver=public_asset_url_resolver),
@@ -308,7 +308,7 @@ def _build_napcat_runtime(*, public_asset_url_resolver: Callable[[str, str], str
         reply_target_resolver=reply_targets_napcat_self, inbound_route_classifier=classify_napcat_inbound_event,
         inbound_delivery_context=inbound_delivery_context, observed_reply_delivery_context=observed_reply_delivery_context,
         group_reply_formatter=format_group_reply, qqbot_inbound_handler=reject_qqbot_inbound,
-        actions=QQAdapterActions(build_napcat_action_dispatcher(client)),
+        actions=AIRdapterActions(build_napcat_action_dispatcher(client)),
     )
 
 
@@ -316,7 +316,7 @@ def build_qq_adapter_runtime(
     *,
     public_asset_url_resolver: Callable[[str, str], str | None],
     adapter_id: str | None = None,
-) -> QQAdapterRuntime:
+) -> AIRdapterRuntime:
     """Build the one configured QQ adapter runtime; unsupported choices fail closed."""
 
     selected = _selected_adapter_id(adapter_id)
@@ -327,7 +327,7 @@ def build_qq_adapter_runtime(
     raise AssertionError('unreachable selected adapter')
 
 
-def register_active_qq_adapter_runtime(runtime: QQAdapterRuntime) -> QQAdapterRuntime:
+def register_active_qq_adapter_runtime(runtime: AIRdapterRuntime) -> AIRdapterRuntime:
     """Register the one selected runtime for framework action consumers.
 
     ``app.main`` constructs the runtime with its manifest-bound asset resolver.
@@ -335,7 +335,7 @@ def register_active_qq_adapter_runtime(runtime: QQAdapterRuntime) -> QQAdapterRu
     second provider client on their own.  The registration is intentionally
     process-local: an AIR container has exactly one selected adapter.
     """
-    if not isinstance(runtime, QQAdapterRuntime):
+    if not isinstance(runtime, AIRdapterRuntime):
         raise TypeError('active_adapter_runtime_invalid')
     global _ACTIVE_RUNTIME
     with _ACTIVE_RUNTIME_LOCK:
@@ -343,7 +343,7 @@ def register_active_qq_adapter_runtime(runtime: QQAdapterRuntime) -> QQAdapterRu
     return runtime
 
 
-def active_qq_adapter_runtime() -> QQAdapterRuntime:
+def active_qq_adapter_runtime() -> AIRdapterRuntime:
     """Return the process's explicitly registered selected adapter runtime."""
     with _ACTIVE_RUNTIME_LOCK:
         runtime = _ACTIVE_RUNTIME

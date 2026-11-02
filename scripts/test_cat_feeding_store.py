@@ -6,7 +6,7 @@ from pathlib import Path
 
 from plugins.economy.state import asset_service, merit_economy
 from plugins.economy import cat_feeding
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.economy import runtime_merit as merit_system
 
 

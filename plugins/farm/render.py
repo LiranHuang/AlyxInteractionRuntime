@@ -8,7 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.time_service import beijing_now
+from alyx_interaction_runtime.app.time_service import beijing_now
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 try:
     from PIL import Image, ImageDraw
@@ -27,9 +28,9 @@ else:  # pragma: no cover
 _W = 960
 _H = 540
 _MAX_BYTES = 500 * 1024
-_SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-_OUT_DIR = _SERVICE_ROOT / 'state' / 'farm_renders'
-_AVATAR_DIR = _SERVICE_ROOT / 'state' / 'farm_avatar_cache'
+_SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+_OUT_DIR = get_state_root() / 'plugins' / 'farm' / 'renders'
+_AVATAR_DIR = get_state_root() / 'plugins' / 'farm' / 'avatar_cache'
 _BG_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'bg'
 _CROP_SPRITE_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'crops' / 'sprites'
 _WEATHER_ICON_DIR = _SERVICE_ROOT / 'assets' / 'farm' / 'weather' / 'icons'
@@ -135,7 +136,7 @@ def _download_avatar(user_id: str) -> Path | None:
         f'https://q.qlogo.cn/headimg_dl?dst_uin={uid}&spec=640&img_type=jpg',
     ):
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-FarmRender/1.0'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'AlyxInteractionRuntime-FarmRender/1.0'})
             with urllib.request.urlopen(req, timeout=3) as resp:
                 raw = resp.read(1024 * 512)
             if len(raw) < 200:

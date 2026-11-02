@@ -8,8 +8,8 @@ from plugins.persona_progression import profile_state as ups
 from plugins.non_at_business.plugin import NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.persona_progression import plugin as persona_progression
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
-from qqa_core.plugin_host import PluginHost
+from alyx_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+from alyx_plugin_runtime.plugin_host import PluginHost
 from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
 
@@ -58,7 +58,7 @@ class PatchProfiles:
 
     def __enter__(self):
         ups.PROFILE_ROOT = self.root / 'profiles'
-        ups.LOG_PATH = self.root / 'qqagent.log'
+        ups.LOG_PATH = self.root / 'alyx.log'
 
     def __exit__(self, *args):
         ups.PROFILE_ROOT = self.old_root
@@ -99,7 +99,7 @@ def test_affinity_typed_failure_stops_the_manifest_selector_pass() -> None:
 
 def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_import() -> None:
     source = (Path(__file__).resolve().parents[1] / 'plugins' / 'non_at_business' / 'runtime.py').read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.audit_logger' not in source
+    assert 'alyx_interaction_runtime.app.audit_logger' not in source
 
     original_named_operation = non_at_group_commands._named_operation
     events: list[tuple[str, dict]] = []
@@ -114,8 +114,8 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
             audit=lambda event_type, **payload: events.append((event_type, dict(payload))),
         )))
         context = _ctx()
-        context['_qqa_internal_operation'] = 'non_at_business.admitted_ingress.v1'
-        context['_qqa_internal_payload'] = {'content': 'ordinary'}
+        context['_alyx_internal_operation'] = 'non_at_business.admitted_ingress.v1'
+        context['_alyx_internal_payload'] = {'content': 'ordinary'}
         result = plugin.on_message(PluginContext.from_legacy('ordinary', context))
     finally:
         non_at_group_commands._named_operation = original_named_operation
@@ -130,7 +130,7 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
 
     def capture_typed_operation(_name: str, _content: str, forwarded_context: dict):
         nested_contexts.append(dict(forwarded_context))
-        operation = forwarded_context.get('_qqa_internal_operation')
+        operation = forwarded_context.get('_alyx_internal_operation')
         return {'decision': {'outcome': 'pass'}}
 
     nested_context = _ctx()
@@ -138,15 +138,15 @@ def test_non_at_plugin_uses_best_effort_framework_audit_without_direct_app_impor
     nested_context['_plugin_dispatch_named'] = capture_typed_operation
     non_at_group_commands.orchestrate_ingress('ordinary', nested_context)
     typed_contexts = [
-        child['_qqa_internal_payload']['context']
+        child['_alyx_internal_payload']['context']
         for child in nested_contexts
-        if isinstance(child.get('_qqa_internal_payload'), dict)
-        and isinstance(child['_qqa_internal_payload'].get('context'), dict)
+        if isinstance(child.get('_alyx_internal_payload'), dict)
+        and isinstance(child['_alyx_internal_payload'].get('context'), dict)
     ]
     assert len(typed_contexts) >= 2
     assert all('_framework_audit' not in child for child in typed_contexts)
     assert all(
-        child.get('_qqa_internal_operation') != 'wotb.chat_gate_identity_check.v1'
+        child.get('_alyx_internal_operation') != 'wotb.chat_gate_identity_check.v1'
         for child in nested_contexts
     )
 
@@ -265,9 +265,9 @@ def main() -> None:
 
     source = Path(non_at_group_commands.__file__).read_text(encoding='utf-8')
     for retired in (
-        'from qq_agent_service.app.user_profile_service import',
-        'from qq_agent_service.app.snowluma_client import',
-        'from qq_agent_service.app.snowluma_account_runtime import',
+        'from alyx_interaction_runtime.app.user_profile_service import',
+        'from alyx_interaction_runtime.app.snowluma_client import',
+        'from alyx_interaction_runtime.app.snowluma_account_runtime import',
         'def _safe_affinity_self_try_handle',
         'def _extract_affinity_target_mentions',
         'def _resolve_affinity_target_display_name',

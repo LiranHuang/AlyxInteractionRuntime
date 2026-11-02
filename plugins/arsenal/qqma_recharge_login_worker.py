@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import arsenal_orders, qqma_recharge_queue
-from qq_agent_service.app.acl import role_members
-from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.qqma_desktop_action_runtime import persist_current_capture
+from alyx_interaction_runtime.app.acl import role_members
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.qqma_desktop_action_runtime import persist_current_capture
+from alyx_interaction_runtime.app.config_service import get_artifact_root, get_runner_request_root, get_state_root, get_windows_runtime_root
 from plugins.arsenal.qqma_recharge_post_action import (
     POST_ACTION_STABILIZE_SECONDS,
     wait_post_action_stabilize,
@@ -35,31 +36,32 @@ from plugins.arsenal.qqma_recharge_runner import (
 )
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-TASK_SCHEMA_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_qqma_task_schema.py'
-STORE_PAGE_RUNNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_store_page_runner.py'
-PURCHASE_PLANNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'
-GRID_OVERLAY_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_grid_overlay.py'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+TASK_SCHEMA_PATH = ALYX_ROOT / 'scripts/steam_wotb_qqma_task_schema.py'
+STORE_PAGE_RUNNER_PATH = ALYX_ROOT / 'scripts/steam_wotb_store_page_runner.py'
+PURCHASE_PLANNER_PATH = ALYX_ROOT / 'scripts/steam_wotb_purchase_planner.py'
+GRID_OVERLAY_PATH = ALYX_ROOT / 'scripts/steam_wotb_grid_overlay.py'
 QQMA_GRID_DEFAULT_ROWS = 16
 QQMA_GRID_DEFAULT_COLS = 24
-HUMAN_VERIFICATION_RUNNER_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_human_verification.py'
-WINDOWS_RUNNER_HOST_PATH = QQAGENT_ROOT / 'scripts/steam_wotb_windows_runner_host.py'
+HUMAN_VERIFICATION_RUNNER_PATH = ALYX_ROOT / 'scripts/steam_wotb_human_verification.py'
+WINDOWS_RUNTIME_ROOT = get_windows_runtime_root()
+WINDOWS_RUNTIME_SCRIPTS_ROOT = WINDOWS_RUNTIME_ROOT / 'scripts'
+WINDOWS_RUNNER_HOST_PATH = WINDOWS_RUNTIME_SCRIPTS_ROOT / 'steam_wotb_windows_runner_host.py'
+WINDOWS_LOGIN_SCRIPT_PATH = WINDOWS_RUNTIME_SCRIPTS_ROOT / 'steam_wotb_login_once.py'
 STEAM_WOTB_APP_ID = '444200'
-RUNTIME_LOCK_PATH = QQAGENT_ROOT / 'state' / 'qqma_recharge_runtime.lock'
+RUNTIME_LOCK_PATH = get_state_root() / 'qqma_recharge_runtime.lock'
 WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS = 900.0
 WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS = 12.0
 WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS = 5.0
 WINDOWS_RUNNER_PYTHON_LAUNCHER = "py"
 WINDOWS_RUNNER_PYTHON_VERSION = "-3.13"
-WINDOWS_REPO_ROOT_ENV = 'ALYX_WINDOWS_REPO_ROOT'
-WINDOWS_ARTIFACT_ROOT_ENV = 'ALYX_WINDOWS_ARTIFACT_ROOT'
-WINDOWS_RUNNER_REQUEST_ROOT_ENV = 'ALYX_WINDOWS_RUNNER_REQUEST_ROOT'
+RUNNER_REQUEST_ROOT_ENV = 'ALYX_RUNNER_REQUEST_ROOT'
 WINDOWS_RUNNER_BOOTSTRAP_POLL_SECONDS = 0.1
 
 
 def send_private_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
     """Load the optional notification layer only when a private notice is sent."""
-    from qq_agent_service.app.outbound_service import send_private_reply as outbound_send_private_reply
+    from alyx_interaction_runtime.app.outbound_service import send_private_reply as outbound_send_private_reply
 
     return outbound_send_private_reply(*args, **kwargs)
 
@@ -311,14 +313,41 @@ def _runner_host_is_ready(host_paths: dict[str, Path], *, max_age_seconds: float
     return age_seconds <= max_age_seconds
 
 
+def _runtime_token(path: Path) -> str:
+    resolved = path.resolve()
+    root = WINDOWS_RUNTIME_ROOT.resolve()
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError as exc:
+        raise RuntimeError(f'windows_runtime_path_outside_bundle:{resolved}') from exc
+    return '@runtime:' + relative.as_posix()
+
+
+def _artifact_token(path: Path) -> str:
+    resolved = path.resolve()
+    root = get_artifact_root().resolve()
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError as exc:
+        raise RuntimeError(f'windows_artifact_path_outside_instance:{resolved}') from exc
+    return '@artifact:' + relative.as_posix()
+
+
+def _wire_path(path: Path) -> str:
+    resolved = path.resolve()
+    for encoder in (_runtime_token, _artifact_token):
+        try:
+            return encoder(resolved)
+        except RuntimeError:
+            continue
+    raise RuntimeError(f'windows_path_not_instance_scoped:{resolved}')
+
+
 def _request_windows_process_start(
     *, kind: str, arguments: list[str], working_directory: str, stdout_path: Path, stderr_path: Path,
     stdin_text: str = '', timeout_seconds: float,
 ) -> dict[str, Any]:
-    root_text = str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip()
-    if not root_text:
-        raise RuntimeError(f'{WINDOWS_RUNNER_REQUEST_ROOT_ENV} is not configured')
-    request_root = Path(root_text)
+    request_root = get_runner_request_root()
     request_root.mkdir(parents=True, exist_ok=True)
     request_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     request_path = request_root / f'{request_id}.request.json'
@@ -330,8 +359,8 @@ def _request_windows_process_start(
         'executable': WINDOWS_RUNNER_PYTHON_LAUNCHER,
         'arguments': [str(item) for item in arguments],
         'working_directory': str(working_directory),
-        'stdout_path': _windows_path(stdout_path),
-        'stderr_path': _windows_path(stderr_path),
+        'stdout_path': _artifact_token(stdout_path),
+        'stderr_path': _artifact_token(stderr_path),
         'stdin_text': str(stdin_text),
         'created_at': datetime.now(timezone.utc).isoformat(),
     }
@@ -360,38 +389,21 @@ def _start_windows_runner_host(paths: dict[str, Path]) -> None:
             host_paths[key].unlink()
         except FileNotFoundError:
             pass
-    cwd = _windows_path(QQAGENT_ROOT)
+    cwd = _windows_path(WINDOWS_RUNTIME_ROOT)
     host_script = _windows_path(WINDOWS_RUNNER_HOST_PATH)
     session_root = _windows_path(host_paths['dir'])
-    request_root = str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip()
-    if request_root:
-        response = _request_windows_process_start(
-            kind='runner_host',
-            arguments=[WINDOWS_RUNNER_PYTHON_VERSION, host_script, '--session-root', session_root,
-                       '--idle-timeout-seconds', str(WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS)],
-            working_directory=cwd,
-            stdout_path=host_paths['stdout'], stderr_path=host_paths['stderr'],
-            timeout_seconds=WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS,
-        )
-        if not response.get('ok'):
-            raise RuntimeError(f'failed to start windows runner host: {response.get("error") or "broker_rejected"}')
-    else:
-        command_text = (
-            f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-            f'$p = Start-Process -FilePath {_ps_quote(WINDOWS_RUNNER_PYTHON_LAUNCHER)} '
-            f'-ArgumentList @({_ps_quote(WINDOWS_RUNNER_PYTHON_VERSION)}, {_ps_quote(host_script)}, "--session-root", {_ps_quote(session_root)}, "--idle-timeout-seconds", "{WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS}") '
-            f'-WorkingDirectory {_ps_quote(cwd)} -WindowStyle Hidden -PassThru; '
-            'Write-Output $p.Id; '
-            'exit 0'
-        )
-        host_paths['stdout'].parent.mkdir(parents=True, exist_ok=True)
-        with host_paths['stdout'].open('a', encoding='utf-8') as stdout_fh, host_paths['stderr'].open('a', encoding='utf-8') as stderr_fh:
-            result = subprocess.run(
-                [_powershell_bin(), '-NoProfile', '-Command', command_text],
-                stdout=stdout_fh, stderr=stderr_fh, text=True, encoding='utf-8', errors='replace', timeout=15,
-            )
-        if result.returncode != 0:
-            raise RuntimeError(f'failed to start windows runner host: returncode={result.returncode}')
+    response = _request_windows_process_start(
+        kind='runner_host',
+        arguments=[WINDOWS_RUNNER_PYTHON_VERSION, host_script, '--session-root', session_root,
+                   '--runtime-root', _windows_path(WINDOWS_RUNTIME_ROOT),
+                   '--artifact-root', _windows_path(get_artifact_root()),
+                   '--idle-timeout-seconds', str(WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS)],
+        working_directory=cwd,
+        stdout_path=host_paths['stdout'], stderr_path=host_paths['stderr'],
+        timeout_seconds=WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS,
+    )
+    if not response.get('ok'):
+        raise RuntimeError(f'failed to start windows runner host: {response.get("error") or "broker_rejected"}')
     deadline = time.monotonic() + WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if _runner_host_is_ready(host_paths, max_age_seconds=30.0):
@@ -471,50 +483,20 @@ def _stop_existing_wotb() -> list[dict[str, Any]]:
     return warnings
 
 
-def _configured_windows_path(path: Path | str) -> str:
-    """Project Docker repository/artifact paths onto the configured Windows roots."""
-    value = str(path).replace('\\', '/')
-    mappings = (
-        (str(QQAGENT_ROOT / 'artifacts').replace('\\', '/'), str(os.environ.get(WINDOWS_ARTIFACT_ROOT_ENV) or '').strip()),
-        (str(QQAGENT_ROOT).replace('\\', '/'), str(os.environ.get(WINDOWS_REPO_ROOT_ENV) or '').strip()),
-    )
-    for source, target in mappings:
-        if not target or (value != source and not value.startswith(source.rstrip('/') + '/')):
-            continue
-        suffix = value[len(source):].lstrip('/')
-        return str(Path(target) / Path(suffix)) if suffix else str(Path(target))
-    return ''
-
-
 def _windows_path(path: Path) -> str:
-    configured = _configured_windows_path(path)
-    if configured:
-        return configured
-    try:
-        result = subprocess.run(
-            ['wslpath', '-w', str(path)],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return str(path)
+    """Encode an instance-scoped path for broker-side root resolution."""
+    return _wire_path(Path(path))
 
 
 def _local_artifact_path(value: str) -> Path | None:
     text = str(value or '').strip().replace('\\', '/')
     if not text:
         return None
-    windows_artifact_root = str(os.environ.get(WINDOWS_ARTIFACT_ROOT_ENV) or '').strip().replace('\\', '/')
-    local_artifact_root = str(QQAGENT_ROOT / 'artifacts').replace('\\', '/')
-    if windows_artifact_root and (text == windows_artifact_root or text.startswith(windows_artifact_root.rstrip('/') + '/')):
-        suffix = text[len(windows_artifact_root):].lstrip('/')
-        text = str(Path(local_artifact_root) / Path(suffix)).replace('\\', '/') if suffix else local_artifact_root
+    if text.startswith('@artifact:'):
+        relative = Path(text.removeprefix('@artifact:'))
+        if relative.is_absolute() or '..' in relative.parts:
+            return None
+        return (get_artifact_root() / relative).resolve()
     drive_match = re.match(r'^([A-Za-z]):/(.+)$', text)
     if drive_match and os.name != 'nt':
         text = f'/mnt/{drive_match.group(1).lower()}/{drive_match.group(2)}'
@@ -528,7 +510,7 @@ def _local_artifact_path(value: str) -> Path | None:
             text = '/' + text[len(prefix):]
             break
     path = Path(text)
-    return path if path.is_absolute() else QQAGENT_ROOT / path
+    return path if path.is_absolute() else None
 
 
 def _normalize_local_artifact_paths(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1118,76 +1100,36 @@ def _run_windows_login(
     agent_review_path: Path | None = None,
     launch_game: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    cwd = _windows_path(QQAGENT_ROOT)
+    cwd = _windows_path(WINDOWS_RUNTIME_ROOT)
     timing = _windows_path(timing_path)
     prelaunch_warnings: list[dict[str, Any]] = []
-    if str(os.environ.get(WINDOWS_RUNNER_REQUEST_ROOT_ENV) or '').strip():
-        if launch_game:
-            launch = _request_windows_process_start(
-                kind='steam_launch', arguments=[f'steam://rungameid/{STEAM_WOTB_APP_ID}'],
-                working_directory=cwd, stdout_path=timing_path.with_suffix('.launch.stdout.log'),
-                stderr_path=timing_path.with_suffix('.launch.stderr.log'), timeout_seconds=15,
-            )
-            if not launch.get('ok'):
-                raise RuntimeError(f'windows runner broker failed to launch WOTB: {launch.get("error") or "broker_rejected"}')
-        arguments = [
-            WINDOWS_RUNNER_PYTHON_VERSION, _windows_path(QQAGENT_ROOT / 'scripts' / 'steam_wotb_login_once.py'),
-            '--window-title-keyword', 'Blitz', '--timing-output', timing,
-            '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))), '--wait-login-exit-timeout', '45',
-        ]
-        if str(target_server or '').strip():
-            arguments.extend(['--target-server', str(target_server).strip().lower()])
-        if agent_review_path:
-            arguments.extend(['--agent-review-output', _windows_path(agent_review_path)])
-        response = _request_windows_process_start(
-            kind='login', arguments=arguments, working_directory=cwd,
-            stdout_path=timing_path.with_suffix('.stdout.log'), stderr_path=timing_path.with_suffix('.stderr.log'),
-            stdin_text=f'{username}\n{password}\n', timeout_seconds=max(90, int(wait_launch_seconds) + 75),
-        )
-        result = subprocess.CompletedProcess(
-            args=[WINDOWS_RUNNER_PYTHON_LAUNCHER, *arguments], returncode=int(response.get('returncode') or 0),
-            stdout=str(response.get('stdout') or ''), stderr=str(response.get('stderr') or ''),
-        )
-        setattr(result, 'prelaunch_warnings', prelaunch_warnings)
-        return result
     if launch_game:
-        prelaunch_warnings = _stop_existing_wotb()
-        time.sleep(2)
-        subprocess.run(
-            [
-                _powershell_bin(),
-                '-NoProfile',
-                '-Command',
-                f'Start-Process {_ps_quote(f"steam://rungameid/{STEAM_WOTB_APP_ID}")}',
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            timeout=15,
-            check=False,
+        launch = _request_windows_process_start(
+            kind='steam_launch', arguments=[f'steam://rungameid/{STEAM_WOTB_APP_ID}'],
+            working_directory=cwd, stdout_path=timing_path.with_suffix('.launch.stdout.log'),
+            stderr_path=timing_path.with_suffix('.launch.stderr.log'), timeout_seconds=15,
         )
-    review_arg = f' --agent-review-output {_ps_quote(_windows_path(agent_review_path))}' if agent_review_path else ''
-    target_server_arg = f' --target-server {_cmd_quote(str(target_server).strip().lower())}' if str(target_server or '').strip() else ''
-    command = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        f'python scripts\\steam_wotb_login_once.py --window-title-keyword "Blitz" '
-        f'--timing-output {_ps_quote(timing)} '
-        f'--wait-login-ready-timeout {max(1, int(wait_launch_seconds))} '
-        f'--wait-login-exit-timeout 45{target_server_arg}{review_arg}; '
-        'exit $LASTEXITCODE'
+        if not launch.get('ok'):
+            raise RuntimeError(f'windows runner broker failed to launch WOTB: {launch.get("error") or "broker_rejected"}')
+    arguments = [
+        WINDOWS_RUNNER_PYTHON_VERSION, _windows_path(WINDOWS_LOGIN_SCRIPT_PATH),
+        '--window-title-keyword', 'Blitz', '--timing-output', timing,
+        '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))), '--wait-login-exit-timeout', '45',
+    ]
+    if str(target_server or '').strip():
+        arguments.extend(['--target-server', str(target_server).strip().lower()])
+    if agent_review_path:
+        arguments.extend(['--agent-review-output', _windows_path(agent_review_path)])
+    response = _request_windows_process_start(
+        kind='login', arguments=arguments, working_directory=cwd,
+        stdout_path=timing_path.with_suffix('.stdout.log'), stderr_path=timing_path.with_suffix('.stderr.log'),
+        stdin_text=f'{username}\n{password}\n', timeout_seconds=max(90, int(wait_launch_seconds) + 75),
     )
-    result = subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command],
-        input=f'{username}\n{password}\n',
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=max(90, int(wait_launch_seconds) + 75),
+    result = subprocess.CompletedProcess(
+        args=[WINDOWS_RUNNER_PYTHON_LAUNCHER, *arguments], returncode=int(response.get('returncode') or 0),
+        stdout=str(response.get('stdout') or ''), stderr=str(response.get('stderr') or ''),
     )
-    if prelaunch_warnings:
-        setattr(result, 'prelaunch_warnings', prelaunch_warnings)
+    setattr(result, 'prelaunch_warnings', prelaunch_warnings)
     return result
 
 
@@ -1243,24 +1185,7 @@ def _write_runner_history_command(paths: dict[str, Path], command: dict[str, Any
 
 
 def _run_windows_safe_action(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-    safe_action = command.get('safe_action') if isinstance(command.get('safe_action'), dict) else {}
-    safe_args = _safe_action_args(safe_action)
-    cwd = _windows_path(QQAGENT_ROOT)
-    quoted_args = ' '.join(_cmd_quote(str(item)) for item in safe_args)
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        f'python scripts\\steam_wotb_safe_action_plan.py {quoted_args} --execute --allow-non-payment-clicks; '
-        'exit $LASTEXITCODE'
-    )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=30,
-    )
+    raise RuntimeError('direct_windows_runner_execution_retired')
 
 
 def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -> subprocess.CompletedProcess[str]:
@@ -1350,117 +1275,11 @@ def _current_store_page_runner_metadata_path(paths: dict[str, Path]) -> Path | N
 
 
 def _run_windows_human_verification(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
-    captcha_text = str(command.get('captcha_text') or decision.get('captcha_text') or command.get('verification_text') or '').strip()
-    input_point = _agent_point_arg(decision, 'captcha_input_point', 'input_point', 'text_input_point')
-    confirm_point = _agent_point_arg(decision, 'confirm_button_point', 'confirm_point', 'submit_button_point')
-    cwd = _windows_path(QQAGENT_ROOT)
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        'python scripts\\steam_wotb_human_verification.py '
-        f'--window-title-keyword "Blitz" '
-        f'--input-point {_cmd_quote(input_point)} '
-        f'--confirm-button-point {_cmd_quote(confirm_point)}; '
-        'exit $LASTEXITCODE'
-    )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
-        input=captcha_text,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=30,
-    )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=45,
-    )
+    raise RuntimeError('direct_windows_runner_execution_retired')
 
 
 def _run_windows_capture_current_page_legacy(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
-    flow_state_path = paths.get('flow_state') or Path('.')
-    store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
-    cwd = _windows_path(QQAGENT_ROOT)
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        'python scripts\\steam_wotb_capture_sample.py '
-        '--page-type unknown '
-        '--window-title-keyword "Blitz" '
-        '--note "qqma_runner_post_action_observation" '
-        f'--output-dir {_cmd_quote(_windows_path(store_scans_dir))}; '
-        'exit $LASTEXITCODE'
-    )
-    command = [_powershell_bin(), '-NoProfile', '-Command', command_text]
-    started_at = time.time()
-    monotonic_started = time.perf_counter()
-    audit(
-        'qqma_recharge_capture_subprocess_started',
-        flow_state_path=str(flow_state_path),
-        store_scans_dir=str(store_scans_dir),
-        cwd=str(QQAGENT_ROOT),
-        started_at=started_at,
-        command_preview='python scripts\\steam_wotb_capture_sample.py --page-type unknown --window-title-keyword Blitz',
-    )
-    result = subprocess.run(
-        command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=30,
-    )
-    first_attempt_elapsed_ms = round((time.perf_counter() - monotonic_started) * 1000.0, 1)
-    stderr_text = str(result.stderr or '')
-    if result.returncode != 0 and 'UtilAcceptVsock' in stderr_text and 'accept4 failed 110' in stderr_text:
-        audit(
-            'qqma_recharge_capture_subprocess_retry_scheduled',
-            flow_state_path=str(flow_state_path),
-            store_scans_dir=str(store_scans_dir),
-            first_attempt_returncode=int(result.returncode),
-            first_attempt_elapsed_ms=first_attempt_elapsed_ms,
-            retry_reason='UtilAcceptVsock accept4 failed 110',
-        )
-        time.sleep(1.0)
-        retry_started_at = time.time()
-        retry_monotonic_started = time.perf_counter()
-        result = subprocess.run(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding='utf-8',
-            errors='replace',
-            timeout=30,
-        )
-        audit(
-            'qqma_recharge_capture_subprocess_retry_finished',
-            flow_state_path=str(flow_state_path),
-            store_scans_dir=str(store_scans_dir),
-            retry_started_at=retry_started_at,
-            retry_elapsed_ms=round((time.perf_counter() - retry_monotonic_started) * 1000.0, 1),
-            returncode=int(result.returncode),
-            stdout_len=len(str(result.stdout or '')),
-            stderr_len=len(str(result.stderr or '')),
-        )
-    audit(
-        'qqma_recharge_capture_subprocess_finished',
-        flow_state_path=str(flow_state_path),
-        store_scans_dir=str(store_scans_dir),
-        started_at=started_at,
-        elapsed_ms=round((time.perf_counter() - monotonic_started) * 1000.0, 1),
-        returncode=int(result.returncode),
-        stdout_len=len(str(result.stdout or '')),
-        stderr_len=len(str(result.stderr or '')),
-    )
-    return result
+    raise RuntimeError('direct_windows_runner_execution_retired')
 
 
 def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
@@ -1488,7 +1307,12 @@ def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.Comp
             store_scans_dir=str(store_scans_dir),
             reason=f'{exc.__class__.__name__}: {exc}',
         )
-        return _run_windows_capture_current_page_legacy(paths)
+        return subprocess.CompletedProcess(
+            args=['windows_runner_host', 'capture_current_page'],
+            returncode=1,
+            stdout='',
+            stderr=f'windows_runner_host_capture_unavailable:{exc.__class__.__name__}',
+        )
 
 
 def _persist_capture_metadata_enrichment(
@@ -1578,50 +1402,7 @@ def _run_windows_click_capture_point(
     *,
     action_label: str = 'dismiss_popup',
 ) -> subprocess.CompletedProcess[str]:
-    metadata_path = str(capture.get('metadata_path') or '').strip()
-    if not metadata_path:
-        raise RuntimeError('capture metadata_path is required for post-login click')
-    local_metadata = _local_artifact_path(metadata_path)
-    if not local_metadata:
-        raise RuntimeError('capture metadata_path cannot be resolved for post-login click')
-    grid_path = local_metadata.with_suffix('.click_grid.json')
-    grid_path.write_text(
-        json.dumps(
-            {
-                'cells': [
-                    {
-                        'id': 'post_login_click',
-                        'center': [int(relative_point[0]), int(relative_point[1])],
-                    }
-                ]
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + '\n',
-        encoding='utf-8',
-    )
-    cwd = _windows_path(QQAGENT_ROOT)
-    relative_arg = f'{int(relative_point[0])},{int(relative_point[1])}'
-    command_text = (
-        f'Set-Location -LiteralPath {_ps_quote(cwd)}; '
-        'python scripts\\steam_wotb_safe_action_plan.py '
-        f'--grid-json {_cmd_quote(_windows_path(grid_path))} '
-        f'--sample-metadata {_cmd_quote(_windows_path(local_metadata))} '
-        f'--action {_cmd_quote(action_label)} '
-        f'--relative-point {_cmd_quote(relative_arg)} '
-        '--execute --allow-non-payment-clicks; '
-        'exit $LASTEXITCODE'
-    )
-    return subprocess.run(
-        [_powershell_bin(), '-NoProfile', '-Command', command_text],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=30,
-    )
+    raise RuntimeError('direct_windows_runner_execution_retired')
 
 
 def _write_fast_flow_state(

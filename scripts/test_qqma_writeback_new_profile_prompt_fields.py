@@ -7,8 +7,8 @@ from pathlib import Path
 from plugins.economy.state import asset_service, merit_economy
 from plugins.economy import cat_feeding
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
 
 
 def _patch_state(root: Path):
@@ -23,7 +23,7 @@ def _patch_state(root: Path):
         merit_economy.LOCK_PATH,
     )
     ups.PROFILE_ROOT = root / 'profiles'
-    ups.LOG_PATH = root / 'qqagent.log'
+    ups.LOG_PATH = root / 'alyx.log'
     asset_service.ASSETS_PATH = root / 'assets.json'
     asset_service.LOCK_PATH = root / 'assets.lock'
     asset_service.LEGACY_WALLETS_PATH = root / 'wallets.json'

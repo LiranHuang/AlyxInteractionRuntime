@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.append(str(ROOT / 'qq_agent_service'))
+sys.path.append(str(ROOT / 'alyx_interaction_runtime'))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
 from plugins.interaction_trigger import image_sources as inbound_image_sources
@@ -22,7 +22,7 @@ def test_image_plugin_import_does_not_require_openclaw_backend() -> None:
     for key in ('OPENCLAW_CONFIG_PATH', 'OPENCLAW_BIN', 'ALYX_RUNTIME_ROOT'):
         env.pop(key, None)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    code = "import sys; import plugins.interaction_trigger.image_sources; assert 'qq_agent_service.app.openclaw_persistent_backend' not in sys.modules"
+    code = "import sys; import plugins.interaction_trigger.image_sources; assert 'alyx_interaction_runtime.app.openclaw_persistent_backend' not in sys.modules"
     subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, check=True)
 
 
@@ -43,7 +43,7 @@ def test_snowluma_mface_is_preserved_as_inbound_media() -> None:
 
 
 def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> None:
-    image = Path('/tmp/qqagent-inbound-sticker-media-test.gif')
+    image = Path('/tmp/alyx-inbound-sticker-media-test.gif')
     image.write_bytes(b'gif bytes')
     original_download = inbound_image_sources._download_inbound_image
     calls: list[str] = []
@@ -74,7 +74,7 @@ def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> No
 def test_media_materialization_ttl_and_context() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        old = root / 'qqagent-observed-old---image-0.jpg'
+        old = root / 'alyx-observed-old---image-0.jpg'
         old.write_bytes(b'old')
         os.utime(old, (1, 1))
         original = root / 'original.png'

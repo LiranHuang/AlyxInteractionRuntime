@@ -9,10 +9,10 @@ sys.path.insert(0, str(ROOT))
 
 from plugins.title import runtime as title_customization  # noqa: E402
 from plugins.title.plugin import TITLE_HANDLER_KEY, TitlePlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin']

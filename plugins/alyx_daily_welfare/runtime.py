@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from qqa_plugin_sdk import FrameworkBridge
-from qq_agent_service.app.audit_logger import audit, safe_group_id
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'alyx_daily_welfare'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+DEFAULT_STATE_DIR = get_state_root() / 'plugins' / 'alyx_daily_welfare'
 ALLOWED_MEDIA_ROOT = (SERVICE_ROOT / 'assets' / 'nfsw_image').resolve()
 DEFAULT_SCHEDULE = {'morning': '08:30', 'evening': '20:30'}
 _LOCK = threading.RLock()

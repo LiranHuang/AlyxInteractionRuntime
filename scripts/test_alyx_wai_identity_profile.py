@@ -7,7 +7,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG = ROOT / 'qq_agent_service/config/plugins.yaml'
+CONFIG = ROOT / 'alyx_interaction_runtime/config/plugins.yaml'
 PROFILE_NAMES = ('alyx_sfw', 'alyx_nsfw')
 REQUIRED_HAIR_TOKENS = (
     'very pale white-silver short airy rounded bob hair',

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.adapters.snowluma_inbound import SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE_ROOT)):
     while path in sys.path:
         sys.path.remove(path)
@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def _load_main():
-    module_name = 'qqa_app_main_for_snowluma_stale_replay_test'
+    module_name = 'alyx_app_main_for_snowluma_stale_replay_test'
     spec = importlib.util.spec_from_file_location(module_name, ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -109,7 +109,7 @@ def test_provider_admission_keeps_input_immutable_and_owns_rejection() -> None:
     assert admitted.outcome == 'accepted'
     assert admitted.account_generation == 8
     assert source == {'post_type': 'message', 'self_id': '2267236706', 'message_id': 'immutable-mid'}
-    assert admitted.event and admitted.event['_qqa_snowluma_account_generation'] == 8
+    assert admitted.event and admitted.event['_alyx_snowluma_account_generation'] == 8
 
     rejected = admit_snowluma_inbound(
         source,

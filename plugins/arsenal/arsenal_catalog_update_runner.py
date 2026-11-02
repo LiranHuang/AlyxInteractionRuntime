@@ -19,10 +19,11 @@ from zoneinfo import ZoneInfo
 
 from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
 from plugins.arsenal.launch_notice_gate import prepare_preview
-from qq_agent_service.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
-from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
+from alyx_interaction_runtime.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.config_service import get_artifact_root, get_state_root
+from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowluma_account_id
+from alyx_interaction_runtime.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
@@ -39,10 +40,10 @@ from plugins.arsenal.qqma_recharge_login_worker import (
     _run_windows_store_page_action,
     _visual_grid_for_screenshot,
 )
-from plugins.arsenal.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id, write_runner_status as _write_runner_status
+from plugins.arsenal.qqma_recharge_runner import ALYX_ROOT, safe_task_id, write_runner_status as _write_runner_status
 from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge, desktop_page_for_model
-from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
-from qq_agent_service.app.qqma_desktop_action_runtime import (
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
+from alyx_interaction_runtime.app.qqma_desktop_action_runtime import (
     current_capture_grid_path as _shared_current_capture_grid_path,
     execute_step as _execute_desktop_step,
     load_current_capture as _load_desktop_capture,
@@ -53,14 +54,14 @@ from qq_agent_service.app.qqma_desktop_action_runtime import (
 
 TASK_TYPE = 'arsenal_catalog_update_dispatch'
 SCHEMA_VERSION = 'arsenal_catalog_update_task_v2'
-RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts' / 'arsenal_catalog_update_runs'
+RUN_ARTIFACT_ROOT = get_artifact_root() / 'arsenal_catalog_update_runs'
 ACTIVE_RUN_PATH = arsenal_session_lifecycle.ACTIVE_RUN_PATH
-START_CLAIM_LOCK_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'start_claim.lock'
-CATALOG_CREDENTIAL_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'credentials.json'
-RUNTIME_CREDENTIAL_ROOT = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'runtime_credentials'
-FORCED_START_REQUEST_ROOT = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'forced_start_requests'
-FORCED_START_CONSUMED_ROOT = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'forced_start_consumed'
-MAINTENANCE_PAUSE_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'maintenance_pause.json'
+START_CLAIM_LOCK_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'start_claim.lock'
+CATALOG_CREDENTIAL_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'credentials.json'
+RUNTIME_CREDENTIAL_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'runtime_credentials'
+FORCED_START_REQUEST_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'forced_start_requests'
+FORCED_START_CONSUMED_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'forced_start_consumed'
+MAINTENANCE_PAUSE_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'maintenance_pause.json'
 TARGET_CATEGORIES = arsenal_catalog_update_recording.TARGET_SOURCE_CATEGORIES
 TARGET_CATEGORY_LABELS = tuple(arsenal_catalog.category_label(key) for key in TARGET_CATEGORIES)
 TARGET_CATEGORY_LABEL_BY_KEY = dict(zip(TARGET_CATEGORIES, TARGET_CATEGORY_LABELS))
@@ -1070,7 +1071,7 @@ def _start_catalog_update_unclaimed(
     stdout_path = paths['task_root'] / f'{safe}_runner_stdout.log'
     stderr_path = paths['task_root'] / f'{safe}_runner_stderr.log'
     env = os.environ.copy()
-    env['PYTHONPATH'] = str(QQAGENT_ROOT)
+    env['PYTHONPATH'] = str(ALYX_ROOT)
     cmd = [
         sys.executable,
         '-m',
@@ -1087,7 +1088,7 @@ def _start_catalog_update_unclaimed(
         with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
             proc = subprocess.Popen(
                 cmd,
-                cwd=str(QQAGENT_ROOT),
+                cwd=str(ALYX_ROOT),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=stdout_file,

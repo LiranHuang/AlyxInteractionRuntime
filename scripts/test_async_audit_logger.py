@@ -2,7 +2,7 @@ import json
 import time
 from pathlib import Path
 
-from qq_agent_service.app import audit_logger
+from alyx_interaction_runtime.app import audit_logger
 
 
 def test_audit_enqueue_is_nonblocking_and_flushes_in_order(tmp_path: Path, monkeypatch) -> None:

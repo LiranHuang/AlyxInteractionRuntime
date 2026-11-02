@@ -8,20 +8,20 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
+for path in (str(ROOT), str(ROOT / 'alyx_interaction_runtime')):
     while path in sys.path:
         sys.path.remove(path)
 sys.path.insert(0, str(ROOT))
-sys.path.insert(1, str(ROOT / 'qq_agent_service'))
+sys.path.insert(1, str(ROOT / 'alyx_interaction_runtime'))
 
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def _bridge(client, runtime_config: dict, feature_enabled) -> FrameworkBridge:
     return FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=ROOT,
-        service_root=ROOT / 'qq_agent_service',
+        service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value,
         audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value,
@@ -179,8 +179,8 @@ def run() -> dict:
                 return 'stopped'
 
         plugin._system_request_poller = Poller()
-        start = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION})).to_legacy()
-        stop = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION})).to_legacy()
+        start = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_START_OPERATION})).to_legacy()
+        stop = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': join_plugin.JOIN_WORKFLOWS_SYSTEM_REQUEST_POLL_STOP_OPERATION})).to_legacy()
         assert isinstance(start, dict) and start['decision'] == {'outcome': 'started'}, start
         assert isinstance(stop, dict) and stop['decision'] == {'outcome': 'stopped'}, stop
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from plugins.persona_progression import sticker_presentation
 
-MANIFEST_PATH = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'assets' / 'stickers' / 'manifest.json'
+MANIFEST_PATH = Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'assets' / 'stickers' / 'manifest.json'
 STICKER_ROOT = MANIFEST_PATH.parent
 ALYX_ROOT = STICKER_ROOT / 'alyx_self'
 ALLOWED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.gif'}

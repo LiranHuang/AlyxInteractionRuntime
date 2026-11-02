@@ -43,8 +43,8 @@ def _downstream_payload(value: Any) -> Any:
 def _named_operation(name: str, operation: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any] | None:
     routed = _dispatch_named_plugin(name, '', {
         **dict(context),
-        '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': _downstream_payload(payload),
+        '_alyx_internal_operation': operation,
+        '_alyx_internal_payload': _downstream_payload(payload),
     })
     decision = routed.get('decision') if isinstance(routed, dict) else None
     return dict(decision) if isinstance(decision, dict) else None

@@ -75,7 +75,7 @@ export async function runRechargeTool(action, payload, config = {}, options = {}
             payload,
         };
     }
-    const response = await fetchToolRequest("qqma_recharge_action", action, resolved.qqagentActionUrl, { action, ...payload }, timeoutMsForRechargeAction(action, resolved), options);
+    const response = await fetchToolRequest("qqma_recharge_action", action, resolved.alyxActionUrl, { action, ...payload }, timeoutMsForRechargeAction(action, resolved), options);
     const data = jsonObject(await response.json().catch(() => ({})));
     const result = jsonObject(data?.result);
     if (!response.ok || !data || !result) {

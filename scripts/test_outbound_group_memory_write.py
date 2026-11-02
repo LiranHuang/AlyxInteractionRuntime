@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 
-from qq_agent_service.app import outbound_service as outbound
+from alyx_interaction_runtime.app import outbound_service as outbound
 
 
 class FakeSnowluma:

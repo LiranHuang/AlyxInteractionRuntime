@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
+from alyx_interaction_runtime.app.mention_rendering import render_text_preserving_context_mentions
 
 
 def extract_textual_bot_mention(content: str) -> tuple[bool, str, str, str]:

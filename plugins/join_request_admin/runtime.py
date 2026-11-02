@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 from plugins.join_workflows import review
 
 

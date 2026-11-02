@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION = 'acl_admin.admitted_command_terminal.v1'
@@ -290,8 +290,8 @@ class AclAdminPlugin:
         }}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         request = dict(payload) if isinstance(payload, dict) else {}
         if operation == ACL_ADMIN_ADMITTED_COMMAND_TERMINAL_OPERATION:
             if self._classify(request) == {'outcome': 'pass'}:

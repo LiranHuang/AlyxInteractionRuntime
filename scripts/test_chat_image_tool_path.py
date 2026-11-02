@@ -4,13 +4,13 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from qq_agent_service.app import openclaw_persistent_backend as backend
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import router
 from plugins.interaction_trigger import image_sources as inbound_image_sources
 
 
 def test_image_context_plugin_projection_through_runtime() -> None:
-    from qqa_core.plugin_host import PluginHost, PluginManifest
+    from alyx_plugin_runtime.plugin_host import PluginHost, PluginManifest
 
     manifest = PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={
         'router_capabilities': [{'name': 'image-context', 'operation': 'interaction_trigger.image_context.v1'}],
@@ -32,8 +32,8 @@ def test_image_context_plugin_projection_through_runtime() -> None:
 
 
 def test_observed_image_routing_is_owned_by_interaction_trigger() -> None:
-    from qqa_core.plugin_host import PluginHost, PluginManifest
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_runtime.plugin_host import PluginHost, PluginManifest
+    from alyx_plugin_sdk import PluginContext
     from plugins.non_at_business.runtime import orchestrate_ingress
 
     host = PluginHost([PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={})])
@@ -60,7 +60,7 @@ def test_observed_image_routing_is_owned_by_interaction_trigger() -> None:
 
 
 def test_image_source_batch_is_owned_by_interaction_trigger() -> None:
-    from qqa_core.plugin_host import PluginHost, PluginManifest
+    from alyx_plugin_runtime.plugin_host import PluginHost, PluginManifest
 
     host = PluginHost([PluginManifest(name='interaction_trigger', module='plugins.interaction_trigger.plugin', factory='create_plugin', config={
         'router_capabilities': [{'name': 'image-context', 'operation': 'interaction_trigger.image_context.v1'}],
@@ -90,7 +90,7 @@ def test_image_source_batch_is_owned_by_interaction_trigger() -> None:
 
 
 def test_chat_image_sources_do_not_become_model_attachments() -> None:
-    image = Path('/tmp/qqagent-chat-image-tool-test.jpg')
+    image = Path('/tmp/alyx-chat-image-tool-test.jpg')
     image.write_bytes(b'fake image bytes')
 
     original_download = inbound_image_sources._download_inbound_image
@@ -132,7 +132,7 @@ def test_chat_image_sources_do_not_become_model_attachments() -> None:
     assert 'attachments' not in payload
     image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
     assert len(image_facts) == 1
-    assert image_facts[0]['path'].endswith('qqagent-chat-image-tool-test.jpg')
+    assert image_facts[0]['path'].endswith('alyx-chat-image-tool-test.jpg')
     assert image_facts[0]['image_context'] == 'current_user_message'
     assert image_facts[0]['is_quoted_image'] is False
     assert payload['image_content_review_required'] is True
@@ -204,7 +204,7 @@ def test_regular_worker_request_forwards_ten_image_tool_sources() -> None:
 
 
 def test_quoted_image_sources_are_marked_as_reference_images() -> None:
-    image = Path('/tmp/qqagent-quoted-image-tool-test.jpg')
+    image = Path('/tmp/alyx-quoted-image-tool-test.jpg')
     image.write_bytes(b'fake quoted image bytes')
 
     original_resolve = router._resolve_quoted_message
@@ -264,7 +264,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
     payload = captured['payload']
     image_facts = [x for x in payload['source_facts'] if x.get('type') == 'qq_chat_image_path']
     assert len(image_facts) == 1
-    assert image_facts[0]['path'].endswith('qqagent-quoted-image-tool-test.jpg')
+    assert image_facts[0]['path'].endswith('alyx-quoted-image-tool-test.jpg')
     assert image_facts[0]['image_context'] == 'quoted_message'
     assert image_facts[0]['is_quoted_image'] is True
     assert payload['image_tool_required'] is False
@@ -279,7 +279,7 @@ def test_quoted_image_sources_are_marked_as_reference_images() -> None:
 
 
 def test_qq_sticker_image_segments_are_forwarded_to_qqma_image_tool() -> None:
-    image = Path('/tmp/qqagent-sticker-image-tool-test.jpg')
+    image = Path('/tmp/alyx-sticker-image-tool-test.jpg')
     image.write_bytes(b'fake sticker bytes')
 
     original_download = inbound_image_sources._download_inbound_image

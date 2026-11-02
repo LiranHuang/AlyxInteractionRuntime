@@ -8,7 +8,7 @@ permissions:
   - arsenal.orders
   - arsenal.recharge
   - arsenal.manage
-state_dir: qq_agent_service/state/plugins/arsenal
+state_dir: plugins/arsenal
 config:
   legacy_handler: plugins.arsenal.runtime.try_handle
   scope:

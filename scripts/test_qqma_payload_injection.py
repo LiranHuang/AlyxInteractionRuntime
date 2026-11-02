@@ -8,17 +8,17 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
 from plugins.memory.group_memory import group_memory_path
-from qq_agent_service.app.openclaw_persistent_backend import (
+from alyx_interaction_runtime.app.openclaw_persistent_backend import (
     _build_worker_request,
     _extra_system_prompt_for_payload,
     _image_facts_for_payload,
     _message_text_for_payload,
 )
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
-from qq_agent_service.app import router
-from qq_agent_service.app.router import _build_qqma_prompt_payload
+from alyx_interaction_runtime.app import router
+from alyx_interaction_runtime.app.router import _build_qqma_prompt_payload
 from plugins.persona_progression.profile_state import get_affinity_context, load_user_profile, summarize_user_profile, user_profile_path
 
 
@@ -258,7 +258,7 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
             quoted_context='',
             **common,
         )
-    assert 'arsenal_qqa_tool' not in private_payload, 'retired router-owned arsenal field must not survive payload assembly'
+    assert 'arsenal_alyx_tool' not in private_payload, 'retired router-owned arsenal field must not survive payload assembly'
     private_fragments = [
         fragment for fragment in private_payload['plugin_prompt_fragments']
         if str(fragment.get('owner') or '') == 'arsenal'
@@ -282,7 +282,7 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
         quoted_context='VIII Caernarvon Action X 礼包 ¥46',
         **common,
     )
-    assert 'arsenal_qqa_tool' not in group_payload
+    assert 'arsenal_alyx_tool' not in group_payload
     group_fragments = [
         fragment for fragment in group_payload['plugin_prompt_fragments']
         if str(fragment.get('owner') or '') == 'arsenal'
@@ -316,10 +316,10 @@ def test_arsenal_commerce_fragment_uses_real_manifest_pipeline() -> None:
     ]
     assert tick_fragments == [], 'proactive ticks must not receive Arsenal commerce fragments'
 
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    assert 'arsenal_qqa_tool' not in router_source
-    assert '_arsenal_qqa_tool_context_lines' not in backend_source
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'arsenal_alyx_tool' not in router_source
+    assert '_arsenal_alyx_tool_context_lines' not in backend_source
     assert "plan.add('arsenal_tool'" not in backend_source
 
 
@@ -343,7 +343,7 @@ def main() -> None:
     main_group_message = _message_text_for_payload(main_group_payload)
     worker_req = _build_worker_request(group_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     traced_payload = build_payload(group_id='987654321')
-    traced_payload['_trace_id'] = 'qqa-test-trace-001'
+    traced_payload['_trace_id'] = 'alyx-test-trace-001'
     traced_worker_req = _build_worker_request(traced_payload, 45, 'agent:qqmanageragent:test', False, 'test', {'timeout_seconds': 45})
     tick_payload = build_payload(group_id='987654321')
     tick_payload['task_type'] = 'group_proactive_topic'
@@ -360,7 +360,7 @@ def main() -> None:
     assert group_system == '', 'normal group chat must not advertise the ambient tool inventory'
     assert 'extra_system_prompt' not in worker_req, 'normal worker request must not carry a tool trigger prompt'
     assert 'source_reply_delivery_mode' not in worker_req, 'normal worker request must not enable OpenClaw visible reply tool mode'
-    assert traced_worker_req.get('trace_id') == 'qqa-test-trace-001', 'worker request must preserve the ingress trace id'
+    assert traced_worker_req.get('trace_id') == 'alyx-test-trace-001', 'worker request must preserve the ingress trace id'
     assert 'memory_prompt_audit' not in worker_req, 'AIR must not emit a Memory-specific Worker diagnostic field'
     assert isinstance(worker_req.get('prompt_plan_audit'), dict), 'generic prompt-plan audit remains the sole core prompt diagnostic'
     assert tick_worker_req.get('source_reply_delivery_mode') != 'message_tool_only', 'group_proactive_topic tick should not enable interim message tool mode'
@@ -390,7 +390,7 @@ def main() -> None:
     assert _message_text_for_payload(built_private_sentinel_payload).count('【QQMA群管上下文】') == 0, 'built private sentinel payload must not inject group moderation context'
     assert 'Do not send an interim reply before every tool call or every small check' not in group_system, 'normal chat must not carry the tool-call interim contract'
     assert '## Channel-Native Output' in agent_prompt, 'QQMA JSON contract must live in AGENTS.md'
-    assert 'Required QQA keys: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
+    assert 'Required AIR keys: `user_id`, `message_id`, `reply`' in agent_prompt, 'QQMA JSON contract must require message_id'
     assert 'include `message_id` only for the exact source being answered' in agent_prompt, 'QQMA JSON contract must route quote replies by message_id'
     assert 'message_confidence' in agent_prompt, 'message_confidence schema/guidance missing from AGENTS.md'
     assert 'Ground mutable claims in profile/context/memory/tools' in agent_prompt, 'message confidence should require evidence checks'
@@ -702,8 +702,8 @@ def main() -> None:
     soul_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/SOUL.md').read_text(encoding='utf-8')
     alyx_image_skill = Path('/home/leon/.openclaw/skills/alyx-image-character-template/SKILL.md').read_text(encoding='utf-8')
     affinity_story_skill = Path('/home/leon/.openclaw/skills/qqma-affinity-story-contract/SKILL.md').read_text(encoding='utf-8')
-    project_agents = Path('/home/leon/OpenClawWorkspaces/QQAgent/AGENTS.md').read_text(encoding='utf-8')
-    ledger_cli = Path('/home/leon/OpenClawWorkspaces/QQAgent/scripts/artifact_ledger.py').read_text(encoding='utf-8')
+    project_agents = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/AGENTS.md').read_text(encoding='utf-8')
+    ledger_cli = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/scripts/artifact_ledger.py').read_text(encoding='utf-8')
     identity_prompt = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/IDENTITY.md').read_text(encoding='utf-8')
     legacy_agent_path = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/AGENT.md')
     legacy_agent_prompt = legacy_agent_path.read_text(encoding='utf-8') if legacy_agent_path.exists() else ''
@@ -737,7 +737,7 @@ def main() -> None:
     assert '本轮为私聊或无 group_id' not in private_message, 'private-turn no-group-memory noise should be omitted'
     assert 'group_memory_status: absent_for_private_turn' not in private_message, 'private-turn absent group memory status should be omitted'
 
-    assert '“你” means Alyx across QQMA/QQAgent helper layers' in agent_prompt, 'Alyx shared-identity invariant missing'
+    assert '“你” means Alyx across QQMA/AlyxInteractionRuntime helper layers' in agent_prompt, 'Alyx shared-identity invariant missing'
     assert 'Tool turns allow at most two short SOUL-authored interim messages' in agent_prompt, 'QQMA non-final tool progress cap missing'
     assert agent_prompt.count('Tool turns allow at most two short SOUL-authored interim messages') == 1, 'QQMA non-final tool progress rule should have one owner'
     assert 'skills/qqma-ironblood-group-moderation/SKILL.md' in agent_prompt, 'group moderation canonical skill instruction missing'
@@ -786,7 +786,7 @@ def main() -> None:
         'The only non-generation cases are an explicit text-only request, cancellation, meta/system/debug turn, unreachable ComfyUI, missing workflow',
         'Adult mode never extends to groups or other users',
         'never present image-only as completion',
-        'Snowluma/QQA final JSON `reply` contains exactly `MEDIA:<image-path>` followed by `AUDIO:<voice-path>`',
+        'Snowluma/AIR final JSON `reply` contains exactly `MEDIA:<image-path>` followed by `AUDIO:<voice-path>`',
     )
     for invariant in required_adult_invariants:
         assert invariant in agent_prompt, f'adult/private invariant missing: {invariant}'
@@ -830,7 +830,7 @@ def main() -> None:
     assert 'When the current turn requires Alyx\'s vulva to be visible' in alyx_image_skill, 'explicit anatomy visibility path missing from image owner'
     assert 'censored genitals, mosaic' in alyx_image_skill, 'adult image uncensored negative guard missing from image owner'
     assert len(agent_prompt) <= 17_500, 'stable QQMA AGENTS prompt exceeded the compact character budget'
-    assert 'QQAgent/QQA development runtime is deployed under WSL' not in agent_prompt
+    assert 'AlyxInteractionRuntime/AIR development runtime is deployed under WSL' not in agent_prompt
     assert 'Mandatory Engineering Integrity' not in agent_prompt
     assert 'Every synthesis call must provide exactly four bounded metadata fields' not in agent_prompt
     assert 'The complete wrapped value must not exceed 84 Unicode characters' not in agent_prompt
@@ -839,9 +839,9 @@ def main() -> None:
 
 
 def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.cosyvoice_tts.plugin import CosyVoiceTTSPlugin, _reply_strategy_prompt_lines
-    from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+    from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
 
     instance = CosyVoiceTTSPlugin()
     class Runtime:
@@ -873,11 +873,11 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
         if expected_mode: assert strategy['reply_mode'] == expected_mode
         assert render(payload) == result, 'retry must retain the same deterministic roll'
         if expected_key == 'batch_id':
-            assert '【QQA主动协作任务】' not in result
+            assert '【AIR主动协作任务】' not in result
             assert 'task_type: group_proactive_topic' not in result
             assert all(f['slot'] != 'tick_contract' for f in payload['plugin_prompt_fragments'])
 
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     def collect_context(payload):
         return {'fragments': collect_qqma_prompt_fragments(payload, runtime=Runtime()), 'source_facts': []}
     with patch.object(router, 'collect_qqma_prompt_contributions', side_effect=collect_context), \
@@ -897,7 +897,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
     generic_text = _message_text_for_payload(generic_task)
     assert generic_task['_prompt_plan']['scene'] == 'task'
     assert 'plugin context' in generic_text and 'generic task' in generic_text
-    assert '【QQA主动协作任务】' not in generic_text
+    assert '【AIR主动协作任务】' not in generic_text
     no_contributor = {'task_type': 'group_proactive_topic', 'current_user_message': 'bare task', 'plugin_prompt_fragments': []}
     assert _message_text_for_payload(no_contributor) == 'bare task'
 
@@ -906,7 +906,7 @@ def test_reply_strategy_roll_covers_direct_private_mentions_and_ticks() -> None:
 
 
 def test_identity_provider_receives_tick_and_observation_tasks() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     requests = []
     identity = {'user_id': '1001', 'augmentation': {'plugin_value': 'allowed'}}

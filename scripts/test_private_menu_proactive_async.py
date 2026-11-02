@@ -8,9 +8,9 @@ from plugins.arsenal.plugin import (
     _PRIVATE_MENU_PROACTIVE_QQMA_LOCK,
     _PRIVATE_MENU_PROACTIVE_QQMA_PENDING,
 )
-from qqa_core.plugin_host import LoadedPlugin, PluginHost
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
-from qq_agent_service.app import router
+from alyx_plugin_runtime.plugin_host import LoadedPlugin, PluginHost
+from alyx_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
+from alyx_interaction_runtime.app import router
 
 
 class _Framework:
@@ -42,8 +42,8 @@ def _private_entry_context(message_id: str) -> PluginContext:
     }
     return PluginContext.from_legacy('', {
         **payload,
-        '_qqa_internal_operation': ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION,
-        '_qqa_internal_payload': dict(payload),
+        '_alyx_internal_operation': ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION,
+        '_alyx_internal_payload': dict(payload),
     })
 
 

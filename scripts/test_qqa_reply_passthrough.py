@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata, normalize_outbound_reply
-from qq_agent_service.app import outbound_service as outbound
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata, normalize_outbound_reply
+from alyx_interaction_runtime.app import outbound_service as outbound
 
 
 def test_runtime_reply_passthrough_keeps_qqma_output_intact():
@@ -86,4 +86,4 @@ if __name__ == '__main__':
     test_runtime_reply_passthrough_only_unwraps_shell_and_silence()
     test_audio_reply_keeps_ordered_media_directives_and_preserves_metadata()
     test_all_text_outbound_entrypoints_suppress_silence_tokens()
-    print('OK: QQA reply passthrough verified')
+    print('OK: AIR reply passthrough verified')

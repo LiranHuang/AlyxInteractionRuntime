@@ -4,28 +4,28 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from plugins.memory.user_memory import UserMemoryEntry
 import plugins.memory.forward_incident_index as incidents
 import plugins.memory.assemble_qqma_memory_prompt as assembler
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.memory.plugin import FORWARD_INCIDENT_OPERATION, MemoryPlugin
 import plugins.memory.plugin as memory_plugin_module
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_sdk import PluginContext
 
 
 def main() -> None:
     assert prompt_message_id('-1475842765') == '-1475842765'
     assert prompt_message_id('snowluma-in--505693051') == '-505693051'
-    assert prompt_message_id('qqa-in-internal') == ''
+    assert prompt_message_id('alyx-in-internal') == ''
 
     captured_incident: dict = {}
     original_record = memory_plugin_module.record_forward_incident
     try:
         memory_plugin_module.record_forward_incident = lambda **kwargs: captured_incident.update(kwargs) or {'recorded': True, 'event_id': 'incident-1'}  # type: ignore[assignment]
         result = MemoryPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': FORWARD_INCIDENT_OPERATION,
+            '_alyx_internal_payload': {
                 'user_id': '1239258344', 'group_id': '111840729', 'message_id': '-1475842765',
                 'text': '[合并转发聊天记录] 证据', 'forward_ids': ['fwd-a'], 'observed_at': '2026-10-04T09:24:32+02:00',
             },
@@ -33,8 +33,8 @@ def main() -> None:
         assert isinstance(result, dict) and result.get('decision') == {'outcome': 'success', 'wrote': True}
         assert captured_incident['forward_ids'] == ['fwd-a']
         invalid = MemoryPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
-            '_qqa_internal_payload': {'forward_ids': 'fwd-a'},
+            '_alyx_internal_operation': FORWARD_INCIDENT_OPERATION,
+            '_alyx_internal_payload': {'forward_ids': 'fwd-a'},
         })).to_legacy()
         assert isinstance(invalid, dict) and invalid.get('decision') == {'outcome': 'success', 'wrote': False}
     finally:
@@ -44,8 +44,8 @@ def main() -> None:
     disabled = MemoryPlugin(config={'scope': {'default': 'enabled', 'disabled_groups': ['111840729']}})
     disabled.record_forward_incident = lambda _payload: (_ for _ in ()).throw(AssertionError('disabled group must not be recorded'))
     result = disabled.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': FORWARD_INCIDENT_OPERATION,
-        '_qqa_internal_payload': {'group_id': '111840729', 'forward_ids': ['fwd-a']},
+        '_alyx_internal_operation': FORWARD_INCIDENT_OPERATION,
+        '_alyx_internal_payload': {'group_id': '111840729', 'forward_ids': ['fwd-a']},
     })).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'wrote': False}
     source = Path(router.__file__).read_text(encoding='utf-8')

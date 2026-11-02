@@ -173,9 +173,9 @@ test('business task keeps its scoped DSH tool while task and reply ownership sta
   const business = {
     tasks: ['arsenal_catalog_update_dispatch'],
     moduleRoot: fileURLToPath(new URL('../../plugins/qqma-recharge-action/dist/', import.meta.url)),
-    imageRoots: [fileURLToPath(new URL('../../qq_agent_service/static/join/', import.meta.url))],
+    imageRoots: [fileURLToPath(new URL('../../alyx_interaction_runtime/static/join/', import.meta.url))],
     api: {
-      qqagentActionUrl: 'http://127.0.0.1/recharge',
+      alyxActionUrl: 'http://127.0.0.1/recharge',
       arsenalCatalogActionUrl: 'http://127.0.0.1/catalog',
       recordingProductUrl: 'http://127.0.0.1/record',
     },

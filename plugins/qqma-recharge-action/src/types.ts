@@ -65,6 +65,6 @@ export type ArsenalCatalogToolParams =
 export type ArsenalCatalogToolPayload = ArsenalCatalogToolParams extends infer Param
   ? Param extends { action: ArsenalCatalogAction } ? Omit<Param, "action"> : never
   : never;
-export type RechargePluginConfig = { qqagentActionUrl?: string; arsenalCatalogActionUrl?: string; recordingProductUrl?: string; timeoutMs?: number; logoutTimeoutMs?: number; dryRun?: boolean };
+export type RechargePluginConfig = { alyxActionUrl?: string; arsenalCatalogActionUrl?: string; recordingProductUrl?: string; timeoutMs?: number; logoutTimeoutMs?: number; dryRun?: boolean };
 export type RechargeClientOptions = { signal?: AbortSignal; fetchImpl?: typeof fetch; toolCallId?: string };
 export type JsonObject = Record<string, unknown>;

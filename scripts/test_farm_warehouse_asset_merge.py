@@ -63,7 +63,7 @@ def test_advanced_processed_recipes_scale_material_complexity_and_price():
 
 
 def test_processed_farm_item_icons_have_transparent_backgrounds():
-    asset_dir = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'assets' / 'farm' / 'asset_items'
+    asset_dir = Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'assets' / 'farm' / 'asset_items'
     missing_alpha: list[str] = []
     opaque_corners: list[str] = []
     for path in sorted(asset_dir.glob('processed_*.png')):

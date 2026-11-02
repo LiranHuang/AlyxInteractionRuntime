@@ -15,13 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import arsenal_catalog, arsenal_steam_balance
-from qq_agent_service.app.audit_logger import audit, preview_text
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text
 from plugins.economy.state.merit_economy import EconomyError, fund_refund_user
-from plugins.economy.state.merit_ledger import STATE_DIR
+from alyx_interaction_runtime.app.config_service import get_state_root
 from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet, grant_merit
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.time_service import beijing_iso
 
-ARSENAL_DIR = STATE_DIR / 'arsenal'
+ARSENAL_DIR = get_state_root() / 'merit' / 'arsenal'
 ORDERS_PATH = ARSENAL_DIR / 'orders.json'
 SESSIONS_PATH = ARSENAL_DIR / 'user_sessions.json'
 AUDIT_PATH = ARSENAL_DIR / 'audit.jsonl'
@@ -184,7 +184,7 @@ def _existing_qqma_recharge_dispatch(order_id: str) -> dict[str, Any] | None:
 
 
 def _secret() -> bytes:
-    env = str(os.getenv('QQAGENT_ARSENAL_SECRET') or '').strip()
+    env = str(os.getenv('ALYX_ARSENAL_SECRET') or '').strip()
     if env:
         return hashlib.sha256(env.encode('utf-8')).digest()
     ARSENAL_DIR.mkdir(parents=True, exist_ok=True)
@@ -1006,7 +1006,7 @@ def build_qqma_recharge_dispatch(
         },
         'final_purchase_execution': final_purchase_execution,
         'credential_resolution': {
-            'owner': 'QQAgent arsenal_orders',
+            'owner': 'AlyxInteractionRuntime arsenal_orders',
             'order_id': source_order_id,
             'password_ciphertext_present': True,
         },
@@ -1015,7 +1015,7 @@ def build_qqma_recharge_dispatch(
             'runner_role': 'tool_host',
             'default_flow_line': '完整自主代充流程',
             'parallel_flow_lines': ['完整自主代充流程', 'QQMA介入代充流程'],
-            'flow': 'QQA confirms order and creates one dispatch contract that can launch either the default autonomous full recharge flow or the parallel QQMA intervention recharge flow.',
+            'flow': 'AIR confirms order and creates one dispatch contract that can launch either the default autonomous full recharge flow or the parallel QQMA intervention recharge flow.',
         },
         'recharge_flow_mode': str(flow_mode or 'autonomous_full_recharge_flow'),
         'qqma_runner_control': qqma_recharge_runner.build_runner_control_contract(task_id, source_order_id),

@@ -1,6 +1,6 @@
 # Niuniu Plugin
 
-Top-level QQA plugin for Niuniu duel commands.
+Top-level AIR plugin for Niuniu duel commands.
 
 This plugin owns Niuniu profile, duel, ranking, item, title, bounty, reset, and related game commands. It is a peer plugin under `plugins/niuniu`, not a child of `plugins/group_games`.
 
@@ -19,4 +19,4 @@ scope:
 
 ## Admin Surface
 
-The plugin exposes an `admin_schema()` for the QQAgent frontend. The planned page should manage group scope, item price mode, win judgement mode, balance profile, and state inspection actions.
+The plugin exposes an `admin_schema()` for the AlyxInteractionRuntime frontend. The planned page should manage group scope, item price mode, win judgement mode, balance profile, and state inspection actions.

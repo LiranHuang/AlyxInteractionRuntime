@@ -12,7 +12,7 @@ from typing import Any
 from plugins.economy.state.merit_ledger import STATE_DIR, append_audit
 from plugins.economy.state import asset_service
 from plugins.economy.state.merit_wallet import grant_merit
-from qq_agent_service.app.time_service import beijing_iso, beijing_now
+from alyx_interaction_runtime.app.time_service import beijing_iso, beijing_now
 
 ECONOMY_PATH = STATE_DIR / 'economy_accounts.json'
 LOCK_PATH = STATE_DIR / 'economy_accounts.lock'

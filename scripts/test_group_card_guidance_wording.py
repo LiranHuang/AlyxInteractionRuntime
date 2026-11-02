@@ -1,4 +1,4 @@
-from qq_agent_service.app.config_service import load_runtime_config
+from alyx_interaction_runtime.app.config_service import load_runtime_config
 from plugins.join_workflows import welcome as join_welcome
 from plugins.wotb import runtime as wotb_stats
 

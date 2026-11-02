@@ -10,18 +10,18 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path('/home/leon/OpenClawWorkspaces')
-QQAGENT_ROOT = ROOT / 'QQAgent'
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+ALYX_ROOT = ROOT / 'AlyxInteractionRuntime'
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
-from qq_agent_service.app.openclaw_persistent_backend import generate_reply_via_persistent_session
-from qq_agent_service.app.user_memory_service import parse_user_memory_entries
+from alyx_interaction_runtime.app.openclaw_persistent_backend import generate_reply_via_persistent_session
+from alyx_interaction_runtime.app.user_memory_service import parse_user_memory_entries
 
 ROOT = Path('/home/leon/OpenClawWorkspaces')
 MEM = ROOT / 'QQManagerAgent/memory'
 MEM_DIR = MEM / 'user_memories'
 PROF_DIR = MEM / 'user_profiles'
-LOG = ROOT / 'QQAgent/qq_agent_service/logs/qqagent.log'
+LOG = ROOT / 'AlyxInteractionRuntime/alyx_interaction_runtime/logs/alyx.log'
 
 
 def now_iso() -> str:

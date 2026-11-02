@@ -7,12 +7,12 @@ import os
 import re
 import subprocess
 from pathlib import Path, PurePosixPath
-from qq_agent_service.app.qq_at_mentions import QQ_AT_RE
+from alyx_interaction_runtime.app.qq_at_mentions import QQ_AT_RE
 
 
 def public_asset_base_url() -> str:
     """Origin used only with a manifest-authorized local public asset."""
-    return str(os.environ.get('QQAGENT_PUBLIC_ASSET_BASE_URL') or 'http://host.docker.internal:18910').strip().rstrip('/')
+    return str(os.environ.get('ALYX_PUBLIC_ASSET_BASE_URL') or 'http://host.docker.internal:18910').strip().rstrip('/')
 
 SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
 
@@ -258,7 +258,7 @@ class SnowlumaAdapter:
                 'error': 'invalid_outbound_payload',
             }
 
-        from qq_agent_service.app.snowluma_client import get_snowluma_client
+        from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
         result = await asyncio.to_thread(
             get_snowluma_client().call_api,
             'send_msg',

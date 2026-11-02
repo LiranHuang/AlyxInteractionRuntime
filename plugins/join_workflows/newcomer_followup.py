@@ -5,12 +5,14 @@ import json
 import re
 import time
 from pathlib import Path
+
+from alyx_interaction_runtime.app.runtime_paths import state_root
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_PATH = SERVICE_ROOT / 'state/join_request/newcomer_followups.json'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_PATH = state_root() / 'join_request' / 'newcomer_followups.json'
 FOLLOWUP_TTL_SECONDS = 24 * 60 * 60
 NEWCOMER_NON_AT_MAX_SUBMISSIONS = 5
 NEWCOMER_LOW_SIGNAL_PATTERN = re.compile(r'^(好|好的?|(好滴)+|好嘞|嗯|哦|行|草|笑死|哈哈+|hhh+|6+|来了|在|不是|没有|可以|谢谢|谢了|收到|ok|OK|牛逼|nb|乐)$', re.I)
@@ -177,7 +179,7 @@ def submit_join_notice(*, group_id: str, user_id: str, event_id: str, welcome_te
             f'请 Alyx 在本群绑定的 QQMA session 里主动跟进新人入群，简短欢迎、提醒修改群名片为“{card_hint}”，补一句“需要氪金可以私聊我哦”，并邀请新人有问题直接说。'
         )
     if welcome_text:
-        content += f'\nQQA已经发送的欢迎语：{welcome_text}'
+        content += f'\nAIR已经发送的欢迎语：{welcome_text}'
     remark = re.sub(r'\s+', ' ', str(join_request_comment or '').strip())
     if remark:
         content += f'\n入群申请备注（仅供理解新人来意，不要原文复述或泄露不必要隐私）：{remark[:300]}'

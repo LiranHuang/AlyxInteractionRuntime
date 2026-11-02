@@ -9,9 +9,9 @@ from plugins.acl_admin.plugin import (
     ACL_ADMIN_NON_AT_HANDLE_OPERATION,
     AclAdminPlugin,
 )
-from qq_agent_service.app import router
-from qqa_plugin_sdk import PluginContext
-from qqa_core import PluginRuntime
+from alyx_interaction_runtime.app import router
+from alyx_plugin_sdk import PluginContext
+from alyx_plugin_runtime import PluginRuntime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +33,8 @@ class Patch:
 
 def _decision(plugin: AclAdminPlugin, operation: str, payload: dict) -> dict:
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': operation,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': operation,
+        '_alyx_internal_payload': payload,
     })).to_legacy()
     assert isinstance(result, dict) and isinstance(result.get('decision'), dict)
     return result['decision']
@@ -48,7 +48,7 @@ def test_admitted_terminal_command_is_plugin_owned_and_strict() -> None:
             'outcome': 'handled', 'reply': '列表', 'audit_events': [],
         }
     source = Path(acl_plugin_module.__file__).read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.acl' not in source
+    assert 'alyx_interaction_runtime.app.acl' not in source
     assert 'def _parse_acl_command(' in source
     assert 'acl_admin.classify_command.v1' not in source
     assert 'acl_admin.handle_command.v1' not in source
@@ -160,7 +160,7 @@ def test_acl_plugin_owns_every_non_at_acl_command_and_preserves_audit() -> None:
 
 
 def test_configured_acl_admin_target_load_has_no_wotb_dependency() -> None:
-    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
+    runtime = PluginRuntime(config_path=ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     host = runtime.host()
     manifest = next(item for item in host.manifests if item.name == 'acl_admin')
     assert manifest.depends_on == []

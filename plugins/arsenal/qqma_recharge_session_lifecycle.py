@@ -17,13 +17,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app import alyx_session_cli as session_cli
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.config_service import get_state_root
+from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 from plugins.arsenal import qqma_desktop_lane
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-STATE_DIR = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'qqma_recharge_session_lifecycle'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+STATE_DIR = get_state_root() / 'qqma_recharge_session_lifecycle'
 STATE_PATH = STATE_DIR / 'fixed_lane.json'
 RUNS_DIR = STATE_DIR / 'runs'
 LOCK_PATH = STATE_DIR / 'fixed_lane.lock'

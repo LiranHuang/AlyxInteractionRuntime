@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state' / 'group_level_quota'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = get_state_root() / 'plugins' / 'economy' / 'group_level_quota'
 USAGE_PATH = STATE_DIR / 'usage.json'
 CACHE_PATH = STATE_DIR / 'member_level_cache.json'
 CACHE_TTL_SECONDS = 6 * 3600

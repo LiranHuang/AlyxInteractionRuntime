@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.title import runtime as title_customization
 
 
@@ -22,7 +22,7 @@ class TitlePlugin:
         title_customization.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        if str(context.extras.get('_qqa_internal_operation') or '') == 'title.product_catalog.v1':
+        if str(context.extras.get('_alyx_internal_operation') or '') == 'title.product_catalog.v1':
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'products': self.product_catalog()}})
         legacy_context = context.to_legacy()
         text = str(context.content or '').strip()

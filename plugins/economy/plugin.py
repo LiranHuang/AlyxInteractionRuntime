@@ -3,9 +3,9 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qqa_plugin_sdk.economy import EconomyInsufficientFunds
-from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk.economy import EconomyInsufficientFunds
+from alyx_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.economy.qqma_quota_overage import (
     charge_daily_qqma_access,
     charge_qqma_extra_usage,
@@ -714,10 +714,10 @@ class EconomyPlugin:
         return PluginResult.pass_(plugin=self.name, reason='no_economy_handler_matched')
 
     def _handle_qqma_operation(self, context: PluginContext) -> PluginResult | None:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if not operation:
             return None
-        payload = context.extras.get('_qqa_internal_payload')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation in {ECONOMY_MAINTENANCE_START_OPERATION, ECONOMY_MAINTENANCE_STOP_OPERATION}:
             try:
@@ -860,7 +860,7 @@ class EconomyPlugin:
             'status': {
                 'handlers': list(ECONOMY_HANDLER_KEYS),
                 'state_dir': str(self.services.state_dir or ''),
-                'economy_service': 'qqa_plugin_sdk.EconomyService',
+                'economy_service': 'alyx_plugin_sdk.EconomyService',
             },
         }
 

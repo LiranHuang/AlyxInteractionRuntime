@@ -415,7 +415,7 @@ def test_gateway_terminal_receipt_waits_for_incomplete_terminal_facts(changes) -
 
 
 def test_process_all_waits_for_running_gateway_then_advances_after_same_run_done(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     archive = tmp_path / 'official-archive.zst'
@@ -457,7 +457,7 @@ def test_process_all_waits_for_running_gateway_then_advances_after_same_run_done
 
 
 def test_competing_coordinator_skips_a_live_delete_rpc_without_marking_unknown(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     archive = tmp_path / 'official-archive.zst'
@@ -536,7 +536,7 @@ def test_run_execution_lock_is_visible_to_another_process(tmp_path, monkeypatch)
 
 
 def test_unlocked_orphaned_inflight_becomes_unknown_without_an_automatic_delete(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
@@ -609,7 +609,7 @@ def test_late_air_model_final_preserves_the_prior_gateway_terminal_audit() -> No
 @pytest.mark.parametrize('terminal_status', ['killed', 'done'])
 def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, monkeypatch, failure, terminal_status):
     from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     root = tmp_path / 'artifacts'
@@ -1005,7 +1005,7 @@ def _bootstrap_reconciliation_fixture(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_live_unbound_bootstrap_is_not_released(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
     with patch.object(openclaw_cli, 'describe_session_identity') as describe:
@@ -1017,7 +1017,7 @@ def test_live_unbound_bootstrap_is_not_released(tmp_path, monkeypatch) -> None:
 
 
 def test_dead_unbound_bootstrap_without_session_releases_exact_epoch(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
@@ -1046,7 +1046,7 @@ def test_dead_unbound_bootstrap_without_session_releases_exact_epoch(tmp_path, m
 def test_dead_unbound_bootstrap_holds_when_session_absence_is_unproven(
     tmp_path, monkeypatch, describe_result, error, state,
 ) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
@@ -1079,7 +1079,7 @@ def test_held_unbound_bootstrap_releases_after_operator_proves_session_absent(tm
 
 
 def test_unbound_bootstrap_reconciliation_rejects_wrong_epoch_and_bound_identity(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
@@ -1135,7 +1135,7 @@ def test_delete_timeout_remains_unknown_and_restart_never_blind_retries() -> Non
 
 
 def test_unknown_retry_reuses_the_immutable_request_without_rebinding() -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1209,7 +1209,7 @@ def test_gateway_unreachable_delete_failure_is_retryable_with_bounded_backoff(
 
 
 def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_returns(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     active = tmp_path / 'active.json'
@@ -1266,7 +1266,7 @@ def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_retu
 
 
 def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     active = tmp_path / 'active.json'
@@ -1329,7 +1329,7 @@ def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(t
 
 
 def test_changed_timestamp_cas_rebuilds_once_after_exact_terminal_readback(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     archive = tmp_path / 'official-archive.zst'
@@ -1442,7 +1442,7 @@ def test_changed_timestamp_cas_refresh_is_bounded_and_unknown_results_never_refr
 
 
 def test_changed_timestamp_cas_readback_failure_keeps_the_original_hold(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
@@ -1472,7 +1472,7 @@ def test_changed_timestamp_cas_readback_failure_keeps_the_original_hold(tmp_path
 
 
 def test_operator_can_reverify_only_a_held_explicit_cas_rejection(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
@@ -1503,7 +1503,7 @@ def test_operator_can_reverify_only_a_held_explicit_cas_rejection(tmp_path, monk
 def test_operator_reverify_cleans_failed_air_model_final_cas_hold_and_releases_lease(
         tmp_path, monkeypatch) -> None:
     from plugins.arsenal import arsenal_catalog
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -1569,7 +1569,7 @@ def test_operator_reverify_cleans_failed_air_model_final_cas_hold_and_releases_l
 
 @pytest.mark.parametrize('tampered', ['final_apply', 'logout'])
 def test_operator_cas_reverify_rejects_preexisting_immutable_business_tamper(tmp_path, monkeypatch, tampered) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     monkeypatch.setattr(lifecycle, 'LIFECYCLE_ROOT', state)
@@ -1600,7 +1600,7 @@ def test_operator_cas_reverify_rejects_preexisting_immutable_business_tamper(tmp
 
 def _authorized_cas_preservation_window(tmp_path: Path, monkeypatch):
     from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     catalog = tmp_path / 'catalog.json'
@@ -1700,11 +1700,11 @@ def test_authorized_cas_window_holds_when_any_preserved_fact_changes(tmp_path, m
 @pytest.mark.parametrize('terminal_status,writer', [('idle', ''), ('done', ''), ('done', 'turn-1')])
 def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_status, writer) -> None:
     from plugins.arsenal import arsenal_catalog_update_runner as runner
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     # Check the real module relationship before substituting isolated paths.
     assert runner.ACTIVE_RUN_PATH is lifecycle.ACTIVE_RUN_PATH
-    assert runner.ACTIVE_RUN_PATH == runner.QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
+    assert runner.ACTIVE_RUN_PATH == runner.ALYX_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         state = root / 'lifecycle'
@@ -1774,7 +1774,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
 
 @pytest.mark.parametrize('stable_other', [True, False])
 def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1830,7 +1830,7 @@ def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) 
 
 
 def test_operator_revalidates_legacy_success_hold_without_second_delete() -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1929,7 +1929,7 @@ def test_failed_notice_snapshot_accepts_safe_preview_retry_progress(tmp_path) ->
 
 def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch) -> None:
     from plugins.arsenal import arsenal_catalog
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -1994,7 +1994,7 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
 
 def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_path, monkeypatch) -> None:
     from plugins.arsenal import arsenal_catalog
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -2059,7 +2059,7 @@ def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_pa
 
 def test_coordinator_detects_outputless_gateway_failure_and_uses_existing_cleanup_path(tmp_path, monkeypatch) -> None:
     from plugins.arsenal import arsenal_catalog
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -2152,7 +2152,7 @@ def _write_rotation_archive(
 
 
 def _rotation_fixture(tmp_path: Path, monkeypatch, *, record_owner: str = 'operator') -> dict[str, Path]:
-    from qq_agent_service.app import config_service
+    from alyx_interaction_runtime.app import config_service
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -2200,7 +2200,7 @@ def _reconcile_rotation(paths: dict[str, Path], *, operator: str = 'operator', a
 
 
 def test_operator_database_rotation_reconciles_only_config_bound_archived_identity(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _rotation_fixture(tmp_path, monkeypatch)
     with patch.object(openclaw_cli, 'describe_session_identity', return_value={
@@ -2226,7 +2226,7 @@ def test_operator_database_rotation_reconciles_only_config_bound_archived_identi
     'official_target_exists', 'official_replacement', 'official_rpc_failure', 'empty_record_owner',
 ])
 def test_operator_database_rotation_rejects_unfenced_reconciliation(tmp_path, monkeypatch, case) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _rotation_fixture(tmp_path, monkeypatch, record_owner='' if case == 'empty_record_owner' else 'operator')
     archive = paths['archive']
@@ -2283,7 +2283,7 @@ def test_operator_database_rotation_rejects_unfenced_reconciliation(tmp_path, mo
 
 
 def _manual_archive_fixture(tmp_path: Path, monkeypatch) -> dict[str, Path]:
-    from qq_agent_service.app import config_service
+    from alyx_interaction_runtime.app import config_service
 
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -2354,7 +2354,7 @@ def _manual_archive_release(
 
 
 def test_authorized_manual_archive_release_records_historical_drift_without_delete(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _manual_archive_fixture(tmp_path, monkeypatch)
     held = lifecycle.load_record('run-1')
@@ -2392,7 +2392,7 @@ def test_authorized_manual_archive_release_records_historical_drift_without_dele
     'current_other_sessions_changed', 'wrong_operator', 'agent_dir_not_store_directory',
 ])
 def test_authorized_manual_archive_release_rejects_any_missing_fence(tmp_path, monkeypatch, case) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _manual_archive_fixture(tmp_path, monkeypatch)
     current_rows = [{'key': 'agent:other:original', 'agentId': 'other', 'sessionId': 'other-1'}]
@@ -2441,7 +2441,7 @@ def test_authorized_manual_archive_release_rejects_any_missing_fence(tmp_path, m
 
 
 def test_authorized_manual_archive_release_is_idempotent_only_for_the_same_audit(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import alyx_session_cli as openclaw_cli
+    from alyx_interaction_runtime.app import alyx_session_cli as openclaw_cli
 
     paths = _manual_archive_fixture(tmp_path, monkeypatch)
     rows = [{'key': 'agent:other:original', 'agentId': 'other', 'sessionId': 'other-1'}]
@@ -2460,7 +2460,7 @@ def test_authorized_manual_archive_release_is_idempotent_only_for_the_same_audit
 
 
 def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> None:
-    from qq_agent_service.app import qqma_session_routes
+    from alyx_interaction_runtime.app import qqma_session_routes
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

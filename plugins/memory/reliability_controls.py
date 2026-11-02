@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_root
+from alyx_interaction_runtime.app.config_service import get_qqmanager_memory_root
 from plugins.memory.build_l2_memory import (
     MEMORY_KIND_GROUP_LEXICON,
     L3_CONSUMER_PROCESSOR_VERSIONS,

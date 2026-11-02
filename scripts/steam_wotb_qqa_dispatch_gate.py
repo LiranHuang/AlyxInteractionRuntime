@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Gate QQA -> QQMA recharge dispatch on master payment confirmation.
+"""Gate AIR -> QQMA recharge dispatch on master payment confirmation.
 
-QQA may draft an order from user input, but it must not dispatch the QQMA task
+AIR may draft an order from user input, but it must not dispatch the QQMA task
 JSON until master replies exactly: 确认收款 <ARM order id>.
 """
 
@@ -98,10 +98,10 @@ def evaluate_dispatch_gate(order: dict[str, Any], master_reply: str) -> Dispatch
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Gate QQA -> QQMA recharge dispatch on master payment confirmation.")
+    parser = argparse.ArgumentParser(description="Gate AIR -> QQMA recharge dispatch on master payment confirmation.")
     parser.add_argument("--order-json", required=True)
     parser.add_argument("--master-reply", required=True)
-    parser.add_argument("--output", default="artifacts/steam_wotb_qqa_dispatch_gate_latest.json")
+    parser.add_argument("--output", default="artifacts/steam_wotb_alyx_dispatch_gate_latest.json")
     return parser.parse_args()
 
 

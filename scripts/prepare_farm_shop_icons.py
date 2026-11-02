@@ -9,7 +9,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 MEDIA_DIR = Path('/home/leon/.openclaw/media/tool-image-generation')
 CONFIG_PATH = ROOT / 'scripts' / 'farm_shop_icon_batches.json'
-OUT_DIR = ROOT / 'qq_agent_service' / 'assets' / 'farm' / 'shop_items'
+OUT_DIR = ROOT / 'alyx_interaction_runtime' / 'assets' / 'farm' / 'shop_items'
 MANIFEST_PATH = OUT_DIR / 'manifest.json'
 
 SLUGS = {

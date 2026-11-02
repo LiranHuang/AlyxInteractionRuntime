@@ -9,7 +9,7 @@ import pytest
 
 from plugins.arsenal import qqma_recharge_tool_runtime as runtime
 from plugins.arsenal import qqma_recharge_login_worker as worker
-from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES, validate_public_action
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES, validate_public_action
 from plugins.arsenal.recharge_action_payload import recharge_action_payload_from_request_body
 from plugins.arsenal.qqma_recharge_main_control_rules import qqma_main_control_dispatch_rulebook_text
 from plugins.arsenal.qqma_recharge_runner import validate_runner_command
@@ -461,9 +461,9 @@ def test_skip_order_rejects_authorize_before_any_windows_execution(tmp_path):
 def test_http_public_rejection_is_feedback_not_server_failure():
     from plugins.arsenal.plugin import ARSENAL_QQMA_RECHARGE_ACTION_OPERATION, ArsenalPlugin
     plugin = ArsenalPlugin()
-    result = plugin.on_message(__import__('qqa_plugin_sdk').PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
-        '_qqa_internal_payload': {'request': {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R03C02', 'reason': 'category', 'target_type': 'shop_category'}},
+    result = plugin.on_message(__import__('alyx_plugin_sdk').PluginContext(content='', extras={
+        '_alyx_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_alyx_internal_payload': {'request': {'action': 'coordinate_click', 'page_type': 'shop_page', 'grid_cell': 'R03C02', 'reason': 'category', 'target_type': 'shop_category'}},
     })).to_legacy()
     response = result['decision']['body']
     assert response['ok'] is False and response['result']['terminal'] is False
@@ -475,9 +475,9 @@ def test_http_waiting_preserves_current_frame_declaration():
     from plugins.arsenal.plugin import ARSENAL_QQMA_RECHARGE_ACTION_OPERATION, ArsenalPlugin
     plugin = ArsenalPlugin()
     plugin.service.run_qqma_recharge_action = lambda action, payload: {'ok': True, 'terminal': False, 'action': action, 'payload': payload}
-    result = plugin.on_message(__import__('qqa_plugin_sdk').PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
-        '_qqa_internal_payload': {'request': {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}},
+    result = plugin.on_message(__import__('alyx_plugin_sdk').PluginContext(content='', extras={
+        '_alyx_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_alyx_internal_payload': {'request': {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'}},
     })).to_legacy()
     assert result['decision']['body']['result']['terminal'] is False
 

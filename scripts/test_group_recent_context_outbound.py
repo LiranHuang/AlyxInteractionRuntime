@@ -7,13 +7,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import outbound_service
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import outbound_service
+from alyx_interaction_runtime.app import router
 from plugins.memory import plugin as memory_plugin
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 class Patch:
@@ -96,7 +96,7 @@ def test_router_turn_dispatches_to_memory_plugin_with_original_role_split() -> N
         stack.enter_context(Patch(memory_plugin, 'record_user_recent_context', fake_user_recent))
         stack.enter_context(Patch(memory_plugin, 'record_group_recent_context', fake_group_recent))
         stack.enter_context(Patch(memory_plugin, 'append_user_memory', fake_user_memory))
-        router._append_conversation_turn('3300931644', '111840729', 'user', '@534612161 哇哦', message_id='qqa-internal', qqa_message_id='1440273785', display_name='Leon', sender_card='LeonCard')
+        router._append_conversation_turn('3300931644', '111840729', 'user', '@534612161 哇哦', message_id='alyx-internal', alyx_message_id='1440273785', display_name='Leon', sender_card='LeonCard')
         router._append_conversation_turn('2267236706', '111840729', 'assistant', '看到了喵。')
 
     assert conversation_calls == [

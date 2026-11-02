@@ -14,12 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import PluginHost, PluginRuntime
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
+from alyx_plugin_runtime import PluginHost, PluginRuntime
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginResult, PluginResultType, PluginServices
 
 
 def test_target_load_then_full_load_is_once_and_priority_ordered() -> None:
-    import qqa_core.plugin_host as host_module
+    import alyx_plugin_runtime.plugin_host as host_module
 
     calls: list[str] = []
 
@@ -94,13 +94,13 @@ def test_air_turn_runtime_is_the_only_router_to_delivery_orchestrator() -> None:
 def test_weekly_public_asset_delivery_has_no_legacy_authorization_path() -> None:
     source = (ROOT / 'plugins/weekly_legion_report/runtime.py').read_text(encoding='utf-8')
     outbound = source[source.index('def _image_send_ref('):source.index('def _weekly_send_confirmed(')]
-    assert 'QQAGENT_OUTBOUND_IMAGE_BASE_URL' not in outbound
+    assert 'ALYX_OUTBOUND_IMAGE_BASE_URL' not in outbound
     assert 'file://' not in outbound
     assert '_framework_bridge().public_asset_url(' in outbound
 
 
 def test_router_has_no_unreferenced_legacy_helpers() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for helper in (
         '_submit_newcomer_followup_non_at_message',
         '_observed_subsession_lane',
@@ -111,11 +111,11 @@ def test_router_has_no_unreferenced_legacy_helpers() -> None:
         assert f'def {helper}(' not in source
     assert 'render_text_with_at_mentions' not in source
     assert 'def _prepare_image_tool_sources(' not in source
-    assert 'from qq_agent_service.app.router import _prepare_image_tool_sources' not in (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
+    assert 'from alyx_interaction_runtime.app.router import _prepare_image_tool_sources' not in (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
     assert 'dispatch_named_plugin_legacy' in source
     assert 'render_text_preserving_context_mentions' in source
     assert 'hashlib.sha256(' in source
-    assert 'from qq_agent_service.app.acl import acl_summary' not in source
+    assert 'from alyx_interaction_runtime.app.acl import acl_summary' not in source
     assert 'parse_acl_command(content)' not in source
 
 
@@ -125,7 +125,7 @@ def test_interaction_trigger_has_no_business_maintenance_boundary() -> None:
     proactive_plugin = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
     proactive_runtime = (ROOT / 'plugins/interaction_trigger/runtime.py').read_text(encoding='utf-8')
     arsenal = (ROOT / 'plugins/arsenal/plugin.py').read_text(encoding='utf-8')
-    manifest = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    manifest = (ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8')
     for forbidden in (
         'arsenal_catalog_update_flow', 'qqma_recharge_watchdog', 'merit_economy',
         'plugins.pocket_palou', 'plugins.farm', 'plugins.alyx_daily_welfare', 'plugins.moderation.actions',
@@ -147,7 +147,7 @@ def test_interaction_trigger_has_no_business_maintenance_boundary() -> None:
     assert 'def _moderation_service(' not in proactive_runtime
     assert '_MODEL_TASK_SUBMITTER' in proactive_runtime
     assert 'generate_model_reply' not in proactive_runtime
-    assert 'qq_agent_service.app.model_backend' not in proactive_runtime
+    assert 'alyx_interaction_runtime.app.model_backend' not in proactive_runtime
     assert 'from plugins.arsenal import (' in arsenal
     assert 'maintenance as arsenal_maintenance' in arsenal
     assert 'arsenal_maintenance.run_once' in arsenal
@@ -161,9 +161,9 @@ def test_interaction_trigger_has_no_business_maintenance_boundary() -> None:
 
 
 def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presentation() -> None:
-    core = (ROOT / 'qq_agent_service/app/acl.py').read_text(encoding='utf-8')
-    sdk_bridge = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    core = (ROOT / 'alyx_interaction_runtime/app/acl.py').read_text(encoding='utf-8')
+    sdk_bridge = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
     acl_admin = (ROOT / 'plugins/acl_admin/plugin.py').read_text(encoding='utf-8')
     for retired in ('def acl_summary(', 'get_wotb_bindings_path', '_load_global_wotb_bindings', '_division_alias', '_clan_from_binding'):
         assert retired not in core
@@ -173,15 +173,15 @@ def test_acl_core_exposes_only_acl_facts_and_acl_admin_owns_optional_wotb_presen
     assert 'acl_summary' not in app_bridge
     assert 'acl_role_summary_reader' not in app_bridge
     assert "plugin_service('wotb')" in acl_admin
-    assert 'qq_agent_service.app' not in acl_admin
+    assert 'alyx_interaction_runtime.app' not in acl_admin
 
 
 def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
     source = (ROOT / 'plugins/startup_wake_notice/runtime.py').read_text(encoding='utf-8')
     for forbidden in (
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
-        'from qq_agent_service.app.outbound_service import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
+        'from alyx_interaction_runtime.app.outbound_service import',
     ):
         assert forbidden not in source
     assert '_framework().runtime_config()' in source
@@ -193,9 +193,9 @@ def test_startup_wake_notice_uses_only_the_framework_bridge() -> None:
 def test_all_members_counter_uses_only_the_framework_bridge() -> None:
     source = (ROOT / 'plugins/all_members_counter/runtime.py').read_text(encoding='utf-8')
     for forbidden in (
-        'from qq_agent_service.app.acl import',
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
+        'from alyx_interaction_runtime.app.acl import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
     ):
         assert forbidden not in source
     assert "_framework().feature_config('all_members_counter')" in source
@@ -206,14 +206,14 @@ def test_all_members_counter_uses_only_the_framework_bridge() -> None:
 
 def test_zombie_uses_only_the_framework_bridge() -> None:
     source = (ROOT / 'plugins/zombie/runtime.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.group_registry import' not in source
+    assert 'from alyx_interaction_runtime.app.group_registry import' not in source
     assert "_framework().feature_enabled(str(ctx.get('group_id') or ''), 'zombie_base')" in source
 
 
 def test_farm_crop_reminder_sender_is_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/farm/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/farm/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in runtime_source
     assert 'sender = send_func or send_group_text' in runtime_source
@@ -223,7 +223,7 @@ def test_farm_crop_reminder_sender_is_framework_bridge_owned() -> None:
 def test_title_owner_notice_sender_is_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/title/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/title/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in runtime_source
     assert 'title_customization.configure_framework_bridge(services.framework_bridge())' in plugin_source
@@ -232,7 +232,7 @@ def test_title_owner_notice_sender_is_framework_bridge_owned() -> None:
 def test_pocket_palou_outbound_senders_are_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/pocket_palou/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/pocket_palou/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in runtime_source
     assert runtime_source.count('sender = send_func or send_group_text') == 3
@@ -242,7 +242,7 @@ def test_pocket_palou_outbound_senders_are_framework_bridge_owned() -> None:
 def test_deer_calendar_segments_are_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/deer/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/deer/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_segments(*args, **kwargs)' in runtime_source
     assert runtime_source.count('send_group_segments(group_id, segments, source=\'deer_checkin\')') == 1
@@ -252,7 +252,7 @@ def test_deer_calendar_segments_are_framework_bridge_owned() -> None:
 def test_team_match_segments_are_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/team_match/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/team_match/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_segments(*args, **kwargs)' in runtime_source
     assert runtime_source.count('send_group_segments(group_id, segments, source=f\'team_match_{str(send_source or "unknown")}\')') == 1
@@ -262,7 +262,7 @@ def test_team_match_segments_are_framework_bridge_owned() -> None:
 def test_alyx_daily_welfare_group_reply_is_framework_bridge_owned() -> None:
     runtime_source = (ROOT / 'plugins/alyx_daily_welfare/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/alyx_daily_welfare/plugin.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.outbound_service import' not in runtime_source
+    assert 'from alyx_interaction_runtime.app.outbound_service import' not in runtime_source
     assert 'def configure_framework_bridge(' in runtime_source
     assert 'return _framework_bridge().send_group_reply(*args, **kwargs)' in runtime_source
     assert runtime_source.count('sent = send_group_reply(') == 1
@@ -270,7 +270,7 @@ def test_alyx_daily_welfare_group_reply_is_framework_bridge_owned() -> None:
 
 
 def test_equal_priority_target_load_converges_to_manifest_order() -> None:
-    import qqa_core.plugin_host as host_module
+    import alyx_plugin_runtime.plugin_host as host_module
 
     imported: list[str] = []
     dispatched: list[str] = []
@@ -317,7 +317,7 @@ def test_equal_priority_target_load_converges_to_manifest_order() -> None:
 
 
 def test_declared_dependency_loads_before_consumer_regardless_of_manifest_order() -> None:
-    import qqa_core.plugin_host as host_module
+    import alyx_plugin_runtime.plugin_host as host_module
 
     calls: list[str] = []
 
@@ -379,7 +379,7 @@ def test_invalid_dependency_graph_fails_closed() -> None:
 
 
 def test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated() -> None:
-    import qqa_core.plugin_host as host_module
+    import alyx_plugin_runtime.plugin_host as host_module
 
     imported: list[str] = []
     received: list[str] = []
@@ -429,7 +429,7 @@ def test_event_broadcast_is_priority_ordered_enabled_only_and_failure_isolated()
 
 
 def test_event_broadcast_uses_manifest_order_after_lazy_equal_priority_load() -> None:
-    import qqa_core.plugin_host as host_module
+    import alyx_plugin_runtime.plugin_host as host_module
 
     received: list[str] = []
 
@@ -479,7 +479,7 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     memory_runtime.record_inbound_activity = lambda **kwargs: inbound.update(kwargs)
     try:
         memory = MemoryPlugin(services=services)
-        assert memory.on_event({'event_type': 'qqa.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
+        assert memory.on_event({'event_type': 'alyx.inbound_activity.v1', 'payload': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}}).type == PluginResultType.HANDOFF
     finally:
         memory_runtime.record_inbound_activity = original_record
     assert inbound == {'route_scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}
@@ -487,7 +487,7 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     meme = MemeLearningPlugin(services=services)
     observed: dict = {}
     meme.observe_qqma_metadata = lambda metadata, **kwargs: observed.update({'metadata': metadata, **kwargs}) or {'accepted': True}
-    result = meme.on_event({'event_type': 'qqa.qqma_metadata_observed.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello', 'metadata': {'x': 1}}})
+    result = meme.on_event({'event_type': 'alyx.qqma_metadata_observed.v1', 'payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello', 'metadata': {'x': 1}}})
     assert result.type == PluginResultType.HANDOFF and result.payload == {'learning': {'accepted': True}}
     assert observed == {'metadata': {'x': 1}, 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'text': 'hello'}
 
@@ -495,8 +495,8 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
     applied: dict = {}
     moderation.apply_actions = lambda actions, **kwargs: applied.update({'actions': actions, **kwargs}) or [{'action': 'mute'}]
     result = moderation.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_OUTPUT_ACTIONS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_OUTPUT_ACTIONS_OPERATION,
+        '_alyx_internal_payload': {
             'state': {
                 'reply': 'ok', 'metadata': {'moderation_actions': [{'action': 'mute'}]},
                 'audit_events': [], 'media': [], 'delivery_effects': [],
@@ -511,12 +511,12 @@ def test_domain_plugins_own_their_qqma_event_effects_and_audits() -> None:
 
 
 def test_router_only_emits_generic_events_for_plugin_owned_effects() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for forbidden in ('record_inbound_activity(', 'observe_qqma_metadata(', '.apply_actions('):
         assert forbidden not in source, forbidden
-    for event_type in ('qqa.inbound_activity.v1', 'qqa.qqma_metadata_observed.v1'):
+    for event_type in ('alyx.inbound_activity.v1', 'alyx.qqma_metadata_observed.v1'):
         assert event_type in source, event_type
-    assert 'qqa.qqma_moderation_actions.v1' not in source
+    assert 'alyx.qqma_moderation_actions.v1' not in source
     assert 'def emit_plugin_event(' in source
 
 
@@ -535,12 +535,12 @@ def test_plugin_runtimes_have_no_dead_snowluma_config_path_declarations() -> Non
     group_card_source = (ROOT / 'plugins/group_card_audit/runtime.py').read_text(encoding='utf-8')
     assert 'SNOWLUMA_CFG_PATH' not in wotb_source
     assert 'SNOWLUMA_CFG_PATH' not in group_card_source
-    assert '/home/leon/OpenClawWorkspaces/QQAgent/config/adapters/snowluma.yaml' not in wotb_source
-    assert 'AUDIT_LOG_PATH = QQAGENT_ROOT /' in group_card_source
+    assert '/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/config/adapters/snowluma.yaml' not in wotb_source
+    assert 'AUDIT_LOG_PATH = ALYX_ROOT /' in group_card_source
 
 
 def test_wotb_news_watcher_is_plugin_owned() -> None:
-    core_watcher = ROOT / 'qq_agent_service/app/wotb_news_watcher.py'
+    core_watcher = ROOT / 'alyx_interaction_runtime/app/wotb_news_watcher.py'
     plugin_watcher = ROOT / 'plugins/wotb/news_watcher.py'
     runtime_source = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
     assert not core_watcher.exists()
@@ -551,12 +551,12 @@ def test_wotb_news_watcher_is_plugin_owned() -> None:
 def test_wotb_compare_model_evaluation_is_air_mcp_owned() -> None:
     runtime_source = (ROOT / 'plugins/wotb/runtime.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/wotb/plugin.py').read_text(encoding='utf-8')
-    manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    manifest = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     wotb = next(item for item in manifest['plugins'] if item.get('name') == 'wotb')
     assert 'configure_model_task_submitter' in runtime_source
     assert 'WOTB_COMPARE_COMPLETION_OPERATION' in runtime_source
     assert 'generate_model_reply' not in runtime_source
-    assert 'qq_agent_service.app.model_backend' not in runtime_source
+    assert 'alyx_interaction_runtime.app.model_backend' not in runtime_source
     assert 'WOTB_COMPARE_OUTPUT_OPERATION' in plugin_source
     assert any(
         stage.get('operation') == 'wotb.compare_output.v1'
@@ -567,7 +567,7 @@ def test_wotb_compare_model_evaluation_is_air_mcp_owned() -> None:
 def test_plugin_manifest_declares_equivalent_scopes_and_stable_priority_ties() -> None:
     import yaml
 
-    plugins = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
+    plugins = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
     by_name = {entry['name']: entry for entry in plugins}
     expected_scope = {'default': 'enabled', 'enabled_groups': [], 'disabled_groups': []}
     expected_names = {
@@ -592,22 +592,22 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     from plugins.moderation.plugin import ModerationPlugin, QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 
     moderation = ModerationPlugin()
-    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
+    result = moderation.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_alyx_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': [{
         'slot': 'group_moderation', 'priority': 10, 'lines': QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
     }]}
-    result = moderation.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
+    result = moderation.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'moderation.qqma_prompt_fragments.v1', '_alyx_internal_payload': {'scene': 'group', 'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
     assert isinstance(result, dict) and result['decision']['fragments'][0]['priority'] == 20
     meme = MemeLearningPlugin()
     meme.prompt_context = lambda *, group_id, limit: f'{group_id}:{limit}'
-    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
+    result = meme.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_alyx_internal_payload': {'group_id': 'g1', 'task_type': 'chat'}})).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': [{
         'slot': 'meme_learning', 'priority': 74, 'lines': ['g1:8'],
     }]}
-    result = meme.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_qqa_internal_payload': {'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
+    result = meme.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'meme_learning.qqma_prompt_fragments.v1', '_alyx_internal_payload': {'group_id': 'g1', 'task_type': 'group_proactive_topic'}})).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'available', 'fragments': []}
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     proactive_source = (ROOT / 'plugins/interaction_trigger/plugin.py').read_text(encoding='utf-8')
     assert 'def _prompt_plugin_fragments' not in source
     assert 'moderation.qqma_prompt_capability.v1' not in source
@@ -617,7 +617,7 @@ def test_prompt_fragment_operations_are_plugin_owned() -> None:
     assert 'QQMA_GROUP_MODERATION_CONTEXT_BLOCK' not in backend_source
     assert 'def _group_moderation_context_lines' not in backend_source
     assert 'meme_learning_prompt_context' not in backend_source
-    assert 'qq_agent_service.app.plugin_dispatch' not in proactive_source
+    assert 'alyx_interaction_runtime.app.plugin_dispatch' not in proactive_source
     assert "_plugin_service('moderation')" not in source
     assert "_plugin_service('meme_learning')" not in source
 
@@ -630,20 +630,20 @@ def test_meme_learning_management_operation_is_plugin_owned_and_fails_closed() -
     request = {'action': 'list', 'actor_user_id': 'owner'}
     plugin.run_action = lambda received: {'ok': True, 'action': received['action']}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'meme_learning.http_management_action.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'meme_learning.http_management_action.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True, 'action': 'list'}}
     plugin.run_action = lambda _received: (_ for _ in ()).throw(PermissionError('owner_required'))
     denied = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'meme_learning.http_management_action.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'meme_learning.http_management_action.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(denied, dict) and denied['decision'] == {'outcome': 'http_denied', 'status': 403, 'detail': 'owner_required'}
     plugin.run_action = lambda _received: (_ for _ in ()).throw(ValueError('bad action'))
     bad_request = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'meme_learning.http_management_action.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'meme_learning.http_management_action.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(bad_request, dict) and bad_request['decision'] == {'outcome': 'http_rejected', 'status': 400, 'detail': 'bad action'}
     for producer in (
@@ -652,8 +652,8 @@ def test_meme_learning_management_operation_is_plugin_owned_and_fails_closed() -
     ):
         plugin.run_action = producer
         failed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'meme_learning.http_management_action.v1',
-            '_qqa_internal_payload': {'request': request},
+            '_alyx_internal_operation': 'meme_learning.http_management_action.v1',
+            '_alyx_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'http_failed', 'status': 500, 'detail': 'meme_learning_action_failed'}
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
@@ -675,12 +675,12 @@ def test_wotb_soft_route_operations_are_plugin_owned() -> None:
         ('wotb.command_classification.v1', {'text': 'x', 'context': {'content': 'x'}}, {'matches': True}),
     ]
     for operation, payload, expected in cases:
-        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload})).to_legacy()
+        result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': operation, '_alyx_internal_payload': payload})).to_legacy()
         assert isinstance(result, dict) and result['decision'] == expected
-    card_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, '_qqa_internal_payload': {'text': 'card raw'}})).to_legacy()
+    card_result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': WOTB_JOIN_CARD_GAME_ID_CANDIDATES_OPERATION, '_alyx_internal_payload': {'text': 'card raw'}})).to_legacy()
     assert isinstance(card_result, dict) and card_result['decision'] == {'candidates': ['_BA_Ushio_Noa_']}
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert '.binding_for_user(' not in source
     assert '.handle_priority(' not in source
     assert '.looks_like_command(' not in source
@@ -712,19 +712,19 @@ def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> Non
     seen: list[dict] = []
     plugin.service.process_due_tasks = lambda received: seen.append(dict(received))
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
-        '_qqa_internal_payload': {'context': due_context},
+        '_alyx_internal_operation': 'team_match.due_task_processing.v1',
+        '_alyx_internal_payload': {'context': due_context},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'processed': True}
     assert seen == [due_context]
     plugin.service.process_due_tasks = lambda _received: (_ for _ in ()).throw(RuntimeError('due-task failure'))
     failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
-        '_qqa_internal_payload': {'context': due_context},
+        '_alyx_internal_operation': 'team_match.due_task_processing.v1',
+        '_alyx_internal_payload': {'context': due_context},
     })).to_legacy()
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'team_match.due_task_processing.v1',
-        '_qqa_internal_payload': {'context': 'bad'},
+        '_alyx_internal_operation': 'team_match.due_task_processing.v1',
+        '_alyx_internal_payload': {'context': 'bad'},
     })).to_legacy()
     assert isinstance(failed, dict) and failed['decision'] == {'outcome': 'failed'}
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
@@ -738,13 +738,13 @@ def test_team_match_due_task_processing_is_plugin_owned_and_nonblocking() -> Non
 
 
 def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.wotb.plugin import WotbPlugin
 
     bridge_calls: list[tuple[str, str]] = []
     plugin_audits: list[tuple[str, dict]] = []
     bridge = FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
@@ -755,19 +755,19 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     plugin.service.is_identity_bypass_command_text = lambda text: text == '确认绑定'
     identity_inputs: list[str] = []
     plugin.service.chat_gate_identity_check = lambda context, content: identity_inputs.append(content) or {'allowed': content == context['content']}
-    bypass = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_bypass_decision.v1', '_qqa_internal_payload': {'text': '确认绑定', 'help_command': False, 'acl_command': False}})).to_legacy()
-    gate = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_identity_check.v1', '_qqa_internal_payload': {'context': {'user_id': 'u1', 'content': 'x'}, 'content': 'x'}})).to_legacy()
-    applicability = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_applicability.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}}})).to_legacy()
-    composite = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': 'x'}, 'content': 'x', 'bypass_text': 'x', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
+    bypass = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_bypass_decision.v1', '_alyx_internal_payload': {'text': '确认绑定', 'help_command': False, 'acl_command': False}})).to_legacy()
+    gate = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_identity_check.v1', '_alyx_internal_payload': {'context': {'user_id': 'u1', 'content': 'x'}, 'content': 'x'}})).to_legacy()
+    applicability = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_applicability.v1', '_alyx_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}}})).to_legacy()
+    composite = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_decision.v1', '_alyx_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': 'x'}, 'content': 'x', 'bypass_text': 'x', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
     assert isinstance(bypass, dict) and bypass['decision'] == {'outcome': 'bypass'}
     assert isinstance(gate, dict) and gate['decision'] == {'gate': {'allowed': True}}
     assert isinstance(applicability, dict) and applicability['decision'] == {'outcome': 'apply'}
     assert isinstance(composite, dict) and composite['decision'] == {'outcome': 'allow'}
     assert bridge_calls == [('g1', 'chat_gate')]
-    raw_identity = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': '@Alyx identity'}, 'content': '@Alyx identity', 'bypass_text': 'identity', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
+    raw_identity = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_decision.v1', '_alyx_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'content': '@Alyx identity'}, 'content': '@Alyx identity', 'bypass_text': 'identity', 'help_command': False, 'acl_command': False, 'trusted_identity': False}})).to_legacy()
     assert isinstance(raw_identity, dict) and raw_identity['decision'] == {'outcome': 'allow'}
     assert identity_inputs[-1] == '@Alyx identity'
-    trusted = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'wotb.chat_gate_decision.v1', '_qqa_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}, 'content': 'ordinary @Alyx', 'bypass_text': 'ordinary', 'help_command': False, 'acl_command': False, 'trusted_identity': True}})).to_legacy()
+    trusted = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'wotb.chat_gate_decision.v1', '_alyx_internal_payload': {'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1'}, 'content': 'ordinary @Alyx', 'bypass_text': 'ordinary', 'help_command': False, 'acl_command': False, 'trusted_identity': True}})).to_legacy()
     assert isinstance(trusted, dict) and trusted['decision'] == {'outcome': 'allow'}
     assert plugin_audits[-1] == ('chat_gate_identity_trusted_adapter_bypass', {'group_id': 'g1', 'user_id': 'u1', 'identity_source': 'qqbot_explicit_mapping'})
 
@@ -780,8 +780,8 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     plugin.service.looks_like_command = lambda *_args: False
     plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(AssertionError('ordinary turn must bypass WoTB identity gate'))
     ordinary = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
-        '_qqa_internal_payload': denied_context,
+        '_alyx_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_alyx_internal_payload': denied_context,
     })).to_legacy()
     assert isinstance(ordinary, dict) and ordinary['decision'] == {'outcome': 'pass'}
 
@@ -789,20 +789,20 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
     plugin.service.looks_like_command = lambda *_args: True
     plugin.service.chat_gate_identity_check = lambda _context, _content: {'allowed': False, 'reply': '请先完成绑定喵。'}
     denied = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
-        '_qqa_internal_payload': wotb_context,
+        '_alyx_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_alyx_internal_payload': wotb_context,
     })).to_legacy()
     assert isinstance(denied, dict) and denied['decision'] == {'outcome': 'handled', 'reply': '请先完成绑定喵。'}
 
     plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(RuntimeError('unavailable'))
     unavailable = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'wotb.admitted_message_terminal.v1',
-        '_qqa_internal_payload': wotb_context,
+        '_alyx_internal_operation': 'wotb.admitted_message_terminal.v1',
+        '_alyx_internal_payload': wotb_context,
     })).to_legacy()
     assert isinstance(unavailable, dict) and unavailable['decision'] == {
         'outcome': 'handled', 'reply': '身份验证服务暂不可用，请稍后再试。',
     }
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'is_feature_enabled' not in source
     assert 'get_groups_for_feature' not in source
     assert 'wotb.chat_gate_bypass_decision.v1' not in source
@@ -811,15 +811,15 @@ def test_wotb_security_operations_fail_closed_and_reject_truthy_malformed_values
 
 
 def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.help.plugin import HelpPlugin
 
     plugin = HelpPlugin()
     seen_text: list[str] = []
     plugin.service.is_help_command = lambda text: seen_text.append(text) or text == 'help'
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'help.command_classification.v1',
-        '_qqa_internal_payload': {'text': 'help'},
+        '_alyx_internal_operation': 'help.command_classification.v1',
+        '_alyx_internal_payload': {'text': 'help'},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'is_help': True}
     assert seen_text == ['help']
@@ -845,49 +845,49 @@ def test_help_command_classification_is_plugin_owned_and_fails_closed() -> None:
         assert router._is_help_command('help', []) is False
     finally:
         router.shared_resolve_configured_router_capability = original_shared
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('help')" not in source
     assert '.is_help_command(' not in source
     projection = source[source.index('def _is_help_command'):source.index('\n\ndef _iter_file_candidates')]
     assert 'help.command_classification.v1' not in projection
     assert "_request_plugin_decision('help'" not in projection
     import yaml
-    configured_help = next(item for item in yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins'] if item['name'] == 'help')
+    configured_help = next(item for item in yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))['plugins'] if item['name'] == 'help')
     assert configured_help['config']['router_capabilities'] == [
         {'name': 'help-command-classification', 'operation': 'help.command_classification.v1'},
     ]
 
 
 def test_help_terminal_reply_uses_manifest_declared_pre_qqma_hook() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.help.plugin import HelpPlugin
 
     plugin = HelpPlugin()
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'help.pre_qqma_terminal_command.v1',
-        '_qqa_internal_payload': {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
+        '_alyx_internal_operation': 'help.pre_qqma_terminal_command.v1',
+        '_alyx_internal_payload': {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'},
     })).to_legacy()
     assert isinstance(result, dict)
     decision = result.get('decision')
     assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
     assert isinstance(decision.get('reply'), str) and decision['reply'].strip()
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'help_path_hit' not in source
     assert "_route_named_plugin('help', content" not in source
     assert '_resolve_pre_qqma_terminal_command({' in source
 
 
 def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.team_match.plugin import TeamMatchPlugin
 
     plugin = TeamMatchPlugin()
     seen: list[tuple[str, dict]] = []
     plugin.service.is_keyword_message = lambda text, context: seen.append((text, context)) or text == '我来'
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'team_match.keyword_classification.v1',
-        '_qqa_internal_payload': {'text': '我来', 'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}},
+        '_alyx_internal_operation': 'team_match.keyword_classification.v1',
+        '_alyx_internal_payload': {'text': '我来', 'context': {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'keyword_hit': True}
     assert seen == [('我来', {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'})]
@@ -900,7 +900,7 @@ def test_team_match_keyword_classification_is_plugin_owned_and_fails_closed() ->
         assert router._request_plugin_decision('team_match', 'team_match.keyword_classification.v1', {'text': '我来'}) is None
     finally:
         router._route_named_plugin = original
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('team_match')" not in source
     assert '.is_keyword_message(' not in source
 
@@ -910,8 +910,8 @@ def test_pdf_plugin_is_fully_retired_from_live_runtime() -> None:
     for source_name in ('__init__.py', 'plugin.py', 'plugin.yaml', 'runtime.py'):
         assert not (plugin_root / source_name).exists()
     for path in (
-        ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml',
-        ROOT / 'qq_agent_service' / 'app' / 'router.py',
+        ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml',
+        ROOT / 'alyx_interaction_runtime' / 'app' / 'router.py',
         ROOT / 'app' / 'qqma_delivery_projection.py',
         ROOT / 'requirements.txt',
     ):
@@ -935,8 +935,8 @@ def test_plugin_owned_private_entry_uses_generic_terminal_and_delivery_contract(
     }
     result = plugin.on_message(PluginContext.from_legacy('hello', {
         **payload,
-        '_qqa_internal_operation': ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': ARSENAL_PRIVATE_ENTRY_TERMINAL_OPERATION,
+        '_alyx_internal_payload': payload,
     })).to_legacy()
     assert isinstance(result, dict)
     decision = result.get('decision')
@@ -946,10 +946,10 @@ def test_plugin_owned_private_entry_uses_generic_terminal_and_delivery_contract(
         'job_id': 'private-menu:u1:m1', 'owns_job': True,
     }
 
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     projection_source = (ROOT / 'app' / 'qqma_delivery_projection.py').read_text(encoding='utf-8')
     runtime_source = (ROOT / 'app' / 'air_turn_runtime.py').read_text(encoding='utf-8')
-    config_source = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
+    config_source = (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
     for source in (router_source, projection_source, runtime_source):
         assert 'arsenal' not in source
         assert 'private_main_menu' not in source
@@ -968,8 +968,8 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     seen: list[dict] = []
     plugin.service.record_catalog_product = lambda received: seen.append(dict(received)) or {'ok': True, 'recorded': True, 'run_id': 'r1'}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {
         'outcome': 'http_success', 'status': 200,
@@ -978,8 +978,8 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     assert seen == [request]
     plugin.service.record_catalog_product = lambda _received: {'ok': False, 'recorded': False, 'reason': 'pending'}
     pending = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(pending, dict) and pending['decision'] == {
         'outcome': 'http_success', 'status': 200,
@@ -987,8 +987,8 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     }
     plugin.service.record_catalog_product = lambda _received: 'malformed result'
     failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(failed, dict) and failed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_recording_product_failed',
@@ -997,8 +997,8 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
     long_failure = 'x' * 400
     plugin.service.record_catalog_product = lambda _received: (_ for _ in ()).throw(RuntimeError(long_failure))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.record_catalog_product.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.record_catalog_product.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': long_failure,
@@ -1029,7 +1029,7 @@ def test_arsenal_record_catalog_product_is_plugin_owned_and_fails_closed() -> No
         'unavailable_response': {'status': 500, 'detail': 'arsenal_recording_product_failed'},
     }
     import yaml
-    configured_plugins = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
+    configured_plugins = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))['plugins']
     configured_arsenal = next(item for item in configured_plugins if item.get('name') == 'arsenal')
     assert configured_arsenal['config']['internal_http_capabilities']['recording-product'] == capability
     manifest = PluginManifest(name='arsenal', module='plugins.arsenal.plugin', config={
@@ -1154,8 +1154,8 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
             weekly_runtime.STATE_BASE = Path(temp_dir)
             plugin = WeeklyLegionReportPlugin()
             missing = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
-                '_qqa_internal_payload': {},
+                '_alyx_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_alyx_internal_payload': {},
             })).to_legacy()
             expected_empty = {
                 'status': None,
@@ -1169,8 +1169,8 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
             metadata_path.parent.mkdir(parents=True)
             metadata_path.write_text('{not-json', encoding='utf-8')
             malformed = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
-                '_qqa_internal_payload': {},
+                '_alyx_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_alyx_internal_payload': {},
             })).to_legacy()
             assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'success', 'result': expected_empty}
 
@@ -1182,8 +1182,8 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
             }
             metadata_path.write_text(json.dumps(expected), encoding='utf-8')
             valid = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
-                '_qqa_internal_payload': {},
+                '_alyx_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_alyx_internal_payload': {},
             })).to_legacy()
             assert isinstance(valid, dict) and valid['decision'] == {'outcome': 'success', 'result': expected}
     finally:
@@ -1204,8 +1204,8 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
         main._dispatch_named_plugin = lambda name, content, extras: (
             {'decision': {'outcome': 'success', 'result': expected}}
             if (name, content, extras) == ('weekly_legion_report', '', {
-                '_qqa_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
-                '_qqa_internal_payload': {},
+                '_alyx_internal_operation': WEEKLY_ADMIN_STATUS_OPERATION,
+                '_alyx_internal_payload': {},
             }) else (_ for _ in ()).throw(AssertionError('unexpected plugin dispatch'))
         )
         assert asyncio.run(main.admin_weekly_report(request)) == expected
@@ -1254,10 +1254,10 @@ def test_weekly_admin_status_is_plugin_owned_and_preserves_legacy_contract() -> 
 
 def test_non_at_group_ingress_is_tick_owned_and_cannot_immediately_submit_to_qqma() -> None:
     from app import main
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert '_queue_observed_non_at_group_message(' not in main_source
     assert "'reason': 'non_at_tick_owned'" in main_source
     assert "if scene == 'group' and not has_bot_mention:" in router_source
@@ -1292,17 +1292,17 @@ def test_arsenal_admin_catalog_is_plugin_owned_and_fails_closed() -> None:
     }
     plugin.service.admin_catalog = lambda: expected
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+        '_alyx_internal_operation': 'arsenal.admin_catalog.v1', '_alyx_internal_payload': {},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
     plugin.service.admin_catalog = lambda: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+        '_alyx_internal_operation': 'arsenal.admin_catalog.v1', '_alyx_internal_payload': {},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
     plugin.service.admin_catalog = lambda: (_ for _ in ()).throw(RuntimeError('catalog failure'))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_catalog.v1', '_qqa_internal_payload': {},
+        '_alyx_internal_operation': 'arsenal.admin_catalog.v1', '_alyx_internal_payload': {},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
         'outcome': 'failed', 'detail': 'catalog failure', 'error_type': 'RuntimeError',
@@ -1366,25 +1366,25 @@ def test_arsenal_admin_product_delete_is_plugin_owned_and_fails_closed() -> None
     success_receipt = {'ok': True, 'sku': 'sku-1', 'removed': True}
     plugin.service.delete_admin_product = lambda sku: success_receipt if sku == 'sku-1' else {'ok': True, 'sku': sku, 'removed': False}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
-        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+        '_alyx_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_alyx_internal_payload': {'request': {'sku': 'sku-1'}},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': success_receipt}
     plugin.service.delete_admin_product = lambda _sku: (_ for _ in ()).throw(ValueError('sku_required'))
     rejected = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1', '_qqa_internal_payload': {'request': {}},
+        '_alyx_internal_operation': 'arsenal.admin_product_delete.v1', '_alyx_internal_payload': {'request': {}},
     })).to_legacy()
     assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'sku_required'}
     plugin.service.delete_admin_product = lambda _sku: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
-        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+        '_alyx_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_alyx_internal_payload': {'request': {'sku': 'sku-1'}},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
     plugin.service.delete_admin_product = lambda _sku: (_ for _ in ()).throw(RuntimeError('delete failure'))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_delete.v1',
-        '_qqa_internal_payload': {'request': {'sku': 'sku-1'}},
+        '_alyx_internal_operation': 'arsenal.admin_product_delete.v1',
+        '_alyx_internal_payload': {'request': {'sku': 'sku-1'}},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
         'outcome': 'failed', 'detail': 'delete failure', 'error_type': 'RuntimeError',
@@ -1487,23 +1487,23 @@ def test_arsenal_admin_product_save_is_plugin_owned_and_fails_closed() -> None:
     seen: list[dict] = []
     plugin.service.save_admin_product = lambda received: seen.append(dict(received)) or created
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+        '_alyx_internal_operation': 'arsenal.admin_product_save.v1', '_alyx_internal_payload': {'request': body},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': created}
     assert seen == [body]
     plugin.service.save_admin_product = lambda _received: (_ for _ in ()).throw(ValueError('base_price_cny_invalid'))
     rejected = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+        '_alyx_internal_operation': 'arsenal.admin_product_save.v1', '_alyx_internal_payload': {'request': body},
     })).to_legacy()
     assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'base_price_cny_invalid'}
     plugin.service.save_admin_product = lambda _received: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+        '_alyx_internal_operation': 'arsenal.admin_product_save.v1', '_alyx_internal_payload': {'request': body},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'failed'}
     plugin.service.save_admin_product = lambda _received: (_ for _ in ()).throw(RuntimeError('save failure'))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.admin_product_save.v1', '_qqa_internal_payload': {'request': body},
+        '_alyx_internal_operation': 'arsenal.admin_product_save.v1', '_alyx_internal_payload': {'request': body},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
         'outcome': 'failed', 'detail': 'save failure', 'error_type': 'RuntimeError',
@@ -1615,18 +1615,18 @@ def test_arsenal_catalog_action_is_plugin_owned_and_fails_closed() -> None:
     seen: list[dict] = []
     plugin.service.run_catalog_action = lambda received: seen.append(dict(received)) or {'ok': False, 'run_id': 'r1', 'status': 'waiting', 'terminal': False}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_action.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': False, 'result': {'ok': False, 'run_id': 'r1', 'status': 'waiting', 'terminal': False}}}
     assert seen == [request]
     plugin.service.run_catalog_action = lambda _received: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_action.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_action_failed'}
     plugin.service.run_catalog_action = lambda _received: (_ for _ in ()).throw(RuntimeError('x' * 400))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_action.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_action.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {'outcome': 'http_failed', 'status': 500, 'detail': 'x' * 400}
 
@@ -1682,23 +1682,23 @@ def test_arsenal_qqma_recharge_action_is_plugin_owned_and_fails_closed() -> None
     seen: list[tuple[str, dict]] = []
     plugin.service.run_qqma_recharge_action = lambda received_action, received_payload: seen.append((received_action, dict(received_payload))) or expected
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'http_success', 'status': 200, 'body': {'ok': True, 'result': expected}}
     assert seen == [('waiting', {'page_type': 'loading_page', 'reason': 'transition'})]
     plugin.service.run_qqma_recharge_action = lambda *_args: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'qqma_recharge_action_failed',
     }
     plugin.service.run_qqma_recharge_action = lambda *_args: (_ for _ in ()).throw(RuntimeError('recharge failure'))
     failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': ARSENAL_QQMA_RECHARGE_ACTION_OPERATION,
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(failed, dict) and failed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'recharge failure',
@@ -1749,8 +1749,8 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
     seen: list[tuple[dict, bool]] = []
     plugin.service.handle_telegram_recharge_update = lambda update, *, dry_run: seen.append((dict(update), dry_run)) or {'ok': True, 'handled': True}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
+        '_alyx_internal_payload': {
             'request': {'message': {'text': '/start'}},
             'webhook': 'telegram/recharge',
             'query': {'dry_run': True},
@@ -1760,8 +1760,8 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
     assert seen == [({'message': {'text': '/start'}}, True)]
     plugin.service.handle_telegram_recharge_update = lambda *_args, **_kwargs: 'bad'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION,
+        '_alyx_internal_payload': {
             'request': {},
             'webhook': 'telegram/recharge',
             'query': {'dry_run': False},
@@ -1769,13 +1769,13 @@ def test_arsenal_telegram_recharge_update_is_plugin_owned_and_fails_closed() -> 
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision']['outcome'] == 'failed'
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.telegram_recharge_bot import handle_telegram_update' not in source
+    assert 'from alyx_interaction_runtime.app.telegram_recharge_bot import handle_telegram_update' not in source
 
 
 def test_moderation_group_recall_policy_is_plugin_owned() -> None:
     from plugins.moderation.plugin import GROUP_RECALL_POLICY_OPERATION, ModerationPlugin
     from plugins.moderation import group_recall_policy
-    from qqa_plugin_sdk import FrameworkBridge
+    from alyx_plugin_sdk import FrameworkBridge
     calls: list[tuple[str, dict]] = []
     original_bridge = group_recall_policy._FRAMEWORK_BRIDGE
     original_state = group_recall_policy.STATE_PATH
@@ -1789,7 +1789,7 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
             group_recall_policy.STATE_PATH = Path(tmpdir) / 'group_message_recall_restrictions.json'
             group_recall_policy.STATE_PATH.write_text('{"restricted_user_ids": ["1736651719"]}', encoding='utf-8')
             bridge = FrameworkBridge(
-                feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+                feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
                 session_key=lambda value: value, audit_event=lambda _event, _payload: None,
                 preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
                 worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
@@ -1799,8 +1799,8 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
             plugin = ModerationPlugin()
             plugin.setup(PluginServices(framework=bridge))
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,
-                '_qqa_internal_payload': {'scene': 'group', 'group_id': '111840729', 'user_id': '1736651719', 'message_id': 'm1', 'dry_run': False},
+                '_alyx_internal_operation': GROUP_RECALL_POLICY_OPERATION,
+                '_alyx_internal_payload': {'scene': 'group', 'group_id': '111840729', 'user_id': '1736651719', 'message_id': 'm1', 'dry_run': False},
             })).to_legacy()
             assert isinstance(result, dict)
             decision = result['decision']
@@ -1809,7 +1809,7 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
             assert decision['body']['target_group_recall']['handled'] is True
             assert calls == [('m1', {'group_id': '111840729', 'user_id': '1736651719'})]
             unlock = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': GROUP_RECALL_POLICY_OPERATION,                '_qqa_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
+                '_alyx_internal_operation': GROUP_RECALL_POLICY_OPERATION,                '_alyx_internal_payload': {'scene': 'private', 'user_id': '1736651719', 'text': '我忏悔自己不该乱编HHC野史故事'},
             })).to_legacy()
             assert isinstance(unlock, dict) and unlock['decision'] == {'outcome': 'pass'}
     finally:
@@ -1825,7 +1825,7 @@ def test_moderation_group_recall_policy_is_plugin_owned() -> None:
 def test_moderation_group_session_refusal_is_a_configured_router_capability() -> None:
     from plugins.moderation.plugin import ModerationPlugin
 
-    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    raw_manifest = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'moderation'))
     assert manifest.config['router_capabilities'] == [{
         'name': 'group-session-refusal',
@@ -1841,14 +1841,14 @@ def test_moderation_group_session_refusal_is_a_configured_router_capability() ->
     assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
     assert decision.get('result', {}).get('category') == 'medical_private_body'
     assert host.resolve_configured_router_capability('group-session-refusal', {**payload, 'scene': 'private'}) == {'outcome': 'pass'}
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     projection = source[source.index('def _group_session_refusal'):source.index('\n\ndef _bot_self_id')]
     assert 'moderation.group_session_refusal.v1' not in projection
     assert "_request_plugin_decision('moderation'" not in projection
 
 
 def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
-    from qq_agent_service.app import framework_bridge as app_bridge
+    from alyx_interaction_runtime.app import framework_bridge as app_bridge
 
     calls: list[tuple[str, str, dict]] = []
 
@@ -1890,9 +1890,9 @@ def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
         ('snowluma', 'm2', {}),
     ]
     source = (ROOT / 'plugins/moderation/group_recall_policy.py').read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.qqbot_transport' not in source
-    assert 'qq_agent_service.app.snowluma_client' not in source
-    assert 'qq_agent_service.app.time_service' not in source
+    assert 'alyx_interaction_runtime.app.qqbot_transport' not in source
+    assert 'alyx_interaction_runtime.app.snowluma_client' not in source
+    assert 'alyx_interaction_runtime.app.time_service' not in source
     assert "_framework_bridge().delete_message(message_id, group_id=group_id, user_id=user_id)" in source
     assert "_framework_bridge().beijing_iso()" in source
 
@@ -1914,8 +1914,8 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
     try:
         actions.get_snowluma_client = lambda: Client()
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u1', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot'},
+            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_alyx_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u1', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot'},
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {
             'outcome': 'onebot_inbound_hook_response', 'status': 200,
@@ -1923,16 +1923,16 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
         }
         assert calls == [('u1', 'g1')]
         dry_run = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u2', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True},
+            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_alyx_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u2', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True},
         })).to_legacy()
         assert isinstance(dry_run, dict) and dry_run['decision']['body'] == {
             'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
         }
         assert calls == [('u1', 'g1')]
         bridge_fallback = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_alyx_internal_payload': {
                 'event': {'sender_id': 'bot', 'user_id': 'u3', 'group_id': 'g1'},
                 'hook': 'notice.poke_self', 'transport': 'qqbot', 'effective_self_id': 'bot',
             },
@@ -1952,7 +1952,7 @@ def test_moderation_user_poke_reply_is_plugin_owned() -> None:
 
 def test_group_memory_capture_is_a_manifest_declared_admitted_action() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
-    config = (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
+    config = (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
     assert 'def _capture_group_memory(' not in source
     assert 'memory.group_capture.v1' not in source
     assert source.count("dispatch_configured_admitted_message_action('group-memory-capture'") == 1
@@ -1973,7 +1973,7 @@ def test_admin_config_does_not_project_weekly_plugin_scope() -> None:
 def test_admin_knowledge_uses_memory_plugin_snapshot_owner() -> None:
     from app import main
     from plugins.memory import plugin as memory_plugin
-    from qq_agent_service.app import admin_console
+    from alyx_interaction_runtime.app import admin_console
     from types import SimpleNamespace
 
     class Request:
@@ -2028,7 +2028,7 @@ def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -
     expected = {'started': False, 'run_id': 'r1', 'reason': 'already_running'}
     plugin.service.start_catalog_update = lambda received: seen.append(dict(received)) or expected
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_start.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_start.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {
         'outcome': 'http_success', 'status': 200,
@@ -2037,19 +2037,19 @@ def test_arsenal_catalog_start_is_plugin_owned_and_preserves_legacy_contract() -
     assert seen == [request]
     plugin.service.start_catalog_update = lambda _received: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_start.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_start.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_start_failed',
     }
     plugin.service.start_catalog_update = lambda _received: (_ for _ in ()).throw(ValueError('invalid wait'))
     rejected = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_start.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_start.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid wait'}
     plugin.service.start_catalog_update = lambda _received: (_ for _ in ()).throw(RuntimeError('catalog start failure'))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_start.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_start.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {'outcome': 'http_failed', 'status': 500, 'detail': 'catalog start failure'}
     source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
@@ -2117,7 +2117,7 @@ def test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract() 
     expected = {'submitted': False, 'run_id': 'r1', 'reason': 'second_turn_forbidden'}
     plugin.service.resume_catalog_session = lambda received: seen.append(dict(received)) or expected
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_resume.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_resume.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {
         'outcome': 'http_success', 'status': 200,
@@ -2126,21 +2126,21 @@ def test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract() 
     assert seen == [request]
     plugin.service.resume_catalog_session = lambda _received: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_resume.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_resume.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(malformed, dict) and malformed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_resume_failed',
     }
     plugin.service.resume_catalog_session = lambda _received: (_ for _ in ()).throw(ValueError('missing_run_id'))
     rejected = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_resume.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_resume.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(rejected, dict) and rejected['decision'] == {
         'outcome': 'http_rejected', 'status': 400, 'detail': 'missing_run_id',
     }
     plugin.service.resume_catalog_session = lambda _received: (_ for _ in ()).throw(RuntimeError('catalog resume failure'))
     service_failed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.catalog_resume.v1', '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'arsenal.catalog_resume.v1', '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(service_failed, dict) and service_failed['decision'] == {
         'outcome': 'http_failed', 'status': 500, 'detail': 'catalog resume failure',
@@ -2202,20 +2202,20 @@ def test_arsenal_catalog_resume_is_plugin_owned_and_preserves_legacy_contract() 
 def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -> None:
     from app import main
     from plugins.arsenal.plugin import ArsenalPlugin
-    from qqa_core import PluginHost, load_plugin_manifests
+    from alyx_plugin_runtime import PluginHost, load_plugin_manifests
 
     plugin = ArsenalPlugin()
     event = {'post_type': 'message', 'message_type': 'private', 'user_id': 'u1', 'message_id': 'm1'}
     seen: list[dict] = []
     plugin.service.handle_launch_notice = lambda received: seen.append(dict(received)) or {'handled': True, 'reason': 'approved'}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1', '_qqa_internal_payload': {'event': event},
+        '_alyx_internal_operation': 'arsenal.launch_notice_gate.v1', '_alyx_internal_payload': {'event': event},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'gate_result': {'handled': True, 'reason': 'approved'}}
     assert seen == [event]
     plugin.service.handle_launch_notice = lambda _received: 'malformed result'
     malformed = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'arsenal.launch_notice_gate.v1', '_qqa_internal_payload': {'event': event},
+        '_alyx_internal_operation': 'arsenal.launch_notice_gate.v1', '_alyx_internal_payload': {'event': event},
     })).to_legacy()
     assert not isinstance(malformed, dict) or not isinstance(malformed.get('decision'), dict)
 
@@ -2224,14 +2224,14 @@ def test_arsenal_launch_notice_gate_is_plugin_owned_and_falls_through_safely() -
             self.body = body
             self.headers = {
                 main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
-                'x-qqagent-transport': 'qqbot',
+                'x-alyx-transport': 'qqbot',
             }
             self.query_params = {}
 
         async def json(self):
             return self.body
 
-    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
+    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')}
     host = PluginHost([manifests['arsenal']])
     host.plugins = [type('Loaded', (), {'manifest': manifests['arsenal'], 'instance': plugin, 'name': 'arsenal', 'priority': 35})()]
     original_gate = main._message_user_reception_gate
@@ -2297,8 +2297,8 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
 
     plugin.handle_group_add_request = handle_group_add_request
     operation_result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
-        '_qqa_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1', 'flag': 'f1', 'comment': 'c1'}},
+        '_alyx_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
+        '_alyx_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1', 'flag': 'f1', 'comment': 'c1'}},
     })).to_legacy()
     assert isinstance(operation_result, dict)
     assert operation_result['decision'] == {
@@ -2308,8 +2308,8 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
     assert ('join_request_review_received', {'flag': 'f1'}) in events
     plugin.handle_group_add_request = lambda _event, *, audit: 'malformed'
     assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
-        '_qqa_internal_payload': {'event': {}},
+        '_alyx_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
+        '_alyx_internal_payload': {'event': {}},
     })).to_legacy() is None
 
     class JsonRequest:
@@ -2317,14 +2317,14 @@ def test_join_workflows_group_add_request_is_plugin_owned_and_preserves_webhook_
             self.body = body
             self.headers = {
                 main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
-                'x-qqagent-transport': 'qqbot',
+                'x-alyx-transport': 'qqbot',
             }
             self.query_params = {}
 
         async def json(self):
             return self.body
 
-    from qqa_core.plugin_host import PluginHost
+    from alyx_plugin_runtime.plugin_host import PluginHost
     manifest = PluginManifest(name='join_workflows', module='plugins.join_workflows.plugin', config={
         'onebot_inbound_hooks': {
             'request.group_add': {
@@ -2409,18 +2409,18 @@ def test_join_workflows_state_protocol_is_plugin_owned_and_fail_closed() -> None
     assert 'processed_requests.json' not in admin_source
     assert 'pending_card_updates.json' not in admin_source
     assert 'def _cleanup' not in admin_source
-    assert 'from qq_agent_service.app.acl import' not in admin_source
+    assert 'from alyx_interaction_runtime.app.acl import' not in admin_source
     assert '_framework().is_leader_or_above(uid)' in admin_source
-    assert 'qq_agent_service.app.openclaw_persistent_backend' not in review_source
-    assert 'qq_agent_service.app.outbound_service' not in review_source
+    assert 'alyx_interaction_runtime.app.openclaw_persistent_backend' not in review_source
+    assert 'alyx_interaction_runtime.app.outbound_service' not in review_source
     assert 'framework.submit_air_model_task(' in review_source
     assert 'framework.send_group_reply(' in review_source
 
 
 def test_weekly_report_transport_and_session_capabilities_are_bridge_owned() -> None:
     weekly_source = (ROOT / 'plugins' / 'weekly_legion_report' / 'runtime.py').read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.outbound_service' not in weekly_source
-    assert 'qq_agent_service.app.openclaw_persistent_backend' not in weekly_source
+    assert 'alyx_interaction_runtime.app.outbound_service' not in weekly_source
+    assert 'alyx_interaction_runtime.app.openclaw_persistent_backend' not in weekly_source
     assert '_framework_bridge().submit_air_model_task(' in weekly_source
     assert 'generate_model_reply' not in weekly_source
     assert 'pin_existing_persistent_session_model' not in weekly_source
@@ -2430,8 +2430,8 @@ def test_weekly_report_transport_and_session_capabilities_are_bridge_owned() -> 
 
 def test_plugin_model_tasks_have_no_persistent_worker_bridge_capabilities() -> None:
     arsenal_source = (ROOT / 'plugins' / 'arsenal' / 'plugin.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service' / 'app' / 'framework_bridge.py').read_text(encoding='utf-8')
-    sdk_bridge_source = (ROOT / 'qqa_plugin_sdk' / 'framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'framework_bridge.py').read_text(encoding='utf-8')
+    sdk_bridge_source = (ROOT / 'alyx_plugin_sdk' / 'framework_bridge.py').read_text(encoding='utf-8')
     assert 'framework.submit_air_model_task(' in arsenal_source
     assert 'framework.generate_qqma_reply(' not in arsenal_source
     assert 'framework.send_private_reply(' not in arsenal_source
@@ -2455,8 +2455,8 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
     plugin.handle_unauthorized_inviter = lambda _event, *, audit: terminal
     plugin.handle_group_increase = lambda event, *, audit: downstream.append(dict(event)) or {'rename_result': {'handled': True}, 'welcome_result': {'handled': True}}
     operation = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-        '_qqa_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1'}},
+        '_alyx_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+        '_alyx_internal_payload': {'event': {'group_id': 'g1', 'user_id': 'u1'}},
     })).to_legacy()
     assert isinstance(operation, dict) and operation['decision'] == {
         'outcome': 'onebot_inbound_hook_response', 'status': 200,
@@ -2465,8 +2465,8 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
     assert not downstream
     plugin.handle_unauthorized_inviter = lambda _event, *, audit: {'handled': False, 'status': 'allowed_inviter'}
     ordinary = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
-        '_qqa_internal_payload': {'event': {'group_id': 'g2', 'user_id': 'u2'}},
+        '_alyx_internal_operation': JOIN_WORKFLOWS_GROUP_INCREASE_OPERATION,
+        '_alyx_internal_payload': {'event': {'group_id': 'g2', 'user_id': 'u2'}},
     })).to_legacy()
     assert isinstance(ordinary, dict) and ordinary['decision'] == {
         'outcome': 'onebot_inbound_hook_response', 'status': 200,
@@ -2479,7 +2479,7 @@ def test_join_workflows_group_increase_is_plugin_owned_and_preserves_notice_cont
             self.body = body
             self.headers = {
                 main.QQ_ADAPTER_RUNTIME.auth.header_name: main.QQ_ADAPTER_RUNTIME.auth.token,
-                'x-qqagent-transport': 'qqbot',
+                'x-alyx-transport': 'qqbot',
             }
             self.query_params = {}
 
@@ -2550,15 +2550,15 @@ def test_non_at_business_handle_is_plugin_owned_and_keeps_unhandled_fallback_ope
     expected = {'handled': True, 'reply': 'local reply', 'source': 'non_at_group_command', 'non_at_handler': 'example'}
     plugin.handle_non_at = lambda content, context: seen.append((content, dict(context))) or expected
     operation = plugin.on_message(PluginContext(content='command', extras={
-        '_qqa_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
-        '_qqa_internal_payload': {'content': 'command'},
+        '_alyx_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
+        '_alyx_internal_payload': {'content': 'command'},
         'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', '_plugin_dispatch_named': dispatcher,
     })).to_legacy()
     assert isinstance(operation, dict) and operation['decision'] == {'result': expected}
     assert seen and seen[-1][0] == 'command' and seen[-1][1]['_plugin_dispatch_named'] is dispatcher
     plugin.handle_non_at = lambda _content, _context: None
     assert plugin.on_message(PluginContext(content='unknown', extras={
-        '_qqa_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
+        '_alyx_internal_operation': NON_AT_BUSINESS_HANDLE_OPERATION,
     })).to_legacy() is None
     assert plugin.on_message(PluginContext(content='ordinary', extras={})).to_legacy() is None
 
@@ -2584,7 +2584,7 @@ def test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplicat
     context = {'scene': 'group', 'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1'}
     original_orchestrate = runtime.orchestrate_ingress
     bridge = FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
@@ -2598,8 +2598,8 @@ def test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplicat
         )
         plugin = NonAtBusinessPlugin(services=PluginServices(framework=bridge))
         result = plugin.on_message(PluginContext.from_legacy('注入', {
-            '_qqa_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
-            '_qqa_internal_payload': {'content': '注入'},
+            '_alyx_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
+            '_alyx_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {
@@ -2610,8 +2610,8 @@ def test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplicat
         runtime.orchestrate_ingress = lambda *_args, **_kwargs: orchestration_calls.append('called') or None
         unavailable = NonAtBusinessPlugin()
         assert unavailable.on_message(PluginContext.from_legacy('注入', {
-            '_qqa_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
-            '_qqa_internal_payload': {'content': '注入'},
+            '_alyx_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
+            '_alyx_internal_payload': {'content': '注入'},
             **context,
         })).to_legacy() is None
         assert orchestration_calls == ['called']
@@ -2637,16 +2637,16 @@ def test_non_at_ingress_orchestration_is_plugin_owned_without_wotb_gate_duplicat
         '_shutdown_weekly_auto_finalize',
     ):
         assert retired_framework_business_literal not in source
-    router_source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    control_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    control_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
     assert 'maybe_handle_reset_command' not in router_source
     assert 'def maybe_handle_reset_command' not in backend_source
     assert '重置本群上下文' in control_source and '重置我的私聊上下文' in control_source
 
 
 def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.soulx_singing.plugin import SoulXSingingPlugin
     from plugins.comfyui_wai.plugin import ComfyUIWAIPlugin
     from plugins.cosyvoice_tts.plugin import CosyVoiceTTSPlugin
@@ -2661,23 +2661,23 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
         seen: list[dict] = []
         plugin.service.generate = lambda received, seen=seen: seen.append(dict(received)) or {'media_path': '/tmp/cutscene.png', 'ok': True}
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': {'media_path': '/tmp/cutscene.png', 'ok': True}}
         assert seen == [request]
         plugin.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('bad request'))
         rejected = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(rejected, dict) and rejected['decision'] == {'outcome': 'rejected', 'detail': 'bad request'}
         plugin.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
         failed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(failed, dict) and failed.get('decision', {}).get('outcome') == 'failed'
         plugin.service.generate = lambda _request: 'malformed result'
         malformed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': {'request': request},
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': {'request': request},
         })).to_legacy()
         assert isinstance(malformed, dict) and malformed.get('decision', {}).get('outcome') == 'failed'
     soulx_audits: list[tuple[str, dict]] = []
@@ -2686,8 +2686,8 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     ))
     audited_soulx.service.generate = lambda _request: 'malformed result'
     audited = audited_soulx.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'soulx_singing.generate.v1',
-        '_qqa_internal_payload': {'request': request},
+        '_alyx_internal_operation': 'soulx_singing.generate.v1',
+        '_alyx_internal_payload': {'request': request},
     })).to_legacy()
     assert isinstance(audited, dict) and audited['decision'] == {'outcome': 'failed'}
     assert soulx_audits == [('soulx_singing_generation_failed', {'error_type': 'invalid_result_type'})]
@@ -2699,7 +2699,7 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
         assert router._request_plugin_decision('comfyui_wai', 'comfyui_wai.generate.v1', {'request': request}) is None
     finally:
         router._route_named_plugin = original
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert "_plugin_service('comfyui_wai')" not in source
     assert 'wai.generate(' not in source
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
@@ -2709,8 +2709,8 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     comfy_http = ComfyUIWAIPlugin()
     comfy_http.service.generate = lambda _request: {'media_path': '/tmp/comfy.png', 'ok': True}
     http_result = comfy_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'comfyui_wai.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'comfyui-wai-generate'},
+        '_alyx_internal_operation': 'comfyui_wai.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'comfyui-wai-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_success', 'status': 200, 'body': {'media_path': '/tmp/comfy.png', 'ok': True},
@@ -2718,24 +2718,24 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     cosy_http = CosyVoiceTTSPlugin()
     cosy_http.service.generate = lambda _request: {'audio_path': '/tmp/cosy.wav', 'ok': True}
     http_result = cosy_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+        '_alyx_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_success', 'status': 200, 'body': {'audio_path': '/tmp/cosy.wav', 'ok': True},
     }
     cosy_http.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('invalid request'))
     http_result = cosy_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+        '_alyx_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request',
     }
     cosy_http.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
     http_result = cosy_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'cosyvoice_tts.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
+        '_alyx_internal_operation': 'cosyvoice_tts.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'cosyvoice-tts-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_failed', 'status': 502, 'detail': 'cosyvoice_tts_generation_failed',
@@ -2743,32 +2743,32 @@ def test_media_generation_operations_are_plugin_owned_and_fail_closed() -> None:
     singing_http = SoulXSingingPlugin()
     singing_http.service.generate = lambda _request: {'audio_path': '/tmp/singing.wav', 'ok': True}
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+        '_alyx_internal_operation': 'soulx_singing.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_success', 'status': 200, 'body': {'audio_path': '/tmp/singing.wav', 'ok': True},
     }
     singing_http.service.generate = lambda _request: (_ for _ in ()).throw(ValueError('invalid request'))
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+        '_alyx_internal_operation': 'soulx_singing.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_rejected', 'status': 400, 'detail': 'invalid request',
     }
     singing_http.service.generate = lambda _request: (_ for _ in ()).throw(RuntimeError('backend unavailable'))
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+        '_alyx_internal_operation': 'soulx_singing.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_failed', 'status': 502, 'detail': 'soulx_singing_generation_failed',
     }
     singing_http.service.generate = lambda _request: 'malformed result'
     http_result = singing_http.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'soulx_singing.http_generate.v1',
-        '_qqa_internal_payload': {'request': request, 'capability': 'singing-generate'},
+        '_alyx_internal_operation': 'soulx_singing.http_generate.v1',
+        '_alyx_internal_payload': {'request': request, 'capability': 'singing-generate'},
     })).to_legacy()
     assert isinstance(http_result, dict) and http_result['decision'] == {
         'outcome': 'http_failed', 'status': 502, 'detail': 'soulx_singing_generation_failed',
@@ -2795,7 +2795,7 @@ def test_media_internal_endpoints_fail_closed_for_non_success_decisions() -> Non
             assert body == {'contract': 'test'}
             return {
                 'decision': self.decision,
-                '_qqa_internal_http_failure_detail_policy': self.failure_detail_policy,
+                '_alyx_internal_http_failure_detail_policy': self.failure_detail_policy,
             }
 
     original_runtime = main.plugin_runtime
@@ -2864,24 +2864,24 @@ def test_group_card_audit_operations_are_plugin_owned() -> None:
     plugin = GroupCardAuditPlugin()
     plugin.parse_group_card = lambda card, expected_game_id='': {'valid': True, 'game_id': card, 'expected': expected_game_id}
     plugin.list_group_members = lambda group_id, refresh=False: ([{'user_id': group_id}], '' if refresh else 'cached')
-    parsed = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'group_card_audit.parse_card.v1', '_qqa_internal_payload': {'card': 'card', 'expected_game_id': 'id'}})).to_legacy()
-    members = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'group_card_audit.list_members.v1', '_qqa_internal_payload': {'group_id': 'g1', 'refresh': True}})).to_legacy()
+    parsed = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'group_card_audit.parse_card.v1', '_alyx_internal_payload': {'card': 'card', 'expected_game_id': 'id'}})).to_legacy()
+    members = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'group_card_audit.list_members.v1', '_alyx_internal_payload': {'group_id': 'g1', 'refresh': True}})).to_legacy()
     assert isinstance(parsed, dict) and parsed['decision']['parsed']['game_id'] == 'card'
     assert isinstance(members, dict) and members['decision'] == {'members': [{'user_id': 'g1'}], 'error': ''}
     source = (ROOT / 'plugins/wotb/group_identity_gate.py').read_text(encoding='utf-8')
     assert "_plugin_service('group_card_audit')" not in source
     assert '.parse_group_card(' not in source and '.list_group_members(' not in source
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
 
 
 def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
     from plugins.economy import merit_products
-    from qq_agent_service.app import plugin_dispatch
+    from alyx_interaction_runtime.app import plugin_dispatch
     from plugins.title.plugin import TitlePlugin
     plugin = TitlePlugin()
     catalog = plugin.product_catalog()
-    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'title.product_catalog.v1'})).to_legacy()
+    result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'title.product_catalog.v1'})).to_legacy()
     assert isinstance(result, dict) and result['decision']['products'] == catalog
     original = plugin_dispatch.request_plugin_decision
     requests: list[tuple[str, str, dict]] = []
@@ -2897,15 +2897,15 @@ def test_title_product_catalog_is_plugin_owned_and_fails_closed() -> None:
         plugin_dispatch.request_plugin_decision = original
     source = (ROOT / 'plugins/economy/merit_products.py').read_text(encoding='utf-8')
     assert "_plugin_service('title')" not in source and '.product_catalog(' not in source
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
-    assert not (ROOT / 'qq_agent_service/app/merit_products.py').exists()
-    assert not (ROOT / 'qq_agent_service/app/merit_orders.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime/app/merit_products.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime/app/merit_orders.py').exists()
     order_source = (ROOT / 'plugins/economy/merit_orders.py').read_text(encoding='utf-8')
     runtime_source = (ROOT / 'plugins/economy/runtime_merit.py').read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.merit_products' not in order_source
-    assert 'qq_agent_service.app.merit_products' not in runtime_source
-    assert 'qq_agent_service.app.merit_orders' not in runtime_source
+    assert 'alyx_interaction_runtime.app.merit_products' not in order_source
+    assert 'alyx_interaction_runtime.app.merit_products' not in runtime_source
+    assert 'alyx_interaction_runtime.app.merit_orders' not in runtime_source
 
 
 def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() -> None:
@@ -2915,30 +2915,30 @@ def test_pocket_palou_operations_are_plugin_owned_and_purchase_fails_closed() ->
     plugin = PocketPalouPlugin()
     plugin.spend_palou_coins_for_purchase = lambda *_args: ({'palou_coins': 5}, {'tx_id': 't1'})
     plugin.help_text = lambda: 'palou help'
-    spend = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.purchase_spend.v1', '_qqa_internal_payload': {'user_id': 'u1', 'amount': 3, 'reason': 'r'}})).to_legacy()
-    help_result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': 'pocket_palou.help_text.v1'})).to_legacy()
+    spend = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'pocket_palou.purchase_spend.v1', '_alyx_internal_payload': {'user_id': 'u1', 'amount': 3, 'reason': 'r'}})).to_legacy()
+    help_result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': 'pocket_palou.help_text.v1'})).to_legacy()
     assert isinstance(spend, dict) and spend['decision']['ok'] is True and isinstance(help_result, dict) and help_result['decision']['text'] == 'palou help'
     provider = type('PocketPalouHelp', (), {'help_text': lambda _self: 'plugin help'})()
     assert _topic_help_reply('palou', False, PluginServices(service_lookup=lambda name: provider if name == 'pocket_palou' else None)) == 'plugin help'
     assert _topic_help_reply('palou', False, PluginServices(service_lookup=lambda _name: None)) == '口袋帕佬插件当前不可用喵。'
-    assert not (ROOT / 'qq_agent_service/app/asset_market.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime/app/asset_market.py').exists()
     for path in (ROOT / 'plugins/economy/asset_market.py', ROOT / 'plugins/help/policy.py'):
         source = path.read_text(encoding='utf-8')
         assert "_plugin_service('pocket_palou')" not in source
     assert '.spend_palou_coins_for_purchase(' not in (ROOT / 'plugins/economy/asset_market.py').read_text(encoding='utf-8')
     assert '.help_text(' in (ROOT / 'plugins/help/policy.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in (ROOT / 'plugins/help/policy.py').read_text(encoding='utf-8')
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in (ROOT / 'plugins/help/policy.py').read_text(encoding='utf-8')
 
 
 def test_proactive_memory_build_enqueue_uses_canonical_plugin_dispatch() -> None:
-    source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
 
 
 def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant() -> None:
     from plugins.economy import asset_market
-    from qq_agent_service.app import plugin_dispatch
+    from alyx_interaction_runtime.app import plugin_dispatch
     original_decision, original_find, original_apply = plugin_dispatch.request_plugin_decision, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes
     grants: list[dict] = []
     requests: list[tuple[str, str, dict]] = []
@@ -2964,14 +2964,14 @@ def test_pocket_palou_purchase_requires_complete_receipt_before_inventory_grant(
     finally:
         plugin_dispatch.request_plugin_decision, asset_market.find_purchase_product, asset_market.asset_service.apply_item_changes = original_decision, original_find, original_apply
     source = (ROOT / 'plugins/economy/asset_market.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
 
 
 
 
 def test_auxiliary_plugin_services_expose_only_typed_framework_contracts() -> None:
-    from qqa_core import PluginRuntime
+    from alyx_plugin_runtime import PluginRuntime
     from plugins.group_card_audit import runtime as group_card_runtime
     from plugins.group_card_audit.plugin import GroupCardAuditPlugin
 
@@ -2999,7 +2999,7 @@ def test_arsenal_domain_operations_are_plugin_owned() -> None:
         node.module or ''
         for node in ast.walk(tree)
         if isinstance(node, ast.ImportFrom)
-        and (node.module or '').startswith('qq_agent_service.app.arsenal')
+        and (node.module or '').startswith('alyx_interaction_runtime.app.arsenal')
     ]
     assert not direct_arsenal_imports
     for forbidden in (
@@ -3024,14 +3024,14 @@ def test_arsenal_domain_operations_are_plugin_owned() -> None:
 
 
 def test_arsenal_giftcard_market_leaf_is_plugin_owned() -> None:
-    legacy_path = ROOT / 'qq_agent_service/app/arsenal_giftcard_market.py'
+    legacy_path = ROOT / 'alyx_interaction_runtime/app/arsenal_giftcard_market.py'
     plugin_path = ROOT / 'plugins/arsenal/giftcard_market.py'
     runtime_source = (ROOT / 'plugins/arsenal/runtime.py').read_text(encoding='utf-8')
 
     assert not legacy_path.exists()
     assert plugin_path.exists()
     assert 'from plugins.arsenal import giftcard_market as arsenal_giftcard_market' in runtime_source
-    assert 'qq_agent_service.app.arsenal_giftcard_market' not in runtime_source
+    assert 'alyx_interaction_runtime.app.arsenal_giftcard_market' not in runtime_source
     assert 'from plugins.arsenal.giftcard_market import' not in runtime_source
 
 
@@ -3092,21 +3092,21 @@ def test_niuniu_injection_command_classification_is_plugin_owned() -> None:
 
     plugin = NiuniuPlugin()
     injection = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
-        '_qqa_internal_payload': {'text': '注入', 'context': {'message_segments': []}},
+        '_alyx_internal_operation': 'niuniu.injection_command_classification.v1',
+        '_alyx_internal_payload': {'text': '注入', 'context': {'message_segments': []}},
     })).to_legacy()
     assert isinstance(injection, dict) and injection['decision'] == {'is_injection_command': True}
     ordinary = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
-        '_qqa_internal_payload': {'text': '注入排行', 'context': {'message_segments': []}},
+        '_alyx_internal_operation': 'niuniu.injection_command_classification.v1',
+        '_alyx_internal_payload': {'text': '注入排行', 'context': {'message_segments': []}},
     })).to_legacy()
     assert isinstance(ordinary, dict) and ordinary['decision'] == {'is_injection_command': False}
     original_classifier = plugin.is_injection_command_text
     try:
         plugin.is_injection_command_text = lambda _text, _context: 'truthy'
         malformed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'niuniu.injection_command_classification.v1',
-            '_qqa_internal_payload': {'text': '注入', 'context': {'message_segments': []}},
+            '_alyx_internal_operation': 'niuniu.injection_command_classification.v1',
+            '_alyx_internal_payload': {'text': '注入', 'context': {'message_segments': []}},
         })).to_legacy()
         assert isinstance(malformed, dict) and malformed['decision'] == {'is_injection_command': False}
     finally:
@@ -3119,7 +3119,7 @@ def test_niuniu_injection_command_classification_is_plugin_owned() -> None:
 def test_private_model_evidence_requires_exact_turn_provenance() -> None:
     from plugins.memory import runtime as memory_runtime
     from plugins.memory.plugin import MemoryPlugin
-    from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+    from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
 
     plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}})
     calls = []
@@ -3161,8 +3161,8 @@ def test_group_model_evidence_uses_group_batch_memory_path_only() -> None:
             'metadata': {'memory_build_evidence': {'subject_user_id': '10001', 'group_id': '10002', 'evidence_message_ids': ids, 'confidence': 0.9}},
         }})
     try:
-        assert emit(['123456', 'qqa-in-999999']).reason == 'model_final_memory_not_eligible'
-        assert emit(['qqa-in-999999']).reason == 'model_final_memory_not_eligible'
+        assert emit(['123456', 'alyx-in-999999']).reason == 'model_final_memory_not_eligible'
+        assert emit(['alyx-in-999999']).reason == 'model_final_memory_not_eligible'
         assert calls == []
     finally:
         memory_runtime.evaluate_build_trigger = original
@@ -3202,15 +3202,15 @@ def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_
     captured: dict = {}
     plugin.record_group_batch_message = lambda **kwargs: captured.update(kwargs) or {'recorded': True}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
-        '_qqa_internal_payload': {'record': record},
+        '_alyx_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+        '_alyx_internal_payload': {'record': record},
     })).to_legacy()
     assert isinstance(result, dict)
     assert result['decision'] == {'outcome': 'success', 'result': {'recorded': True}}
     assert captured == record
     assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
-        '_qqa_internal_payload': {'record': 'bad'},
+        '_alyx_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+        '_alyx_internal_payload': {'record': 'bad'},
     })).to_legacy() is None
     for producer, expected_error in (
         (lambda **_kwargs: 'bad result', 'invalid_group_batch_record_result'),
@@ -3218,8 +3218,8 @@ def _retired_proactive_group_batch_record_is_plugin_owned_and_preserves_capture_
     ):
         plugin.record_group_batch_message = producer
         failed = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': GROUP_BATCH_RECORD_OPERATION,
-            '_qqa_internal_payload': {'record': record},
+            '_alyx_internal_operation': GROUP_BATCH_RECORD_OPERATION,
+            '_alyx_internal_payload': {'record': record},
         })).to_legacy()
         assert isinstance(failed, dict)
         assert failed['decision'] == {'outcome': 'failed', 'error': expected_error}
@@ -3262,7 +3262,7 @@ def test_main_has_no_retired_newcomer_followup_wrapper() -> None:
 
 def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
     from app import main
-    from qqa_core.plugin_host import PluginHost
+    from alyx_plugin_runtime.plugin_host import PluginHost
     from plugins.join_workflows.plugin import JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION, JoinWorkflowsPlugin
 
     calls: list[tuple[str, str, dict]] = []
@@ -3277,7 +3277,7 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
             return {'ok': True}
 
     bridge = FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None, preview_text=lambda value, _limit: value,
         safe_group_id=lambda value: value, worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {}, mark_group_essence=lambda _message_id: {},
         friend_request_setter=lambda flag, approve, remark: Client().set_friend_add_request(flag, approve=approve, remark=remark),
@@ -3287,8 +3287,8 @@ def test_join_workflows_friend_approval_is_strictly_plugin_owned() -> None:
     original_runtime = main.plugin_runtime
     try:
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
-            '_qqa_internal_payload': {'event': {'flag': 'friend-1'}, 'hook': 'request.friend', 'transport': 'qqbot'},
+            '_alyx_internal_operation': JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
+            '_alyx_internal_payload': {'event': {'flag': 'friend-1'}, 'hook': 'request.friend', 'transport': 'qqbot'},
         })).to_legacy()
         assert result['decision'] == {
             'outcome': 'onebot_inbound_hook_response', 'status': 200,
@@ -3342,14 +3342,14 @@ def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_co
     ensures: list[bool] = []
     plugin.service.lifecycle_status = lambda *, ensure: ensures.append(ensure) or expected
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
-        '_qqa_internal_payload': {'ensure': True},
+        '_alyx_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
+        '_alyx_internal_payload': {'ensure': True},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
     assert ensures == [True]
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
-        '_qqa_internal_payload': {'ensure': 1},
+        '_alyx_internal_operation': ARSENAL_LIFECYCLE_STATUS_OPERATION,
+        '_alyx_internal_payload': {'ensure': 1},
     })).to_legacy()
     assert isinstance(result, dict) and result['decision'] == {'outcome': 'success', 'result': expected}
     assert ensures == [True, False]
@@ -3362,7 +3362,7 @@ def test_arsenal_lifecycle_health_status_is_plugin_owned_and_preserves_health_co
         health = asyncio.run(main.health())
         assert health == {
             'status': 'ok',
-            'service': 'qqagent-unified',
+            'service': 'alyx-unified',
             'qqma_mirror_listener': {'alive': True},
             **expected,
         }
@@ -3388,20 +3388,20 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
     try:
         newcomer_followup.active_item = lambda group_id, user_id: {'group_id': group_id, 'user_id': user_id} if group_id == 'g1' else None
         active = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
-            '_qqa_internal_payload': {'scene': 'group', 'has_bot_mention': True, 'group_id': 'g1', 'user_id': 'u1'},
+            '_alyx_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+            '_alyx_internal_payload': {'scene': 'group', 'has_bot_mention': True, 'group_id': 'g1', 'user_id': 'u1'},
         })).to_legacy()
         inactive = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
-            '_qqa_internal_payload': {'group_id': 'g2', 'user_id': 'u1'},
+            '_alyx_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+            '_alyx_internal_payload': {'group_id': 'g2', 'user_id': 'u1'},
         })).to_legacy()
         assert isinstance(active, dict) and active['decision']['active'] is True and active['decision']['directive']['bypass_entitlement'] is True
         assert isinstance(inactive, dict) and inactive['decision'] == {'active': False}
         submitted: list[dict] = []
         newcomer_followup.submit_newcomer_non_at_message = lambda **kwargs: submitted.append(kwargs) or {'submitted': True, 'reason': 'active_newcomer_followup'}
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'join_workflows.newcomer_followup_submit.v1',
-            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'text': 'hello', 'message_id': 'm1', 'recent': [], 'current_speaker': {'name': 'n'}},
+            '_alyx_internal_operation': 'join_workflows.newcomer_followup_submit.v1',
+            '_alyx_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'text': 'hello', 'message_id': 'm1', 'recent': [], 'current_speaker': {'name': 'n'}},
         })).to_legacy()
         assert isinstance(result, dict) and result['decision'] == {'result': {'submitted': True, 'reason': 'active_newcomer_followup'}}
         assert submitted == [{'group_id': 'g1', 'user_id': 'u1', 'text': 'hello', 'message_id': 'm1', 'recent': [], 'current_speaker': {'name': 'n'}}]
@@ -3409,7 +3409,7 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
         newcomer_followup.active_item = original_active
         newcomer_followup.submit_newcomer_non_at_message = original_submit
 
-    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    raw_manifest = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     join_manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'join_workflows'))
     assert join_manifest.config['router_capabilities'] == [{
         'name': 'newcomer-followup-active',
@@ -3424,7 +3424,7 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
         })()]
         assert host.resolve_configured_router_capability('newcomer-followup-active', {'scene': 'group', 'has_bot_mention': True, 'group_id': 'g1', 'user_id': 'u1'})['active'] is True
         assert host.resolve_configured_router_capability('newcomer-followup-active', {'group_id': 'g2', 'user_id': 'u1'}) == {'active': False}
-        from qq_agent_service.app import router
+        from alyx_interaction_runtime.app import router
         original_resolver = router._resolve_router_capability
         try:
             router._resolve_router_capability = host.resolve_configured_router_capability
@@ -3440,7 +3440,7 @@ def test_join_workflows_owns_newcomer_followup_operations() -> None:
     finally:
         newcomer_followup.active_item = original_active
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'def active_newcomer_followup(' not in source
     assert 'def submit_newcomer_non_at_message(' not in source
     projection = source[source.index('def _configured_direct_turn_directive'):source.index('def _canonical_group_id')]
@@ -3454,19 +3454,19 @@ def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None
     welcome_source = (ROOT / 'plugins/join_workflows/welcome.py').read_text(encoding='utf-8')
     followup_source = (ROOT / 'plugins/join_workflows/newcomer_followup.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
-    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
-    assert not (ROOT / 'qq_agent_service/app/newcomer_followup.py').exists()
+    sdk_source = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
+    assert not (ROOT / 'alyx_interaction_runtime/app/newcomer_followup.py').exists()
     for forbidden in (
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
-        'from qq_agent_service.app.outbound_service import',
-        'from qq_agent_service.app.newcomer_followup import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
+        'from alyx_interaction_runtime.app.outbound_service import',
+        'from alyx_interaction_runtime.app.newcomer_followup import',
     ):
         assert forbidden not in welcome_source
-    assert 'from qq_agent_service.app.model_backend import' not in followup_source
-    assert 'from qq_agent_service.app.router import' not in followup_source
-    assert "SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'" in followup_source
+    assert 'from alyx_interaction_runtime.app.model_backend import' not in followup_source
+    assert 'from alyx_interaction_runtime.app.router import' not in followup_source
+    assert "SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'" in followup_source
     assert 'cfg = _framework_bridge().runtime_config()' in welcome_source
     assert "return _framework_bridge().feature_enabled(gid, 'join_welcome')" in welcome_source
     assert 'return _framework_bridge().send_group_text(*args, **kwargs)' in welcome_source
@@ -3483,12 +3483,12 @@ def test_join_workflows_welcome_and_followup_use_only_framework_bridge() -> None
 def test_join_workflows_card_rename_uses_only_framework_bridge() -> None:
     card_source = (ROOT / 'plugins/join_workflows/card_rename.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
-    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
     for forbidden in (
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
-        'from qq_agent_service.app.snowluma_client import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
+        'from alyx_interaction_runtime.app.snowluma_client import',
     ):
         assert forbidden not in card_source
     assert 'cfg = _framework_bridge().runtime_config()' in card_source
@@ -3503,12 +3503,12 @@ def test_join_workflows_card_rename_uses_only_framework_bridge() -> None:
 
 def test_join_workflows_system_request_poll_uses_only_framework_bridge() -> None:
     poll_source = (ROOT / 'plugins/join_workflows/system_request_poll.py').read_text(encoding='utf-8')
-    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
     for forbidden in (
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
-        'from qq_agent_service.app.snowluma_client import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
+        'from alyx_interaction_runtime.app.snowluma_client import',
     ):
         assert forbidden not in poll_source
     assert 'return self._plugin.services.framework_bridge()' in poll_source
@@ -3527,10 +3527,10 @@ def test_join_workflows_system_request_poll_uses_only_framework_bridge() -> None
 
 def test_join_workflows_entry_uses_only_framework_bridge() -> None:
     plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
-    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.config_service import' not in plugin_source
-    assert 'from qq_agent_service.app.snowluma_client import' not in plugin_source
+    sdk_source = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
+    assert 'from alyx_interaction_runtime.app.config_service import' not in plugin_source
+    assert 'from alyx_interaction_runtime.app.snowluma_client import' not in plugin_source
     assert 'config = framework.runtime_config()' in plugin_source
     assert 'self.services.framework_bridge().kick_group_member(group_id, user_id, reject_add_request=False, timeout_seconds=12)' in plugin_source
     assert 'framework.set_doubt_friends_add_request(flag, approve=True)' in plugin_source
@@ -3546,13 +3546,13 @@ def test_join_workflows_entry_uses_only_framework_bridge() -> None:
 def test_join_workflows_review_uses_only_framework_bridge() -> None:
     review_source = (ROOT / 'plugins/join_workflows/review.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/join_workflows/plugin.py').read_text(encoding='utf-8')
-    sdk_source = (ROOT / 'qqa_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
-    app_bridge_source = (ROOT / 'qq_agent_service/app/framework_bridge.py').read_text(encoding='utf-8')
+    sdk_source = (ROOT / 'alyx_plugin_sdk/framework_bridge.py').read_text(encoding='utf-8')
+    app_bridge_source = (ROOT / 'alyx_interaction_runtime/app/framework_bridge.py').read_text(encoding='utf-8')
     for forbidden in (
-        'from qq_agent_service.app.config_service import',
-        'from qq_agent_service.app.group_registry import',
-        'from qq_agent_service.app.snowluma_client import',
-        'from qq_agent_service.app.qqbot_transport import',
+        'from alyx_interaction_runtime.app.config_service import',
+        'from alyx_interaction_runtime.app.group_registry import',
+        'from alyx_interaction_runtime.app.snowluma_client import',
+        'from alyx_interaction_runtime.app.qqbot_transport import',
     ):
         assert forbidden not in review_source
     assert 'cfg = _framework_bridge().runtime_config()' in review_source
@@ -3570,9 +3570,9 @@ def test_join_workflows_review_uses_only_framework_bridge() -> None:
 
 
 def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
-    config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    config = (ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8')
     assert 'memory.mark_router_instruction_interaction.v1' not in source
     assert "shared_dispatch_configured_admitted_message_action('router-instruction-interaction'" in source
     assert "shared_dispatch_configured_admitted_message_action('profile-seen'" in source
@@ -3582,7 +3582,7 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
     assert 'admitted_message_actions:' in config
     assert 'action: router-instruction-interaction' in config
     assert 'operation: memory.mark_router_instruction_interaction.v1' in config
-    assert 'from qq_agent_service.app.qqma_memory_v2.user_recent_context import record_user_recent_context' not in source
+    assert 'from alyx_interaction_runtime.app.qqma_memory_v2.user_recent_context import record_user_recent_context' not in source
     assert 'from plugins.memory.user_recent_context import record_user_recent_context' not in source
     assert 'ROUTER_INSTRUCTION_INTERACTION_OPERATION' in memory_source
     assert 'def mark_router_instruction_interaction(' in memory_source
@@ -3595,9 +3595,9 @@ def test_router_delegates_arsenal_instruction_memory_to_configured_memory_plugin
 def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> None:
     from plugins.memory.plugin import MemoryPlugin
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     memory_source = (ROOT / 'plugins/memory/plugin.py').read_text(encoding='utf-8')
-    raw_manifest = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    raw_manifest = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     manifest = PluginManifest.from_dict(next(item for item in raw_manifest['plugins'] if item['name'] == 'memory'))
     forward_spec = {
         'action': 'expanded-forward-message',
@@ -3616,7 +3616,7 @@ def test_router_delegates_forward_incident_persistence_to_memory_plugin() -> Non
     assert host.dispatch_configured_admitted_message_observers('expanded-forward-message', {'message_id': 'm1'}) == 1
     assert 'memory.record_forward_incident.v1' not in source
     assert "dispatch_configured_admitted_message_observers('expanded-forward-message'" in source
-    assert 'from qq_agent_service.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
+    assert 'from alyx_interaction_runtime.app.qqma_memory_v2.forward_incident_index import record_forward_incident' not in source
     assert 'from plugins.memory.forward_incident_index import record_forward_incident' not in source
     assert 'FORWARD_INCIDENT_OPERATION' in memory_source
     assert 'def record_forward_incident(payload:' in memory_source
@@ -3633,12 +3633,12 @@ def test_retired_direct_memory_fact_capability_is_absent() -> None:
         'memory.qqma_direct_response.v1',
     )
     for relative_path in (
-        'qq_agent_service/app/router.py',
+        'alyx_interaction_runtime/app/router.py',
         'plugins/memory/plugin.py',
-        'qq_agent_service/app/plugin_dispatch.py',
-        'qqa_core/plugin_host.py',
-        'qqa_plugin_sdk/manifest.py',
-        'qq_agent_service/config/plugins.yaml',
+        'alyx_interaction_runtime/app/plugin_dispatch.py',
+        'alyx_plugin_runtime/plugin_host.py',
+        'alyx_plugin_sdk/manifest.py',
+        'alyx_interaction_runtime/config/plugins.yaml',
     ):
         source = (ROOT / relative_path).read_text(encoding='utf-8')
         for retired_symbol in retired:
@@ -3646,12 +3646,12 @@ def test_retired_direct_memory_fact_capability_is_absent() -> None:
 
 
 def test_admitted_message_terminal_handler_is_generic_and_pre_observation() -> None:
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     plugin_source = (ROOT / 'plugins/all_members_counter/plugin.py').read_text(encoding='utf-8')
-    config_source = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    config_source = (ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8')
     assert 'all_members_counter' not in router_source
     terminal_index = router_source.index('pre_observation_terminal = _dispatch_admitted_message_terminal_handlers(')
-    observation_index = router_source.index("_emit_plugin_event('qqa.inbound_activity.v1'", terminal_index)
+    observation_index = router_source.index("_emit_plugin_event('alyx.inbound_activity.v1'", terminal_index)
     assert terminal_index < observation_index
     assert "ADMITTED_MESSAGE_TERMINAL_OPERATION = 'all_members_counter.admitted_message_terminal.v1'" in plugin_source
     assert 'phase: pre_observation' in config_source
@@ -3669,7 +3669,7 @@ def test_admitted_message_terminal_handler_is_generic_and_pre_observation() -> N
 
 
 def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for symbol in (
         'HIGH_FREQUENCY_OBSERVED_WINDOW_SECONDS',
         'HIGH_FREQUENCY_OBSERVED_THRESHOLD',
@@ -3689,8 +3689,8 @@ def test_router_has_no_retired_observed_frequency_or_group_memory_seams() -> Non
 
 def test_qqma_session_control_is_framework_native_and_single_owned() -> None:
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    native_source = (ROOT / 'qq_agent_service/app/qqma_session_control.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    native_source = (ROOT / 'alyx_interaction_runtime/app/qqma_session_control.py').read_text(encoding='utf-8')
     assert not (ROOT / 'plugins/qqma_session_control/plugin.py').exists()
     assert not (ROOT / 'plugins/qqma_session_control/runtime.py').exists()
     for source in (main_source, router_source):
@@ -3706,9 +3706,9 @@ def test_qqma_session_control_is_framework_native_and_single_owned() -> None:
 
 
 def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    dispatch_source = (ROOT / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    dispatch_source = (ROOT / 'alyx_interaction_runtime/app/plugin_dispatch.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'collect_qqma_prompt_context(' in router_source
     assert 'collect_qqma_identity_augmentation(' in router_source
     assert 'def _cat_feeding_context_from_economy(' not in router_source
@@ -3741,19 +3741,19 @@ def test_router_uses_generic_plugin_prompt_context_enrichment() -> None:
 
 
 def test_economy_state_is_plugin_owned() -> None:
-    legacy_root = ROOT / 'qq_agent_service/app'
+    legacy_root = ROOT / 'alyx_interaction_runtime/app'
     plugin_root = ROOT / 'plugins/economy/state'
     names = ('asset_service.py', 'merit_ledger.py', 'merit_economy.py', 'merit_wallet.py', 'user_warehouse.py')
     for name in names:
         assert not (legacy_root / name).exists()
         assert (plugin_root / name).exists()
     retired_imports = (
-        'qq_agent_service.app.asset_service',
-        'qq_agent_service.app.merit_ledger',
-        'qq_agent_service.app.merit_economy',
-        'qq_agent_service.app.merit_wallet',
-        'qq_agent_service.app.user_warehouse',
+        'alyx_interaction_runtime.app.asset_service',
+        'alyx_interaction_runtime.app.merit_ledger',
+        'alyx_interaction_runtime.app.merit_economy',
+        'alyx_interaction_runtime.app.merit_wallet',
+        'alyx_interaction_runtime.app.user_warehouse',
     )
-    for source in [*(ROOT / 'plugins').rglob('*.py'), *(ROOT / 'qq_agent_service/app').rglob('*.py')]:
+    for source in [*(ROOT / 'plugins').rglob('*.py'), *(ROOT / 'alyx_interaction_runtime/app').rglob('*.py')]:
         text = source.read_text(encoding='utf-8')
         assert not any(retired in text for retired in retired_imports), source

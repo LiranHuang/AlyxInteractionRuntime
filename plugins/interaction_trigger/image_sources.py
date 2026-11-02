@@ -9,12 +9,12 @@ import time
 import urllib.request
 import uuid
 
-from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 
 OPENCLAW_INBOUND_MEDIA_DIR = Path(os.getenv('OPENCLAW_MEDIA_INBOUND_DIR') or (Path.home() / '.openclaw/media/inbound')).expanduser()
 MAX_INBOUND_IMAGE_BYTES = 10 * 1024 * 1024
 OBSERVED_INBOUND_IMAGE_TTL_SECONDS = 24 * 60 * 60
-OBSERVED_INBOUND_IMAGE_PREFIX = 'qqagent-observed-'
+OBSERVED_INBOUND_IMAGE_PREFIX = 'alyx-observed-'
 
 
 QQ_STICKER_IMAGE_MARKER_KEYS = {
@@ -93,7 +93,7 @@ def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
     suffix = suffix.lower() if suffix else '.jpg'
     if suffix not in {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif'}:
         suffix = '.jpg'
-    prefix = OBSERVED_INBOUND_IMAGE_PREFIX if observed_cache else 'qqagent-'
+    prefix = OBSERVED_INBOUND_IMAGE_PREFIX if observed_cache else 'alyx-'
     return f'{prefix}{stem}---image-{index}{suffix}'
 
 
@@ -135,7 +135,7 @@ def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, inde
 def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
     suffix = Path(url.split('?', 1)[0]).suffix.lower() or '.jpg'
     out_path = _openclaw_inbound_image_path(message_id, index, suffix)
-    req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent/1.0'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'AlyxInteractionRuntime/1.0'})
     total = 0
     with urllib.request.urlopen(req, timeout=15) as resp:
         with out_path.open('wb') as f:

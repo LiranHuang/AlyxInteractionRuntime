@@ -21,15 +21,17 @@ def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(['docker', *args], cwd=ROOT, text=True, capture_output=True, check=check)
 
 
-def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, Path, Path, Path]:
+def _write_instance(root: Path, *, self_id: str, mock_host: str) -> Path:
     runtime = root / 'runtime'
     openclaw = root / 'openclaw'
-    state = root / 'state'
-    logs = root / 'logs'
-    for directory in (runtime, openclaw, state, logs):
+    for directory in (
+        runtime, openclaw, root / 'state', root / 'hot', root / 'artifacts',
+        root / 'logs' / 'service', root / 'logs' / 'audit', root / 'media',
+        root / 'host-runtime' / 'smoke', root / 'host-runner' / 'requests',
+    ):
         directory.mkdir(parents=True)
     (runtime / 'alyx-runtime.runtime-config.yaml').write_text(
-        'safe_root: /opt/alyx/qq_agent_service\n'
+        'safe_root: /opt/alyx/alyx_interaction_runtime\n'
         'acl: {allowed_groups: ["987123"]}\n'
         'groups: {}\nroles: {}\nsecurity: {}\n'
         'manager: {enabled: false}\n'
@@ -75,7 +77,7 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> tuple[Path, 
         encoding='utf-8',
     )
     (openclaw / 'openclaw.json').write_text('{}\n', encoding='utf-8')
-    return runtime, openclaw, state, logs
+    return root
 
 
 def _mount(source: Path, target: str, *, readonly: bool = False) -> str:
@@ -83,26 +85,37 @@ def _mount(source: Path, target: str, *, readonly: bool = False) -> str:
     return f'type=bind,source={source.resolve()},target={target}{suffix}'
 
 
-def _launch(name: str, runtime: Path, openclaw: Path, state: Path, logs: Path, *, network: str) -> None:
+def _launch(name: str, root: Path, *, network: str) -> None:
     result = _docker(
         'run', '-d', '--name', name,
         '--label', 'alyx.container_smoke=true',
         '--network', network,
-        '--mount', _mount(runtime, '/run/alyx/runtime', readonly=True),
-        '--mount', _mount(openclaw, '/run/alyx/openclaw', readonly=True),
-        '--mount', f'type=volume,source={name}-state,target=/opt/alyx/qq_agent_service/state',
-        '--mount', f'type=volume,source={name}-logs,target=/opt/alyx/qq_agent_service/logs',
-        '--mount', f'type=volume,source={name}-hot,target=/var/lib/alyx/hot',
-        '--mount', f'type=volume,source={name}-audit,target=/var/log/alyx/audit',
-        '-e', 'ALYX_RUNTIME_ROOT=/run/alyx/runtime',
+        '--mount', _mount(root / 'runtime', '/opt/alyx/runtime', readonly=True),
+        '--mount', _mount(root / 'openclaw', '/opt/alyx/openclaw', readonly=True),
+        '--mount', _mount(root / 'state', '/var/lib/alyx/state'),
+        '--mount', _mount(root / 'hot', '/var/lib/alyx/hot'),
+        '--mount', _mount(root / 'logs' / 'service', '/var/log/alyx/service'),
+        '--mount', _mount(root / 'logs' / 'audit', '/var/log/alyx/audit'),
+        '--mount', _mount(root / 'media', '/var/lib/alyx/media'),
+        '--mount', _mount(root / 'artifacts', '/var/lib/alyx/artifacts'),
+        '--mount', _mount(root / 'host-runtime' / 'smoke', '/opt/alyx/host-runtime', readonly=True),
+        '--mount', _mount(root / 'host-runner' / 'requests', '/var/lib/alyx/host-runner/requests'),
+        '-e', 'ALYX_RUNTIME_ROOT=/opt/alyx/runtime',
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
         '-e', f'ALYX_INSTANCE={name}',
         '-e', 'ALYX_MCP_TOKEN=container-smoke-token-0123456789',
         '-e', f'ALYX_MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,[::1]:*,{name}:18911',
         '-e', 'ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS=1',
+        '-e', 'ALYX_STATE_ROOT=/var/lib/alyx/state',
+        '-e', 'ALYX_HOT_STATE_ROOT=/var/lib/alyx/hot',
         '-e', 'ALYX_TASK_DB_PATH=/var/lib/alyx/hot/air_tasks.sqlite3',
-        '-e', 'QQAGENT_AUDIT_PATH=/var/log/alyx/audit/audit.jsonl',
-        '-e', 'OPENCLAW_CONFIG_PATH=/run/alyx/openclaw/openclaw.json',
+        '-e', 'ALYX_SERVICE_LOG_ROOT=/var/log/alyx/service',
+        '-e', 'ALYX_AUDIT_ROOT=/var/log/alyx/audit',
+        '-e', 'ALYX_AUDIT_PATH=/var/log/alyx/audit/audit.jsonl',
+        '-e', 'ALYX_ARTIFACT_ROOT=/var/lib/alyx/artifacts',
+        '-e', 'ALYX_WINDOWS_RUNTIME_ROOT=/opt/alyx/host-runtime',
+        '-e', 'ALYX_RUNNER_REQUEST_ROOT=/var/lib/alyx/host-runner/requests',
+        '-e', 'OPENCLAW_CONFIG_PATH=/opt/alyx/openclaw/openclaw.json',
         '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
         '-p', '127.0.0.1::18910',
         '-p', '127.0.0.1::18911',
@@ -161,7 +174,7 @@ def _adapter_account_id(name: str) -> str:
 
 def _container_logs(name: str) -> str:
     result = _docker('logs', '--tail', '30', name, check=False)
-    internal = _docker('exec', name, 'sh', '-c', 'tail -n 15 /opt/alyx/qq_agent_service/logs/qqagent.log 2>/dev/null || true', check=False)
+    internal = _docker('exec', name, 'sh', '-c', 'tail -n 15 /var/log/alyx/service/alyx.log 2>/dev/null || true', check=False)
     return (result.stdout + result.stderr + internal.stdout).strip()[-5000:]
 
 
@@ -205,7 +218,7 @@ anyio.run(check)
     assert 'air.task.claim' in json.loads(result.stdout.strip().splitlines()[-1])
     direct_client = _docker(
         'exec', name, 'python3', '-c',
-        'from qq_agent_service.app.air_mcp_client import call_tool; '
+        'from alyx_interaction_runtime.app.air_mcp_client import call_tool; '
         f'assert call_tool("air.runtime_status", {{}})["account_id"] == "{self_id}"',
         check=False,
     )
@@ -234,7 +247,7 @@ def _post_group_message(port: int, self_id: str, message_id: int, *, group_id: i
 def _assert_adapter_self_filter(name: str, self_id: str) -> None:
     code = (
         'import json; from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime; '
-        'from qq_agent_service.app.framework_bridge import build_framework_bridge; '
+        'from alyx_interaction_runtime.app.framework_bridge import build_framework_bridge; '
         'from plugins.interaction_trigger import runtime; '
         'r=build_qq_adapter_runtime(public_asset_url_resolver=lambda *_: None); register_active_qq_adapter_runtime(r); '
         'b=build_framework_bridge(); runtime.configure({}, self_user_ids_provider=b.self_user_ids); '
@@ -249,12 +262,12 @@ def _assert_adapter_self_filter(name: str, self_id: str) -> None:
 def _assert_text_attachment_plugin(name: str) -> None:
     code = (
         'import json,base64; from types import SimpleNamespace; '
-        'from qqa_plugin_sdk import PluginContext,PluginServices; '
+        'from alyx_plugin_sdk import PluginContext,PluginServices; '
         'from plugins.text_attachments.plugin import TextAttachmentsPlugin,OPERATION; '
         'bridge=SimpleNamespace(resolve_inbound_file=lambda _: {"ok":True,"source_kind":"inline","content_base64":base64.b64encode(b"container text").decode()}); '
         'plugin=TextAttachmentsPlugin(services=PluginServices(framework=bridge)); '
         'payload={"group_id":"987123","message_id":"1","media":{"files":[{"file_id":"1","name":"file.txt"}]}}; '
-        'result=plugin.on_message(PluginContext(content="",extras={"_qqa_internal_operation":OPERATION,"_qqa_internal_payload":payload})).payload["decision"]; '
+        'result=plugin.on_message(PluginContext(content="",extras={"_alyx_internal_operation":OPERATION,"_alyx_internal_payload":payload})).payload["decision"]; '
         'print(json.dumps({"facts":len(result["source_facts"]),"text":result["fragments"][0]["lines"][-1]}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
@@ -264,14 +277,14 @@ def _assert_text_attachment_plugin(name: str) -> None:
 def _assert_legacy_reply_paths_absent(name: str) -> None:
     code = (
         'import json,sys; from pathlib import Path; from app.main import app; '
-        'legacy=["qq_agent_service.app.openclaw_persistent_backend","qq_agent_service.app.qqma_session_mirror",'
-        '"qq_agent_service.app.private_history_reconciler"]; '
+        'legacy=["alyx_interaction_runtime.app.openclaw_persistent_backend","alyx_interaction_runtime.app.qqma_session_mirror",'
+        '"alyx_interaction_runtime.app.private_history_reconciler"]; '
         'print(json.dumps({"loaded":[item for item in legacy if item in sys.modules],'
         '"relay_route":any(getattr(route,"path","")=="/internal/qqma-source-reply-event" for route in app.routes),'
-        '"relay_module":Path("/opt/alyx/qq_agent_service/app/qqma_source_reply_relay.py").exists(),'
+        '"relay_module":Path("/opt/alyx/alyx_interaction_runtime/app/qqma_source_reply_relay.py").exists(),'
         '"relay_plugin":Path("/opt/alyx/plugins/qqma-source-reply-relay").exists(),'
-        '"history_module":Path("/opt/alyx/qq_agent_service/app/private_history_reconciler.py").exists(),'
-        '"mirror_module":Path("/opt/alyx/qq_agent_service/app/qqma_session_mirror.py").exists()}))'
+        '"history_module":Path("/opt/alyx/alyx_interaction_runtime/app/private_history_reconciler.py").exists(),'
+        '"mirror_module":Path("/opt/alyx/alyx_interaction_runtime/app/qqma_session_mirror.py").exists()}))'
     )
     result = json.loads(_docker('exec', '-e', 'PYTHONDONTWRITEBYTECODE=1', name, 'python3', '-c', code).stdout)
     assert result == {
@@ -449,12 +462,12 @@ def main() -> None:
             root = Path(raw_root)
             alpha = _write_instance(root / 'alpha', self_id='10001', mock_host=mocks[0])
             beta = _write_instance(root / 'beta', self_id='10002', mock_host=mocks[1])
-            _launch(names[0], *alpha, network=network)
-            _launch(names[1], *beta, network=network)
+            _launch(names[0], alpha, network=network)
+            _launch(names[1], beta, network=network)
             published = [_published_ports(name) for name in names]
             alpha_health = _health(published[0][0])
             beta_health = _health(published[1][0])
-            assert alpha_health['service'] == beta_health['service'] == 'qqagent-unified'
+            assert alpha_health['service'] == beta_health['service'] == 'alyx-unified'
             assert _adapter_account_id(names[0]) == '10001'
             assert _adapter_account_id(names[1]) == '10002'
             ports = [pair[0] for pair in published]
@@ -531,9 +544,10 @@ def main() -> None:
             assert '"path": "/generate"' not in _docker('logs', mocks[0]).stdout
             alpha_mounts, beta_mounts = _mount_sources(names[0]), _mount_sources(names[1])
             for destination in (
-                '/run/alyx/runtime', '/run/alyx/openclaw',
-                '/opt/alyx/qq_agent_service/state', '/opt/alyx/qq_agent_service/logs',
-                '/var/lib/alyx/hot', '/var/log/alyx/audit',
+                '/opt/alyx/runtime', '/opt/alyx/openclaw', '/var/lib/alyx/state',
+                '/var/lib/alyx/hot', '/var/log/alyx/service', '/var/log/alyx/audit',
+                '/var/lib/alyx/media', '/var/lib/alyx/artifacts', '/opt/alyx/host-runtime',
+                '/var/lib/alyx/host-runner/requests',
             ):
                 assert alpha_mounts[destination] != beta_mounts[destination]
     except Exception as exc:

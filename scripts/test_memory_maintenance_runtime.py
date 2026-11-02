@@ -21,7 +21,7 @@ for _name, _content in {
     'alyx-runtime.runtime-config.yaml': 'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
     'alyx-runtime.bridge.yaml': 'trigger: {self_id: ""}\n',
     'snowluma.yaml': 'snowluma: {}\n',
-    'plugins.yaml': (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    'plugins.yaml': (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
 }.items():
     (_RUNTIME_ROOT / _name).write_text(_content, encoding='utf-8')
 _OPENCLAW_CONFIG = Path(_TEST_RUNTIME.name) / 'openclaw.json'
@@ -43,7 +43,7 @@ from plugins.memory.plugin import (
     LIFECYCLE_STOP_OPERATION,
     MemoryPlugin,
 )
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 class _MemoryService:
@@ -161,8 +161,8 @@ def test_memory_runtime_owns_drain_and_periodic_maintenance(tmp_path: Path) -> N
 def test_memory_plugin_owns_lifecycle_and_model_final_event() -> None:
     plugin = MemoryPlugin(config={'scope': {'default': 'enabled'}}, services=PluginServices())
     context = PluginContext.from_legacy('', {
-        '_qqa_internal_operation': LIFECYCLE_START_OPERATION,
-        '_qqa_internal_payload': {},
+        '_alyx_internal_operation': LIFECYCLE_START_OPERATION,
+        '_alyx_internal_payload': {},
     })
     with patch.object(runtime, 'start', return_value={'alive': True}), \
          patch.object(runtime, 'stop', return_value={'alive': False}), \
@@ -172,9 +172,9 @@ def test_memory_plugin_owns_lifecycle_and_model_final_event() -> None:
          }]), \
          patch.object(runtime, 'evaluate_build_trigger', return_value={'enqueued': 1}):
         assert plugin.on_message(context).payload['decision']['outcome'] == 'started'
-        context.extras['_qqa_internal_operation'] = LIFECYCLE_STATUS_OPERATION
+        context.extras['_alyx_internal_operation'] = LIFECYCLE_STATUS_OPERATION
         assert plugin.on_message(context).payload['decision']['outcome'] == 'available'
-        context.extras['_qqa_internal_operation'] = LIFECYCLE_STOP_OPERATION
+        context.extras['_alyx_internal_operation'] = LIFECYCLE_STOP_OPERATION
         assert plugin.on_message(context).payload['decision']['outcome'] == 'stopped'
         result = plugin.on_event({
             'event_type': 'air.model_final.v1',
@@ -201,7 +201,7 @@ def test_memory_manifest_owns_maintenance_lifecycle_and_trigger_does_not() -> No
     manifests = {
         item['name']: item
         for item in yaml.safe_load(
-            (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
+            (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8')
         )['plugins']
     }
     memory = manifests['memory']['config']

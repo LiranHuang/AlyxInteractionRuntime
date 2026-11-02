@@ -68,7 +68,7 @@ export async function runAction(payload: JsonObject, config: PluginConfig, signa
   const combined = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : timeout;
   const response = await fetch(actionUrl, {
     method: "POST",
-    headers: {"content-type": "application/json; charset=utf-8", "x-qqagent-token": token},
+    headers: {"content-type": "application/json; charset=utf-8", "x-alyx-token": token},
     body: JSON.stringify(payload),
     signal: combined,
   });

@@ -1,5 +1,5 @@
 const state={
-  token:sessionStorage.getItem("qqaAdminToken")||"",
+  token:sessionStorage.getItem("alyxAdminToken")||"",
   plugins:[],selected:null,filter:"all",view:"overview",pipeline:[],dispatchRequestId:0,
   preferences:{theme:"light",accent:"cyan",density:"comfortable",panels:{latency:true,recent:true}}
 };
@@ -7,7 +7,7 @@ const $=id=>document.getElementById(id);
 const node=(tag,className,text)=>{const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=String(text);return el};
 const safeValue=value=>value===null||value===undefined||value===""?"—":Array.isArray(value)?value.join(", "):typeof value==="object"?JSON.stringify(value):String(value);
 async function api(path,options={}){
-  const headers={...(options.headers||{}),"X-QQAgent-Admin-Token":state.token};
+  const headers={...(options.headers||{}),"X-AlyxInteractionRuntime-Admin-Token":state.token};
   if(options.body)headers["Content-Type"]="application/json";
   const response=await fetch(path,{...options,headers});
   if(!response.ok){let detail=response.statusText;try{detail=(await response.json()).detail||detail}catch{}throw new Error(detail)}
@@ -239,7 +239,7 @@ async function loadAll(resetSelection=true){
   void loadDispatches();
 }
 async function login(token){
-  state.token=token;await loadAll();sessionStorage.setItem("qqaAdminToken",token);$("loginPanel").hidden=true;$("appShell").hidden=false;setView("overview");
+  state.token=token;await loadAll();sessionStorage.setItem("alyxAdminToken",token);$("loginPanel").hidden=true;$("appShell").hidden=false;setView("overview");
 }
 document.querySelectorAll(".nav-item[data-view]").forEach(button=>{if(button.dataset.view!=="feature")button.onclick=()=>setView(button.dataset.view)});
 document.querySelectorAll("[data-jump]").forEach(button=>button.onclick=()=>setView(button.dataset.jump));
@@ -247,7 +247,7 @@ $("loginForm").onsubmit=async event=>{event.preventDefault();$("loginError").tex
 $("pluginForm").onsubmit=saveSelected;$("pluginSearch").oninput=renderPluginCards;
 $("pluginFilters").onclick=event=>{const button=event.target.closest("button[data-filter]");if(!button)return;state.filter=button.dataset.filter;document.querySelectorAll("#pluginFilters button").forEach(el=>el.classList.toggle("active",el===button));renderPluginCards()};
 $("refreshButton").onclick=()=>loadAll().then(()=>toast("状态已刷新")).catch(error=>toast(error.message));
-$("logoutButton").onclick=()=>{sessionStorage.removeItem("qqaAdminToken");location.reload()};
+$("logoutButton").onclick=()=>{sessionStorage.removeItem("alyxAdminToken");location.reload()};
 $("preferencesForm").onsubmit=savePreferences;
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(state.preferences.theme==="system")applyPreferences(state.preferences)});
-if(state.token)login(state.token).catch(()=>{sessionStorage.removeItem("qqaAdminToken");state.token=""});
+if(state.token)login(state.token).catch(()=>{sessionStorage.removeItem("alyxAdminToken");state.token=""});

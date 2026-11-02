@@ -13,7 +13,7 @@ from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.farm import runtime as ironblood_farm
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router
+from alyx_interaction_runtime.app import router as router
 from plugins.zombie import runtime as zombie_base
 
 
@@ -53,7 +53,7 @@ def _shop_front_slot(series_key: str) -> str:
     raise AssertionError(f'missing shop front series: {series_key}')
 
 
-def _qqma_qqa_tool(content: str, *, scene: str = 'private', user_id: str = '123456') -> dict:
+def _qqma_alyx_tool(content: str, *, scene: str = 'private', user_id: str = '123456') -> dict:
     payload = {
         'content': content,
         'scene': scene,
@@ -65,7 +65,7 @@ def _qqma_qqa_tool(content: str, *, scene: str = 'private', user_id: str = '1234
         'dry_run': True,
     }
     proc = subprocess.run(
-        [sys.executable, str(ROOT / 'scripts' / 'qqma_qqa_tool.py')],
+        [sys.executable, str(ROOT / 'scripts' / 'qqma_alyx_tool.py')],
         input=json.dumps(payload, ensure_ascii=False),
         text=True,
         capture_output=True,
@@ -95,22 +95,22 @@ def test_private_chat_routes_local_game_help_commands() -> None:
     assert '军团服务' in _reply(router.route('#', _private_ctx()))
 
 
-def test_qqma_qqa_tool_routes_private_menu_and_commands() -> None:
+def test_qqma_alyx_tool_routes_private_menu_and_commands() -> None:
     ironblood_arsenal._clear_session(_private_ctx()['user_id'])
-    arsenal = _qqma_qqa_tool('6')
+    arsenal = _qqma_alyx_tool('6')
     assert arsenal.get('handled') is True, arsenal
     assert arsenal.get('action') == 'arsenal_menu', arsenal
     assert '【铁血军火库】' in str(arsenal.get('reply') or ''), arsenal
 
-    farm = _qqma_qqa_tool('农场帮助', user_id='123457')
+    farm = _qqma_alyx_tool('农场帮助', user_id='123457')
     assert farm.get('handled') is True, farm
     assert '铁血农场' in str(farm.get('reply') or ''), farm
 
-    menu = _qqma_qqa_tool('#', user_id='123458')
+    menu = _qqma_alyx_tool('#', user_id='123458')
     assert menu.get('handled') is True, menu
     assert menu.get('action') == 'arsenal_main_menu', menu
     assert '军团服务' in str(menu.get('reply') or ''), menu
-    close = _qqma_qqa_tool('88', user_id='123458')
+    close = _qqma_alyx_tool('88', user_id='123458')
     assert close.get('handled') is True, close
     assert close.get('action') == 'main_menu_qqma_closed', close
     assert '已关闭 Alyx 对话模式' in str(close.get('reply') or ''), close
@@ -120,12 +120,12 @@ def test_qqma_qqa_tool_routes_private_menu_and_commands() -> None:
     ironblood_arsenal._clear_session('123458')
 
 
-def test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent() -> None:
+def test_qqma_alyx_tool_routes_private_natural_arsenal_purchase_intent() -> None:
     user_id = '123459'
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('我要买 Lorraine 40 t', user_id=user_id)
+    reply = _qqma_alyx_tool('我要买 Lorraine 40 t', user_id=user_id)
 
     assert reply.get('handled') is True, reply
     assert reply.get('action') == 'arsenal_natural_product_intent', reply
@@ -135,12 +135,12 @@ def test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent() -> None:
     ironblood_arsenal._clear_session(user_id)
 
 
-def test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix() -> None:
+def test_qqma_alyx_tool_routes_natural_purchase_without_tier_prefix() -> None:
     user_id = '123460'
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('我要买 Lorraine 40 t 礼包', user_id=user_id)
+    reply = _qqma_alyx_tool('我要买 Lorraine 40 t 礼包', user_id=user_id)
 
     assert reply.get('handled') is True, reply
     assert reply.get('action') == 'arsenal_natural_product_intent', reply
@@ -150,23 +150,23 @@ def test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix() -> None:
     ironblood_arsenal._clear_session(user_id)
 
 
-def test_qqma_qqa_tool_does_not_guess_pronoun_only_purchase_intent() -> None:
+def test_qqma_alyx_tool_does_not_guess_pronoun_only_purchase_intent() -> None:
     user_id = '123461'
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('买那个礼包', user_id=user_id)
+    reply = _qqma_alyx_tool('买那个礼包', user_id=user_id)
 
     assert reply.get('handled') is False, reply
     ironblood_arsenal._clear_session(user_id)
 
 
-def test_qqma_qqa_tool_routes_private_open_order_query_to_arsenal_master_list() -> None:
+def test_qqma_alyx_tool_routes_private_open_order_query_to_arsenal_master_list() -> None:
     user_id = '534612161'
     ironblood_arsenal._clear_session(user_id)
     ironblood_arsenal.activate_private_main_menu_chat(user_id)
 
-    reply = _qqma_qqa_tool('目前未完成订单有哪些', user_id=user_id)
+    reply = _qqma_alyx_tool('目前未完成订单有哪些', user_id=user_id)
 
     assert reply.get('handled') is True, reply
     assert reply.get('action') == 'arsenal_master_orders', reply
@@ -174,13 +174,13 @@ def test_qqma_qqa_tool_routes_private_open_order_query_to_arsenal_master_list() 
     ironblood_arsenal._clear_session(user_id)
 
 
-def test_qqma_qqa_tool_routes_group_commands_through_group_gates() -> None:
-    arsenal = _qqma_qqa_tool('军火库', scene='group', user_id='223457')
+def test_qqma_alyx_tool_routes_group_commands_through_group_gates() -> None:
+    arsenal = _qqma_alyx_tool('军火库', scene='group', user_id='223457')
     assert arsenal.get('handled') is True, arsenal
     assert arsenal.get('action') == 'arsenal_group_menu', arsenal
     assert '【铁血军火库】' in str(arsenal.get('reply') or ''), arsenal
 
-    farm = _qqma_qqa_tool('农场', scene='group', user_id='223458')
+    farm = _qqma_alyx_tool('农场', scene='group', user_id='223458')
     assert farm.get('handled') is True, farm
     assert farm.get('action') == 'ironblood_farm_disabled', farm
     assert '暂未在本群开启' in str(farm.get('reply') or ''), farm
@@ -278,14 +278,14 @@ def test_non_at_group_arsenal_routes_to_private_safety() -> None:
 
 if __name__ == '__main__':
     test_private_chat_routes_local_game_help_commands()
-    test_qqma_qqa_tool_routes_private_menu_and_commands()
-    test_qqma_qqa_tool_routes_private_natural_arsenal_purchase_intent()
-    test_qqma_qqa_tool_routes_natural_purchase_without_tier_prefix()
-    test_qqma_qqa_tool_does_not_guess_pronoun_only_purchase_intent()
-    test_qqma_qqa_tool_routes_private_open_order_query_to_arsenal_master_list()
-    test_qqma_qqa_tool_routes_group_commands_through_group_gates()
+    test_qqma_alyx_tool_routes_private_menu_and_commands()
+    test_qqma_alyx_tool_routes_private_natural_arsenal_purchase_intent()
+    test_qqma_alyx_tool_routes_natural_purchase_without_tier_prefix()
+    test_qqma_alyx_tool_does_not_guess_pronoun_only_purchase_intent()
+    test_qqma_alyx_tool_routes_private_open_order_query_to_arsenal_master_list()
+    test_qqma_alyx_tool_routes_group_commands_through_group_gates()
     test_private_chat_routes_deer_checkin_and_niuniu_profile()
     test_farm_newbie_help_keeps_beginner_commands_only()
     test_group_feature_gates_remain_for_local_games()
     test_non_at_group_arsenal_routes_to_private_safety()
-    print('OK: private chat local games route through QQA skills')
+    print('OK: private chat local games route through AIR skills')

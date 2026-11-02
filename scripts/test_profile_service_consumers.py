@@ -32,7 +32,7 @@ def test_display_name_preferences_and_disabled_provider(monkeypatch):
 def test_plugin_setup_resolves_enabled_profile_service(monkeypatch):
     from plugins.farm import plugin as farm_plugin
     from plugins.pocket_palou import plugin as palou_plugin
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
 
     service = object()
     found = []

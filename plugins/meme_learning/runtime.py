@@ -10,10 +10,11 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from qqa_core import load_plugin_manifests
+from alyx_plugin_runtime import load_plugin_manifests
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-DEFAULT_STATE_DIR = SERVICE_ROOT / 'state' / 'plugins' / 'meme_learning'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+DEFAULT_STATE_DIR = get_state_root() / 'plugins' / 'meme_learning'
 OWNER_USER_ID = '534612161'
 CANDIDATE_STATUSES = {'candidate', 'active', 'promoted', 'retired', 'quarantined'}
 SAFE_CLASSIFICATIONS = {'safe', 'benign', 'non_sensitive', 'expression', 'reusable_expression'}

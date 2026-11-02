@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.startup_wake_notice import runtime
 
 
@@ -25,7 +25,7 @@ class StartupWakeNoticePlugin:
         runtime.configure(state_dir=services.state_dir, audit=services.audit, framework=services.framework)
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation != LIFECYCLE_START_OPERATION:
             return PluginResult.pass_(plugin=self.name, reason='lifecycle_only')
         try:

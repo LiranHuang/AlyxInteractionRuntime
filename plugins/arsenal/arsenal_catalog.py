@@ -12,10 +12,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from plugins.economy.state.merit_ledger import STATE_DIR
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.config_service import get_state_root
+from alyx_interaction_runtime.app.time_service import beijing_iso
 
-ARSENAL_DIR = STATE_DIR / 'arsenal'
+ARSENAL_DIR = get_state_root() / 'merit' / 'arsenal'
 PAYMENT_QR_PATH = ARSENAL_DIR / 'payment_qr.json'
 SHOP_FRONT_PATH = ARSENAL_DIR / 'shop_front.json'
 OBSOLETE_CATALOG_PATH = ARSENAL_DIR / 'catalog.json'

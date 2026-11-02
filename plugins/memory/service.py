@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from qq_agent_service.app.audit_logger import audit
+from alyx_interaction_runtime.app.audit_logger import audit
 
 L2_LIFECYCLE_MAINTENANCE_INTERVAL_SECONDS = 21600
 MEMORY_RELIABILITY_DAILY_INTERVAL_SECONDS = 86400
@@ -56,7 +56,7 @@ class MemoryPluginService:
         )
 
     def build_triggered_l2(self, *, item: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
-        from qq_agent_service.app.message_ids import prompt_message_id
+        from alyx_interaction_runtime.app.message_ids import prompt_message_id
         from plugins.memory.build_l2_memory import build_l2_memory
 
         uid = str(item.get('subject_user_id') or '').strip()

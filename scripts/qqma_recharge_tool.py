@@ -19,9 +19,9 @@ if str(REPO_ROOT) not in sys.path:
 from plugins.arsenal import arsenal_orders
 from plugins.arsenal import qqma_recharge_session_lifecycle
 from plugins.arsenal import qqma_recharge_login_worker as worker
-from qq_agent_service.app import qqma_session_routes
+from alyx_interaction_runtime.app import qqma_session_routes
 from plugins.arsenal.recharge_action_payload import recharge_action_decision_from_payload
-from qq_agent_service.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
+from alyx_interaction_runtime.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
     QQMA_MAIN_CONTROL_SHOP_CATEGORY_TITLE_GATE_LINE,
@@ -35,8 +35,8 @@ from plugins.arsenal.qqma_recharge_tool_runtime import (
     desktop_page_for_model,
     compact_tool_result_text_payload as _runtime_tool_result_text_payload,
 )
-from qq_agent_service.app.qqma_desktop_action_contract import COMMON_ACTIONS, PUBLIC_ACTION_FIELDS, normalize_action, normalize_result, validate_public_action
-from qq_agent_service.app import qqma_desktop_action_runtime as desktop_runtime
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import COMMON_ACTIONS, PUBLIC_ACTION_FIELDS, normalize_action, normalize_result, validate_public_action
+from alyx_interaction_runtime.app import qqma_desktop_action_runtime as desktop_runtime
 from plugins.arsenal.qqma_recharge_runner import (
     QQMA_WRITABLE_PAGE_TYPES,
     RECHARGE_FLOW_CATEGORY_LABELS,

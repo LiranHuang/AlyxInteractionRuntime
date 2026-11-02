@@ -10,9 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+ALYX_ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
 from plugins.wotb.binding import get_wotb_bindings_path  # noqa: E402
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
@@ -21,7 +21,7 @@ from plugins.group_card_audit.runtime import _list_group_members, parse_group_ca
 GROUP_ID = '111840729'
 OPERATOR_USER_ID = '534612161'
 BOT_USER_ID = '2267236706'
-LOG_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'group_card_audit' / 'wotb_bind_unbound_20260616.jsonl'
+LOG_PATH = ALYX_ROOT / 'alyx_interaction_runtime' / 'state' / 'group_card_audit' / 'wotb_bind_unbound_20260616.jsonl'
 GAME_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{3,32}$')
 DIVISION_PATTERN = re.compile(r'^(?:HHC总部|总部|HHC|[A-Z]团)')
 MARKER_PREFIX = '【未按正确格式命名】'

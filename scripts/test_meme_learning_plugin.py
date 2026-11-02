@@ -5,7 +5,7 @@ import tempfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from plugins.meme_learning import runtime as ml
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
 
 
 def test_text_lifecycle() -> None:

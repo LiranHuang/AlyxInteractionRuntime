@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from qq_agent_service.app.config_service import load_runtime_config
-from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
+from alyx_interaction_runtime.app.config_service import load_runtime_config
+from alyx_interaction_runtime.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.pocket_palou import runtime as pocket_palou
 
 

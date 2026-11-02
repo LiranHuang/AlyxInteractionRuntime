@@ -15,10 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit
-from qq_agent_service.app.snowluma_account_runtime import read_snowluma_account_state
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.outbound_service import _split_media_directives, send_group_reply
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.snowluma_account_runtime import read_snowluma_account_state
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.outbound_service import _split_media_directives, send_group_reply
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 PREVIEW_GROUP_ID = '1072756612'
 APPROVER_USER_ID = '534612161'
@@ -30,7 +31,7 @@ SWEEP_INTERVAL_SECONDS = 30
 RECEIPT_HISTORY_COUNT = 40
 RECEIPT_GRACE_SECONDS = 90
 RECEIPT_FALLBACK_WINDOW_SECONDS = 150
-GATE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'state' / 'merit' / 'arsenal_launch_notice_gate'
+GATE_ROOT = get_state_root() / 'merit' / 'arsenal_launch_notice_gate'
 PENDING_PATH = GATE_ROOT / 'pending.json'
 LOCK_PATH = GATE_ROOT / 'gate.lock'
 

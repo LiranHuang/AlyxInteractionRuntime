@@ -3,10 +3,10 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.router import _merge_reference_user_context
+from alyx_interaction_runtime.app.router import _merge_reference_user_context
 
 
 class ProfileTemp:
@@ -15,7 +15,7 @@ class ProfileTemp:
         self.old_root = ups.PROFILE_ROOT
         self.old_log = ups.LOG_PATH
         ups.PROFILE_ROOT = Path(self.td.name)
-        ups.LOG_PATH = Path(self.td.name) / 'qqagent.log'
+        ups.LOG_PATH = Path(self.td.name) / 'alyx.log'
         return Path(self.td.name)
 
     def __exit__(self, exc_type, exc, tb):

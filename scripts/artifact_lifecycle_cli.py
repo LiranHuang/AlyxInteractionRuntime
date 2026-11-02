@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-DEFAULT_DB = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'qqagent/artifact_lifecycle.sqlite3'
+DEFAULT_DB = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'alyx/artifact_lifecycle.sqlite3'
 
 
 def _now() -> str:
@@ -222,7 +222,7 @@ def _transition(connection: sqlite3.Connection, args: argparse.Namespace) -> dic
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description='QQAgent canonical artifact lifecycle ledger CLI')
+    parser = argparse.ArgumentParser(description='AlyxInteractionRuntime canonical artifact lifecycle ledger CLI')
     parser.add_argument('--database', default=str(DEFAULT_DB))
     sub = parser.add_subparsers(dest='command', required=True)
 

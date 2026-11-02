@@ -26,7 +26,7 @@ os.environ.update({
 })
 
 from plugins.arsenal import arsenal_catalog_update_runner, qqma_recharge_dispatcher
-from qq_agent_service.app import air_mcp, framework_bridge
+from alyx_interaction_runtime.app import air_mcp, framework_bridge
 
 
 class _RecordingBridge:

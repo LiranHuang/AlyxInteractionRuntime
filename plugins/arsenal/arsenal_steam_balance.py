@@ -9,11 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import arsenal_catalog
-from qq_agent_service.app.audit_logger import audit
-from plugins.economy.state.merit_ledger import STATE_DIR
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.config_service import get_state_root
+from alyx_interaction_runtime.app.time_service import beijing_iso
 
-ARSENAL_DIR = STATE_DIR / 'arsenal'
+ARSENAL_DIR = get_state_root() / 'merit' / 'arsenal'
 ACCOUNT_PATH = ARSENAL_DIR / 'steam_balance_account.json'
 LOCK_PATH = ARSENAL_DIR / 'steam_balance_account.lock'
 

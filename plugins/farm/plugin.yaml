@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - farm.play
   - farm.manage
-state_dir: qq_agent_service/state/plugins/farm
+state_dir: plugins/farm
 config:
   legacy_handler: plugins.farm.runtime.try_handle
   scope:

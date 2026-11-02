@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from plugins.arsenal.qqma_recharge_runner import DISPATCH_OVERRIDE_ENV, QQAGENT_ROOT, artifact_paths
+from plugins.arsenal.qqma_recharge_runner import DISPATCH_OVERRIDE_ENV, ALYX_ROOT, artifact_paths
 
 
 def _volatile_artifact_paths(paths: dict[str, Path]) -> list[Path]:
@@ -85,7 +85,7 @@ def start_autonomous_login_runner(
     stderr_path = paths['dispatch'].with_name(f'{safe_task_id}_autonomous_login_runner_stderr.log')
 
     env = os.environ.copy()
-    env['PYTHONPATH'] = str(QQAGENT_ROOT)
+    env['PYTHONPATH'] = str(ALYX_ROOT)
     env[DISPATCH_OVERRIDE_ENV] = str(paths['dispatch'])
 
     cmd = [
@@ -101,7 +101,7 @@ def start_autonomous_login_runner(
     with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
         proc = subprocess.Popen(
             cmd,
-            cwd=str(QQAGENT_ROOT),
+            cwd=str(ALYX_ROOT),
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=stdout_file,

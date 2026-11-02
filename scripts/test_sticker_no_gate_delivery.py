@@ -25,12 +25,12 @@ _profile_module.CHAPTER_STORYLINE = []
 _profile_module.load_user_profile = lambda *_args, **_kwargs: {}
 sys.modules[_profile_module.__name__] = _profile_module
 
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 from plugins.persona_progression.plugin import OUTBOUND_PRESENTATION_TOKEN_OPERATION, PersonaProgressionPlugin
 from plugins.persona_progression import sticker_presentation
 
 TOKEN = '[[sticker:alyx_bestfriend_osakaka_shy_bedroom]]'
-STICKER_ROOT = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'assets' / 'stickers'
+STICKER_ROOT = Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'assets' / 'stickers'
 
 
 def _resolve(token: str, affinity_level: str = 'neutral') -> Path:
@@ -78,8 +78,8 @@ def test_persona_operation_owns_affinity_lookup_for_private_and_group_contexts()
         result = plugin.on_message(PluginContext(
             content='',
             extras={
-                '_qqa_internal_operation': OUTBOUND_PRESENTATION_TOKEN_OPERATION,
-                '_qqa_internal_payload': {
+                '_alyx_internal_operation': OUTBOUND_PRESENTATION_TOKEN_OPERATION,
+                '_alyx_internal_payload': {
                     'namespace': 'sticker',
                     'token_id': 'alyx_bestfriend_osakaka_shy_bedroom',
                     'context': context,

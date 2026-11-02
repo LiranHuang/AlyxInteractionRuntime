@@ -7,7 +7,7 @@ from pathlib import Path
 
 from plugins.join_workflows import division_join_notice as notice
 from plugins.join_workflows.plugin import JoinWorkflowsPlugin, JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 class Bridge:
@@ -45,10 +45,10 @@ def test_notice_is_plugin_owned_and_deduplicated() -> None:
 def test_core_has_no_direct_notice_owner() -> None:
     root = Path(__file__).resolve().parents[1]
     outbound = (root / 'app/air_turn_runtime.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.division_join_notice' not in outbound
+    assert 'from alyx_interaction_runtime.app.division_join_notice' not in outbound
     assert 'join_workflows.division_join_notice.v1' not in outbound
     assert "emit_plugin_event('air.model_output_delivered.v1'" in outbound
-    assert not (root / 'qq_agent_service/app/division_join_notice.py').exists()
+    assert not (root / 'alyx_interaction_runtime/app/division_join_notice.py').exists()
     source = (root / 'plugins/join_workflows/division_join_notice.py').read_text(encoding='utf-8')
     assert 'outbound_service' not in source
 
@@ -83,7 +83,7 @@ def test_plugin_operation_returns_typed_receipts() -> None:
     original = notice.maybe_notify_division_leader
     try:
         notice.maybe_notify_division_leader = lambda **kwargs: {'sent': False, 'reason': 'not_external_group'}
-        context = PluginContext.from_legacy('', {'_qqa_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION, '_qqa_internal_payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'route_key': 'r'}}})
+        context = PluginContext.from_legacy('', {'_alyx_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION, '_alyx_internal_payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'route_key': 'r'}}})
         assert plugin.on_message(context).payload['decision'] == {'outcome': 'processed', 'result': {'sent': False, 'reason': 'not_external_group'}}
         assert events[-1] == ('division_join_notice_checked', {'result': {'sent': False, 'reason': 'not_external_group'}, 'route_key': 'r'})
         event_result = plugin.on_event({'event_type': 'air.model_output_delivered.v1', 'payload': {'group_id': 'g', 'user_id': 'u', 'text': 'x', 'correlation': {'task_id': 'event-r'}}})

@@ -4,12 +4,14 @@ import json
 import re
 import time
 from pathlib import Path
+
+from alyx_interaction_runtime.app.runtime_paths import state_root
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SERVICE_ROOT = PROJECT_ROOT / 'qq_agent_service'
-IDENTITY_INDEX_PATH = SERVICE_ROOT / 'state/group_identity_index/group_identity_index_111840729.json'
-STATE_PATH = SERVICE_ROOT / 'state/join_request/division_join_notices.json'
+SERVICE_ROOT = PROJECT_ROOT / 'alyx_interaction_runtime'
+IDENTITY_INDEX_PATH = state_root() / 'group_identity_index' / 'group_identity_index_111840729.json'
+STATE_PATH = state_root() / 'join_request' / 'division_join_notices.json'
 CADRE_GROUP_ID = '469117293'
 EXTERNAL_GROUP_ID = '894271601'
 NOTICE_TTL_SECONDS = 6 * 60 * 60

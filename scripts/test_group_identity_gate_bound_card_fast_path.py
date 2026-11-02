@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 _RUNTIME = tempfile.TemporaryDirectory()
 _RUNTIME_PATH = Path(_RUNTIME.name)

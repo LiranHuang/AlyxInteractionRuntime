@@ -13,15 +13,16 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
 from plugins.economy.asset_market import PALOU_ITEM_PRICES
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.group_registry import get_groups_for_feature, is_feature_enabled
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.group_registry import get_groups_for_feature, is_feature_enabled
 from plugins.economy.state.merit_economy import EconomyError
-from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.time_service import beijing_now
+from alyx_interaction_runtime.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.time_service import beijing_now
+from alyx_interaction_runtime.app.config_service import get_state_root
 from plugins.economy.state.user_warehouse import WarehouseError, apply_changes as warehouse_apply_changes, item_count as warehouse_item_count
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.farm.render import _download_avatar as download_avatar_icon, _font as load_farm_cjk_font, render_farm_inventory_template
@@ -74,8 +75,8 @@ try:
 except Exception:  # pragma: no cover - runtime fallback when Pillow is unavailable.
     Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = get_state_root() / 'plugins' / 'pocket_palou'
 STATE_PATH = STATE_DIR / 'pocket_palou.json'
 LOCK_PATH = STATE_DIR / 'pocket_palou.lock'
 ASSET_ICON_DIR = SERVICE_ROOT / 'assets' / 'farm' / 'asset_items'
@@ -89,7 +90,7 @@ GYM_BADGE_ASSET_DIR = GYM_ASSET_DIR / 'gym_badges'
 def configure_state_dir(state_dir: str | Path | None) -> None:
     """Bind all mutable pocket-palou state to the plugin-owned runtime directory."""
     global STATE_DIR, STATE_PATH, LOCK_PATH, PALOU_AVATAR_ICON_DIR
-    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    root = Path(state_dir) if state_dir else get_state_root() / 'plugins' / 'pocket_palou'
     if not root.is_absolute():
         root = SERVICE_ROOT.parent / root
     STATE_DIR = root.resolve()

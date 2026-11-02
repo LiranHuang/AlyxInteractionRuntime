@@ -9,16 +9,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+ALYX_ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
-from qq_agent_service.app.snowluma_client import get_snowluma_client  # noqa: E402
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client  # noqa: E402
 
 GROUP_ID = '111840729'
 OPERATOR_USER_ID = '534612161'
-REPORT_PATH = QQAGENT_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_outside_hhc_family_private_replies_20260622.json'
-LOG_PATH = QQAGENT_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_outside_hhc_family_cleanup_nonresponders_20260622.jsonl'
+REPORT_PATH = ALYX_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_outside_hhc_family_private_replies_20260622.json'
+LOG_PATH = ALYX_ROOT / 'artifacts' / 'main_group_hhc_audit' / '111840729_outside_hhc_family_cleanup_nonresponders_20260622.jsonl'
 SOLD_ACCOUNT_USER_ID = '768571962'
 
 NOTICE_TEXT_DEFAULT = (

@@ -13,9 +13,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.adapters.snowluma_adapter import SnowlumaAdapter
-from qqa_core import PluginHost
-from qqa_core.plugin_host import ConfiguredPluginPublicAssetError
-from qqa_plugin_sdk import PluginManifest
+from alyx_plugin_runtime import PluginHost
+from alyx_plugin_runtime.plugin_host import ConfiguredPluginPublicAssetError
+from alyx_plugin_sdk import PluginManifest
 
 
 def _manifest(*, enabled: bool = True, roots: list[dict] | None = None) -> PluginManifest:
@@ -35,8 +35,8 @@ def _manifest(*, enabled: bool = True, roots: list[dict] | None = None) -> Plugi
 def test_public_assets_resolve_once_and_fail_closed() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
-        old_root = os.environ.get('QQAGENT_REPO_ROOT')
-        os.environ['QQAGENT_REPO_ROOT'] = str(root)
+        old_root = os.environ.get('ALYX_REPO_ROOT')
+        os.environ['ALYX_REPO_ROOT'] = str(root)
         try:
             report_root = root / 'assets/reports'
             report_root.mkdir(parents=True)
@@ -62,9 +62,9 @@ def test_public_assets_resolve_once_and_fail_closed() -> None:
             assert host.outbound_public_asset_url(str(report), 'http://host.docker.internal:18910/path') is None
         finally:
             if old_root is None:
-                os.environ.pop('QQAGENT_REPO_ROOT', None)
+                os.environ.pop('ALYX_REPO_ROOT', None)
             else:
-                os.environ['QQAGENT_REPO_ROOT'] = old_root
+                os.environ['ALYX_REPO_ROOT'] = old_root
 
 
 def test_disabled_duplicate_and_overlapping_asset_roots_fail_closed() -> None:

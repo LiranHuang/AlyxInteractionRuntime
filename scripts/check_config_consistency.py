@@ -7,9 +7,9 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
-RUNTIME = ROOT / 'qq_agent_service' / 'config' / 'config.yaml'
-# Every per-group QQA capability switch that must be explicit in
+ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
+RUNTIME = ROOT / 'alyx_interaction_runtime' / 'config' / 'config.yaml'
+# Every per-group AIR capability switch that must be explicit in
 # groups.registry.<group_id>.features.
 REQUIRED_FEATURES = {
     'chat', 'wotb', 'wotb_compare', 'wotb_clan_search', 'chat_gate',
@@ -28,7 +28,7 @@ def scan_code_feature_gates() -> set[str]:
         r"is_feature_enabled\([^,]+,\s*['\"]([^'\"]+)['\"]",
         r"require_feature_or_reply\([^,]+,\s*['\"]([^'\"]+)['\"]",
     )
-    for base in [ROOT / 'app', ROOT / 'qq_agent_service', ROOT / 'skills']:
+    for base in [ROOT / 'app', ROOT / 'alyx_interaction_runtime', ROOT / 'skills']:
         if not base.exists():
             continue
         for p in base.rglob('*.py'):
@@ -53,7 +53,7 @@ def scan_hardcoded_group_refs() -> dict:
     prod: list[str] = []
     test_only: list[str] = []
     legacy: list[str] = []
-    for base in [ROOT / 'app', ROOT / 'qq_agent_service']:
+    for base in [ROOT / 'app', ROOT / 'alyx_interaction_runtime']:
         for p in base.rglob('*'):
             if p.is_dir():
                 continue

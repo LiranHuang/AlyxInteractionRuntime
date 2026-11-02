@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / 'qq_agent_service')]
+sys.path[:0] = [str(ROOT), str(ROOT / 'alyx_interaction_runtime')]
 
 _RUNTIME = tempfile.TemporaryDirectory()
 _RUNTIME_PATH = Path(_RUNTIME.name)
@@ -29,7 +29,7 @@ _OPENCLAW_BIN.write_text('', encoding='utf-8')
 os.environ.update({'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT), 'OPENCLAW_CONFIG_PATH': str(_OPENCLAW_CONFIG), 'OPENCLAW_BIN': str(_OPENCLAW_BIN)})
 
 from plugins.wotb import group_identity_gate as gate
-from qq_agent_service.app import plugin_dispatch
+from alyx_interaction_runtime.app import plugin_dispatch
 
 
 def main() -> None:
@@ -80,9 +80,9 @@ def main() -> None:
     finally:
         gate._load_json, gate._load_bindings_bucket, gate._cache_path, gate._log, plugin_dispatch.request_plugin_decision = originals
     source = (ROOT / 'plugins' / 'wotb' / 'group_identity_gate.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.router import _request_plugin_decision' not in source
+    assert 'from alyx_interaction_runtime.app.router import _request_plugin_decision' not in source
     assert 'router._request_plugin_decision' not in source
-    assert not (ROOT / 'qq_agent_service' / 'app' / 'group_identity_gate.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime' / 'app' / 'group_identity_gate.py').exists()
     print('OK: group identity index fails closed on malformed plugin decisions')
 
 

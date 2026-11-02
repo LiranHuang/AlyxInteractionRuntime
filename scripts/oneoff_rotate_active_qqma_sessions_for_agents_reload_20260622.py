@@ -6,8 +6,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.openclaw_persistent_backend import QQMA_SESSION_CONTRACT_GENERATION
-from qq_agent_service.app.qqma_session_routes import ROUTES_PATH, SESSION_MAP_PATH, session_key_for_route
+from alyx_interaction_runtime.app.openclaw_persistent_backend import QQMA_SESSION_CONTRACT_GENERATION
+from alyx_interaction_runtime.app.qqma_session_routes import ROUTES_PATH, SESSION_MAP_PATH, session_key_for_route
 
 
 def _read_json(path: Path) -> dict[str, Any]:

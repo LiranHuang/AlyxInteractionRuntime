@@ -12,16 +12,16 @@ from fastapi.testclient import TestClient
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import control_reservations
-from qq_agent_service.app import qqma_session_control as runtime
+from alyx_plugin_runtime import control_reservations
+from alyx_interaction_runtime.app import qqma_session_control as runtime
 from app import main as main_runtime
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 def _decision(*, scene: str = 'private', user_id: str = '534612161', group_id: str = '', content: str, message_id: str = 'm-command') -> dict:
@@ -111,9 +111,9 @@ def test_chinese_reset_aliases_are_denied_to_non_masters_and_fail_without_rotati
 
 
 def test_router_has_no_backend_reset_command_fallback() -> None:
-    source = (ROOT / 'qq_agent_service' / 'app' / 'router.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
-    control_source = (ROOT / 'qq_agent_service' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    control_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'qqma_session_control.py').read_text(encoding='utf-8')
     assert 'maybe_handle_reset_command' not in source
     assert 'def maybe_handle_reset_command' not in backend_source
     assert '重置本群上下文' in control_source

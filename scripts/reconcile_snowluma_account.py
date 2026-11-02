@@ -8,7 +8,7 @@ import asyncio
 import json
 import os
 
-from qq_agent_service.app.snowluma_account_lifecycle import reconcile_once, run_account_lifecycle
+from alyx_interaction_runtime.app.snowluma_account_lifecycle import reconcile_once, run_account_lifecycle
 
 
 def main() -> int:

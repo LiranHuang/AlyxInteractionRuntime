@@ -4,8 +4,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import qqma_session_routes as routes
-from qq_agent_service.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import qqma_session_routes as routes
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
 
 
 def test_route_activation_listener_and_expiry():
@@ -513,7 +513,7 @@ def test_legacy_observed_route_is_not_a_live_listener():
 
 
 def test_polling_audit_cleanup_removes_only_expired_polling_events():
-    from qq_agent_service.app import audit_logger
+    from alyx_interaction_runtime.app import audit_logger
     import json
     import tempfile
     import time

@@ -19,7 +19,7 @@ _RUNTIME_ROOT = Path(_TEST_ENV.name)
 (_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'plugins.yaml').write_text(
-    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
     encoding='utf-8',
 )
 (_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
@@ -30,9 +30,9 @@ os.environ.update({
     'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
 })
 
-from qqa_core import PluginHost, load_plugin_manifests
-from qqa_plugin_sdk import PluginContext, PluginServices
-from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT, model_response_contract, validate_model_response
+from alyx_plugin_runtime import PluginHost, load_plugin_manifests
+from alyx_plugin_sdk import PluginContext, PluginServices
+from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT, model_response_contract, validate_model_response
 from plugins.persona_progression import plugin as persona_module
 
 
@@ -50,8 +50,8 @@ class _Profile:
 
 def _output_context(reply: str, metadata: dict | None = None) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': persona_module.QQMA_OUTPUT_AFFINITY_OPERATION,
+        '_alyx_internal_payload': {
             'state': {
                 'reply': reply,
                 'metadata': metadata or {
@@ -74,7 +74,7 @@ def _output_context(reply: str, metadata: dict | None = None) -> PluginContext:
 
 def test_manifest_contract_validates_and_persona_consumes_affinity() -> None:
     host = PluginHost(
-        manifests=load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml'),
+        manifests=load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml'),
         services=PluginServices(),
     )
     fields = host.qqma_model_output_fields()
@@ -138,7 +138,7 @@ def test_persona_output_stage_owns_visible_affinity_display() -> None:
 
 
 def test_generic_outbound_keeps_no_affinity_business_policy() -> None:
-    source = (ROOT / 'qq_agent_service/app/outbound_service.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/outbound_service.py').read_text(encoding='utf-8')
     for retired_owner in (
         'AFFINITY_' + 'DISPLAY_RE', '_append_' + 'affinity_display', '_affinity_' + 'display_for_reply',
         '_strip_' + 'affinity_display', 'suppress_' + 'affinity_display', 'affinity_' + 'change',

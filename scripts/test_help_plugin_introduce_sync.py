@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from dataclasses import replace
 
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_sdk import PluginContext
 from scripts.help_plugin_test_support import help_services
 from plugins.help import policy
 from plugins.help.plugin import HelpPlugin
@@ -79,7 +79,7 @@ def test_leader_help_keeps_economy_commands():
 
 def test_qqma_current_commands_includes_pocket_palou():
     root = Path(__file__).resolve().parents[2]
-    text = (root / 'QQManagerAgent' / 'memory' / 'qqagent_current_commands.md').read_text(encoding='utf-8')
+    text = (root / 'QQManagerAgent' / 'memory' / 'alyx_current_commands.md').read_text(encoding='utf-8')
     for token in ['pocket_palou（口袋帕佬）', 'help 口袋帕佬', '捕捉 @用户 帕佬球', '神兽帕佬 / 神兽帕佬榜']:
         assert token in text, token
 

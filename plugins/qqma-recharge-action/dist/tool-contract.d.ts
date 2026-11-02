@@ -4,7 +4,7 @@ export declare const TOOL_NAME = "qqma_recharge_action";
 export declare const ARSENAL_CATALOG_TOOL_NAME = "arsenal_catalog_action";
 export declare const TARGET_TYPE_VALUES: readonly ["shop_entry", "page_exit", "shop_category", "target_product", "buy_button", "authorize_button", "verified_steam_authorization_skip_logout"];
 export declare const configSchema: Type.TObject<{
-    qqagentActionUrl: Type.TOptional<Type.TString>;
+    alyxActionUrl: Type.TOptional<Type.TString>;
     arsenalCatalogActionUrl: Type.TOptional<Type.TString>;
     recordingProductUrl: Type.TOptional<Type.TString>;
     timeoutMs: Type.TOptional<Type.TNumber>;

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from typing import Any
-from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from qq_agent_service.app.message_ids import normalize_decimal_identifier
+from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.message_ids import normalize_decimal_identifier
 
 L3_BUILD_PENDING_MIN_L2_ITEMS = 5
 L3_BUILD_PENDING_MAX_DELAY_SECONDS = 600

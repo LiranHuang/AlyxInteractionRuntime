@@ -16,13 +16,14 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk.economy import EconomyInsufficientFunds
-from qq_agent_service.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
+from alyx_plugin_sdk.economy import EconomyInsufficientFunds
+from alyx_interaction_runtime.app.acl import grant, is_deputy_or_above, is_leader_or_above, is_system_master, role_members, user_role
 from plugins.wotb.binding import get_wotb_state_root, get_wotb_bindings_path
 from plugins.wotb.group_identity_gate import build_group_card_identity_index, identity_gate_check
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.time_service import beijing_date_str
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.config_service import get_service_log_root, get_state_root
+from alyx_interaction_runtime.app.time_service import beijing_date_str
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 from plugins.wotb import formatter as wotb_formatter
 from plugins.wotb import pending as wotb_pending
 from plugins.wotb import binding as wotb_binding
@@ -43,10 +44,10 @@ from plugins.wotb.blitzstars_client import (
     search_player_by_nickname,
 )
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-LEGACY_STATE_DIR = SERVICE_ROOT / 'state' / 'wotb'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+LEGACY_STATE_DIR = get_state_root() / 'wotb'
 STATE_DIR = get_wotb_state_root()
-LOG_PATH = SERVICE_ROOT / 'logs' / 'qqagent.log'
+LOG_PATH = get_service_log_root() / 'alyx.log'
 BINDINGS_PATH = get_wotb_bindings_path()
 PENDING_BIND_PATH = STATE_DIR / 'pending_bindings.json'
 PENDING_QUERY_PATH = STATE_DIR / 'pending_queries.json'
@@ -639,7 +640,7 @@ def _normalize_identity_token(value: str) -> str:
 
 
 def _call_snowluma(path: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
     result = get_snowluma_client().call_api(path, payload, timeout=12)
     return result.get('body') if result.get('ok') and isinstance(result.get('body'), dict) else None
 

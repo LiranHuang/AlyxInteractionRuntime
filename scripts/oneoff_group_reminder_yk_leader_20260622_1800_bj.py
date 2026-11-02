@@ -13,14 +13,14 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
+sys.path.insert(0, '/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
 
-from qq_agent_service.app.outbound_service import send_group_segments
+from alyx_interaction_runtime.app.outbound_service import send_group_segments
 
 GROUP_ID = '111840729'
 TARGET_QQ = '1149413828'
 SOURCE = 'oneoff_group_reminder_yk_leader_20260622_1800_bj'
-LOG_PATH = Path('/home/leon/OpenClawWorkspaces/QQAgent/scripts/oneoff_group_reminder_yk_leader_20260622_1800_bj.log')
+LOG_PATH = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/scripts/oneoff_group_reminder_yk_leader_20260622_1800_bj.log')
 CRON_MARKER = '# oneoff_group_reminder_yk_leader_20260622_1800_bj'
 
 

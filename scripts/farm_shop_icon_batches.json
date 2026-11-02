@@ -1,6 +1,6 @@
 {
   "model": "openai/gpt-image-2",
-  "target_dir": "qq_agent_service/assets/farm/shop_items",
+  "target_dir": "alyx_interaction_runtime/assets/farm/shop_items",
   "style": "cozy pixel art game shop item icon, Stardew-Valley-inspired, transparent background, centered, no text, no letters, readable at 64x64, warm wood-and-cream UI palette",
   "batches": [
     {"id":"bait_tools_01","items":["普通鱼饵","高级鱼饵","夜光鱼饵","军需鱼饵"],"visuals":["small burlap pouch of plain fish bait with tiny hook","premium fish bait pouch with gold flecks","glowing blue night bait jar with tiny firefly glow","military supply bait tin with olive canvas strap"]},

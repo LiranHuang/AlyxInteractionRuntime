@@ -10,9 +10,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
-from qqa_core import PluginHost
-from qqa_core.plugin_host import LoadedPlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginServices
+from alyx_plugin_runtime import PluginHost
+from alyx_plugin_runtime.plugin_host import LoadedPlugin
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginServices
 from plugins.all_members_counter import runtime as counter
 from plugins.all_members_counter.plugin import AllMembersCounterPlugin
 
@@ -21,7 +21,7 @@ def _bridge(*, feature: dict | None = None, enabled: bool = True, leader: bool =
     return FrameworkBridge(
         feature_config=lambda _name: dict(feature or {'enabled': True, 'warning_thresholds': [3, 6], 'severe_threshold': 6, 'timezone': 'Asia/Shanghai'}),
         project_root=ROOT,
-        service_root=ROOT / 'qq_agent_service',
+        service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda _agent: 'test-session',
         audit_event=lambda _event, _payload: None,
         preview_text=lambda text, limit: str(text)[:limit],
@@ -40,7 +40,7 @@ def _reset_state(tmp: Path, *, bridge: FrameworkBridge | None = None) -> None:
     counter.COUNTS_PATH = tmp / 'counts.json'
     counter.SEEN_PATH = tmp / 'seen_messages.json'
     counter.ARCHIVE_PATH = tmp / 'archive.jsonl'
-    counter.LOG_PATH = tmp / 'qqagent.log'
+    counter.LOG_PATH = tmp / 'alyx.log'
     counter.configure(framework=bridge or _bridge(), config=_config())
 
 

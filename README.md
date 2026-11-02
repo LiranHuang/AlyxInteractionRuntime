@@ -20,7 +20,7 @@ deployment from dry-run planning. NapCat is planned and cannot be applied.
 
 Source composition starts at [app/main.py](app/main.py); normalized execution
 is owned by [app/air_turn_runtime.py](app/air_turn_runtime.py). Plugin inventory
-is declared by [plugins.yaml](qq_agent_service/config/plugins.yaml).
+is declared by [plugins.yaml](alyx_interaction_runtime/config/plugins.yaml).
 Production inputs stay outside Git. Historical deployment files and old design
 records live in the [dated archive](archive/20261102_air_final_independence/MANIFEST.md);
 they do not define the active runtime contract.

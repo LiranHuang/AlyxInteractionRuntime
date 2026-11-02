@@ -35,8 +35,8 @@ if 'httpx' not in sys.modules:
     fake.Timeout = _DummyTimeout
     sys.modules['httpx'] = fake
 
-from qq_agent_service.app import openclaw_persistent_backend as backend
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 from plugins.join_workflows import review as m
 
 
@@ -249,7 +249,7 @@ def run() -> dict:
             assert '111840729:u2' not in pending, pending
 
         # 3 QQMA approve controls the action; local WOTB risk is context, not a
-        # separate QQA veto.
+        # separate AIR veto.
         def t3():
             send_calls.clear()
             m.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
@@ -306,7 +306,7 @@ def run() -> dict:
             assert r.get('status') == 'approved'
 
 
-        # 10 QQA must not override a QQMA approve with its own clan verdict.
+        # 10 AIR must not override a QQMA approve with its own clan verdict.
         def t10():
             client.rejects.clear()
             client.approves.clear()
@@ -422,7 +422,7 @@ def run() -> dict:
             assert item['card'] == 'L团 Void_Orbit', item
             assert any(e == 'join_request_review_pending_card_created' and p.get('flag') == 'f16' and p.get('status') == 'manual_review' for e, p in logs), logs
 
-        # 17 duplicate-binding facts are passed to QQMA, but QQA does not reject
+        # 17 duplicate-binding facts are passed to QQMA, but AIR does not reject
         # on that local finding by itself.
         def t17():
             client.rejects.clear()
@@ -631,8 +631,8 @@ def run() -> dict:
             review_module.wotb_stats.resolve_wotb_player = lambda *a, **k: {}
             plugin = JoinWorkflowsPlugin(services=PluginServices())
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
-                '_qqa_internal_payload': {'hook': 'request.group_add', 'event': {
+                '_alyx_internal_operation': JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION,
+                '_alyx_internal_payload': {'hook': 'request.group_add', 'event': {
                     'group_id': '111840729', 'user_id': 'u26', 'flag': 'f26', 'comment': 'V团 userx',
                 }},
             })).to_legacy()
@@ -660,7 +660,7 @@ def run() -> dict:
         # 28 The concrete framework adapter alone selects QQBot versus
         # SnowLuma and preserves the exact review request protocol.
         def t28():
-            from qq_agent_service.app import framework_bridge as app_bridge
+            from alyx_interaction_runtime.app import framework_bridge as app_bridge
 
             original_transport = app_bridge.message_transport
             original_runtime = app_bridge.active_qq_adapter_runtime
@@ -751,7 +751,7 @@ def run() -> dict:
             assert client.approves and client.approves[-1]['flag'] == 'f29'
 
         def t30():
-            from qq_agent_service.app import framework_bridge as app_bridge
+            from alyx_interaction_runtime.app import framework_bridge as app_bridge
             calls = []
             class SelectedClient:
                 def delete_msg(self, *_args, **_kwargs): raise AssertionError('normal recalls must use an AIR action')
@@ -808,8 +808,8 @@ def run() -> dict:
                 'metadata': {}, 'audit_events': [], 'media': [], 'delivery_effects': [],
             }
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION,
-                '_qqa_internal_payload': {'state': state, 'context': {
+                '_alyx_internal_operation': JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION,
+                '_alyx_internal_payload': {'state': state, 'context': {
                     'task_type': 'join_request_review',
                     'turn_context': {'plugin_completion': completion},
                 }},

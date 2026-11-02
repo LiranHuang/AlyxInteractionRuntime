@@ -9,15 +9,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.config_service import get_feature_config
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.config_service import get_feature_config
 from plugins.economy.state.merit_ledger import STATE_DIR
 from plugins.economy.state.merit_economy import EconomyError, fund_receive_user
 from plugins.economy.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.snowluma_account_runtime import is_bot_user_id
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
 

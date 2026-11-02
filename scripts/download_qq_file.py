@@ -20,7 +20,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 
 # Where downloaded files land on the host
 DOWNLOAD_DIR = Path('/home/leon/OpenClawWorkspaces/qq_downloads')

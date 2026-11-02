@@ -8,18 +8,18 @@ from pathlib import Path
 from app.qqma_delivery_projection import runtime_from_events
 from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 from plugins.memory.plugin import MemoryPlugin, STATIC_KNOWLEDGE_READ_OPERATION, STATIC_KNOWLEDGE_SEARCH_OPERATION
-from qqa_plugin_sdk import PluginContext
-from qq_agent_service.app.openclaw_persistent_backend import _sanitize_manager_tool_observation
+from alyx_plugin_sdk import PluginContext
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _sanitize_manager_tool_observation
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RETIRED_IDENTIFIERS = tuple('_'.join(parts) for parts in (('knowledge', 'base', 'search'), ('knowledge', 'base', 'read')))
 ACTIVE_SOURCES = (
-    ROOT / 'qq_agent_service' / 'node_helpers' / 'openclaw_gateway_worker.js',
-    ROOT / 'qq_agent_service' / 'app' / 'openclaw_persistent_backend.py',
+    ROOT / 'alyx_interaction_runtime' / 'node_helpers' / 'openclaw_gateway_worker.js',
+    ROOT / 'alyx_interaction_runtime' / 'app' / 'openclaw_persistent_backend.py',
     ROOT / 'app' / 'main.py',
     ROOT / 'plugins' / 'memory' / 'static_knowledge.py',
-    ROOT / 'qq_agent_service' / 'app' / 'manager_client.py',
+    ROOT / 'alyx_interaction_runtime' / 'app' / 'manager_client.py',
 )
 
 
@@ -39,26 +39,26 @@ def test_static_knowledge_interface_is_explicitly_not_an_openclaw_tool() -> None
 def test_static_knowledge_is_reached_through_memory_plugin_operations() -> None:
     plugin = MemoryPlugin()
     search = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': STATIC_KNOWLEDGE_SEARCH_OPERATION,
-        '_qqa_internal_payload': {'query': ''},
+        '_alyx_internal_operation': STATIC_KNOWLEDGE_SEARCH_OPERATION,
+        '_alyx_internal_payload': {'query': ''},
     })).to_legacy()
     read = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': STATIC_KNOWLEDGE_READ_OPERATION,
-        '_qqa_internal_payload': {'source': ''},
+        '_alyx_internal_operation': STATIC_KNOWLEDGE_READ_OPERATION,
+        '_alyx_internal_payload': {'source': ''},
     })).to_legacy()
     assert search and search['decision']['outcome'] == 'success'
     assert search['decision']['result']['error']['code'] == 'empty_query'
     assert read and read['decision']['outcome'] == 'success'
     assert read['decision']['result']['error']['code'] == 'empty_relative_path'
-    manager_source = (ROOT / 'qq_agent_service' / 'app' / 'manager_client.py').read_text(encoding='utf-8')
+    manager_source = (ROOT / 'alyx_interaction_runtime' / 'app' / 'manager_client.py').read_text(encoding='utf-8')
     assert 'plugins.memory.static_knowledge' not in manager_source
     assert 'def generate_reply(' not in manager_source
 
 
 def test_knowledge_task_classification_is_scoped_to_memory_plugin() -> None:
-    from qq_agent_service.app import manager_client
-    from qqa_core.plugin_host import PluginHost
-    from qqa_plugin_sdk import PluginManifest
+    from alyx_interaction_runtime.app import manager_client
+    from alyx_plugin_runtime.plugin_host import PluginHost
+    from alyx_plugin_sdk import PluginManifest
 
     manifest = PluginManifest(name='memory', module='plugins.memory', config={'router_capabilities': [
         {'name': 'message-task-classification', 'operation': 'memory.classify_task.v1'},
@@ -94,7 +94,7 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     plugin = MemoryPlugin()
     def request(operation, payload):
         return plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': payload,
         })).to_legacy()['decision']
     manifest = request('memory.manifest_rebuild.v1', {})['result']
     assert [row['path'] for row in manifest['documents']] == ['rules.md']
@@ -136,17 +136,17 @@ def test_memory_plugin_owns_index_and_legacy_caller_fails_closed(monkeypatch, tm
     })['result']
     assert checked['reply'] == 'rules 中有审核规则'
     assert any(event['event_type'] == 'knowledge_answer_validated' for event in checked['events'])
-    legacy_context = request('memory.legacy_context.v1', {'content': '铁血规则是什么', 'config': {'mode': 'qqagent_inject'}})['result']
+    legacy_context = request('memory.legacy_context.v1', {'content': '铁血规则是什么', 'config': {'mode': 'alyx_inject'}})['result']
     assert any(row.get('source') == 'rules.md' and '审核' in row.get('snippet', '') for row in legacy_context['context'])
-    vector = request('memory.legacy_context.v1', {'content': '铁血规则', 'config': {'mode': 'qqagent_vector_retrieval'}})['result']
-    assert vector['version'] == 'qqagent-vector' and any(row.get('source') == 'rules.md' for row in vector['context'])
+    vector = request('memory.legacy_context.v1', {'content': '铁血规则', 'config': {'mode': 'alyx_vector_retrieval'}})['result']
+    assert vector['version'] == 'alyx-vector' and any(row.get('source') == 'rules.md' for row in vector['context'])
 
 
 def test_memory_scope_availability_is_plugin_owned() -> None:
     plugin = MemoryPlugin(config={'scope': {'default': 'disabled', 'enabled_groups': ['enabled'], 'disabled_groups': ['disabled']}})
     for group_id, expected in [('enabled', True), ('disabled', False), ('other', False)]:
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'memory.index_available.v1', '_qqa_internal_payload': {'group_id': group_id},
+            '_alyx_internal_operation': 'memory.index_available.v1', '_alyx_internal_payload': {'group_id': group_id},
         })).to_legacy()
         assert result['decision']['result']['available'] is expected
 
@@ -178,7 +178,7 @@ def test_generic_observation_survives_without_retired_tool_fields() -> None:
 
 def test_worker_keeps_generic_tool_and_source_observation() -> None:
     script = '''
-import { extractManagerToolObservation } from './qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { extractManagerToolObservation } from './alyx_interaction_runtime/node_helpers/openclaw_gateway_worker.js';
 const observation = extractManagerToolObservation({ result: { meta: {
   systemPromptReport: { tools: { entries: [{ name: 'web_search' }, { name: 'custom_current_tool' }] } },
   executionTrace: { toolCalls: [{ toolName: 'web_search', arguments: { source: 'knowledge_base/legion/rules.md' } }] }

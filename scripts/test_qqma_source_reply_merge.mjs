@@ -1,4 +1,4 @@
-import { collectAssistantOutputs, mergeAssistantOutputs } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { collectAssistantOutputs, mergeAssistantOutputs } from '../alyx_interaction_runtime/node_helpers/openclaw_gateway_worker.js';
 
 const eventOutput = {
   id: 'source-reply:event-1',

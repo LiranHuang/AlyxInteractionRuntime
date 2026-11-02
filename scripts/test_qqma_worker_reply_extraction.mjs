@@ -1,4 +1,4 @@
-import { collectAssistantOutputs, extractReply, fetchBoundedSessionHistory, mergeAssistantOutputs, runFlow } from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+import { collectAssistantOutputs, extractReply, fetchBoundedSessionHistory, mergeAssistantOutputs, runFlow } from '../alyx_interaction_runtime/node_helpers/openclaw_gateway_worker.js';
 
 const historyCalls = [];
 const boundedHistory = await fetchBoundedSessionHistory(async (method, params, expectFinal, timeoutMs) => {
@@ -205,23 +205,23 @@ const overlappingTurnTranscript = {
   ],
 };
 const overlappingOutputs = collectAssistantOutputs(overlappingTurnTranscript, 0, {
-  activeRunIds: ['qqagent-1780673575151', 'qqagent-1780673600718'],
+  activeRunIds: ['alyx-1780673575151', 'alyx-1780673600718'],
   activeRunContexts: [
-    { run_id: 'qqagent-1780673575151', speaker_user_id: '2316835012', group_id: '111840729', submitted_at: '2026-06-05T15:32:55Z' },
-    { run_id: 'qqagent-1780673600718', speaker_user_id: '534612161', group_id: '111840729', submitted_at: '2026-06-05T15:33:20Z' },
+    { run_id: 'alyx-1780673575151', speaker_user_id: '2316835012', group_id: '111840729', submitted_at: '2026-06-05T15:32:55Z' },
+    { run_id: 'alyx-1780673600718', speaker_user_id: '534612161', group_id: '111840729', submitted_at: '2026-06-05T15:33:20Z' },
   ],
 });
-if (overlappingOutputs.find((item) => item.id === 'out-a')?.run_id !== 'qqagent-1780673575151' || overlappingOutputs.find((item) => item.id === 'out-b')?.run_id !== 'qqagent-1780673600718') {
+if (overlappingOutputs.find((item) => item.id === 'out-a')?.run_id !== 'alyx-1780673575151' || overlappingOutputs.find((item) => item.id === 'out-b')?.run_id !== 'alyx-1780673600718') {
   throw new Error(`overlapping mirrorIdentity turns were not mapped to run ids: ${JSON.stringify(overlappingOutputs)}`);
 }
 
 const nestedRunIdOutputs = collectAssistantOutputs({
   messages: [
-    { id: 'nested-run-a', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:00Z'), __openclaw: { runId: 'qqagent-71d038e859aef04b3537de78fd87d759' }, content: [{ type: 'text', text: '{\"reply\":\"第一条\",\"safety\":\"ok\"}' }] },
-    { id: 'nested-run-b', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:01Z'), __openclaw: { runId: 'qqagent-08ccaead30f6ca91cfb67f399dcb665a' }, content: [{ type: 'text', text: '{\"reply\":\"第二条\",\"safety\":\"ok\"}' }] },
+    { id: 'nested-run-a', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:00Z'), __openclaw: { runId: 'alyx-71d038e859aef04b3537de78fd87d759' }, content: [{ type: 'text', text: '{\"reply\":\"第一条\",\"safety\":\"ok\"}' }] },
+    { id: 'nested-run-b', role: 'assistant', timestamp: Date.parse('2026-06-05T15:35:01Z'), __openclaw: { runId: 'alyx-08ccaead30f6ca91cfb67f399dcb665a' }, content: [{ type: 'text', text: '{\"reply\":\"第二条\",\"safety\":\"ok\"}' }] },
   ],
-}, 0, { activeRunIds: ['qqagent-71d038e859aef04b3537de78fd87d759', 'qqagent-08ccaead30f6ca91cfb67f399dcb665a'] });
-if (nestedRunIdOutputs.map((item) => item.run_id).join(',') !== 'qqagent-71d038e859aef04b3537de78fd87d759,qqagent-08ccaead30f6ca91cfb67f399dcb665a') {
+}, 0, { activeRunIds: ['alyx-71d038e859aef04b3537de78fd87d759', 'alyx-08ccaead30f6ca91cfb67f399dcb665a'] });
+if (nestedRunIdOutputs.map((item) => item.run_id).join(',') !== 'alyx-71d038e859aef04b3537de78fd87d759,alyx-08ccaead30f6ca91cfb67f399dcb665a') {
   throw new Error(`nested __openclaw.runId values were not preserved: ${JSON.stringify(nestedRunIdOutputs)}`);
 }
 if (outputs.some((item) => item.text.includes('toolCall') || item.text.includes('arguments'))) {

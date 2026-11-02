@@ -14,22 +14,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from qq_agent_service.app import config_service
-from plugins.economy.state.merit_ledger import STATE_DIR
+from alyx_interaction_runtime.app import config_service
+from alyx_interaction_runtime.app.config_service import get_artifact_root, get_state_root
+from alyx_interaction_runtime.app.config_service import get_state_root
 from plugins.arsenal import qqma_desktop_lane, qqma_recharge_session_lifecycle
-from plugins.arsenal.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id
+from plugins.arsenal.qqma_recharge_runner import ALYX_ROOT, safe_task_id
 
 
 SCHEMA_VERSION = 'qqma_arsenal_session_lifecycle_v1'
 AGENT_ID = 'qqmanageragent'
 SESSION_KEY = 'agent:qqmanageragent:arsenal-catalog-update-v2'
 LEASE_RESOURCE = 'qqma-arsenal-fixed-session-v2'
-LIFECYCLE_ROOT = STATE_DIR / 'arsenal_catalog_update' / 'session_lifecycle'
+LIFECYCLE_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'session_lifecycle'
 LEASE_PATH = LIFECYCLE_ROOT / 'fixed_session_lease.json'
 LOCK_PATH = LIFECYCLE_ROOT / 'coordinator.lock'
 # Preserve the runner's existing on-disk binding; lifecycle owns its release.
-ACTIVE_RUN_PATH = QQAGENT_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
-RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts' / 'arsenal_catalog_update_runs'
+ACTIVE_RUN_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
+RUN_ARTIFACT_ROOT = get_artifact_root() / 'arsenal_catalog_update_runs'
 
 NONTERMINAL_STATES = {
     'LEASED', 'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT',
@@ -836,7 +837,7 @@ def reconcile_unbound_bootstrap_once(run_id: str) -> dict[str, Any]:
         if not identity or _bootstrap_process_alive(identity):
             return record
 
-        from qq_agent_service.app.alyx_session_cli import describe_session_identity
+        from alyx_interaction_runtime.app.alyx_session_cli import describe_session_identity
 
         try:
             snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
@@ -1065,7 +1066,7 @@ def reverify_changed_cas_rejection(
     run_id: str, *, operator_user_id: str, reason: str,
 ) -> dict[str, Any]:
     """Explicitly authorize one read-back-only CAS fence refresh for a held run."""
-    from qq_agent_service.app.alyx_session_cli import (
+    from alyx_interaction_runtime.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -1480,7 +1481,7 @@ def _verify_failed_cleanup_receipt(
     *, accept_other_session_drift: bool = False,
 ) -> dict[str, Any]:
     """Recheck a persisted receipt; this path can never issue another delete."""
-    from qq_agent_service.app.alyx_session_cli import describe_session_identity, list_session_identities
+    from alyx_interaction_runtime.app.alyx_session_cli import describe_session_identity, list_session_identities
 
     requested = str(record['arsenal_run_id'])
     response = cleanup.get('response') or {}
@@ -1558,7 +1559,7 @@ def cleanup_failed_session(
     held for manual reconciliation, never inferred from an absent session.
     """
     from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording
-    from qq_agent_service.app.alyx_session_cli import (
+    from alyx_interaction_runtime.app.alyx_session_cli import (
         delete_session, describe_session_identity, list_session_identities,
     )
 
@@ -2064,7 +2065,7 @@ def reconcile_database_rotation(
     explicit reconciliation trusts the configured archive root and official
     Gateway absence, never a caller-selected or locally queried active DB.
     """
-    from qq_agent_service.app.alyx_session_cli import describe_session_identity
+    from alyx_interaction_runtime.app.alyx_session_cli import describe_session_identity
 
     requested = str(run_id or '').strip()
     operator = str(operator_user_id or '').strip()
@@ -2298,7 +2299,7 @@ def revalidate_successful_cleanup_hold(
     run_id: str, *, operator_user_id: str, reason: str,
 ) -> dict[str, Any]:
     """Reverify one held successful receipt without issuing another delete."""
-    from qq_agent_service.app.alyx_session_cli import (
+    from alyx_interaction_runtime.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -2418,7 +2419,7 @@ def reconcile_authorized_manual_archive_release(
     absence/list observations.  It neither invokes ``sessions.delete`` nor
     manufactures the lost structured delete response.
     """
-    from qq_agent_service.app.alyx_session_cli import (
+    from alyx_interaction_runtime.app.alyx_session_cli import (
         describe_session_identity, list_session_identities,
     )
 
@@ -2570,7 +2571,7 @@ def reconcile_authorized_manual_archive_release(
 
 
 def _process_run_once_owned(run_id: str) -> dict[str, Any]:
-    from qq_agent_service.app.alyx_session_cli import (
+    from alyx_interaction_runtime.app.alyx_session_cli import (
         delete_session,
         describe_session_identity,
         list_session_identities,
@@ -2842,7 +2843,7 @@ def process_all_once() -> list[dict[str, Any]]:
 
 
 def restore_lifecycle_watches() -> int:
-    from qq_agent_service.app.qqma_session_routes import activate_route_polling
+    from alyx_interaction_runtime.app.qqma_session_routes import activate_route_polling
 
     restored = 0
     for path in sorted((LIFECYCLE_ROOT / 'runs').glob('*.json')):

@@ -7,8 +7,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from qq_agent_service.app import openclaw_tool_bridge_paths as bridge_paths
-from qq_agent_service.app import qqma_desktop_action_runtime as runtime
+from alyx_interaction_runtime.app import qqma_desktop_action_runtime as runtime
 from plugins.arsenal import arsenal_catalog_update_runner as arsenal_runner
 from plugins.arsenal import qqma_recharge_login_worker as login_worker
 from scripts import windows_runner_broker
@@ -45,17 +44,34 @@ def test_load_persist_and_current_grid_are_capture_bound(tmp_path: Path) -> None
     assert runtime.current_capture_grid_path(paths) is None
 
 
-def test_docker_artifact_paths_project_to_the_configured_windows_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv('ALYX_WINDOWS_REPO_ROOT', r'D:\OpenClawWorkspaces\QQAgent')
-    monkeypatch.setenv('ALYX_WINDOWS_ARTIFACT_ROOT', r'D:\OpenClawWorkspaces\QQAgent\artifacts')
-    monkeypatch.setattr(login_worker, 'QQAGENT_ROOT', Path('/opt/alyx'))
+def test_windows_runner_paths_use_instance_tokens(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    artifact_root = tmp_path / 'artifacts'
+    runtime_root = tmp_path / 'host-runtime' / 'release'
+    artifact_root.mkdir(parents=True)
+    runtime_root.mkdir(parents=True)
+    monkeypatch.setenv('ALYX_ARTIFACT_ROOT', str(artifact_root))
+    monkeypatch.setenv('ALYX_WINDOWS_RUNTIME_ROOT', str(runtime_root))
+    monkeypatch.setattr(login_worker, 'WINDOWS_RUNTIME_ROOT', runtime_root)
 
-    docker_grid = Path('/opt/alyx/artifacts/arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json')
-    expected = r'D:\OpenClawWorkspaces\QQAgent\artifacts\arsenal_catalog_update_runs\run\store_scans\frame_qqma_grid.json'
+    grid = artifact_root / 'arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json'
+    assert login_worker._windows_path(grid) == '@artifact:arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json'
+    assert login_worker._local_artifact_path('@artifact:arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json') == grid.resolve()
 
-    assert bridge_paths.windows_native_path(docker_grid) == expected
-    assert login_worker._windows_path(docker_grid) == expected
-    assert login_worker._local_artifact_path(expected) == docker_grid
+
+def test_windows_broker_rejects_absolute_and_escaping_paths(tmp_path: Path) -> None:
+    runtime_root = tmp_path / 'host-runtime'
+    artifact_root = tmp_path / 'artifacts'
+    runtime_root.mkdir()
+    artifact_root.mkdir()
+
+    with pytest.raises(ValueError, match='instance-scoped path token required'):
+        windows_runner_broker.resolve_instance_token(
+            str(tmp_path / 'outside'), runtime_root=runtime_root, artifact_root=artifact_root,
+        )
+    with pytest.raises(ValueError, match='escapes instance root'):
+        windows_runner_broker.resolve_instance_token(
+            '@artifact:../outside', runtime_root=runtime_root, artifact_root=artifact_root,
+        )
 
 
 def test_windows_broker_json_write_retries_transient_replace_denial(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -107,10 +123,10 @@ def test_windows_broker_stops_existing_wotb_before_steam_launch(monkeypatch: pyt
         'request_id': 'launch-1',
         'kind': 'steam_launch',
         'arguments': ['steam://rungameid/444200'],
-        'working_directory': str(tmp_path),
-        'stdout_path': str(tmp_path / 'stdout.log'),
-        'stderr_path': str(tmp_path / 'stderr.log'),
-    }, roots=(tmp_path.resolve(),))
+        'working_directory': '@runtime:.',
+        'stdout_path': '@artifact:stdout.log',
+        'stderr_path': '@artifact:stderr.log',
+    }, runtime_root=tmp_path.resolve(), artifact_root=tmp_path.resolve())
 
     assert result['ok'] is True
     assert result['prelaunch_wotb_stop_returncode'] == 0
@@ -130,7 +146,13 @@ def test_windows_host_start_uses_the_configured_broker(monkeypatch: pytest.Monke
         'runner_host_stderr': paths['task_root'] / 'windows_runner_host' / 'stderr.log',
     })
     calls: list[dict[str, object]] = []
-    monkeypatch.setenv(login_worker.WINDOWS_RUNNER_REQUEST_ROOT_ENV, str(tmp_path / 'requests'))
+    runtime_root = tmp_path / 'host-runtime'
+    (runtime_root / 'scripts').mkdir(parents=True)
+    monkeypatch.setenv('ALYX_ARTIFACT_ROOT', str(tmp_path))
+    monkeypatch.setenv('ALYX_WINDOWS_RUNTIME_ROOT', str(runtime_root))
+    monkeypatch.setattr(login_worker, 'WINDOWS_RUNTIME_ROOT', runtime_root)
+    monkeypatch.setattr(login_worker, 'WINDOWS_RUNNER_HOST_PATH', runtime_root / 'scripts' / 'steam_wotb_windows_runner_host.py')
+    monkeypatch.setenv(login_worker.RUNNER_REQUEST_ROOT_ENV, str(tmp_path / 'requests'))
     monkeypatch.setattr(login_worker, '_request_windows_process_start', lambda **kwargs: calls.append(kwargs) or {'ok': True})
     checks = iter([False, True])
     monkeypatch.setattr(login_worker, '_runner_host_is_ready', lambda *_args, **_kwargs: next(checks, True))

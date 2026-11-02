@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 from plugins.interaction_trigger import image_sources as sources
 
 def project_image_context(data: dict) -> dict:

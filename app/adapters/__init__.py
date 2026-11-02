@@ -1,1 +1,1 @@
-"""QQA transport adapters."""
+"""AIR transport adapters."""

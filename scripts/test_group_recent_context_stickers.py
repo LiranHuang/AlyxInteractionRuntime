@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.append(str(ROOT / 'qq_agent_service'))
+sys.path.append(str(ROOT / 'alyx_interaction_runtime'))
 
 import app.main as main
 from plugins.memory import plugin as memory_plugin
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 from plugins.memory import group_memory
 
 
@@ -54,7 +54,7 @@ def _retired_main_group_recent_context_records_sticker_placeholder() -> None:
 def _retired_main_group_context_records_image_file_path_in_recent_and_memory() -> None:
     recent_calls: list[dict] = []
     memory_calls: list[dict] = []
-    image_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
+    image_path = '/home/leon/.openclaw/media/inbound/alyx-img---image-0.jpg'
 
     def fake_recent(group_id, user_id, *, role, text, message_id='', source_facts=None):
         recent_calls.append({'group_id': group_id, 'user_id': user_id, 'role': role, 'text': text, 'message_id': message_id, 'source_facts': source_facts or []})
@@ -67,9 +67,9 @@ def _retired_main_group_context_records_image_file_path_in_recent_and_memory() -
         return ([{
             'type': 'qq_chat_image_path',
             'path': image_path,
-            'name': 'qqagent-img---image-0.jpg',
+            'name': 'alyx-img---image-0.jpg',
             'image_context': image_context,
-        }], [{'source': 'openclaw_inbound_media', 'name': 'qqagent-img---image-0.jpg'}])
+        }], [{'source': 'openclaw_inbound_media', 'name': 'alyx-img---image-0.jpg'}])
 
     segments = [{'type': 'image', 'data': {'url': 'https://example.invalid/img.jpg'}}]
     with contextlib.ExitStack() as stack:
@@ -112,7 +112,7 @@ def _retired_main_group_context_preserves_non_bot_mentions() -> None:
 
 
 def test_group_memory_allows_only_inbound_image_file_paths() -> None:
-    allowed_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
+    allowed_path = '/home/leon/.openclaw/media/inbound/alyx-img---image-0.jpg'
     clean, sensitive = group_memory.sanitize_group_memory_text(f'图片:{allowed_path}')
     assert sensitive is False
     assert clean == f'图片:{allowed_path}'
@@ -138,7 +138,7 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
         stack.enter_context(Patch(memory_plugin, 'record_forward_incident', forward))
         stack.enter_context(Patch(memory_plugin, 'append_group_memory', memory))
         stack.enter_context(Patch(memory_plugin.snowluma_forward_records, 'extract_forward_segment_ids', lambda _s: ['f1']))
-        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION, '_qqa_internal_payload': {
+        result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION, '_alyx_internal_payload': {
             'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'raw_text': 'hello', 'message_segments': segments, 'self_id': 'bot'}})).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'wrote': True}
     assert [kind for kind, _ in calls] == ['recent', 'forward', 'memory']
@@ -147,7 +147,7 @@ def test_memory_plugin_group_capture_owns_context_and_batch_order() -> None:
 
 def test_memory_image_capture_uses_image_plugin() -> None:
     calls = []
-    image_path = '/home/leon/.openclaw/media/inbound/qqagent-img---image-0.jpg'
+    image_path = '/home/leon/.openclaw/media/inbound/alyx-img---image-0.jpg'
     def prepare(media, segments, message_id, *, image_context):
         calls.append((media, segments, message_id, image_context))
         return ([{'type': 'qq_chat_image_path', 'path': image_path, 'index': 0}], [])
@@ -169,7 +169,7 @@ def test_memory_image_capture_uses_image_plugin() -> None:
 
 
 def test_configured_bridge_does_not_own_media_preparation() -> None:
-    from qq_agent_service.app.framework_bridge import build_framework_bridge
+    from alyx_interaction_runtime.app.framework_bridge import build_framework_bridge
     bridge = build_framework_bridge()
     assert not hasattr(bridge, 'prepare_inbound_image_sources')
 
@@ -178,8 +178,8 @@ def test_missing_image_plugin_does_not_block_text_capture() -> None:
     plugin = memory_plugin.MemoryPlugin(services=PluginServices())
     with Patch(memory_plugin, 'record_group_recent_context', lambda *args, **kwargs: None), Patch(memory_plugin, 'append_group_memory', lambda *args, **kwargs: True):
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION,
-            '_qqa_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'raw_text': 'hello'},
+            '_alyx_internal_operation': memory_plugin.GROUP_CAPTURE_OPERATION,
+            '_alyx_internal_payload': {'group_id': 'g1', 'user_id': 'u1', 'message_id': 'm1', 'raw_text': 'hello'},
         })).to_legacy()
     assert result['decision']['outcome'] == 'success'
 
@@ -197,8 +197,8 @@ def test_memory_scope_controls_observation_turns_and_prompt(monkeypatch) -> None
     for operation in operations:
         for group_id, expected in (('blocked', False), ('other', False), ('private', False), ('enabled', True)):
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': operation,
-                '_qqa_internal_payload': {'group_id': group_id, 'user_id': 'u1'},
+                '_alyx_internal_operation': operation,
+                '_alyx_internal_payload': {'group_id': group_id, 'user_id': 'u1'},
             })).to_legacy()
             assert result['decision'] == {'outcome': 'success', 'wrote': expected}
     assert len(calls) == 4 and all(group == 'enabled' for _method, group in calls)

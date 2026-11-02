@@ -1,0 +1,23 @@
+{
+  "id": "alyx-qqbot-adapter",
+  "name": "AlyxInteractionRuntime QQBot Adapter",
+  "description": "Lets canonical AlyxInteractionRuntime own QQBot ingress and sends AlyxInteractionRuntime output through QQBot.",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "airUrl": { "type": "string", "default": "http://127.0.0.1:18910/api/v1/webhooks/qqbot" },
+      "sharedToken": { "type": "string" },
+      "accountId": { "type": "string", "default": "default" },
+      "selfOpenids": { "type": "array", "items": { "type": "string" }, "default": [] },
+      "claimDirect": { "type": "boolean", "default": true },
+      "timeoutMs": { "type": "number", "minimum": 100, "maximum": 60000, "default": 10000 },
+      "mediaLocalRoots": { "type": "array", "items": { "type": "string" }, "default": ["/mnt/d/OpenClawWorkspaces", "/home/leon/.openclaw"] }
+    },
+    "required": ["sharedToken"],
+    "additionalProperties": false
+  },
+  "version": "1.0.0"
+}

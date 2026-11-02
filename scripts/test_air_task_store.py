@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from qq_agent_service.app.air_task_store import AirTaskStore, TaskConflict
-from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app.air_task_store import AirTaskStore, TaskConflict
+from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 
 
 def _model_response(reply: str) -> dict:

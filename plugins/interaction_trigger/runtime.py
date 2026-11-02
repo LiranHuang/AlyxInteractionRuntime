@@ -10,12 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
-from qqa_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.message_ids import normalize_decimal_identifier, prompt_message_id
+from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_PATH = get_state_root() / 'plugins' / 'interaction_trigger' / 'scheduler.json'
 _LOCK = threading.RLock()
 _STOP = threading.Event()
 _WAKE = threading.Event()

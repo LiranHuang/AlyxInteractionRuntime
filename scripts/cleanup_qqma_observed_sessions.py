@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.qqma_session_routes import cleanup_expired_observed_sessions
+from alyx_interaction_runtime.app.qqma_session_routes import cleanup_expired_observed_sessions
 
 
 def main() -> int:

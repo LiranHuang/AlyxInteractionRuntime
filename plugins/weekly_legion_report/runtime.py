@@ -22,22 +22,22 @@ from functools import lru_cache
 
 import httpx
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
-from qq_agent_service.app.audit_logger import safe_user_id
-from qq_agent_service.app.config_service import get_arsenal_knowledge_root, get_feature_config
-from qq_agent_service.app.conversation_archive import conversation_archive_root, find_group_archive_files, read_archive_records
-from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id
-from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
+from alyx_interaction_runtime.app.acl import is_deputy_or_above, is_leader_or_above, role_members, user_role
+from alyx_interaction_runtime.app.audit_logger import safe_user_id
+from alyx_interaction_runtime.app.config_service import get_arsenal_knowledge_root, get_feature_config, get_service_log_root, get_state_root
+from alyx_interaction_runtime.app.conversation_archive import conversation_archive_root, find_group_archive_files, read_archive_records
+from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowluma_account_id
+from alyx_interaction_runtime.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
 from plugins.economy.state.merit_economy import CONTRIBUTION_REWARD_AMOUNTS_BY_RANK, CONTRIBUTION_REWARD_MIN_SCORE_EXCLUSIVE, EconomyError, settle_weekly_economy
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+LOG_PATH = get_service_log_root() / 'alyx.log'
 BRIDGE_OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
 
-STATE_BASE = SERVICE_ROOT / 'state/weekly_reports'
+STATE_BASE = get_state_root() / 'weekly_reports'
 LEGACY_ADMIN_REPORT_WEEK_ID = '2026-W18'
 _AUTO_FINALIZE_THREAD: threading.Thread | None = None
 _AUTO_FINALIZE_STOP = threading.Event()
@@ -214,7 +214,7 @@ WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT = 6
 WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE = '8-10'
 WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE = '4-6'
 WEEKLY_AVATAR_CACHE_DIR = STATE_BASE / 'avatar_cache'
-QQAGENT_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
+ALYX_CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
 KB_BASE = get_arsenal_knowledge_root()
 SUBGROUPS_PATH = KB_BASE / '军团战略/subgroups.json'
 MASTER_USER_ID = '534612161'
@@ -323,12 +323,12 @@ def stop_background_workflows() -> None:
     _log('weekly_auto_finalize_stopped', {})
 
 
-def _load_qqagent_cfg() -> dict:
+def _load_alyx_cfg() -> dict:
     return {'weekly_report': get_feature_config('weekly_report')}
 
 
 def _weekly_delivery_target() -> tuple[str, str]:
-    cfg = (_load_qqagent_cfg().get('weekly_report', {}) or {}) if isinstance(_load_qqagent_cfg(), dict) else {}
+    cfg = (_load_alyx_cfg().get('weekly_report', {}) or {}) if isinstance(_load_alyx_cfg(), dict) else {}
     channel = str(cfg.get('qqma_channel', 'qq_friend_default') or 'qq_friend_default').strip() or 'qq_friend_default'
     target_id = str(cfg.get('qqma_target_id', MASTER_USER_ID) or MASTER_USER_ID).strip() or MASTER_USER_ID
     return channel, target_id
@@ -340,7 +340,7 @@ def _weekly_allowed_group_ids() -> set[str]:
 
 
 def _weekly_target_group_id() -> str:
-    root = _load_qqagent_cfg()
+    root = _load_alyx_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
     target = str(cfg.get('target_group_id', '') or '').strip()
     if target:
@@ -350,7 +350,7 @@ def _weekly_target_group_id() -> str:
 
 
 def _weekly_main_group_id() -> str:
-    root = _load_qqagent_cfg()
+    root = _load_alyx_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
     target = str(cfg.get('main_group_id', '') or '').strip()
     if target:
@@ -374,7 +374,7 @@ def _weekly_main_group_id() -> str:
 
 
 def _weekly_main_group_album() -> tuple[str, str]:
-    root = _load_qqagent_cfg()
+    root = _load_alyx_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
     album_id = str(cfg.get('main_group_weekly_album_id', '') or '').strip()
     album_name = str(cfg.get('main_group_weekly_album_name', '') or '').strip() or '周报'
@@ -402,7 +402,7 @@ def _with_weekly_followup_prompt(report_text: str) -> str:
 
 
 def _weekly_deadline_cfg() -> dict:
-    root = _load_qqagent_cfg()
+    root = _load_alyx_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
     deadline = cfg.get('deadline', {}) or {}
     weekday = int(deadline.get('weekday', DEFAULT_WEEKLY_DEADLINE['weekday']) or DEFAULT_WEEKLY_DEADLINE['weekday'])
@@ -412,7 +412,7 @@ def _weekly_deadline_cfg() -> dict:
 
 
 def _weekly_auto_finalize_enabled() -> bool:
-    root = _load_qqagent_cfg()
+    root = _load_alyx_cfg()
     cfg = (root.get('weekly_report', {}) or {}) if isinstance(root, dict) else {}
     return bool(cfg.get('auto_finalize_enabled', True))
 
@@ -1392,7 +1392,7 @@ def _fallback_find_image_for_item(week_id: str, group_id: str, item: dict[str, A
             for p in b.glob('*'):
                 if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS and (not msg_id or msg_id in p.name):
                     candidates.append(p)
-    inbound = SERVICE_ROOT / 'state/inbound_images'
+    inbound = get_state_root() / 'inbound_images'
     if inbound.exists() and msg_id:
         for p in inbound.glob(f'{msg_id}*/image_0.*'):
             if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS:
@@ -2369,7 +2369,7 @@ def _download_weekly_avatar(user_id: Any) -> Path | None:
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={'User-Agent': 'QQAgent-WeeklyReport/1.0'})
+            req = urllib.request.Request(url, headers={'User-Agent': 'AlyxInteractionRuntime-WeeklyReport/1.0'})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 raw = resp.read(512 * 1024)
             if len(raw) < 200:
@@ -2803,7 +2803,7 @@ def _normalize_weekly_dynamic_content(content: dict[str, Any], structured: dict[
         normalized['confidence'] = float(normalized.get('confidence') or 0.0)
     except Exception:
         normalized['confidence'] = 0.0
-    normalized['reason'] = _weekly_clean_text(normalized.get('reason') or 'schema normalized by QQAgent renderer', max_chars=240)
+    normalized['reason'] = _weekly_clean_text(normalized.get('reason') or 'schema normalized by AlyxInteractionRuntime renderer', max_chars=240)
     return normalized
 
 
@@ -3229,12 +3229,12 @@ def _weekly_dynamic_section_heights(
 def _generate_weekly_alyx_illustration(week_id: str, group_id: str, illustration: dict[str, Any]) -> str:
     out_dir = week_dir(week_id, group_id) / 'assets'
     out_dir.mkdir(parents=True, exist_ok=True)
-    prefer_reference = os.getenv('QQAGENT_WEEKLY_GENERATE_FRESH_ALYX', '').strip().lower() not in {'1', 'true', 'yes'}
+    prefer_reference = os.getenv('ALYX_WEEKLY_GENERATE_FRESH_ALYX', '').strip().lower() not in {'1', 'true', 'yes'}
     if WEEKLY_ALYX_REFERENCE_IMAGE.exists() and prefer_reference:
         _log('weekly_report_alyx_image2_reference_preferred', {'week_id': week_id, 'group_id': _normalized_group_id(group_id), 'path': str(WEEKLY_ALYX_REFERENCE_IMAGE)})
         return str(WEEKLY_ALYX_REFERENCE_IMAGE)
     existing = sorted(out_dir.glob('alyx_illustration_*.png'), key=lambda p: p.stat().st_mtime, reverse=True)
-    if existing and os.getenv('QQAGENT_WEEKLY_REUSE_ALYX_ILLUSTRATION', '').strip().lower() in {'1', 'true', 'yes'}:
+    if existing and os.getenv('ALYX_WEEKLY_REUSE_ALYX_ILLUSTRATION', '').strip().lower() in {'1', 'true', 'yes'}:
         return str(existing[0])
     prompt = _weekly_clean_text(illustration.get('prompt'), max_chars=500)
     full_prompt = (
@@ -4036,11 +4036,11 @@ def _weekly_qqma_analyzer_base_context(
         'status': 'previous_week_weekly_report_enabled_groups_window',
     }
     return (
-        '通用边界：你是 QQManagerAgent 的单栏目周报 analyzer。QQAgent 只编排、验收和渲染；栏目内容必须由 QQMA 自己检索 memory 后生成。\n'
+        '通用边界：你是 QQManagerAgent 的单栏目周报 analyzer。AlyxInteractionRuntime 只编排、验收和渲染；栏目内容必须由 QQMA 自己检索 memory 后生成。\n'
         '禁止调用 message 或发送任何可见群/私聊消息；本任务只把严格 JSON 返回给调用方。\n'
-        '禁止读取 QQAgent 代码、周报 schema/layout/asset 文件或渲染器实现；这些不属于内容证据。\n'
+        '禁止读取 AlyxInteractionRuntime 代码、周报 schema/layout/asset 文件或渲染器实现；这些不属于内容证据。\n'
         '只能检索/读取 retrieval request 列出的 AIR conversation archive JSONL；不要读取旧 memory 文件、未列出的群，也不要把触发群/干部群当作语料边界。\n'
-        'QQAgent 不提供话题候选池、高能发言候选池或群友画像答案；统计元数据只用于理解范围和验收辅助，不能替代 memory 证据。\n'
+        'AlyxInteractionRuntime 不提供话题候选池、高能发言候选池或群友画像答案；统计元数据只用于理解范围和验收辅助，不能替代 memory 证据。\n'
         f'周报标题建议：{report_title}\n'
         f'分团贡献规则：{contribution_rule_text}\n'
         f'{WEEKLY_ALYX_COMMENTARY_STYLE}\n'
@@ -4092,7 +4092,7 @@ def _weekly_analyzer_section_prompt(
         return (
             f'{header}\n'
             '当前栏目：GoldenQuoteAnalyzer / 高能发言抓取。\n'
-            '实现逻辑必须与原插件 GoldenQuoteAnalyzer 对齐：QQMA 自己先检索/读取本周 group_memory 原始聊天证据，再从原始发言中挑选最具冲击力的原话短摘并写 Alyx 锐评；不要复述热点话题摘要，不要编造发言，不要使用 QQAgent 预筛候选池。\n'
+            '实现逻辑必须与原插件 GoldenQuoteAnalyzer 对齐：QQMA 自己先检索/读取本周 group_memory 原始聊天证据，再从原始发言中挑选最具冲击力的原话短摘并写 Alyx 锐评；不要复述热点话题摘要，不要编造发言，不要使用 AlyxInteractionRuntime 预筛候选池。\n'
             '如果 group_memory_counters.message_count 大于 0，禁止未经检索就返回空数组；只有你实际检索后确认没有合格原话时才允许返回空数组，并在 reason 写明检索范围和空结果原因。\n'
             f'目标输出 {WEEKLY_HIGH_ENERGY_QUOTE_TARGET_COUNT} 条高能发言，优先覆盖不同日期、不同发言人和不同笑点/争议点；如果候选足够，不要只给 3-5 条保守摘要。\n'
             f'高能发言优先选逆天、反常识、争议性、幽默或冲击力强的原话短摘；text 不超过 {WEEKLY_HIGH_ENERGY_QUOTE_TEXT_MAX_CHARS} 字；comment 是 Alyx 对这条发言的短评正文，不超过 {WEEKLY_HIGH_ENERGY_QUOTE_COMMENT_MAX_CHARS} 字，禁止带 "Alyx："、"Alyx猫娘锐评："、冒号标签或开场表情前缀；必须贴住原话里的荒诞点、反差点、自爆点或离谱逻辑，用 Alyx 本喵的吐槽、嫌弃、自大、看穿一切、傲娇撒娇口吻放大笑点；禁止温吞总结、正经复盘或空泛夸奖。\n'
@@ -4103,7 +4103,7 @@ def _weekly_analyzer_section_prompt(
             f'{header}\n'
             '当前栏目：UserTitleAnalyzer / 群友画像。\n'
             '实现逻辑必须与原插件 UserTitleAnalyzer 对齐：只基于 weekly_report 启用群 group_memory_group_ids/groups 中列出的群聊用户统计和活跃用户表现形成用户摘要，再给每个用户生成展示卡；禁止用进度截图 OCR 玩家名、未列出的群记忆、跨群常识或非候选用户资料生成群友画像；本栏目不摘原话、不生成话题、不生成锐评分类。\n'
-            '画像上下文主路径：QQMA 自己先从当前 group_memory 检索本周候选用户，再按需要读取这些候选用户的长期 profile_items[]，与本周 group_memory 表现一起生成画像。长期画像只能作为候选用户的背景气质/稳定偏好参考，不能替代本周群聊证据，不能读取 legacy tags/notes/facts/interests，不能给非候选用户生成卡。QQAgent 不提供预装候选用户或画像答案。\n'
+            '画像上下文主路径：QQMA 自己先从当前 group_memory 检索本周候选用户，再按需要读取这些候选用户的长期 profile_items[]，与本周 group_memory 表现一起生成画像。长期画像只能作为候选用户的背景气质/稳定偏好参考，不能替代本周群聊证据，不能读取 legacy tags/notes/facts/interests，不能给非候选用户生成卡。AlyxInteractionRuntime 不提供预装候选用户或画像答案。\n'
             f'画像目标输出 {WEEKLY_MEMBER_PORTRAIT_TARGET_RANGE} 个，优先覆盖本周高活跃、团务贡献、技术复盘、整活热场、信息搬运、争议复盘等不同角色；除非证据确实不足，不要只挑少数熟面孔。\n'
             f'群友画像只按卡片格式生成：name + 1-2 个 tags + 一段 summary；tags 只负责角色定位，summary 必须写成不超过 {WEEKLY_MEMBER_PORTRAIT_SUMMARY_MAX_CHARS} 字的自然总结性画像文案，概括这个人的互动风格、群内位置、性格气质或本周状态，并带一点 Alyx 本喵的亲近观察感。summary 禁止复读标签，禁止写“上周发言X条/主要参与X/Y”这种统计说明，禁止摘录具体原话、禁止列聊天记录证据、禁止写“曾说/原话/他说过”这类发言摘录说明。需要摘原文的内容只能放入 high_energy_quotes。\n'
             f'{base_context}'
@@ -4117,7 +4117,7 @@ def _weekly_analyzer_section_prompt(
         return (
             f'{header}\n'
             '当前栏目：ChatQualityAnalyzer / 聊天质量锐评。\n'
-            '本栏目是下游质量归纳：优先使用前置栏目输出和结构元数据做综合判断；如前置栏目证据不足，由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据。QQAgent 不为本栏目预筛内容。\n'
+            '本栏目是下游质量归纳：优先使用前置栏目输出和结构元数据做综合判断；如前置栏目证据不足，由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据。AlyxInteractionRuntime 不为本栏目预筛内容。\n'
             f'使用 AstrBot 原插件 quality_v2_prompt 同一套任务结构和 Alyx 人格口吻：输出一份"聊天质量锐评"；将聊天内容划分为 {WEEKLY_CHAT_QUALITY_DIMENSION_TARGET_RANGE} 个【高层级、抽象、泛化】的维度；严禁在维度名称 name 中出现任何具体群聊人物名、项目名、具体报错内容或细碎事件点，标题必须高度抽象且字数简练；为每个维度计算大致百分比占位（总和小于等于 100%）；为每个维度写一句符合 SOUL.md Alyx 主人格的犀利、幽默、毒舌或温情的点评，具体吐槽内容和具体细节事件描述放在 comment；给出一句总结性的评价，作为总结标题对应的“金句”；设定本次报告的主题标题和副标题。点评风格指南：语言要接地气，多用互联网黑话；吐槽要精准，避重就轻；只有维度名称 name 需要抽象，点评 comment 和总结 summary 可以非常具体和生动，但必须像 Alyx 贴近主人和群友说出来的话，可以有喵、括号反应和可爱的坏笑，不要像 AI 报告。comment 不超过 {WEEKLY_CHAT_QUALITY_DIMENSION_COMMENT_MAX_CHARS} 字，summary 不超过 {WEEKLY_CHAT_QUALITY_SUMMARY_MAX_CHARS} 字。不要复述 TopicAnalyzer 的热点标题，不要把 topics 原样改写成点评卡。\n'
             f'可参考但不能照抄的前置栏目输出：{json.dumps(previous_payload, ensure_ascii=False)}\n'
             f'{base_context}'
@@ -4652,7 +4652,7 @@ def complete_weekly_analyzer_section(completion: dict[str, Any], raw_output: str
         'week_id': week_id, 'group_id': group_id, 'section': section,
         'ok': bool(result['ok']), 'item_count': _weekly_analyzer_section_item_count(section, parsed),
         'contract_error': contract_error, 'memory_retrieval_owner': 'model_adapter',
-        'qqagent_content_prefilter_used': False,
+        'alyx_content_prefilter_used': False,
     })
     if section in WEEKLY_REQUIRED_ANALYZER_SECTIONS and not bool(result['ok']):
         reply_text = '本周汇报内容生成失败喵。核心栏目没有通过验收，已停止发送旧长图；请稍后重新生成。'

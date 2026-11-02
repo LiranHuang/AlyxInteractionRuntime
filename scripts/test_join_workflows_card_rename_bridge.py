@@ -7,7 +7,7 @@ from pathlib import Path
 
 from plugins.join_workflows import card_rename
 from plugins.join_workflows.plugin import JoinWorkflowsPlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 def _bridge(*, feature_enabled, card_setter) -> FrameworkBridge:

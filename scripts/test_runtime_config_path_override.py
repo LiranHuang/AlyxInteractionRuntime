@@ -43,8 +43,8 @@ def _probe(root: Path, openclaw: Path, binary: Path, extra: dict[str, str] | Non
     env.update(extra or {})
     code = '''
 import json
-from qq_agent_service.app.config_service import (get_snowluma_adapter_config_path, load_runtime_config, resolve_bridge_config_path, resolve_plugin_config_path, resolve_runtime_config_path)
-print(json.dumps({'runtime': str(resolve_runtime_config_path()), 'bridge': str(resolve_bridge_config_path()), 'snowluma': str(get_snowluma_adapter_config_path()), 'plugins': str(resolve_plugin_config_path()), 'marker': load_runtime_config()['release_test_marker']}))
+from alyx_interaction_runtime.app.config_service import (get_audit_root, get_artifact_root, get_hot_state_root, get_runner_request_root, get_service_log_root, get_snowluma_adapter_config_path, get_state_root, get_windows_runtime_root, load_runtime_config, resolve_bridge_config_path, resolve_plugin_config_path, resolve_runtime_config_path)
+print(json.dumps({'runtime': str(resolve_runtime_config_path()), 'bridge': str(resolve_bridge_config_path()), 'snowluma': str(get_snowluma_adapter_config_path()), 'plugins': str(resolve_plugin_config_path()), 'marker': load_runtime_config()['release_test_marker'], 'roots': {'state': str(get_state_root()), 'hot': str(get_hot_state_root()), 'service_log': str(get_service_log_root()), 'audit': str(get_audit_root()), 'artifact': str(get_artifact_root()), 'windows_runtime': str(get_windows_runtime_root()), 'runner_requests': str(get_runner_request_root())}}))
 '''
     return subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, text=True, capture_output=True)
 
@@ -58,27 +58,48 @@ def main() -> None:
         openclaw.write_text('{}\n', encoding='utf-8')
         binary = temporary / 'openclaw'
         binary.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
-        observed = _probe(root, openclaw, binary)
+        storage = {
+            'ALYX_STATE_ROOT': str(temporary / 'state'),
+            'ALYX_HOT_STATE_ROOT': str(temporary / 'hot'),
+            'ALYX_SERVICE_LOG_ROOT': str(temporary / 'service-log'),
+            'ALYX_AUDIT_ROOT': str(temporary / 'audit'),
+            'ALYX_ARTIFACT_ROOT': str(temporary / 'artifacts'),
+            'ALYX_WINDOWS_RUNTIME_ROOT': str(temporary / 'host-runtime'),
+            'ALYX_RUNNER_REQUEST_ROOT': str(temporary / 'runner-requests'),
+        }
+        observed = _probe(root, openclaw, binary, storage)
         assert observed.returncode == 0, observed.stderr
         payload = json.loads(observed.stdout)
-        assert payload == {**{name: str(path.resolve()) for name, path in files.items()}, 'marker': 'external-root'}
+        assert payload == {
+            **{name: str(path.resolve()) for name, path in files.items()},
+            'marker': 'external-root',
+            'roots': {
+                'state': str((temporary / 'state').resolve()),
+                'hot': str((temporary / 'hot').resolve()),
+                'service_log': str((temporary / 'service-log').resolve()),
+                'audit': str((temporary / 'audit').resolve()),
+                'artifact': str((temporary / 'artifacts').resolve()),
+                'windows_runtime': str((temporary / 'host-runtime').resolve()),
+                'runner_requests': str((temporary / 'runner-requests').resolve()),
+            },
+        }
 
         # Exercise all missing-file paths independently without a repo fallback.
         for name, path in files.items():
             files = _write_root(root)
             path = files[name]
             path.unlink()
-            failed = _probe(root, openclaw, binary)
+            failed = _probe(root, openclaw, binary, storage)
             assert failed.returncode != 0 and 'path_unavailable' in failed.stderr
         files = _write_root(root)
 
-        legacy = _probe(root, openclaw, binary, {'ALYX_RUNTIME_CONFIG_PATH': str(files['runtime'])})
+        legacy = _probe(root, openclaw, binary, {**storage, 'ALYX_RUNTIME_CONFIG_PATH': str(files['runtime'])})
         assert legacy.returncode != 0 and 'legacy_single_file_override_forbidden' in legacy.stderr
-        missing_root = _probe(temporary / 'absent-root', openclaw, binary)
+        missing_root = _probe(temporary / 'absent-root', openclaw, binary, storage)
         assert missing_root.returncode != 0 and 'runtime_root_unavailable' in missing_root.stderr
         files['runtime'].unlink()
         files['runtime'].mkdir()
-        not_file = _probe(root, openclaw, binary)
+        not_file = _probe(root, openclaw, binary, storage)
         assert not_file.returncode != 0 and 'runtime_config_path_not_file' in not_file.stderr
     print('OK: AIR configuration is loaded from one required external runtime root')
 

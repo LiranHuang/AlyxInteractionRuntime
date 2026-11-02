@@ -4,7 +4,7 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from qq_agent_service.app.config_service import (
+from alyx_interaction_runtime.app.config_service import (
     PROJECT_ROOT, _resolve_configured_path, get_active_chat_agent_id, load_runtime_config,
 )
 from plugins.wotb import resolver as wotb_resolver

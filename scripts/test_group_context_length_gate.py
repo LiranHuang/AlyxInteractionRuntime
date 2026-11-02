@@ -15,7 +15,7 @@ def test_group_memory_skips_messages_over_300_chars() -> None:
         old_log = group_memory.LOG_PATH
         try:
             group_memory.GROUP_MEMORY_ROOT = root / 'group_memory'
-            group_memory.LOG_PATH = root / 'qqagent.log'
+            group_memory.LOG_PATH = root / 'alyx.log'
             wrote_long = group_memory.append_group_memory(
                 '100',
                 '200',

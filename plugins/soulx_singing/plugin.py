@@ -14,16 +14,17 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_interaction_runtime.app.config_service import PROJECT_ROOT, get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / "qq_agent_service"
-DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / "state/plugins/soulx_singing/generated"
-DEFAULT_PROMPT = SERVICE_ROOT / "state/plugins/soulx_singing/prompt/alyx-soulx-prompt-r1.wav"
-DEFAULT_PROMPT_METADATA = SERVICE_ROOT.parent / "qq_agent_service/state/models/soulx_svc/soulx-singer/example/audio/zh_prompt.json"
+STATE_ROOT = get_state_root()
+DEFAULT_OUTPUT_ROOT = STATE_ROOT / "plugins/soulx_singing/generated"
+DEFAULT_PROMPT = STATE_ROOT / "plugins/soulx_singing/prompt/alyx-soulx-prompt-r1.wav"
+DEFAULT_PROMPT_METADATA = STATE_ROOT / "models/soulx_svc/soulx-singer/example/audio/zh_prompt.json"
 SOULX_COMMIT = "81aeb3ae772c70093c3de74dc23c92d983801ae4"
 SOULX_REPOSITORY = "https://github.com/Soul-AILab/SoulX-Singer.git"
-DEFAULT_SOULX_ROOT = SERVICE_ROOT / "state/models/soulx_svc/soulx-singer"
-DEFAULT_SOULX_ADAPTER = SERVICE_ROOT.parent / "scripts/soulx_singer_adapter.py"
+DEFAULT_SOULX_ROOT = STATE_ROOT / "models/soulx_svc/soulx-singer"
+DEFAULT_SOULX_ADAPTER = PROJECT_ROOT / "scripts/soulx_singer_adapter.py"
 SERVICE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.@-]+$")
 PITCH_MIN, PITCH_MAX, MAX_SCORE_NOTES = 0, 127, 512
 
@@ -37,7 +38,7 @@ def _path(value: Any, fallback: Path) -> Path:
     if not text:
         return fallback
     candidate = Path(text).expanduser()
-    return candidate if candidate.is_absolute() else SERVICE_ROOT.parent / candidate
+    return candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
 
 
 def normalize_lyrics(value: str) -> str:
@@ -170,7 +171,7 @@ class SoulXSingingService:
             value = json.loads(subprocess.check_output([str(python), str(adapter), "--verify", "--repo", str(root)], env=self._runtime_env(), text=True, timeout=8))
         except Exception as exc:
             raise SoulXSingingError("soulx_preflight_failed") from exc
-        if value.get("adapter_id") != "qqa.soulx-singer-api-adapter" or value.get("adapter_version") != 1 or not value.get("valid"):
+        if value.get("adapter_id") != "alyx.soulx-singer-api-adapter" or value.get("adapter_version") != 1 or not value.get("valid"):
             raise SoulXSingingError("soulx_preflight_adapter_unverified")
         _ = prompt
 
@@ -220,9 +221,9 @@ class SoulXSingingService:
         restoration_deadline = restoration_deadline or deadline
         if not bool(self.config.get("manage_gpu_services", True)):
             return False, False, False
-        own = self._service_name("soulx_systemd_service", "qqagent-soulx-singer.service")
-        cosy = self._service_name("cosyvoice_systemd_service", "qqagent-cosyvoice.service")
-        comfy = self._service_name("comfyui_systemd_service", "qqagent-comfyui.service")
+        own = self._service_name("soulx_systemd_service", "alyx-soulx-singer.service")
+        cosy = self._service_name("cosyvoice_systemd_service", "alyx-cosyvoice.service")
+        comfy = self._service_name("comfyui_systemd_service", "alyx-comfyui.service")
         own_active, cosy_active, comfy_active = self._active(own, deadline), self._active(cosy, deadline), self._active(comfy, deadline)
         if own_active and (cosy_active or comfy_active):
             raise SoulXSingingError("soulx_gpu_runtime_conflict")
@@ -259,7 +260,7 @@ class SoulXSingingService:
             raise SoulXSingingError("soulx_lyrics_required")
         score, _ = validate_score(request.get("score"), lyrics)
         output_dir = self._allowed_output(request.get("output_dir"))
-        prefix = str(request.get("filename_prefix") or "qqa_qqma_alyx_singing").strip()
+        prefix = str(request.get("filename_prefix") or "alyx_qqma_alyx_singing").strip()
         if not prefix or any(c in prefix for c in "/\\"):
             raise SoulXSingingError("soulx_filename_prefix_invalid")
         deadline = time.monotonic() + float(self.config.get("generation_timeout_seconds", 210))
@@ -279,7 +280,7 @@ class SoulXSingingService:
         finally:
             if started:
                 try:
-                    self._systemctl("stop", self._service_name("soulx_systemd_service", "qqagent-soulx-singer.service"), check=False, deadline=deadline)
+                    self._systemctl("stop", self._service_name("soulx_systemd_service", "alyx-soulx-singer.service"), check=False, deadline=deadline)
                 finally:
                     self._restore(restore_cosy, restore_comfy, deadline)
             self._generation_lock.release()
@@ -322,10 +323,10 @@ class SoulXSingingPlugin:
             return {"outcome": "failed"}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get("_qqa_internal_operation") or "")
+        operation = str(context.extras.get("_alyx_internal_operation") or "")
         if operation not in {"soulx_singing.generate.v1", "soulx_singing.http_generate.v1"}:
             return PluginResult.pass_(plugin=self.name, reason="service_only")
-        payload = context.extras.get("_qqa_internal_payload")
+        payload = context.extras.get("_alyx_internal_payload")
         decision = self._decision(payload if isinstance(payload, dict) else {})
         if operation.endswith("http_generate.v1"):
             if decision["outcome"] == "success":

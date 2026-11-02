@@ -5,11 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from plugins.economy.state import asset_service
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.economy import qqma_quota_overage as quota_overage
 from plugins.economy import plugin as economy_module
 from plugins.economy.plugin import EconomyPlugin
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
 from types import SimpleNamespace
 
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.memory import runtime as memory_runtime
 from plugins.memory.service import MemoryPluginService
 from plugins.memory.static_knowledge import read_knowledge_manifest_snapshot, read_static_knowledge, search_static_knowledge
-from qq_agent_service.app import snowluma_forward_records
-from qq_agent_service.app.mention_rendering import (
+from alyx_interaction_runtime.app import snowluma_forward_records
+from alyx_interaction_runtime.app.mention_rendering import (
     group_observation_contains_sensitive_text,
     render_group_observation_text,
 )
@@ -19,7 +19,7 @@ from plugins.memory.user_memory import append_user_memory
 from plugins.memory.user_recent_context import record_user_recent_context
 
 
-STATUS_COMMANDS = {'记忆状态', 'memory status', 'QQMA记忆状态', 'qqa memory status'}
+STATUS_COMMANDS = {'记忆状态', 'memory status', 'QQMA记忆状态', 'alyx memory status'}
 RECALL_PREFIXES = ('记忆召回 ', 'memory recall ')
 INSPECT_PREFIXES = ('查看稳定记忆', 'inspect l2')
 AUDIT_COMMANDS = {'记忆审计', 'memory audit'}
@@ -103,7 +103,7 @@ class MemoryPlugin:
         return (group_id not in disabled and (group_id in enabled or default_enabled)) if group_id else bool(scope.get('private_enabled', default_enabled))
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation == LIFECYCLE_START_OPERATION:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'decision': {'outcome': 'started', 'result': memory_runtime.start()},
@@ -117,7 +117,7 @@ class MemoryPlugin:
                 'decision': {'outcome': 'available', 'result': memory_runtime.status()},
             })
         if operation == 'memory.qqma_output_topic_guard.v1':
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict) or not isinstance(payload.get('state'), dict) or not isinstance(payload.get('context'), dict):
                 return PluginResult.pass_(plugin=self.name, reason='topic_guard_invalid')
             state = dict(payload['state'])
@@ -137,7 +137,7 @@ class MemoryPlugin:
                     state['reply'] = '我目前没有找到这个问题的明确记录喵。你可以补充更多线索，我再帮你查。'
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == 'memory.classify_task.v1':
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict) or not self._scope_enabled(str(payload.get('group_id') or '')):
                 return PluginResult.pass_(plugin=self.name, reason='task_classification_out_of_scope')
             text = str(payload.get('content') or '').strip()
@@ -146,12 +146,12 @@ class MemoryPlugin:
                 return PluginResult.pass_(plugin=self.name, reason='task_classification_no_match')
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'task_type': 'knowledge_native'}})
         if operation in {ROUTER_TURN_CONTEXT_OPERATION, ROUTER_INSTRUCTION_INTERACTION_OPERATION, FORWARD_INCIDENT_OPERATION, GROUP_CAPTURE_OPERATION}:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if isinstance(payload, dict) and not self._scope_enabled(str(payload.get('group_id') or '')):
                 return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': False}})
         if operation in KNOWLEDGE_INDEX_OPERATIONS:
             from plugins.memory.knowledge_index import _extract_source_evidence, build_answer_draft, legacy_build_knowledge_context, legacy_knowledge_gate, legacy_knowledge_trigger, legacy_listing_reply, legacy_native_search_context, legacy_reference_query, legacy_specific_query, legacy_validate_answer, rebuild_kb_index, rebuild_knowledge_manifest
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='knowledge_index_payload_invalid')
             config = {'knowledge_base': payload.get('config') if isinstance(payload.get('config'), dict) else {}}
@@ -190,7 +190,7 @@ class MemoryPlugin:
                 result = {'available': self._scope_enabled(str(payload.get('group_id') or ''))}
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'result': result}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='qqma_prompt_payload_invalid')
             return PluginResult.reply_('', plugin=self.name, payload={
@@ -198,7 +198,7 @@ class MemoryPlugin:
                 'decision': self.qqma_prompt_contributions(payload),
             })
         if operation in {STATIC_KNOWLEDGE_SEARCH_OPERATION, STATIC_KNOWLEDGE_READ_OPERATION}:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='static_knowledge_payload_invalid')
             if operation == STATIC_KNOWLEDGE_SEARCH_OPERATION:
@@ -210,7 +210,7 @@ class MemoryPlugin:
                 'decision': {'outcome': 'success', 'result': result},
             })
         if operation == ROUTER_TURN_CONTEXT_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='router_turn_context_invalid')
             wrote = self.record_router_turn_context(payload)
@@ -219,7 +219,7 @@ class MemoryPlugin:
                 'decision': {'outcome': 'success', 'wrote': bool(wrote)},
             })
         if operation == ROUTER_INSTRUCTION_INTERACTION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='router_instruction_interaction_invalid')
             try:
@@ -235,7 +235,7 @@ class MemoryPlugin:
                 'decision': {'outcome': 'success', 'wrote': bool(upgraded)},
             })
         if operation == FORWARD_INCIDENT_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='forward_incident_invalid')
             try:
@@ -252,7 +252,7 @@ class MemoryPlugin:
                 'decision': {'outcome': 'success', 'wrote': bool(incident.get('recorded'))},
             })
         if operation == GROUP_CAPTURE_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             if not isinstance(payload, dict):
                 return PluginResult.pass_(plugin=self.name, reason='group_capture_invalid')
             try:
@@ -616,7 +616,7 @@ class MemoryPlugin:
     def on_event(self, event: dict[str, Any]) -> PluginResult:
         event_type = str(event.get('event_type') or '')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
-        if event_type == 'qqa.inbound_activity.v1':
+        if event_type == 'alyx.inbound_activity.v1':
             try:
                 memory_runtime.record_inbound_activity(
                     route_scene=str(payload.get('scene') or ''),
@@ -787,11 +787,11 @@ class MemoryPlugin:
                 {'key': 'knowledge_manifest', 'label': 'Inspect knowledge manifest', 'danger': False},
             ],
             'status': {
-                'service': 'qqa_plugin_sdk.MemoryService',
+                'service': 'alyx_plugin_sdk.MemoryService',
                 'state_dir': str(self.services.state_dir or ''),
                 'owner_user_ids': list(self.owner_user_ids),
                 'runtime_module': 'plugins.memory',
-                'prompt_injection_owner': 'qq_agent_service.app.openclaw_persistent_backend',
+                'prompt_injection_owner': 'alyx_interaction_runtime.app.openclaw_persistent_backend',
             },
         }
 

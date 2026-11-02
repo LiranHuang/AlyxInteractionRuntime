@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from app.air_turn_runtime import AdapterTurnRequest
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 from scripts.test_air_turn_runtime import _delivery_events, _request, _runtime
 
 

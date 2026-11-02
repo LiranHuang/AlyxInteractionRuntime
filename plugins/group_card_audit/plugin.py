@@ -20,8 +20,8 @@ class GroupCardAuditPlugin(RuntimeHandlerPlugin):
         return runtime._list_group_members(group_id, refresh=refresh)
 
     def on_message(self, context):
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == 'group_card_audit.parse_card.v1':
             parsed = self.parse_group_card(str(payload.get('card') or ''), str(payload.get('expected_game_id') or ''))
@@ -45,11 +45,11 @@ class GroupCardAuditPlugin(RuntimeHandlerPlugin):
         return super().on_message(context)
 
     def _decision(self, operation: str, decision: dict[str, Any]):
-        from qqa_plugin_sdk import PluginResult
+        from alyx_plugin_sdk import PluginResult
         return PluginResult.reply_('', plugin=self.name, payload={'group_card_audit_operation': operation, 'decision': decision})
 
     def _unavailable(self, operation: str):
-        from qqa_plugin_sdk import PluginResult
+        from alyx_plugin_sdk import PluginResult
         return PluginResult.pass_(plugin=self.name, reason=f'{operation}:malformed_runtime_result')
 
 

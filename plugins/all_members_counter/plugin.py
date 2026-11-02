@@ -1,7 +1,7 @@
 from plugins._runtime_handler_plugin import RuntimeHandlerPlugin
 from plugins.all_members_counter import runtime
-from qqa_plugin_sdk import PluginServices
-from qqa_plugin_sdk import PluginContext, PluginResult
+from alyx_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult
 
 
 ADMITTED_MESSAGE_TERMINAL_OPERATION = 'all_members_counter.admitted_message_terminal.v1'
@@ -23,10 +23,10 @@ class AllMembersCounterPlugin(RuntimeHandlerPlugin):
         runtime.configure(framework=services.framework, config=self.config)
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation != ADMITTED_MESSAGE_TERMINAL_OPERATION:
             return super().on_message(context)
-        payload = context.extras.get('_qqa_internal_payload')
+        payload = context.extras.get('_alyx_internal_payload')
         if not isinstance(payload, dict):
             return PluginResult.pass_(plugin=self.name, reason='admitted_message_terminal_invalid')
         content = str(payload.get('content') or '')

@@ -304,7 +304,7 @@ class AirTurnRuntime:
             'target': deps.adapter_runtime.outbound_target(request.scene),
             'conversation_ref': {'id': outbound_target_id}, 'content_type': 'text',
             'content': {'text': final_reply}, 'timestamp': envelope.get('timestamp'),
-            'source': {'system': 'openclaw', 'adapter': 'qqagent_unified'},
+            'source': {'system': 'openclaw', 'adapter': 'alyx_unified'},
             'user_ref': {'id': request.user_id, 'display_name': request.display_name},
             'metadata': ({'quoted_message_id': quoted_message_id} if quoted_message_id else {}),
         }

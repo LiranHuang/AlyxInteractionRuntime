@@ -55,7 +55,7 @@ def _pcm_chunks(model_output: Iterable[dict[str, Any]], prompt_path: Path) -> It
 
 
 async def _stage_prompt(upload: UploadFile) -> Path:
-    descriptor, raw_path = tempfile.mkstemp(prefix='qqagent-cosyvoice-', suffix='.wav')
+    descriptor, raw_path = tempfile.mkstemp(prefix='alyx-cosyvoice-', suffix='.wav')
     path = Path(raw_path)
     size = 0
     try:
@@ -74,7 +74,7 @@ async def _stage_prompt(upload: UploadFile) -> Path:
 
 
 def create_app(model: Any) -> FastAPI:
-    app = FastAPI(title='QQAgent CosyVoice', version='1.0.0')
+    app = FastAPI(title='AlyxInteractionRuntime CosyVoice', version='1.0.0')
 
     @app.post('/inference_zero_shot')
     async def inference_zero_shot(
@@ -112,7 +112,7 @@ def create_app(model: Any) -> FastAPI:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description='QQAgent-owned local CosyVoice model server')
+    parser = argparse.ArgumentParser(description='AlyxInteractionRuntime-owned local CosyVoice model server')
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=50000)
     parser.add_argument('--model-dir', required=True)

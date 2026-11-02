@@ -25,13 +25,15 @@ OPENCLAW_CONFIG.write_text('{}\n', encoding='utf-8')
 OPENCLAW_BIN.write_text('', encoding='utf-8')
 os.environ.update({
     'ALYX_RUNTIME_ROOT': str(RUNTIME_ROOT),
+    'ALYX_STATE_ROOT': str(TEST_ROOT / 'state-root'),
     'OPENCLAW_CONFIG_PATH': str(OPENCLAW_CONFIG),
     'OPENCLAW_BIN': str(OPENCLAW_BIN),
 })
 if _owns_test_root:
     atexit.register(shutil.rmtree, TEST_ROOT, True)
 
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
+from alyx_plugin_runtime.plugin_host import _resolve_plugin_state_dir
 from plugins.deer.plugin import DeerPlugin
 from plugins.deer import runtime as deer
 from plugins.farm.plugin import FarmPlugin
@@ -84,6 +86,19 @@ def test_stateful_plugins_consume_the_manifest_owned_state_root() -> None:
         zombie.configure_state_dir(originals[zombie])
 
 
+def test_manifest_state_directories_are_relative_to_the_instance_state_root() -> None:
+    state_root = (TEST_ROOT / 'state-root').resolve()
+    assert _resolve_plugin_state_dir('plugins/deer', None) == state_root / 'plugins' / 'deer'
+    assert _resolve_plugin_state_dir('', None) == state_root
+    try:
+        _resolve_plugin_state_dir(str(TEST_ROOT / 'outside'), None)
+    except ValueError as exc:
+        assert str(exc).startswith('plugin_state_dir_must_be_relative:')
+    else:
+        raise AssertionError('absolute manifest state directory was accepted')
+
+
 if __name__ == '__main__':
     test_stateful_plugins_consume_the_manifest_owned_state_root()
+    test_manifest_state_directories_are_relative_to_the_instance_state_root()
     print('OK: stateful plugins use manifest-owned state roots')

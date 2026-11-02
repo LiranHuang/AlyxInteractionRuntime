@@ -8,13 +8,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
-from qq_agent_service.app.message_ids import normalize_decimal_identifier, prompt_message_id
+from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.message_ids import normalize_decimal_identifier, prompt_message_id
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_PATH = SERVICE_ROOT / 'state' / 'plugins' / 'memory' / 'maintenance.json'
-LEGACY_STATE_PATH = SERVICE_ROOT / 'state' / 'qqma_proactive_scheduler.json'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_PATH = get_state_root() / 'plugins' / 'memory' / 'maintenance.json'
+LEGACY_STATE_PATH = get_state_root() / 'qqma_proactive_scheduler.json'
 
 POLL_SECONDS = 15
 BUILD_THRESHOLD = 0.78

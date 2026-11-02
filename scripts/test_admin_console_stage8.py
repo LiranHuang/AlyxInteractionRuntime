@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import yaml
 
-from qqa_core import PluginRuntime
-from qqa_plugin_sdk import PluginServices
-from qq_agent_service.app import admin_console, audit_logger
+from alyx_plugin_runtime import PluginRuntime
+from alyx_plugin_sdk import PluginServices
+from alyx_interaction_runtime.app import admin_console, audit_logger
 from plugins.arsenal.plugin import ArsenalPlugin
 from plugins.niuniu import runtime as niuniu_runtime
 from plugins.niuniu.plugin import NiuniuPlugin
@@ -233,7 +233,7 @@ def main() -> None:
     assert '/admin/assets/app.js' in html
     assert '专属工作台' in html and '外观与显示' in html
     assert '/admin/api/plugins' in js
-    assert 'X-QQAgent-Admin-Token' in js
+    assert 'X-AlyxInteractionRuntime-Admin-Token' in js
     assert 'innerHTML' not in js
     assert 'data-accent' in html and '--accent-rgb' in css
     assert 'data-density' in html and 'accent-choices' in css

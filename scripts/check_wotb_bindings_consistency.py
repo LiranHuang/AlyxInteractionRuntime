@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 CANONICAL = Path('/home/leon/OpenClawWorkspaces/QQManagerAgent/memory/wotb/bindings.json')
-LEGACY = Path('/home/leon/OpenClawWorkspaces/QQAgent/qq_agent_service/state/wotb/bindings.json')
+LEGACY = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/alyx_interaction_runtime/state/wotb/bindings.json')
 
 
 def _load(p: Path):

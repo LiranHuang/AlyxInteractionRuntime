@@ -8,10 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.pocket_palou.plugin import POCKET_PALOU_HANDLER_KEY, PocketPalouPlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.pocket_palou import runtime as pocket_palou
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '口袋帕佬') -> dict:

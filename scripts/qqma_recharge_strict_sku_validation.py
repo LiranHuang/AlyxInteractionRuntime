@@ -26,7 +26,7 @@ from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
 from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
 from plugins.arsenal import qqma_recharge_runner_launcher  # noqa: E402
 from plugins.arsenal.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
-from qq_agent_service.app.framework_bridge import build_framework_bridge  # noqa: E402
+from alyx_interaction_runtime.app.framework_bridge import build_framework_bridge  # noqa: E402
 
 qqma_recharge_dispatcher.configure_framework_bridge(build_framework_bridge())
 

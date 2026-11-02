@@ -9,14 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.arsenal.plugin import ARSENAL_HANDLER_KEY, ArsenalPlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.arsenal import arsenal_orders, arsenal_session_lifecycle  # noqa: E402
 from plugins.wotb import binding as wotb_binding  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.wotb import runtime as wotb_stats
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin']

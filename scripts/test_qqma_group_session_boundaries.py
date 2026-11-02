@@ -7,8 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.moderation import plugin as moderation
-from qq_agent_service.app import router
-from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+from alyx_interaction_runtime.app import router
+from alyx_interaction_runtime.app.plugin_dispatch import request_plugin_decision
 
 
 def _request(scene: str, content: str) -> dict | None:
@@ -28,7 +28,7 @@ def _category(scene: str, content: str) -> str:
 
 
 def test_router_only_decodes_a_strict_moderation_receipt() -> None:
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for retired in (
         'GROUP_SESSION_C_REFUSAL_REPLY',
         'def _normalize_group_boundary_text',

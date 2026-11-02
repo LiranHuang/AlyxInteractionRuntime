@@ -1,6 +1,6 @@
 {
   "model": "openai/gpt-image-2",
-  "target_dir": "qq_agent_service/assets/farm/asset_items",
+  "target_dir": "alyx_interaction_runtime/assets/farm/asset_items",
   "style": "cozy pixel art game inventory item icon on flat pure white background, no text, no letters, centered, readable at 64x64, warm farm RPG palette",
   "batches": [
     {

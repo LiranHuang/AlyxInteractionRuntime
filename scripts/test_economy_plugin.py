@@ -8,13 +8,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.economy.plugin import ECONOMY_HANDLER_KEYS, EconomyPlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
 from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin']
@@ -93,7 +93,7 @@ def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() ->
     dispatched: list[tuple[str, str, dict]] = []
     feature_calls: list[tuple[str, str]] = []
     bridge = FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
@@ -114,8 +114,8 @@ def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() ->
         context = _ctx('我的资产')
         context.update({
             '_plugin_dispatch_named': dispatch_named,
-            '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
-            '_qqa_internal_payload': {'content': '我的资产'},
+            '_alyx_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_alyx_internal_payload': {'content': '我的资产'},
         })
         result = NonAtBusinessPlugin(config={}, services=PluginServices(framework=bridge)).on_message(
             PluginContext.from_legacy('', context)
@@ -130,8 +130,8 @@ def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() ->
         economy_calls = [call for call in dispatched if call[0] == 'economy']
         assert len(economy_calls) == 1
         economy_context = economy_calls[0][2]
-        assert '_qqa_internal_operation' not in economy_context
-        assert '_qqa_internal_payload' not in economy_context
+        assert '_alyx_internal_operation' not in economy_context
+        assert '_alyx_internal_payload' not in economy_context
         assert economy_context.get('_plugin_dispatch_named') is dispatch_named
         assert economy_context.get('scene') == 'group'
         assert economy_context.get('group_id') == '1072756612'
@@ -149,8 +149,8 @@ def test_non_at_typed_operation_keeps_its_explicit_operation_envelope() -> None:
     outer_context = _ctx('普通文本')
     outer_context.update({
         '_plugin_dispatch_named': dispatch_named,
-        '_qqa_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
-        '_qqa_internal_payload': {'content': '普通文本'},
+        '_alyx_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+        '_alyx_internal_payload': {'content': '普通文本'},
     })
     result = non_at_group_commands._named_operation(
         'wotb', 'wotb.priority_handle.v1', {'content': '普通文本'}, outer_context
@@ -159,8 +159,8 @@ def test_non_at_typed_operation_keeps_its_explicit_operation_envelope() -> None:
     assert captured['name'] == 'wotb'
     typed_context = captured['context']
     assert isinstance(typed_context, dict)
-    assert typed_context.get('_qqa_internal_operation') == 'wotb.priority_handle.v1'
-    assert typed_context.get('_qqa_internal_payload') == {'content': '普通文本'}
+    assert typed_context.get('_alyx_internal_operation') == 'wotb.priority_handle.v1'
+    assert typed_context.get('_alyx_internal_payload') == {'content': '普通文本'}
     assert typed_context.get('group_id') == '1072756612'
     assert typed_context.get('_plugin_dispatch_named') is dispatch_named
 
@@ -172,7 +172,7 @@ def test_economy_admin_schema() -> None:
     assert any(item['key'] == 'wallet.ledger_mode' for item in schema['settings'])
     assert any(item['key'] == 'catalog.purchase_mode' for item in schema['settings'])
     assert any(action['key'] == 'inspect_wallet' for action in schema['actions'])
-    assert schema['status']['economy_service'] == 'qqa_plugin_sdk.EconomyService'
+    assert schema['status']['economy_service'] == 'alyx_plugin_sdk.EconomyService'
     assert all('arsenal' not in str(item).lower() for item in schema['settings'])
 
 

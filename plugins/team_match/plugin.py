@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.team_match import runtime as team_match
 
 
@@ -33,9 +33,9 @@ class TeamMatchPlugin:
         team_match.configure_framework_bridge(services.framework_bridge())
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation == TEAM_MATCH_DUE_TASK_PROCESSING_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             due_context = payload.get('context')
             if not isinstance(due_context, dict):
@@ -56,7 +56,7 @@ class TeamMatchPlugin:
                 'decision': {'processed': True},
             })
         if operation == TEAM_MATCH_KEYWORD_CLASSIFICATION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             decision = {'keyword_hit': self.service.is_keyword_message(
                 str(payload.get('text') or ''),

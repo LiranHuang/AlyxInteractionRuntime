@@ -28,7 +28,7 @@ SHOP_CATEGORY_LABELS = (
 )
 
 SESSION_LAUNCH_POLICY = {
-    "entry": "After order confirmation or strict validation dispatch creation, QQA starts the autonomous login runner immediately and does not auto-submit a QQMA session.",
+    "entry": "After order confirmation or strict validation dispatch creation, AIR starts the autonomous login runner immediately and does not auto-submit a QQMA session.",
     "first_tool": "QQMA session is not auto-created at order start; only explicit later intervention tooling may attach when runner evidence requires it.",
     "runner_role": "The autonomous runner starts the game, logs in, handles post-login popups, enters the shop, searches products with local OCR/vision, handles payment boundary, skip-click, logout, and terminal reports.",
     "obsolete_paths": [
@@ -241,7 +241,7 @@ ORDER_FLOW_STEPS: tuple[dict[str, Any], ...] = (
     {
         "id": "login",
         "owner": "autonomous runner monitored by QQMA session",
-        "entry": "QQA starts the runner at order dispatch time, then QQMA observes status/screenshots in the same session",
+        "entry": "AIR starts the runner at order dispatch time, then QQMA observes status/screenshots in the same session",
         "rules": [
             "if current server matches target, submit account credentials",
             "if current server differs, switch server and return to login-page classification",
@@ -339,7 +339,7 @@ def build_qqma_intervention_recharge_flow() -> dict[str, Any]:
             step["policy"] = QQMA_MAIN_CONTROL_PAYMENT_PAGE_POLICY
     session_launch_policy.update(
         {
-            "entry": "After order confirmation or strict validation dispatch creation, QQA starts the runner and also submits one QQMA single-session main-control task for the same order.",
+            "entry": "After order confirmation or strict validation dispatch creation, AIR starts the runner and also submits one QQMA single-session main-control task for the same order.",
             "first_tool": "QQMA receives the initial current screenshot from the dispatch entry and must read that screenshot with the image tool before choosing the next recharge tool.",
             "runner_role": "Runner is the raw-screenshot observer, guarded tool executor, and terminal recorder; QQMA is the main controller that directly reads the current screenshot and chooses the next tool inside the same session.",
         }

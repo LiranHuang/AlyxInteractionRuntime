@@ -4,7 +4,7 @@ import os
 import re
 from typing import Any
 
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
 
 
 MASTER_HELP_SECRET = '534612161'
@@ -386,7 +386,7 @@ def _topic_help_reply(topic: str, expanded: bool, services: PluginServices) -> s
 
 
 def _master_help_key(services: PluginServices) -> str:
-    from_env = str(os.environ.get('QQAGENT_MASTER_HELP_KEY', '') or '').strip()
+    from_env = str(os.environ.get('ALYX_MASTER_HELP_KEY', '') or '').strip()
     if from_env:
         return from_env
     cfg = services.framework_bridge().runtime_config()

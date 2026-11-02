@@ -7,9 +7,9 @@ from typing import Any
 import httpx
 
 from plugins.arsenal import arsenal_catalog
-from qq_agent_service.app.audit_logger import audit
+from alyx_interaction_runtime.app.audit_logger import audit
 
-TELEGRAM_RECHARGE_ENV_PATH = Path('/home/leon/.config/qqagent-telegram-recharge.env')
+TELEGRAM_RECHARGE_ENV_PATH = Path('/home/leon/.config/alyx-telegram-recharge.env')
 TELEGRAM_API_BASE = 'https://api.telegram.org'
 CALLBACK_PREFIX = 'ars:v1'
 PAGE_SIZE = 8

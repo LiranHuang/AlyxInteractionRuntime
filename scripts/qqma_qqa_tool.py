@@ -7,12 +7,12 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (ROOT, ROOT / 'qq_agent_service'):
+for path in (ROOT, ROOT / 'alyx_interaction_runtime'):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
 from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 from plugins.arsenal import runtime as ironblood_arsenal  # noqa: E402
 
 
@@ -38,7 +38,7 @@ def _context(payload: dict[str, Any], content: str) -> dict[str, Any]:
         'nickname': str(payload.get('nickname') or '').strip(),
         'self_id': str(payload.get('self_id') or '2267236706').strip(),
         'dry_run': bool(payload.get('dry_run', False)),
-        'source': 'qqma_qqa_tool',
+        'source': 'qqma_alyx_tool',
         'message_segments': payload.get('message_segments') if isinstance(payload.get('message_segments'), list) else [],
     }
 

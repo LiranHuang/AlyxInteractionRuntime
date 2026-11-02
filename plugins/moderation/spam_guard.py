@@ -8,14 +8,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from qq_agent_service.app.acl import is_deputy_or_above
-from qq_agent_service.app.audit_logger import audit as audit_event, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.outbound_service import send_group_text
-from qq_agent_service.app.qqbot_transport import message_transport
+from alyx_interaction_runtime.app.acl import is_deputy_or_above
+from alyx_interaction_runtime.app.audit_logger import audit as audit_event, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.outbound_service import send_group_text
+from alyx_interaction_runtime.app.qqbot_transport import message_transport
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_PATH = SERVICE_ROOT / 'state' / 'spam_guard.json'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_PATH = get_state_root() / 'spam_guard.json'
 
 HIGH_FREQUENCY_WINDOW_SECONDS = 10
 HIGH_FREQUENCY_MESSAGE_COUNT = 6

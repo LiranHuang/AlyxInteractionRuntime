@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 from plugins.memory import build_l3_user_profile as l3
 from plugins.memory import build_l2_memory as l2
@@ -84,7 +84,7 @@ def test_l2_builders_reject_missing_identity_and_filter_current_account(tmp_path
 
 def test_memory_plugin_supplies_current_adapter_identity_to_l2(monkeypatch) -> None:
     from types import SimpleNamespace
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
     from plugins.memory.plugin import MemoryPlugin
 
     calls = []

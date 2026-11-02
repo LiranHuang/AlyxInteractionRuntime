@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_ROOT = ROOT / "qq_agent_service/assets/weekly_report_plugin"
+PLUGIN_ROOT = ROOT / "alyx_interaction_runtime/assets/weekly_report_plugin"
 DEFAULT_FONT = Path("/mnt/c/Windows/Fonts/msyh.ttc")
 BOLD_FONT = Path("/mnt/c/Windows/Fonts/msyhbd.ttc")
 

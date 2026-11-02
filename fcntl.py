@@ -1,7 +1,7 @@
 """Small Windows compatibility shim for modules that use ``fcntl.flock``.
 
 Linux imports the built-in ``fcntl`` module before this file. Windows has no
-``fcntl`` module, so QQAgent's Windows runtime uses this advisory byte lock.
+``fcntl`` module, so AlyxInteractionRuntime's Windows runtime uses this advisory byte lock.
 """
 
 from __future__ import annotations

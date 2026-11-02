@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from plugins.arsenal import runtime as ironblood_arsenal
 from plugins.arsenal import arsenal_orders
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 def test_one_shot_digit_keeps_qqma_chat_and_followup_skips_menu() -> None:

@@ -6,18 +6,17 @@ import hashlib
 import json
 import re
 import threading
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 
 import yaml
-from qq_agent_service.app.config_service import (
+from alyx_interaction_runtime.app.config_service import (
     get_snowluma_adapter_config_path,
     get_qqbot_adapter_config_path,
+    get_state_root,
 )
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-REGISTRY_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'qqbot_identity_registry.json'
+REGISTRY_PATH = get_state_root() / 'qqbot' / 'identity_registry.json'
 _LOCK = threading.RLock()
 _INGRESS_TASKS: set[asyncio.Task[Any]] = set()
 
@@ -69,7 +68,7 @@ async def handle_qqbot_inbound(
         return QQBotInboundResult(503, {'detail': 'qqbot_adapter_disabled'})
     inbound_cfg = cfg.get('inbound') if isinstance(cfg.get('inbound'), dict) else {}
     expected_token = str(inbound_cfg.get('token') or '').strip()
-    if not expected_token or str(headers.get('x-qqagent-token') or '') != expected_token:
+    if not expected_token or str(headers.get('x-alyx-token') or '') != expected_token:
         return QQBotInboundResult(401, {'detail': 'bad_qqbot_token'})
     try:
         payload = await read_json()
@@ -221,7 +220,7 @@ def qqbot_onebot_overlap_suppression(
 
 def _virtual_numeric_id(kind: str, native_id: str, used: set[str]) -> str:
     # Unknown native identities still need a stable decimal container id so
-    # the normalized event remains compatible with the OneBot/QQA contract.
+    # the normalized event remains compatible with the OneBot/AIR contract.
     digest = hashlib.sha256(f'qqbot:{kind}:{native_id}'.encode('utf-8')).digest()
     candidate = 9_000_000_000 + (int.from_bytes(digest[:8], 'big') % 900_000_000)
     while str(candidate) in used:
@@ -265,7 +264,7 @@ def _resolve_historical_user_id(*, sender_name: str, group_id: str, registry: di
 
 def _identity_profile(action: str, **payload: Any) -> dict[str, Any] | None:
     """Request optional identity enrichment through the configured plugin boundary."""
-    from qq_agent_service.app.plugin_dispatch import resolve_configured_router_capability
+    from alyx_interaction_runtime.app.plugin_dispatch import resolve_configured_router_capability
     return resolve_configured_router_capability('identity-profile', {'action': action, **payload})
 
 
@@ -606,13 +605,13 @@ def qqbot_payload_to_snowluma(payload: dict[str, Any]) -> dict[str, Any]:
             'role': '',
             'title': '',
         },
-        '_qqa_transport': 'qqbot',
-        '_qqa_native_user_id': native_user_id,
-        '_qqa_native_group_id': native_group_id,
-        '_qqa_account_id': str(payload.get('account_id') or 'default'),
-        '_qqa_explicitly_mentioned': mentioned,
-        '_qqa_identity_trusted': is_trusted_qqbot_identity(native_user_id, native_group_id),
-        '_qqa_mentioned_user_ids': [item['canonical_id'] for item in mentioned_users],
+        '_alyx_transport': 'qqbot',
+        '_alyx_native_user_id': native_user_id,
+        '_alyx_native_group_id': native_group_id,
+        '_alyx_account_id': str(payload.get('account_id') or 'default'),
+        '_alyx_explicitly_mentioned': mentioned,
+        '_alyx_identity_trusted': is_trusted_qqbot_identity(native_user_id, native_group_id),
+        '_alyx_mentioned_user_ids': [item['canonical_id'] for item in mentioned_users],
     }
     if group_id:
         event['group_id'] = group_id

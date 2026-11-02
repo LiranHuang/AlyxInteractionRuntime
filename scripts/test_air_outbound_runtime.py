@@ -4,9 +4,9 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
-from qq_agent_service.app.air_outbound_runtime import run_air_outbound_delivery
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT
+from alyx_interaction_runtime.app.air_outbound_runtime import run_air_outbound_delivery
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 
 
 def _completed(

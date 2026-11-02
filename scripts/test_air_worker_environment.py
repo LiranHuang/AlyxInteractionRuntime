@@ -6,15 +6,15 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / 'qq_agent_service' / 'node_helpers' / 'air_environment.js'
+HELPER = ROOT / 'alyx_interaction_runtime' / 'node_helpers' / 'air_environment.js'
 
 
 def evaluate(canonical: str, legacy: str, fallback: str = '') -> str:
     code = (
-        "import { airEnvironmentValue } from './qq_agent_service/node_helpers/air_environment.js';"
-        f"process.stdout.write(airEnvironmentValue('ALYX_TEST', 'QQAGENT_TEST', {fallback!r}));"
+        "import { airEnvironmentValue } from './alyx_interaction_runtime/node_helpers/air_environment.js';"
+        f"process.stdout.write(airEnvironmentValue('ALYX_TEST', 'ALYX_TEST', {fallback!r}));"
     )
-    environment = {**os.environ, 'ALYX_TEST': canonical, 'QQAGENT_TEST': legacy}
+    environment = {**os.environ, 'ALYX_TEST': canonical, 'ALYX_TEST': legacy}
     return subprocess.run(['node', '--input-type=module', '--eval', code], cwd=ROOT, env=environment, check=True, capture_output=True, text=True).stdout
 
 

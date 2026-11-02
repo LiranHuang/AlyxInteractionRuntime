@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "qq_agent_service/assets/stickers/manifest.json"
+MANIFEST = ROOT / "alyx_interaction_runtime/assets/stickers/manifest.json"
 QQMA = Path("/home/leon/OpenClawWorkspaces/QQManagerAgent")
 SKILL = QQMA / "skills/qqma-sticker-expression/SKILL.md"
 CATALOG = QQMA / "skills/qqma-sticker-expression/references/catalog.md"
@@ -30,7 +30,7 @@ def test_skill_contract_and_catalog_match_manifest() -> None:
     assert catalog_ids == ids
     for sid, item in manifest["stickers"].items():
         for variant in item["variants"]:
-            assert (ROOT / "qq_agent_service/assets/stickers" / variant).is_file(), (sid, variant)
+            assert (ROOT / "alyx_interaction_runtime/assets/stickers" / variant).is_file(), (sid, variant)
 
 
 def test_agents_references_skill_once_and_backend_does_not_inject_catalog() -> None:

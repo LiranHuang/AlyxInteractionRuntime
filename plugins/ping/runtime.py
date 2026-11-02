@@ -1,4 +1,4 @@
-from qq_agent_service.app.mention_rendering import render_text_with_at_mentions
+from alyx_interaction_runtime.app.mention_rendering import render_text_with_at_mentions
 
 
 def try_handle(content: str, context: dict | None = None) -> str | None:

@@ -28,7 +28,7 @@ from plugins.cosyvoice_tts.plugin import (
     CosyVoiceTTSPlugin,
     CosyVoiceTTSService,
 )
-from qqa_core import PluginRuntime
+from alyx_plugin_runtime import PluginRuntime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -471,13 +471,13 @@ def test_internal_endpoint_uses_manifest_declared_cosyvoice_capability() -> None
     main_source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
     assert 'def internal_cosyvoice_tts_generate' not in main_source
     assert 'from plugins.cosyvoice_tts.plugin import CosyVoiceTTSError' not in main_source
-    config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    config = (ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8')
     assert 'cosyvoice-tts-generate:' in config
     assert 'operation: cosyvoice_tts.http_generate.v1' in config
 
 
 def test_manifest_capability_dispatches_only_the_configured_cosyvoice_plugin() -> None:
-    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service/config/plugins.yaml')
+    runtime = PluginRuntime(config_path=ROOT / 'alyx_interaction_runtime/config/plugins.yaml')
     try:
         host = runtime.host()
         plugin = host.get_plugin('cosyvoice_tts')
@@ -505,10 +505,10 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
     companion = (ROOT / 'plugins/multimodal_companion/plugin.py').read_text(encoding='utf-8')
     assert "plugin_service('cosyvoice_tts')" in companion
     assert 'synthesize_voice' not in companion
-    adapter = (ROOT / 'qq_agent_service/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
+    adapter = (ROOT / 'alyx_interaction_runtime/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
     assert 'windows_speech' not in adapter
     assert 'Microsoft Huihui Desktop' not in adapter
-    config = yaml.safe_load((ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    config = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     owners = [item for item in config['plugins'] if item.get('name') == 'cosyvoice_tts']
     assert len(owners) == 1
     voice_config = owners[0]['config']
@@ -776,16 +776,16 @@ def test_all_callers_resolve_the_one_plugin_owner() -> None:
         flag = retired_field.replace('_', '-')
         assert f'--{flag} ' not in manager_voice_skill_source
     assert 'Do not override the numeric speed owned by the resolved profile' in manager_voice_skill_source
-    assert 'QQA resolves the global default or the explicit one-request `temporary_profile`' in manager_voice_skill_source
+    assert 'AIR resolves the global default or the explicit one-request `temporary_profile`' in manager_voice_skill_source
     assert 'submits the exact `--text` plus the canonical natural-language `instruct_text` unchanged through `inference_instruct2`' in manager_voice_skill_source
-    assert 'QQA must not map, expand, summarize, or rewrite that instruction' in manager_voice_skill_source
+    assert 'AIR must not map, expand, summarize, or rewrite that instruction' in manager_voice_skill_source
     assert '情绪：…；语气：…；语调：…。<|endofprompt|>' not in manager_voice_skill_source
     manager_agent_contract = Path(
         '/mnt/d/OpenClawWorkspaces/QQManagerAgent/AGENTS.md'
     ).read_text(encoding='utf-8')
     assert manager_agent_contract.count('skills/alyx-voice-generation/SKILL.md` is the sole voice owner') == 1
-    assert 'it owns the QQA endpoint, allowed temporary profiles, four bounded metadata fields' in manager_agent_contract
-    assert 'Normal requests use QQA\'s global `alyx_natural` with no profile selector' in manager_agent_contract
+    assert 'it owns the AIR endpoint, allowed temporary profiles, four bounded metadata fields' in manager_agent_contract
+    assert 'Normal requests use AIR\'s global `alyx_natural` with no profile selector' in manager_agent_contract
     assert 'technical voice parameters must never neutralize its personality' not in manager_agent_contract
     assert 'never expose those mechanics in visible prose' in manager_agent_contract
     assert manager_agent_contract.count('## Verified Master Command Priority') == 1
@@ -832,4 +832,4 @@ if __name__ == '__main__':
     test_internal_endpoint_uses_manifest_declared_cosyvoice_capability()
     test_manifest_capability_dispatches_only_the_configured_cosyvoice_plugin()
     test_all_callers_resolve_the_one_plugin_owner()
-    print('PASS: QQA and OpenClaw share one CosyVoice plugin contract')
+    print('PASS: AIR and OpenClaw share one CosyVoice plugin contract')

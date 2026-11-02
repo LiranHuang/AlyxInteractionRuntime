@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import contextlib
 
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 class Patch:

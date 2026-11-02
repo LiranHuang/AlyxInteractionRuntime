@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.memory.plugin import MemoryPlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 EXPECTED_ORDER = [
@@ -94,7 +94,7 @@ def test_memory_admin_schema() -> None:
     schema = plugin.admin_schema()
     assert schema['name'] == 'memory'
     assert any(action['key'] == 'debug_l2_recall' for action in schema['actions'])
-    assert schema['status']['service'] == 'qqa_plugin_sdk.MemoryService'
+    assert schema['status']['service'] == 'alyx_plugin_sdk.MemoryService'
 
 
 def test_memory_plugin_owns_delivered_output_context() -> None:
@@ -132,8 +132,8 @@ def test_memory_plugin_owns_qqma_prompt_contribution() -> None:
 
     plugin = MemoryPlugin(services=PluginServices(memory=PromptMemoryService()))
     result = plugin.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': 'memory.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': 'memory.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': {
             'task_type': 'chat', 'current_text': 'hello', 'message_id': '123', 'group_id': '',
             'current_speaker': {'user_id': '42', 'group_id': ''},
         },
@@ -180,8 +180,8 @@ def test_memory_plugin_adds_optional_tick_recall_without_owning_batch_context() 
 
     plugin = MemoryPlugin(services=PluginServices(memory=TickMemoryService()))
     decision = plugin.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': 'memory.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': 'memory.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': {
             'task_type': 'group_proactive_topic', 'current_text': 'topic',
             'group': {'group_id': '314'}, 'group_recent_context': {'group_id': '314'},
             'batch_message_ids': ['100'],

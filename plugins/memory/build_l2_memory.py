@@ -19,8 +19,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.config_service import QQMA_MEMORY_MODEL_ID, get_active_agent_sessions_path, get_qqmanager_memory_root
+from alyx_interaction_runtime.app.acl import is_system_master
+from alyx_interaction_runtime.app.config_service import QQMA_MEMORY_MODEL_ID, get_active_agent_sessions_path, get_qqmanager_memory_root
 from plugins.memory.group_memory import parse_group_memory_entries
 from plugins.memory.group_recent_context import get_group_recent_context, safe_image_source_facts
 from plugins.memory.machine_session_lifecycle import (
@@ -28,7 +28,7 @@ from plugins.memory.machine_session_lifecycle import (
     prepare_machine_session,
     session_key_for_lane,
 )
-from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
+from alyx_interaction_runtime.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
 from plugins.memory.user_recent_context import get_user_recent_context
 from plugins.memory.user_memory import parse_user_memory, user_memory_path
 

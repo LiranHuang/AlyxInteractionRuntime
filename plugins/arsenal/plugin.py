@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.arsenal import qqma_output
 from plugins.arsenal import (
     arsenal_catalog,
@@ -30,7 +30,7 @@ from plugins.arsenal.launch_notice_gate import (
     start_auto_dispatch_timer as start_arsenal_launch_notice_timer,
     stop_auto_dispatch_timer as stop_arsenal_launch_notice_timer,
 )
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.time_service import beijing_iso
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -80,12 +80,12 @@ def _private_main_menu_proactive_qqma_content(originating_user_text: str) -> str
     """Return Arsenal-owned QQMA follow-up policy after its private menu opens."""
     user_text = str(originating_user_text or '').strip() or '（空）'
     return (
-        '[QQA主动对话提醒] 刚刚 QQA 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
+        '[AIR主动对话提醒] 刚刚 AIR 已向当前私聊用户发送 Alyx 私聊主菜单，并已自动进入 Alyx聊天与养成模式。'
         '用户刚刚发送的私聊原文如下，请结合这句话自然回应，不要复述主菜单，不要编造用户没有说过的话。'
         f'\n用户私聊原文：{user_text}\n'
         '请以 Alyx 的身份主动发起一句简短自然的开场。'
         '可以提醒用户：可以直接和你聊天，也可以发送 1-13 使用主菜单服务；进入子菜单后发送 0 返回上一菜单。'
-        '泛代充意图只提示用户发送“军火库”激活 QQA 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 QQA 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
+        '泛代充意图只提示用户发送“军火库”激活 AIR 本地代充流程。若当前消息明确包含在售商品完整名称，则必须交给 AIR 军火库私聊商品购买流程拉起选择页；不得调用 qqma_recharge_action，也不得口头代为切换商品。'
     )[:PRIVATE_MAIN_MENU_PROACTIVE_QQMA_CONTENT_MAX_CHARS]
 
 
@@ -177,7 +177,7 @@ class ArsenalRouteService:
             products = [dict(product) for product in matches if isinstance(product, dict)] if isinstance(matches, list) else []
             if products:
                 names = [str(product.get('name') or '') for product in products[:8]]
-                tool_script = str(Path(__file__).resolve().parents[2] / 'scripts' / 'qqma_qqa_tool.py')
+                tool_script = str(Path(__file__).resolve().parents[2] / 'scripts' / 'qqma_alyx_tool.py')
                 return [{
                     'slot': 'arsenal_commerce',
                     'priority': 72,
@@ -191,7 +191,7 @@ class ArsenalRouteService:
                         f'user_id: {user_id}',
                         'group_id: ',
                         f'message_id: {message_id}',
-                        '规则: 当前私聊消息明确匹配到在售商品名。必须调用上述 QQA 本地工具，把当前商品原文交给军火库私聊购买状态机并拉起对应商品选择页。',
+                        '规则: 当前私聊消息明确匹配到在售商品名。必须调用上述 AIR 本地工具，把当前商品原文交给军火库私聊购买状态机并拉起对应商品选择页。',
                         '调用方式: 用工具执行该脚本，stdin JSON 至少包含 content=recommended_command、scene=private、user_id、message_id；脚本 handled=true 且 reply 非空时，把脚本 reply 作为最终回复主体。',
                         '禁止: 不得调用 qqma_recharge_action；该 action 只属于已付款订单后的执行 runner。不得手写确认页、价格或口头宣称已经切换商品。',
                     ],
@@ -204,7 +204,7 @@ class ArsenalRouteService:
             'lines': [
                 '【铁血军火库路由上下文】',
                 'mode: activation_guidance',
-                '规则: 当前消息只有泛代充/充值/购买意图，没有明确匹配到在售商品名。只提示用户发送“军火库”激活 QQA 标准代充流程。',
+                '规则: 当前消息只有泛代充/充值/购买意图，没有明确匹配到在售商品名。只提示用户发送“军火库”激活 AIR 标准代充流程。',
                 '禁止: 不得调用 qqma_recharge_action，不得调用商品购买工具，不得让用户直接回复商品名，不得手写商品或价格。',
                 '边界: 群聊只引导私聊发送“军火库”；付款、登录邮箱、密码、下单细节不得在群里收集。',
             ],
@@ -626,7 +626,7 @@ class ArsenalPlugin:
 
     async def on_async_operation(self, context: PluginContext) -> PluginResult:
         """Own awaited lifecycle operations without changing synchronous dispatch."""
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation not in {ARSENAL_LIFECYCLE_START_OPERATION, ARSENAL_LIFECYCLE_STOP_OPERATION}:
             return PluginResult.pass_(plugin=self.name, reason='unsupported_async_operation')
         try:
@@ -649,8 +649,8 @@ class ArsenalPlugin:
         })
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         user_id = str(payload.get('user_id') or '')
         if operation == ARSENAL_LIFECYCLE_STATUS_OPERATION:
@@ -1024,7 +1024,7 @@ class ArsenalPlugin:
             'enabled': True,
             'source_message_id': str(job.get('message_id') or ''),
             'menu_already_sent': True,
-            'digits_are_qqa_owned': True,
+            'digits_are_alyx_owned': True,
         }
         turn_context = framework.prepare_qqma_turn_context(
             phase='context', scene='private', user_id=user_id, group_id='', content=content,
@@ -1057,7 +1057,7 @@ class ArsenalPlugin:
             'enabled': True,
             'source_message_id': str(job.get('message_id') or ''),
             'menu_already_sent': True,
-            'digits_are_qqa_owned': True,
+            'digits_are_alyx_owned': True,
         }
         self.services.audit('arsenal_private_menu_followup_submit_started', job_id=job_id, user_id=user_id)
         source_message_id = str(job.get('message_id') or '').strip() or str(job_id)

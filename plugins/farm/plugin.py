@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qqa_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk.periodic import PeriodicJob, PeriodicTaskGroup
 from plugins.farm import runtime as ironblood_farm
 
 
@@ -54,7 +54,7 @@ class FarmPlugin:
         return ironblood_farm.crop_completion_tick(now=now)
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation in {FARM_MAINTENANCE_START_OPERATION, FARM_MAINTENANCE_STOP_OPERATION}:
             try:
                 status = (

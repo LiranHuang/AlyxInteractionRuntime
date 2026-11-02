@@ -4,13 +4,13 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
 from app.inbound_turn import build_inbound_turn
-from qq_agent_service.app import router
-from qq_agent_service.app.mention_rendering import render_text_preserving_context_mentions
+from alyx_interaction_runtime.app import router
+from alyx_interaction_runtime.app.mention_rendering import render_text_preserving_context_mentions
 
 
 def main() -> None:

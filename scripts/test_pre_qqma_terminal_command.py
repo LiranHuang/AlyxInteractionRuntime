@@ -46,7 +46,7 @@ def main() -> None:
                 'OPENCLAW_CONFIG_PATH': str(openclaw),
                 'OPENCLAW_BIN': str(binary),
             })
-            from qq_agent_service.app.plugin_dispatch import resolve_configured_pre_qqma_terminal_command
+            from alyx_interaction_runtime.app.plugin_dispatch import resolve_configured_pre_qqma_terminal_command
 
             payload = {'content': 'help', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm1'}
             reply = resolve_configured_pre_qqma_terminal_command(payload, phase='late')
@@ -59,7 +59,7 @@ def main() -> None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'help_path_hit' not in source
     assert "_route_named_plugin('help', content" not in source
     assert '_route_affinity_command' not in source

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from plugins.memory import build_l2_memory as l2
 from plugins.memory import build_l3_user_profile as l3
 from plugins.memory import machine_session_lifecycle as lifecycle
-from qq_agent_service.app import alyx_session_cli as session_cli
+from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 
 
 AGENT = 'qqmanageragent'
@@ -29,7 +29,7 @@ def test_openclaw_snapshot_exposes_machine_limit_metrics_and_pin_owner() -> None
 
     patch_response = SimpleNamespace(returncode=0, stdout=json.dumps({'ok': True}), stderr='')
     with patch.object(session_cli.subprocess, 'run', return_value=patch_response) as run, \
-         patch('qq_agent_service.app.config_service.set_session_model_override', return_value=True), \
+         patch('alyx_interaction_runtime.app.config_service.set_session_model_override', return_value=True), \
          patch.object(session_cli, 'assert_session_model') as verify:
         session_cli.pin_session_model(key, MODEL, agent_id=AGENT)
     params = json.loads(run.call_args.args[0][5])

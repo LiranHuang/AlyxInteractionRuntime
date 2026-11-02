@@ -4,12 +4,12 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.router import _build_current_speaker, _recent_identity_from_speaker
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.router import _build_current_speaker, _recent_identity_from_speaker
 
 
 def test_member_identity_normalizes_title_and_card() -> None:

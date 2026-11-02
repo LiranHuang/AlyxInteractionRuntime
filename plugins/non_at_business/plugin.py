@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 NON_AT_BUSINESS_HANDLE_OPERATION = 'non_at_business.handle_non_at.v1'
@@ -32,8 +32,8 @@ class NonAtBusinessPlugin:
         return legacy
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION:
             try:

@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import snowluma_account_lifecycle, snowluma_account_runtime
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
+from alyx_interaction_runtime.app import snowluma_account_lifecycle, snowluma_account_runtime
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
 
 
 class FakeResponse:
@@ -49,8 +49,8 @@ def main() -> int:
                 calls.append((str(url), dict(kwargs)))
                 return FakeResponse()
 
-            with patch('qq_agent_service.app.snowluma_client.read_snowluma_account_state', snowluma_account_runtime.read_snowluma_account_state), \
-                 patch('qq_agent_service.app.snowluma_client.httpx.post', side_effect=fake_post):
+            with patch('alyx_interaction_runtime.app.snowluma_client.read_snowluma_account_state', snowluma_account_runtime.read_snowluma_account_state), \
+                 patch('alyx_interaction_runtime.app.snowluma_client.httpx.post', side_effect=fake_post):
                 state_path.write_text(json.dumps({
                     'active_self_id': '534612161',
                     'generation': 7,
@@ -84,8 +84,8 @@ def main() -> int:
                     packet_sender_calls.append((str(url), dict(kwargs)))
                     return packet_sender_responses.pop(0)
 
-                with patch('qq_agent_service.app.snowluma_client.httpx.post', side_effect=fake_packet_sender_post), \
-                     patch('qq_agent_service.app.snowluma_client.time.sleep', side_effect=retry_delays.append):
+                with patch('alyx_interaction_runtime.app.snowluma_client.httpx.post', side_effect=fake_packet_sender_post), \
+                     patch('alyx_interaction_runtime.app.snowluma_client.time.sleep', side_effect=retry_delays.append):
                     recovered = client.send_group_segments(
                         '1149589927',
                         [{'type': 'record', 'data': {'file': 'file:///tmp/voice.wav'}}],

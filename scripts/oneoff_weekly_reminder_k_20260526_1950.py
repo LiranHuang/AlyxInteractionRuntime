@@ -12,15 +12,15 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
+sys.path.insert(0, '/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
 
-from qq_agent_service.app.outbound_service import send_group_segments
+from alyx_interaction_runtime.app.outbound_service import send_group_segments
 from plugins.weekly_legion_report import runtime as weekly
 
 GROUP_ID = '469117293'
 TARGET_QQ = '2445152448'
 SOURCE = 'oneoff_weekly_reminder_k_20260526_1950'
-LOG_PATH = Path('/home/leon/OpenClawWorkspaces/QQAgent/scripts/oneoff_weekly_reminder_k_20260526_1950.log')
+LOG_PATH = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/scripts/oneoff_weekly_reminder_k_20260526_1950.log')
 CRON_MARKER = '# oneoff_weekly_reminder_k_20260526_1950'
 
 

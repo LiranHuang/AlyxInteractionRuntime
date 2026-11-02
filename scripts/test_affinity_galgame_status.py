@@ -11,7 +11,7 @@ def _with_temp_profiles():
     old_root = ups.PROFILE_ROOT
     old_log = ups.LOG_PATH
     ups.PROFILE_ROOT = Path(tmp.name) / 'profiles'
-    ups.LOG_PATH = Path(tmp.name) / 'qqagent.log'
+    ups.LOG_PATH = Path(tmp.name) / 'alyx.log'
     return tmp, old_root, old_log
 
 
@@ -461,11 +461,11 @@ def test_chapter_unlock_with_explicit_zero_progress_advances_once_and_moves_prom
         assert storyline['chapter_unlock_interaction']['field'] == 'chapter_3_to_4_unlock'
         assert 'chapter_2_to_3_unlock' not in storyline['internal_next_hint']
         from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-        from qqa_plugin_sdk import PluginContext
+        from alyx_plugin_sdk import PluginContext
 
         decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
-            '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+            '_alyx_internal_payload': {
                 'task_type': 'chat',
                 'current_text': '',
                 'user_profile_context': {'affinity': affinity_context},

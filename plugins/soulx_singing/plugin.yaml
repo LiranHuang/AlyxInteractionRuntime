@@ -7,4 +7,4 @@ enabled: true
 permissions:
   - soulx_singing.generate
   - soulx_singing.probe
-state_dir: qq_agent_service/state/plugins/soulx_singing
+state_dir: plugins/soulx_singing

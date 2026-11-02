@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 from plugins.arsenal import qqma_recharge_session_lifecycle
 
 from plugins.arsenal.qqma_recharge_main_control_rules import (
@@ -18,13 +18,13 @@ from plugins.arsenal.qqma_recharge_main_control_rules import (
 # Stable direct QQManagerAgent recharge lane. Order/run identity belongs in
 # dispatch/state/artifact records and prompts, never in the session key.
 RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:qqma-recharge'
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
+ALYX_ROOT = Path(__file__).resolve().parents[2]
 RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS = 180.0
 AUTONOMOUS_PROMPT_MODE = 'minimal_runner_tool_v1'
 MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_vision_v1'
 RECHARGE_TOOL_COMMAND_TEMPLATE = (
-    'cd /home/leon/OpenClawWorkspaces/QQAgent '
-    '&& PYTHONPATH=/home/leon/OpenClawWorkspaces/QQAgent '
+    'cd /home/leon/OpenClawWorkspaces/AlyxInteractionRuntime '
+    '&& PYTHONPATH=/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime '
     'python3 scripts/qqma_recharge_tool.py --tool <tool_name>'
 )
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
@@ -262,7 +262,7 @@ def submit_recharge_dispatch(
         else 'runner：订单入口未能启动；只监控 runner_event，不要自行启动登录'
     )
     control = dispatch.get('qqma_runner_control') if isinstance(dispatch.get('qqma_runner_control'), dict) else {}
-    tool_script = str(control.get('qqma_recharge_tool') or (QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'))
+    tool_script = str(control.get('qqma_recharge_tool') or (ALYX_ROOT / 'scripts' / 'qqma_recharge_tool.py'))
     tool_names_line = (
         QQMA_MAIN_CONTROL_TOOL_NAMES_LINE
         if main_control

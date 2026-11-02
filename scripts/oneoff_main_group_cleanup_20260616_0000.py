@@ -9,16 +9,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-QQAGENT_ROOT = Path('/home/leon/OpenClawWorkspaces/QQAgent')
-if str(QQAGENT_ROOT) not in sys.path:
-    sys.path.insert(0, str(QQAGENT_ROOT))
+ALYX_ROOT = Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
+if str(ALYX_ROOT) not in sys.path:
+    sys.path.insert(0, str(ALYX_ROOT))
 
-from qq_agent_service.app.snowluma_client import get_snowluma_client  # noqa: E402
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client  # noqa: E402
 
 GROUP_ID = '111840729'
 OPERATOR_USER_ID = '534612161'
-WHITELIST_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'group_card_audit' / 'cleanup_whitelist.json'
-LOG_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'group_card_audit' / 'cleanup_execute_20260616_0000.jsonl'
+WHITELIST_PATH = ALYX_ROOT / 'alyx_interaction_runtime' / 'state' / 'group_card_audit' / 'cleanup_whitelist.json'
+LOG_PATH = ALYX_ROOT / 'alyx_interaction_runtime' / 'state' / 'group_card_audit' / 'cleanup_execute_20260616_0000.jsonl'
 NOTICE_SOURCE = 'main_group_cleanup_execute_20260616_0000'
 
 TARGETS = [

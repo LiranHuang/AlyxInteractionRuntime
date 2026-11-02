@@ -16,7 +16,7 @@ RETIRED = {
 
 def test_retired_plugins_are_absent_from_the_runtime_manifest() -> None:
     payload = yaml.safe_load(
-        (ROOT / "qq_agent_service/config/plugins.yaml").read_text(encoding="utf-8")
+        (ROOT / "alyx_interaction_runtime/config/plugins.yaml").read_text(encoding="utf-8")
     )
     names = {str(item.get("name") or "") for item in payload["plugins"]}
 

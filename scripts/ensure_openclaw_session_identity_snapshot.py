@@ -17,7 +17,7 @@ ANCHOR = '''\t\t\t\trespond(true, { session: presentation.present(record, params
 '''
 
 PATCHED = '''\t\t\t\tconst session = presentation.present(record, params);
-\t\t\t\t// QQAgent lifecycle identity snapshot: keep this projection inside the
+\t\t\t\t// AlyxInteractionRuntime lifecycle identity snapshot: keep this projection inside the
 \t\t\t\t// authorized sessions.describe path so callers never read SQLite directly.
 \t\t\t\trespond(true, { session: session ? {
 \t\t\t\t\t...session,

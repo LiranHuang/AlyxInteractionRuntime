@@ -7,7 +7,7 @@ permissions:
   - multimodal.text
   - multimodal.image
   - multimodal.voice
-state_dir: qq_agent_service/state/plugins/multimodal_companion
+state_dir: plugins/multimodal_companion
 config:
   scope:
     default: disabled

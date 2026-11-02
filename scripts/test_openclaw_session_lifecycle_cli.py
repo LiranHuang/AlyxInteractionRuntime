@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from qq_agent_service.app import alyx_session_cli as session_cli
+from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 
 
 KEY = 'agent:qqmanageragent:arsenal-catalog-update-v2'
@@ -139,7 +139,7 @@ def test_list_session_identities_projects_only_stable_identity_fields() -> None:
 def test_model_pin_uses_explicit_gateway_mutation_timeout() -> None:
     response = {'ok': True, 'result': {'ok': True}}
     with patch.object(session_cli.subprocess, 'run', return_value=_proc(response)) as run, \
-         patch('qq_agent_service.app.config_service.set_session_model_override', return_value=True), \
+         patch('alyx_interaction_runtime.app.config_service.set_session_model_override', return_value=True), \
          patch.object(session_cli, 'assert_session_model'):
         session_cli.pin_session_model(KEY, 'openai/gpt-5.6-luna')
     argv = run.call_args.args[0]

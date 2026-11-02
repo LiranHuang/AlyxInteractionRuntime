@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
-from qq_agent_service.app.acl import is_system_master
-from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_interaction_runtime.app.acl import is_system_master
+from alyx_interaction_runtime.app.snowluma_account_runtime import is_bot_user_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 from plugins.persona_progression.wardrobe import apply_wardrobe_update, get_wardrobe_state
 from plugins.persona_progression.scenes import get_possible_scenes, update_possible_scene
 from plugins.persona_progression.profile_service import PersonaProfileService
@@ -37,7 +37,7 @@ CHAPTER_UNLOCK_NOTICE_OPERATION = 'persona_progression.chapter_unlock_notice.v1'
 OUTBOUND_PRESENTATION_TOKEN_OPERATION = 'persona_progression.resolve_outbound_presentation_token.v1'
 IDENTITY_PROFILE_OPERATION = 'persona_progression.identity_profile.v1'
 CUTSCENE_TIMEOUT_SECONDS = 240
-CUTSCENE_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'qq_agent_service' / 'assets' / 'nfsw_image'
+CUTSCENE_OUTPUT_DIR = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime' / 'assets' / 'nfsw_image'
 _WARDROBE_DETAIL_MARKERS = (
     '换装', '换衣', '衣服', '衣柜', '服饰', '穿什么', '穿上', '换成',
     '裙', '上衣', '毛衣', '制服', '睡衣', '泳装', '比基尼', 'outfit',
@@ -189,7 +189,7 @@ class PersonaProgressionPlugin:
         return (group_id not in disabled and (group_id in enabled or default)) if group_id else bool(scope.get('private_enabled', default))
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation not in {
             QQMA_WARDROBE_METADATA_OPERATION,
             QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
@@ -208,7 +208,7 @@ class PersonaProgressionPlugin:
         }:
             return PluginResult.pass_(plugin=self.name, reason='target_operation_required')
 
-        payload = context.extras.get('_qqa_internal_payload')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
         scoped = 'group_id' in payload or 'group_id' in output_context or 'scene' in payload or 'scene' in output_context

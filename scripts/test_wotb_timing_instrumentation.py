@@ -3,9 +3,9 @@ from __future__ import annotations
 import time
 
 from plugins.non_at_business import runtime as non_at
-from qq_agent_service.app import outbound_service as outbound
-from qqa_core.plugin_host import PluginHost
-from qqa_plugin_sdk import PluginManifest, PluginServices
+from alyx_interaction_runtime.app import outbound_service as outbound
+from alyx_plugin_runtime.plugin_host import PluginHost
+from alyx_plugin_sdk import PluginManifest, PluginServices
 
 
 def test_wotb_non_at_handler_timing_events():

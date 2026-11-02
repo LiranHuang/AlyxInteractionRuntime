@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
+sys.path.insert(0, '/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
 
 from plugins.team_match import runtime as team_match  # noqa: E402
 

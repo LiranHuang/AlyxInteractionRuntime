@@ -3,7 +3,7 @@ from contextlib import nullcontext
 
 from plugins.farm import plugin as farm_plugin, runtime as farm
 from plugins.pocket_palou import plugin as palou_plugin, runtime as palou
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 @pytest.mark.parametrize('kind,command', [

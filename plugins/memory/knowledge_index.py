@@ -8,10 +8,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root
+from alyx_interaction_runtime.app.config_service import get_qqmanager_memory_knowledge_root
 from plugins.memory.static_knowledge import read_static_knowledge, search_static_knowledge
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 KB_ROOT = get_qqmanager_memory_knowledge_root().resolve()
 INDEX_DIR = (SERVICE_ROOT / 'state/kb_index').resolve()
 MANIFEST_PATH = KB_ROOT / 'manifest.json'
@@ -379,19 +379,19 @@ def legacy_build_knowledge_context(content: str, kb_cfg: dict[str, Any]) -> tupl
     audit_events: list[dict] = []
     text = str(content or '')
 
-    if str(kb_cfg.get('mode', '')) == 'qqagent_vector_retrieval':
+    if str(kb_cfg.get('mode', '')) == 'alyx_vector_retrieval':
         audit_events.append({'event_type': 'kb_search_started', 'payload': {'query': text[:120]}})
         result = search_knowledge_base(text, {'knowledge_base': kb_cfg})
         if result.get('ok') is False:
             audit_events.append({'event_type': 'kb_search_unavailable', 'payload': {'reason': 'plugin_unavailable'}})
-            return [], audit_events, 'qqagent-vector'
+            return [], audit_events, 'alyx-vector'
         audit_events.append({'event_type': 'kb_query_normalized', 'payload': {'normalized_query': str(result.get('normalized_query', ''))[:120]}})
         audit_events.append({'event_type': 'kb_embedding_backend', 'payload': {'embedding_backend': str(result.get('embedding_backend', 'lexical_only')), 'vector_available': bool(result.get('vector_available', False))}})
         rows = result.get('results', []) if isinstance(result, dict) else []
         audit_events.append({'event_type': 'kb_candidate_count', 'payload': {'count': len(rows)}})
         if not rows:
             audit_events.append({'event_type': 'kb_search_miss', 'payload': {'query': text[:120]}})
-            return [], audit_events, 'qqagent-vector'
+            return [], audit_events, 'alyx-vector'
         total_chars = 0
         context = []
         for row in rows:
@@ -408,7 +408,7 @@ def legacy_build_knowledge_context(content: str, kb_cfg: dict[str, Any]) -> tupl
         audit_events.append({'event_type': 'kb_search_hit', 'payload': {'count': len(context)}})
         audit_events.append({'event_type': 'kb_context_attached', 'payload': {'count': len(context), 'chars': total_chars}})
         audit_events.append({'event_type': 'kb_top_sources', 'payload': {'sources': [item['source'] for item in context[:5]]}})
-        return context, audit_events, 'qqagent-vector'
+        return context, audit_events, 'alyx-vector'
     manifest = load_knowledge_manifest()
     manifest_version = str(manifest.get('version', 'empty'))
 

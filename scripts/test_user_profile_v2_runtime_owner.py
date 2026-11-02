@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 from plugins.persona_progression import profile_state as ups
 from plugins.memory import build_l3_user_profile as l3
@@ -19,7 +19,7 @@ def test_runtime_profile_writes_only_to_user_profile_v2_and_preserves_l3_section
         old_roots = (ups.PROFILE_ROOT, ups.ARCHIVE_ROOT, ups.LOG_PATH)
         ups.PROFILE_ROOT = root / 'user_profile_v2'
         ups.ARCHIVE_ROOT = root / 'archive' / 'user_profile_v2'
-        ups.LOG_PATH = root / 'qqagent.log'
+        ups.LOG_PATH = root / 'alyx.log'
         try:
             uid = '10001'
             v2_path = ups.PROFILE_ROOT / f'{uid}.json'
@@ -66,7 +66,7 @@ def test_missing_profile_creates_v2_runtime_profile_without_legacy_owner() -> No
         old_roots = (ups.PROFILE_ROOT, ups.ARCHIVE_ROOT, ups.LOG_PATH)
         ups.PROFILE_ROOT = root / 'user_profile_v2'
         ups.ARCHIVE_ROOT = root / 'archive' / 'user_profile_v2'
-        ups.LOG_PATH = root / 'qqagent.log'
+        ups.LOG_PATH = root / 'alyx.log'
         try:
             uid = '10002'
             profile = ups.load_user_profile(uid)

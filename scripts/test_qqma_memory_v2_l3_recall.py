@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 from plugins.memory import assemble_qqma_memory_prompt as assembler
 from plugins.memory.assemble_qqma_memory_prompt import build_memory_recall_query

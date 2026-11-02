@@ -10,9 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import PluginHost, load_plugin_manifests
-from qqa_core.plugin_host import ConfiguredPluginLifecycleError, LoadedPlugin
-from qqa_plugin_sdk import PluginManifest, PluginResult, PluginServices
+from alyx_plugin_runtime import PluginHost, load_plugin_manifests
+from alyx_plugin_runtime.plugin_host import ConfiguredPluginLifecycleError, LoadedPlugin
+from alyx_plugin_sdk import PluginManifest, PluginResult, PluginServices
 
 
 def _spec(*, checkpoint: str = 'startup.plugins', order: int = 10, operation: str = 'test.lifecycle_start.v1', dispatch: str = 'sync', policy: str = 'audit', result_mapping: bool = False) -> dict:
@@ -167,7 +167,7 @@ def test_real_configured_sync_and_async_operations() -> None:
     from plugins.arsenal.plugin import ArsenalPlugin
     from plugins.weekly_legion_report.plugin import WeeklyLegionReportPlugin
 
-    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
+    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')}
     calls: list[str] = []
     arsenal = ArsenalPlugin(config=manifests['arsenal'].config)
     weekly = WeeklyLegionReportPlugin(config=manifests['weekly_legion_report'].config)
@@ -192,7 +192,7 @@ def test_real_configured_sync_and_async_operations() -> None:
 def test_real_configured_wotb_watcher_receipt() -> None:
     from plugins.wotb import plugin as wotb_plugin
 
-    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')}
+    manifests = {manifest.name: manifest for manifest in load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')}
     bridge = type('Bridge', (), {'feature_config': staticmethod(lambda feature: {'enabled': False, 'feature': feature})})()
     plugin = wotb_plugin.WotbPlugin(config=manifests['wotb'].config, services=PluginServices(framework=bridge))
     calls: list[dict] = []

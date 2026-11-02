@@ -9,8 +9,8 @@ from plugins.arsenal.recharge_action_payload import recharge_action_tool_payload
 from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE, _submit_to_recharge_session
 from plugins.arsenal.qqma_recharge_tool_runtime import load_recharge_tool_module
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+RECHARGE_TOOL_PATH = ALYX_ROOT / 'scripts' / 'qqma_recharge_tool.py'
 RECHARGE_ACTIONS = {
     'waiting',
     'coordinate_click',

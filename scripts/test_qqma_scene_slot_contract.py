@@ -9,10 +9,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 from plugins.memory.service import MemoryPluginService
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
 from plugins.persona_progression.wardrobe import (
     OWNER_USER_ID,
     add_outfit,
@@ -24,8 +24,8 @@ from plugins.persona_progression.wardrobe import (
 
 def _presence_fragment(payload: dict, *, current_text: str) -> dict:
     decision = PersonaProgressionPlugin(services=PluginServices(memory=MemoryPluginService())).on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {
             'user_id': str((payload.get('current_speaker') or {}).get('user_id') or ''),
             'group_id': str((payload.get('current_speaker') or {}).get('group_id') or ''),
             'current_text': current_text,
@@ -103,7 +103,7 @@ def test_wardrobe_and_scene_state_have_one_prompt_owner() -> None:
 
             payload['plugin_prompt_fragments'] = [fragment]
             with patch(
-                'qq_agent_service.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
+                'alyx_interaction_runtime.app.openclaw_persistent_backend._qqma_memory_v2_context_lines',
                 return_value=['【临时记忆】', '- 无', '【稳定记忆】', '- 无', '【长期记忆】', '- 无'],
             ):
                 compiled = _message_text_for_payload(payload)

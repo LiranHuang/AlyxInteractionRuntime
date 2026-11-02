@@ -13,7 +13,7 @@ def test_external_identity_aliases_are_generic_and_non_primary() -> None:
         original_root, original_log = profiles.PROFILE_ROOT, profiles.LOG_PATH
         try:
             profiles.PROFILE_ROOT = root / 'user_profile_v2'
-            profiles.LOG_PATH = root / 'qqagent.log'
+            profiles.LOG_PATH = root / 'alyx.log'
             profile = profiles.load_user_profile('1975618493')
             profile['display_name'] = 'Primary QQ Name'
             profiles.save_user_profile(profile)

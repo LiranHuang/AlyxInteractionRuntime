@@ -25,9 +25,9 @@ os.environ.update({
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
 
-from qq_agent_service.app import framework_bridge, model_backend, router
-from qq_agent_service.app.air_model_request import MODEL_RESPONSE_CONTRACT
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app import framework_bridge, model_backend, router
+from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 
 
 def _model_response(reply: str, metadata: dict | None = None) -> str:
@@ -95,7 +95,7 @@ def test_plugin_model_turn_uses_same_air_task_and_delivery_owner() -> None:
         }
         try:
             with patch.object(framework_bridge, 'active_snowluma_account_id', lambda: '10001'), \
-                 patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: runtime):
+                 patch('alyx_interaction_runtime.app.air_task_runtime.get_air_task_runtime', lambda: runtime):
                 submitted = framework_bridge.submit_air_model_task(
                     payload, 'group', '20002', '30003', 'notice-1', '',
                 )

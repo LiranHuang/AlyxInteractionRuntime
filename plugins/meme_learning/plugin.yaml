@@ -8,7 +8,7 @@ permissions:
   - meme_learning.feedback
   - meme_learning.persona_render
   - meme_learning.manage
-state_dir: qq_agent_service/state/plugins/meme_learning
+state_dir: plugins/meme_learning
 config:
   owner_user_ids:
     - "534612161"

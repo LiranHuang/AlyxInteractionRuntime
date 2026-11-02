@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-STATE_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'niuniu_duel.json'
-LOCK_PATH = REPO_ROOT / 'qq_agent_service' / 'state' / 'niuniu_duel.lock'
+STATE_PATH = REPO_ROOT / 'alyx_interaction_runtime' / 'state' / 'niuniu_duel.json'
+LOCK_PATH = REPO_ROOT / 'alyx_interaction_runtime' / 'state' / 'niuniu_duel.lock'
 DEFAULT_DB = Path('/mnt/d/koishi_backup/koishi/koishi/data/koishi.db')
 BOT_QQ_IDS = {'2267236706'}
 
@@ -214,7 +214,7 @@ def migrate(db_path: Path, state_path: Path, *, apply: bool) -> dict[str, Any]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='Migrate Koishi impartpro old 牛牛 data into QQAgent niuniu_duel JSON state.')
+    ap = argparse.ArgumentParser(description='Migrate Koishi impartpro old 牛牛 data into AlyxInteractionRuntime niuniu_duel JSON state.')
     ap.add_argument('--db', type=Path, default=DEFAULT_DB)
     ap.add_argument('--state', type=Path, default=STATE_PATH)
     ap.add_argument('--apply', action='store_true', help='write state; default is dry-run')

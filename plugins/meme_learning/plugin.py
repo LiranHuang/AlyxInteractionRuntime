@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.meme_learning import runtime as meme_learning
 
 OWNER_USER_ID = meme_learning.OWNER_USER_ID
@@ -60,9 +60,9 @@ class MemeLearningPlugin:
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation == HTTP_MANAGEMENT_ACTION_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             request = payload.get('request')
             request = dict(request) if isinstance(request, dict) else {}
@@ -87,7 +87,7 @@ class MemeLearningPlugin:
             self.services.audit('internal_leon_meme_action_finished', action=action, ok=bool(result.get('ok')))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'http_success', 'status': 200, 'body': body}})
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             return PluginResult.reply_('', plugin=self.name, payload={
                 'meme_learning_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
@@ -119,7 +119,7 @@ class MemeLearningPlugin:
         return self.on_message(context)
 
     def on_event(self, event: dict[str, Any]) -> PluginResult:
-        if str(event.get('event_type') or '') != 'qqa.qqma_metadata_observed.v1':
+        if str(event.get('event_type') or '') != 'alyx.qqma_metadata_observed.v1':
             return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
         metadata = payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {}

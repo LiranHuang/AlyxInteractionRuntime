@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_STATE_DIR = PROJECT_ROOT / 'qq_agent_service' / 'state'
+DEFAULT_STATE_DIR = get_state_root()
 _STATE_DIR = DEFAULT_STATE_DIR
 _AUDIT: Callable[..., None] = lambda *_args, **_kwargs: None
 _FRAMEWORK: FrameworkBridge | None = None

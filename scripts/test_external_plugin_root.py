@@ -36,12 +36,20 @@ def main() -> None:
         binary = temporary / 'openclaw'
         binary.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
         env = dict(os.environ)
-        env.update({'PYTHONPATH': str(ROOT), 'ALYX_RUNTIME_ROOT': str(runtime_root), 'OPENCLAW_CONFIG_PATH': str(openclaw), 'OPENCLAW_BIN': str(binary)})
+        env.update({
+            'PYTHONPATH': str(ROOT),
+            'ALYX_RUNTIME_ROOT': str(runtime_root),
+            'OPENCLAW_CONFIG_PATH': str(openclaw),
+            'OPENCLAW_BIN': str(binary),
+            # This retired single-file selector must be ignored; the runtime
+            # root remains the sole manifest authority.
+            'AIR_PLUGIN_CONFIG': str(temporary / 'forbidden-plugins.yaml'),
+        })
         code = '''
 import json
-from qq_agent_service.app import admin_console
-from qq_agent_service.app.multimodal_service_adapter import load_multimodal_provider_config
-from qq_agent_service.app.plugin_dispatch import plugin_runtime
+from alyx_interaction_runtime.app import admin_console
+from alyx_interaction_runtime.app.multimodal_service_adapter import load_multimodal_provider_config
+from alyx_interaction_runtime.app.plugin_dispatch import plugin_runtime
 runtime = plugin_runtime()
 admin_console.os.access = lambda _path, _mode: False
 try:

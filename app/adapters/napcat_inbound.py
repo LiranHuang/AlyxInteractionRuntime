@@ -9,8 +9,8 @@ import re
 import uuid
 
 from app.adapters.napcat_adapter import napcat_message_to_text, parse_napcat_segments
-from qq_agent_service.app.qq_at_mentions import has_qq_at
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.qq_at_mentions import has_qq_at
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +91,7 @@ def normalize_napcat_event(event: Mapping[str, Any], route_key: str) -> dict[str
         elif segment.get('type') == 'file': media['files'].append(data)
     message_id = str(event.get('message_id') or '').strip()
     return {
-        'message_id': message_id or f'qqa-in-{uuid.uuid4()}', 'direction': 'inbound',
+        'message_id': message_id or f'alyx-in-{uuid.uuid4()}', 'direction': 'inbound',
         'source': {'system': 'napcat', 'adapter': 'napcat_adapter', 'route_key': route_key},
         'target': {'system': 'openclaw', 'agent_id': 'a11_task_decomposer'},
         'channel': {'platform': 'qq_gateway', 'scene': scene},

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.interaction_trigger.plugin import classify_conversation_trigger
 from plugins.text_attachments.plugin import TextAttachmentsPlugin, OPERATION
-from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_contributions
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qqa_plugin_sdk import PluginContext
+from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_contributions
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_plugin_sdk import PluginContext
 
 
 def test_text_plain_file_sources_reach_model_payload(tmp_path: Path, monkeypatch) -> None:
@@ -61,7 +61,7 @@ def test_text_attachment_scope_and_size_are_plugin_owned(tmp_path: Path):
     path.write_bytes(b'x' * (256 * 1024 + 1))
     payload = {'group_id': 'group-a', 'media': {'files': [{'path': str(path), 'name': path.name}]}}
     def resolve(plugin):
-        result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': OPERATION, '_qqa_internal_payload': payload}))
+        result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': OPERATION, '_alyx_internal_payload': payload}))
         return result.payload['decision']
     blocked = TextAttachmentsPlugin(config={'scope': {'default': 'disabled'}})
     assert resolve(blocked)['fragments'] == []
@@ -76,8 +76,8 @@ def test_text_attachment_scope_and_size_are_plugin_owned(tmp_path: Path):
 def test_attachment_plugin_caps_content_and_resolves_inline_files():
     import base64
     from types import SimpleNamespace
-    from qqa_plugin_sdk import PluginServices
-    from qq_agent_service.app.plugin_dispatch import _valid_qqma_prompt_fragments, _valid_qqma_prompt_source_facts
+    from alyx_plugin_sdk import PluginServices
+    from alyx_interaction_runtime.app.plugin_dispatch import _valid_qqma_prompt_fragments, _valid_qqma_prompt_source_facts
 
     data = ('a' * 12000 + 'ignored').encode()
     services = PluginServices(framework=SimpleNamespace(resolve_inbound_file=lambda file_id: {
@@ -87,7 +87,7 @@ def test_attachment_plugin_caps_content_and_resolves_inline_files():
     payload = {'group_id': 'group-a', 'message_id': '10002', 'media': {'files': [
         {'file_id': str(i), 'name': f'{i}.txt'} for i in range(5)
     ]}}
-    result = plugin.on_message(PluginContext(content='', extras={'_qqa_internal_operation': OPERATION, '_qqa_internal_payload': payload})).payload['decision']
+    result = plugin.on_message(PluginContext(content='', extras={'_alyx_internal_operation': OPERATION, '_alyx_internal_payload': payload})).payload['decision']
     assert len(result['source_facts']) == 4 and len(result['fragments']) == 8
     assert _valid_qqma_prompt_fragments(result['fragments']) is not None
     assert _valid_qqma_prompt_source_facts(result['source_facts']) is not None
@@ -96,10 +96,10 @@ def test_attachment_plugin_caps_content_and_resolves_inline_files():
 
 def test_declared_plugin_is_loaded_and_disabled_plugin_does_not_inject(tmp_path: Path):
     import yaml
-    from qqa_core import PluginHost
-    from qqa_plugin_sdk import PluginManifest
+    from alyx_plugin_runtime import PluginHost
+    from alyx_plugin_sdk import PluginManifest
 
-    config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8'))
+    config = yaml.safe_load((Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8'))
     raw = next(item for item in config['plugins'] if item['name'] == 'text_attachments')
     file_path = tmp_path / 'document.txt'
     file_path.write_text('declared plugin contents', encoding='utf-8')

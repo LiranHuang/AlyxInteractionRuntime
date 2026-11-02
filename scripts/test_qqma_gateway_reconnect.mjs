@@ -5,11 +5,11 @@ import {
   agentIdempotencyKey,
   executeGatewayRpcWithReconnect,
   isRecoverableGatewayTransportError,
-} from '../qq_agent_service/node_helpers/openclaw_gateway_worker.js';
+} from '../alyx_interaction_runtime/node_helpers/openclaw_gateway_worker.js';
 
 const params = {
   sessionKey: 'agent:qqmanageragent:subagent:arsenal-catalog-update:test-run',
-  idempotencyKey: 'qqagent-stable-test-request',
+  idempotencyKey: 'alyx-stable-test-request',
 };
 
 let calls = 0;

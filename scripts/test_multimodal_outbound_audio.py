@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import outbound_service
+from alyx_interaction_runtime.app import outbound_service
 
 
 def main() -> None:

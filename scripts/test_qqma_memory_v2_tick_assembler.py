@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 
 from plugins.memory import assemble_qqma_tick_memory_prompt as tick_assembler
 
@@ -93,7 +93,7 @@ def main() -> None:
                 ],
             },
             candidate_user_ids=['1002'],
-            current_text='QQA 主动找话题 tick：这段调度指令不能作为召回 query',
+            current_text='AIR 主动找话题 tick：这段调度指令不能作为召回 query',
         )
     finally:
         tick_assembler.recall_l2_for_front_prompt = old_l2  # type: ignore[assignment]
@@ -104,8 +104,8 @@ def main() -> None:
     recall_prompt = packet['recall_prompt_text']
     assert packet['schema_version'] == 'qqma_memory_v2_tick_prompt_v1'
     assert packet['candidate_user_ids'] == ['1002', '1001']
-    assert 'QQA 主动找话题 tick' not in packet['topic_query']
-    assert 'QQA 主动找话题 tick' not in packet['recall_query']
+    assert 'AIR 主动找话题 tick' not in packet['topic_query']
+    assert 'AIR 主动找话题 tick' not in packet['recall_query']
     assert '这车今天又被秒了' in packet['topic_query']
     assert '刚才那个话题还没说完' in packet['topic_query']
     assert '时间' in packet['recall_query']
@@ -139,12 +139,12 @@ def main() -> None:
     assert '私聊内容不能进入群 tick' not in prompt
     assert '多天前候选用户近期不能进入 tick' not in prompt
     assert '多天前群近期不能进入 tick' not in prompt
-    assert 'message_id=qqa-in-' not in prompt
+    assert 'message_id=alyx-in-' not in prompt
     assert 'group_id=1072756612' not in prompt
     assert '【记忆包】' not in prompt
     group_l2_calls = [call for call in calls if call['layer'] == 'l2' and not call['user_id']]
     assert group_l2_calls and group_l2_calls[0]['group_id'] == '1072756612'
-    assert 'QQA 主动找话题 tick' not in group_l2_calls[0]['query']
+    assert 'AIR 主动找话题 tick' not in group_l2_calls[0]['query']
     assert group_l2_calls[0]['query'] == packet['topic_query']
     assert any(call['layer'] == 'group_l3' and call['seed_l2_count'] >= 1 for call in calls), 'tick group L3 should receive L2 seed items'
     assert any(call['layer'] == 'l3' and call['user_id'] == '1002' and call['seed_l2_count'] >= 1 for call in calls), 'candidate L3 should receive same-user L2 seed items'

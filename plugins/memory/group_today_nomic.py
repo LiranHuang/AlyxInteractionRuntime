@@ -7,7 +7,7 @@ from typing import Any
 
 from plugins.memory.build_l2_memory import embed_texts
 from plugins.memory.group_memory import group_memory_path, parse_group_memory_entries
-from qq_agent_service.app.time_service import BEIJING_TZ
+from alyx_interaction_runtime.app.time_service import BEIJING_TZ
 
 SOURCE = 'group_memory_today_nomic'
 MAX_CANDIDATES = 40

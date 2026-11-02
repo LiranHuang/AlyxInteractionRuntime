@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from qq_agent_service.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
 from plugins.farm import runtime as ironblood_farm
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.pocket_palou import runtime as pocket_palou

@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 _TEST_ENV = tempfile.TemporaryDirectory(prefix='interaction-trigger-air-mcp-')
@@ -25,7 +25,7 @@ _RUNTIME_ROOT = Path(_TEST_ENV.name)
 (_RUNTIME_ROOT / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
 (_RUNTIME_ROOT / 'plugins.yaml').write_text(
-    (ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
+    (ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'),
     encoding='utf-8',
 )
 (_RUNTIME_ROOT / 'openclaw.json').write_text('{}\n', encoding='utf-8')
@@ -36,7 +36,7 @@ os.environ.update({
     'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
 })
 
-from qq_agent_service.app import openclaw_persistent_backend
+from alyx_interaction_runtime.app import openclaw_persistent_backend
 from plugins.arsenal import maintenance as arsenal_maintenance
 from plugins.memory import runtime as memory_runtime
 from plugins.interaction_trigger import runtime as scheduler
@@ -51,8 +51,8 @@ def setup_function() -> None:
 
 setup_function()
 from plugins.memory.l3_maintenance import L3Maintenance, L3_BUILD_PENDING_MIN_L2_ITEMS, L3_BUILD_PENDING_MAX_DELAY_SECONDS, L3_BUILD_PENDING_MAX_USERS_PER_DRAIN
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 
 
 class Patch:
@@ -527,11 +527,11 @@ def test_group_tick_submits_through_air_mcp_for_latest_speaker_session() -> None
     assert submitted[0]['session_id'] == ''
     source = Path(scheduler.__file__).read_text(encoding='utf-8')
     assert 'generate_model_reply' not in source
-    assert 'qq_agent_service.app.model_backend' not in source
+    assert 'alyx_interaction_runtime.app.model_backend' not in source
 
 
 def test_interaction_trigger_setup_injects_the_framework_air_submitter() -> None:
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     submitted: list[dict] = []
@@ -583,11 +583,11 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
     assert 'available_recent_images' not in payload['current_user_message']
     assert '/tmp/qqma-proactive-image.jpg' not in payload['current_user_message']
 
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     contribution = InteractionTriggerPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': payload,
     })).to_legacy()['decision']
     payload['plugin_prompt_fragments'] = [
         {**item, 'owner': 'interaction_trigger', 'manifest_position': 0}
@@ -610,10 +610,10 @@ def test_group_tick_payload_exposes_selected_recent_context_image_refs() -> None
 
 
 def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
-    from qq_agent_service.app.air_model_request import build_model_request, message_text_for_payload
-    from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+    from alyx_interaction_runtime.app.air_model_request import build_model_request, message_text_for_payload
+    from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
     instance = InteractionTriggerPlugin()
     class Runtime:
         def qqma_prompt_contributors(self):
@@ -631,7 +631,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
         ('interaction_trigger', 'reply_target_contract'),
     ]
     rendered = message_text_for_payload(payload)
-    assert '【QQA主动协作任务】' not in rendered
+    assert '【AIR主动协作任务】' not in rendered
     assert 'task_type: group_proactive_topic' not in rendered
     assert '【本轮封存消息】' not in rendered
     assert rendered.count('【近期未读上下文】') == 1
@@ -677,7 +677,7 @@ def test_preferred_poke_user_weights_latest_speaker() -> None:
 
 
 def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     state = {
@@ -697,8 +697,8 @@ def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
     }
     result = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
         PluginContext.from_legacy('', {
-            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
-            '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_alyx_internal_payload': payload,
         })
     ).payload['decision']['state']
 
@@ -711,7 +711,7 @@ def test_interaction_trigger_projects_poke_into_air_adapter_action() -> None:
 
 
 def test_interaction_trigger_rejects_combined_user_and_message_targets() -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     state = {
@@ -738,8 +738,8 @@ def test_interaction_trigger_rejects_combined_user_and_message_targets() -> None
     }
     result = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
         PluginContext.from_legacy('', {
-            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
-            '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_alyx_internal_payload': payload,
         })
     ).payload['decision']['state']
 
@@ -755,7 +755,7 @@ def test_interaction_trigger_rejects_combined_user_and_message_targets() -> None
 
 
 def _interaction_reply_target_events(metadata: dict[str, str]) -> list[dict]:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     payload = {
@@ -781,8 +781,8 @@ def _interaction_reply_target_events(metadata: dict[str, str]) -> list[dict]:
     }
     state = InteractionTriggerPlugin(config={'scope': {'default': 'enabled'}}).on_message(
         PluginContext.from_legacy('', {
-            '_qqa_internal_operation': 'interaction_trigger.qqma_output_action.v1',
-            '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': 'interaction_trigger.qqma_output_action.v1',
+            '_alyx_internal_payload': payload,
         })
     ).payload['decision']['state']
     return state['audit_events']
@@ -842,11 +842,11 @@ def test_tick_reply_targets_are_exactly_the_current_sealed_batch_pairs() -> None
 
 def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> None:
     import yaml
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     for path in (
-        ROOT / 'qq_agent_service/config/plugins.yaml',
+        ROOT / 'alyx_interaction_runtime/config/plugins.yaml',
         Path(r'D:\AIRInstances\alyx\runtime\plugins.yaml'),
         Path(r'D:\AIRInstances\leonyellow\runtime\plugins.yaml'),
     ):
@@ -859,8 +859,8 @@ def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> N
         assert '普通回复必须为空' in schema['message_id']['description']
 
     decision = InteractionTriggerPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': {'task_type': 'chat', 'current_speaker': {'user_id': '534612161'}},
+        '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': {'task_type': 'chat', 'current_speaker': {'user_id': '534612161'}},
     })).payload['decision']
     contract = next(item for item in decision['fragments'] if item['slot'] == 'reply_target_contract')
     text = '\n'.join(contract['lines'])
@@ -874,7 +874,7 @@ def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
         'memory_build_evidence': {
             'subject_user_id': '343282863',
             'group_id': '1072756612',
-            'evidence_message_ids': ['1999397264', 'qqa-in-bad'],
+            'evidence_message_ids': ['1999397264', 'alyx-in-bad'],
             'confidence': 0.91,
             'reason': '用户表达了稳定偏好',
         },
@@ -882,7 +882,7 @@ def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
     evidence = normalized['metadata']['memory_build_evidence']
     assert evidence['subject_user_id'] == '343282863'
     assert evidence['group_id'] == '1072756612'
-    assert evidence['evidence_message_ids'] == ['1999397264', 'qqa-in-bad']
+    assert evidence['evidence_message_ids'] == ['1999397264', 'alyx-in-bad']
     assert evidence['confidence'] == 0.91
 
 
@@ -1079,7 +1079,7 @@ def test_private_recent_candidate_keeps_latest_five_evidence_messages() -> None:
 
 
 def test_recent_memory_build_skips_when_memory_plugin_disabled() -> None:
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
 
     services = PluginServices(service_lookup=lambda _name: None)
     with Patch(memory_runtime, '_SERVICE_PROVIDER', services.memory_service), Patch(memory_runtime, 'audit', lambda *_args, **_kwargs: None):
@@ -1095,7 +1095,7 @@ def test_interaction_trigger_plugin_does_not_own_memory_build_enqueue() -> None:
 
 
 def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
     from plugins.memory import build_l2_memory as l2_builder
 
     services = PluginServices(service_lookup=lambda _name: None)
@@ -1119,7 +1119,7 @@ def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
 def test_memory_setup_uses_enabled_memory_service(monkeypatch) -> None:
     from plugins.memory.service import MemoryPluginService
     from plugins.memory.plugin import MemoryPlugin
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
 
     service = MemoryPluginService()
     monkeypatch.setattr(service, 'get_user_recent_context', lambda user_id, *, limit: {
@@ -1178,7 +1178,7 @@ def test_memory_prompt_default_l3_auto_recalls_when_payload_has_no_recalled_l3()
         'current_speaker': {'user_id': '534612161', 'group_id': ''},
         'group': {'group_id': ''},
     }
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
     from plugins.memory.plugin import MemoryPlugin
     service = SimpleNamespace(assemble_front_prompt=lambda **kwargs: fake_assemble(**kwargs))
     payload['current_text'] = '我现在这条消息你能看到什么记忆'

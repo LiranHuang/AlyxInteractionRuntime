@@ -1,4 +1,4 @@
-export const DEFAULT_QQAGENT_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
+export const DEFAULT_ALYX_ACTION_URL = "http://127.0.0.1:18910/internal/qqma-recharge-action";
 export const DEFAULT_ARSENAL_CATALOG_ACTION_URL = "http://127.0.0.1:18910/internal/arsenal-catalog-action";
 export const DEFAULT_RECORDING_PRODUCT_URL = "http://127.0.0.1:18910/internal/recording-product";
 // The HTTP deadline covers execution AND the fresh-frame response, not just
@@ -8,28 +8,28 @@ export const DEFAULT_RECORDING_PRODUCT_URL = "http://127.0.0.1:18910/internal/re
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const DEFAULT_LOGOUT_TIMEOUT_MS = 210_000;
 export function resolveRechargeConfig(config = {}) {
-    const url = String(config.qqagentActionUrl || process.env.QQAGENT_RECHARGE_ACTION_URL || DEFAULT_QQAGENT_ACTION_URL).trim();
+    const url = String(config.alyxActionUrl || process.env.ALYX_RECHARGE_ACTION_URL || DEFAULT_ALYX_ACTION_URL).trim();
     if (!url) {
         throw new Error("qqma_recharge_action_missing_action_url");
     }
-    const arsenalCatalogActionUrl = String(config.arsenalCatalogActionUrl || process.env.QQAGENT_ARSENAL_CATALOG_ACTION_URL || DEFAULT_ARSENAL_CATALOG_ACTION_URL).trim();
+    const arsenalCatalogActionUrl = String(config.arsenalCatalogActionUrl || process.env.ALYX_ARSENAL_CATALOG_ACTION_URL || DEFAULT_ARSENAL_CATALOG_ACTION_URL).trim();
     if (!arsenalCatalogActionUrl) {
         throw new Error("arsenal_catalog_action_missing_action_url");
     }
-    const recordingProductUrl = String(config.recordingProductUrl || process.env.QQAGENT_RECORDING_PRODUCT_URL || DEFAULT_RECORDING_PRODUCT_URL).trim();
+    const recordingProductUrl = String(config.recordingProductUrl || process.env.ALYX_RECORDING_PRODUCT_URL || DEFAULT_RECORDING_PRODUCT_URL).trim();
     if (!recordingProductUrl) {
         throw new Error("recording_product_missing_action_url");
     }
-    const timeoutMs = Number(config.timeoutMs ?? process.env.QQAGENT_RECHARGE_ACTION_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
+    const timeoutMs = Number(config.timeoutMs ?? process.env.ALYX_RECHARGE_ACTION_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         throw new Error("qqma_recharge_action_invalid_timeout_ms");
     }
-    const logoutTimeoutMs = Number(config.logoutTimeoutMs ?? process.env.QQAGENT_RECHARGE_LOGOUT_ACTION_TIMEOUT_MS ?? DEFAULT_LOGOUT_TIMEOUT_MS);
+    const logoutTimeoutMs = Number(config.logoutTimeoutMs ?? process.env.ALYX_RECHARGE_LOGOUT_ACTION_TIMEOUT_MS ?? DEFAULT_LOGOUT_TIMEOUT_MS);
     if (!Number.isFinite(logoutTimeoutMs) || logoutTimeoutMs <= 0) {
         throw new Error("qqma_recharge_action_invalid_logout_timeout_ms");
     }
     return {
-        qqagentActionUrl: url,
+        alyxActionUrl: url,
         arsenalCatalogActionUrl,
         recordingProductUrl,
         timeoutMs,

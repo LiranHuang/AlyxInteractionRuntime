@@ -14,10 +14,10 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/cosyvoice_tts/generated'
 INSTRUCT_CONTROL_CHOICES = {
     'emotion': (
@@ -96,7 +96,7 @@ def _reply_strategy_prompt_lines(payload: dict[str, Any]) -> list[str]:
 
 
 class CosyVoiceTTSError(RuntimeError):
-    """Caller-safe failure from the one QQA-owned CosyVoice submission service."""
+    """Caller-safe failure from the one AIR-owned CosyVoice submission service."""
 
 
 def _path(value: Any, fallback: Path) -> Path:
@@ -108,7 +108,7 @@ def _path(value: Any, fallback: Path) -> Path:
 
 
 def _multipart(fields: dict[str, str], file_name: str, file_path: Path) -> tuple[bytes, str]:
-    boundary = f'----qqa-cosyvoice-{uuid.uuid4().hex}'
+    boundary = f'----alyx-cosyvoice-{uuid.uuid4().hex}'
     chunks: list[bytes] = []
     for name, value in fields.items():
         chunks.extend([
@@ -129,7 +129,7 @@ def _multipart(fields: dict[str, str], file_name: str, file_path: Path) -> tuple
 
 
 class CosyVoiceTTSService:
-    """Canonical QQA and OpenClaw contract for one CosyVoice model server."""
+    """Canonical AIR and OpenClaw contract for one CosyVoice model server."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = copy.deepcopy(config or {})
@@ -294,7 +294,7 @@ class CosyVoiceTTSService:
         output_dir = self._allowed_output_root(
             _path(request.get('output_dir'), _path(self.config.get('output_dir'), DEFAULT_OUTPUT_ROOT))
         )
-        filename_prefix = str(request.get('filename_prefix') or f'qqa_{contract}').strip()
+        filename_prefix = str(request.get('filename_prefix') or f'alyx_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise CosyVoiceTTSError('cosyvoice_filename_prefix_invalid')
         endpoint = '/inference_instruct2' if use_instruct2 else '/inference_zero_shot'
@@ -385,9 +385,9 @@ class CosyVoiceTTSPlugin:
         return {'outcome': 'success', 'result': dict(generated)}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             lines = _reply_strategy_prompt_lines(payload)
             fragments = [{'slot': 'reply_strategy', 'priority': 15, 'lines': lines}] if lines else []
@@ -395,7 +395,7 @@ class CosyVoiceTTSPlugin:
                 'outcome': 'available', 'fragments': fragments,
             }})
         if operation in {'cosyvoice_tts.generate.v1', 'cosyvoice_tts.http_generate.v1'}:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             decision = self._generate_decision(payload)
             if operation == 'cosyvoice_tts.http_generate.v1':
@@ -453,7 +453,7 @@ class CosyVoiceTTSPlugin:
         return {
             'name': self.name,
             'title': 'CosyVoice TTS',
-            'description': 'Sole QQA-owned CosyVoice service for QQA plugins and OpenClaw local TTS.',
+            'description': 'Sole AIR-owned CosyVoice service for AIR plugins and OpenClaw local TTS.',
             'settings': [],
             'actions': [{'key': 'probe', 'label': 'Probe CosyVoice', 'danger': False}],
             'status': self.service.probe(),

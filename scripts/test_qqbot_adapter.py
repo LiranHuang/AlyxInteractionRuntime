@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import tempfile
 import unittest
 import json
@@ -9,17 +10,21 @@ from pathlib import Path
 import yaml
 
 from app.adapters import qqbot_adapter
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
-from qq_agent_service.app import qqbot_transport
+from alyx_interaction_runtime.app import snowluma_client
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
+from alyx_interaction_runtime.app import qqbot_transport
 from plugins.persona_progression import profile_state as ups
-from qqa_core.plugin_host import PluginHost
-from qqa_plugin_sdk.manifest import PluginManifest
+from alyx_plugin_runtime.plugin_host import PluginHost
+from alyx_plugin_sdk.manifest import PluginManifest
 
 
 class QQBotAdapterTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
+        self.original_runtime_root = os.environ.get('ALYX_RUNTIME_ROOT')
+        self.original_state_root = os.environ.get('ALYX_STATE_ROOT')
+        self.original_snowluma_cfg_path = snowluma_client.SNOWLUMA_CFG_PATH
         self.original_config_getter = qqbot_adapter.get_qqbot_adapter_config_path
         self.original_snowluma_config_getter = qqbot_adapter.get_snowluma_adapter_config_path
         self.original_registry = qqbot_adapter.REGISTRY_PATH
@@ -36,16 +41,34 @@ class QQBotAdapterTests(unittest.TestCase):
         )
         self.config_path = root / 'qqbot_adapter.yaml'
         self.snowluma_config_path = root / 'snowluma.yaml'
+        runtime_root = root / 'runtime'
+        runtime_root.mkdir(parents=True, exist_ok=True)
+        (runtime_root / 'alyx-runtime.runtime-config.yaml').write_text(
+            (Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'config' / 'config.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+        )
+        (runtime_root / 'alyx-runtime.bridge.yaml').write_text(
+            (Path(__file__).resolve().parents[1] / 'config' / 'bridge.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+        )
+        (runtime_root / 'plugins.yaml').write_text(
+            (Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml').read_text(encoding='utf-8'), encoding='utf-8'
+        )
+        (runtime_root / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+        os.environ['ALYX_RUNTIME_ROOT'] = str(runtime_root)
+        os.environ['ALYX_STATE_ROOT'] = str(root / 'state')
+        from alyx_interaction_runtime.app import plugin_dispatch
+        plugin_dispatch._PLUGIN_RUNTIME.reset()
+        plugin_dispatch._PLUGIN_RUNTIME.config_path = runtime_root / 'plugins.yaml'
+        snowluma_client.SNOWLUMA_CFG_PATH = self.snowluma_config_path
         qqbot_adapter.get_qqbot_adapter_config_path = lambda: self.config_path
         qqbot_adapter.get_snowluma_adapter_config_path = lambda: self.snowluma_config_path
         qqbot_adapter.REGISTRY_PATH = root / 'registry.json'
         ups.PROFILE_ROOT = root / 'memory' / 'user_profile_v2'
-        ups.LOG_PATH = root / 'qqagent.log'
+        ups.LOG_PATH = root / 'alyx.log'
         self.config_path.write_text(yaml.safe_dump({
             'enabled': True,
             'account_id': 'default',
             'inbound': {'token': 'test'},
-            'outbound': {'url': 'http://127.0.0.1:18789/plugins/qqagent-qqbot/outbound'},
+            'outbound': {'url': 'http://127.0.0.1:18789/plugins/alyx-qqbot/outbound'},
             'identity': {
                 'legacy_bot_id': '2267236706',
                 'self_openids': ['BOT'],
@@ -59,6 +82,9 @@ class QQBotAdapterTests(unittest.TestCase):
                 'webhook': {'enabled': True},
             },
         }), encoding='utf-8')
+        (runtime_root / 'snowluma.yaml').write_text(
+            self.snowluma_config_path.read_text(encoding='utf-8'), encoding='utf-8'
+        )
 
     def tearDown(self) -> None:
         qqbot_adapter.get_qqbot_adapter_config_path = self.original_config_getter
@@ -67,6 +93,17 @@ class QQBotAdapterTests(unittest.TestCase):
         ups.PROFILE_ROOT = self.original_profile_root
         ups.LOG_PATH = self.original_profile_log
         qqbot_adapter._identity_profile = self.original_identity_profile
+        snowluma_client.SNOWLUMA_CFG_PATH = self.original_snowluma_cfg_path
+        if self.original_runtime_root is None:
+            os.environ.pop('ALYX_RUNTIME_ROOT', None)
+        else:
+            os.environ['ALYX_RUNTIME_ROOT'] = self.original_runtime_root
+        if self.original_state_root is None:
+            os.environ.pop('ALYX_STATE_ROOT', None)
+        else:
+            os.environ['ALYX_STATE_ROOT'] = self.original_state_root
+        from alyx_interaction_runtime.app import plugin_dispatch
+        plugin_dispatch._PLUGIN_RUNTIME.reset()
         self.temp.cleanup()
 
     def test_disabled_identity_plugin_preserves_basic_ingress(self) -> None:
@@ -253,7 +290,7 @@ class QQBotAdapterTests(unittest.TestCase):
             ]
             self.assertEqual(len(target_segments), 1, command)
             self.assertEqual(target_segments[0]['data']['qq'], '1975618493', command)
-            self.assertEqual(body['_qqa_mentioned_user_ids'], ['1975618493'], command)
+            self.assertEqual(body['_alyx_mentioned_user_ids'], ['1975618493'], command)
             command_segment_index = next(
                 position for position, item in enumerate(body['message'])
                 if item.get('type') == 'text' and command in str((item.get('data') or {}).get('text') or '')
@@ -306,15 +343,15 @@ class QQBotAdapterTests(unittest.TestCase):
         })
         self.assertEqual(body['group_id'], '111840729')
         self.assertEqual(body['user_id'], '534612161')
-        self.assertEqual(body['_qqa_transport'], 'qqbot')
-        self.assertTrue(body['_qqa_identity_trusted'])
+        self.assertEqual(body['_alyx_transport'], 'qqbot')
+        self.assertTrue(body['_alyx_identity_trusted'])
         self.assertEqual([item['type'] for item in body['message']], ['reply', 'at', 'text', 'text', 'at', 'image'])
         self.assertEqual(body['message'][0]['data']['text'], 'quoted text')
         self.assertEqual(body['message'][1]['data']['qq'], '2267236706')
         self.assertEqual(body['message'][3]['data']['text'], '决斗')
         self.assertEqual(body['message'][4]['data']['qq'], '1558650100')
         self.assertEqual(body['raw_message'], '决斗')
-        self.assertEqual(body['_qqa_mentioned_user_ids'], ['1558650100'])
+        self.assertEqual(body['_alyx_mentioned_user_ids'], ['1558650100'])
 
         self._write_historical_name('1975618493', 'YK')
         mapped = qqbot_adapter.qqbot_payload_to_snowluma({
@@ -325,7 +362,7 @@ class QQBotAdapterTests(unittest.TestCase):
             'text': 'ping',
         })
         self.assertEqual(mapped['user_id'], '1975618493')
-        self.assertTrue(mapped['_qqa_identity_trusted'])
+        self.assertTrue(mapped['_alyx_identity_trusted'])
         profile = ups.load_user_profile('1975618493')
         self.assertEqual(profile['external_ids']['qqbot'][0]['id'], 'UNKNOWN')
         self.assertEqual(profile['display_name'], 'YK')
@@ -340,7 +377,7 @@ class QQBotAdapterTests(unittest.TestCase):
         })
         self.assertTrue(new_user['user_id'].startswith('qqname_'))
         self.assertFalse(new_user['user_id'].isdecimal())
-        self.assertTrue(new_user['_qqa_identity_trusted'])
+        self.assertTrue(new_user['_alyx_identity_trusted'])
         new_profile = ups.load_user_profile(new_user['user_id'])
         self.assertEqual(new_profile['display_name'], 'Nobody')
         self.assertEqual(new_profile['external_ids']['qqbot'][0]['id'], 'BRAND_NEW')
@@ -355,7 +392,7 @@ class QQBotAdapterTests(unittest.TestCase):
         })
         self.assertTrue(nameless['user_id'].isdecimal())
         self.assertTrue(nameless['user_id'].startswith('9'))
-        self.assertTrue(nameless['_qqa_identity_trusted'])
+        self.assertTrue(nameless['_alyx_identity_trusted'])
         self.assertEqual(
             qqbot_adapter.qqbot_payload_to_snowluma({
                 'scene': 'private',
@@ -463,17 +500,17 @@ class QQBotAdapterTests(unittest.TestCase):
         result, handoffs, _events = asyncio.run(invoke({}, {}))
         self.assertEqual((result.status_code, result.body), (401, {'detail': 'bad_qqbot_token'}))
         self.assertEqual(handoffs, [])
-        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, ValueError('bad json')))
+        result, handoffs, _events = asyncio.run(invoke({'x-alyx-token': 'test'}, ValueError('bad json')))
         self.assertEqual((result.status_code, result.body), (400, {'detail': 'invalid_json'}))
         self.assertEqual(handoffs, [])
-        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, ['not-an-object']))
+        result, handoffs, _events = asyncio.run(invoke({'x-alyx-token': 'test'}, ['not-an-object']))
         self.assertEqual((result.status_code, result.body), (400, {'detail': 'invalid_payload'}))
         self.assertEqual(handoffs, [])
-        result, handoffs, _events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {'sender_openid': 'BOT'}))
+        result, handoffs, _events = asyncio.run(invoke({'x-alyx-token': 'test'}, {'sender_openid': 'BOT'}))
         self.assertEqual((result.status_code, result.body), (200, {'accepted': True, 'ignored': True, 'reason': 'qqbot_self_message'}))
         self.assertEqual(handoffs, [])
 
-        result, handoffs, events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {
+        result, handoffs, events = asyncio.run(invoke({'x-alyx-token': 'test'}, {
             'scene': 'group', 'group_openid': 'GROUP', 'sender_openid': 'LEON', 'message_id': 'suppressed',
         }))
         self.assertEqual(result.status_code, 202)
@@ -481,7 +518,7 @@ class QQBotAdapterTests(unittest.TestCase):
         self.assertEqual(handoffs, [])
         self.assertIn('qqbot_ingress_suppressed_onebot_active', [event for event, _detail in events])
 
-        result, handoffs, events = asyncio.run(invoke({'x-qqagent-token': 'test'}, {
+        result, handoffs, events = asyncio.run(invoke({'x-alyx-token': 'test'}, {
             'scene': 'private', 'sender_openid': 'LEON', 'sender_name': 'Leon', 'message_id': 'accepted', 'text': 'hello',
         }))
         self.assertEqual((result.status_code, result.body), (202, {'accepted': True, 'queued': True, 'message_id': 'accepted'}))
@@ -517,7 +554,7 @@ class QQBotAdapterTests(unittest.TestCase):
         from app.adapters.snowluma_inbound import normalize_snowluma_event
         from app.adapters.snowluma_adapter import snowluma_message_to_text
         from plugins.arsenal import runtime as ironblood_arsenal
-        from qq_agent_service.app import router as skill_router
+        from alyx_interaction_runtime.app import router as skill_router
 
         for text, action in (
             ('军火库', 'arsenal_menu'),
@@ -560,21 +597,21 @@ class QQBotAdapterTests(unittest.TestCase):
         rendered = qqbot_transport._segment_text([
             {'type': 'at', 'data': {'qq': '534612161'}},
             {'type': 'text', 'data': {'text': ' hello '}},
-            {'type': 'image', 'data': {'file': r'D:\OpenClawWorkspaces\QQAgent\x.png'}},
+            {'type': 'image', 'data': {'file': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\x.png'}},
         ])
-        self.assertEqual(rendered, '<@LEON> hello <qqimg>/mnt/d/OpenClawWorkspaces/QQAgent/x.png</qqimg>')
+        self.assertEqual(rendered, '<@LEON> hello <qqimg>/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/x.png</qqimg>')
 
     def test_single_image_segments_use_one_structured_rich_media_payload(self) -> None:
         payload = qqbot_transport._outbound_payload([
             {'type': 'text', 'data': {'text': '正文\n'}},
-            {'type': 'image', 'data': {'file': r'D:\OpenClawWorkspaces\QQAgent\x.png'}},
+            {'type': 'image', 'data': {'file': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\x.png'}},
             {'type': 'text', 'data': {'text': '\n(好感度: 不可见 | 特别)'}},
         ])
         self.assertEqual(payload, {
             'content': '正文\n\n(好感度: 不可见 | 特别)',
             'media': {
                 'kind': 'image',
-                'source': '/mnt/d/OpenClawWorkspaces/QQAgent/x.png',
+                'source': '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/x.png',
             },
         })
 

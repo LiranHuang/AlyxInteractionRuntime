@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from qq_agent_service.app.qqma_desktop_action_contract import (
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import (
     COMMON_ACTIONS,
     SCHEMA_VERSION,
     execute_common_action,

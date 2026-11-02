@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.team_match.plugin import TEAM_MATCH_HANDLER_KEY, TeamMatchPlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
 from plugins.team_match import runtime as team_match  # noqa: E402
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 def _ctx(content: str = '组队') -> dict:
@@ -28,7 +28,7 @@ def _ctx(content: str = '组队') -> dict:
 
 def _services(sender=lambda *_args, **_kwargs: {'success': True}) -> PluginServices:
     bridge = FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},

@@ -1,12 +1,12 @@
 # Meme Learning Plugin
 
-Top-level QQA plugin for meme candidate capture, pending evidence retention, feedback scoring, lifecycle controls, and persona snippet rendering.
+Top-level AIR plugin for meme candidate capture, pending evidence retention, feedback scoring, lifecycle controls, and persona snippet rendering.
 
 ## Boundary
 
 Canonical runtime: `plugins.meme_learning.runtime`.
 
-This plugin owns the QQA-side meme learning runtime:
+This plugin owns the AIR-side meme learning runtime:
 
 - candidate storage
 - incomplete discovery evidence
@@ -43,7 +43,7 @@ Mutating actions require Leon's owner user id in `actor_user_id`.
 State belongs under:
 
 ```text
-qq_agent_service/state/plugins/meme_learning/
+alyx_interaction_runtime/state/plugins/meme_learning/
 ```
 
 No live chat logs, tokens, or private external state should be committed.

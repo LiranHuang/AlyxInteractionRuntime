@@ -1,0 +1,1303 @@
+{
+  "version": 2,
+  "format": "AlyxInteractionRuntime sticker manifest",
+  "canonical_layers": [
+    "alyx_self",
+    "generic_meme"
+  ],
+  "selection": "A sticker semantic id owns one or more physically renamed variants. The selector randomly picks a variant for that semantic id.",
+  "categories": {
+    "alyx_self": [
+      "alyx_angry_impatient",
+      "alyx_angry_pout",
+      "alyx_angry_warning",
+      "alyx_bashful_tremble",
+      "alyx_blow_kiss_love",
+      "alyx_calm_deadpan",
+      "alyx_cheerful_wave",
+      "alyx_curious_confused",
+      "alyx_cute_happy_enjoy",
+      "alyx_cute_playful_greeting",
+      "alyx_deadpan_unimpressed",
+      "alyx_doubtful_curious",
+      "alyx_excited_surprised",
+      "alyx_shocked_clutch_blush",
+      "alyx_uneasy_clutch_blush",
+      "alyx_guilty_scolded",
+      "alyx_happy_heart_clasp",
+      "alyx_happy_sparkle_smile",
+      "alyx_shy_finger_bite_blush",
+      "alyx_pout_hug_fish",
+      "alyx_pout_tsundere_speechless",
+      "alyx_shocked_confused_headscratch",
+      "alyx_shy_annoyed_pout",
+      "alyx_shy_clutch",
+      "alyx_sleepy_rub_eye",
+      "alyx_smug_confident_sparkle",
+      "alyx_delighted_starry_eyes",
+      "alyx_soft_blush_response",
+      "alyx_startled_question",
+      "alyx_uncomfortable_nervous_smile"
+    ],
+    "generic_meme": [
+      "meme_angry",
+      "meme_blame",
+      "meme_confused_question",
+      "meme_cute_cuddle",
+      "meme_cute_dance",
+      "meme_despair_panic",
+      "meme_doubtful",
+      "meme_mocking_happy",
+      "meme_playful_cute",
+      "meme_playful_punch",
+      "meme_pleased_blush",
+      "meme_poor_sad",
+      "meme_question_doubt",
+      "meme_shocked",
+      "meme_shy_thinking",
+      "meme_speechless_blank",
+      "meme_surprised",
+      "meme_tease",
+      "meme_thinking_speechless",
+      "meme_turn_transform_ominous",
+      "meme_welcome_hug"
+    ],
+    "happy": [
+      "alyx_cute_happy_enjoy",
+      "alyx_cute_playful_greeting",
+      "alyx_cheerful_wave",
+      "alyx_excited_surprised",
+      "alyx_happy_heart_clasp",
+      "alyx_happy_sparkle_smile",
+      "alyx_smug_confident_sparkle",
+      "alyx_delighted_starry_eyes",
+      "meme_cute_dance"
+    ],
+    "cute": [
+      "alyx_cute_happy_enjoy",
+      "alyx_cute_playful_greeting",
+      "alyx_happy_heart_clasp",
+      "alyx_happy_sparkle_smile",
+      "alyx_pout_hug_fish",
+      "alyx_shy_clutch",
+      "alyx_sleepy_rub_eye",
+      "alyx_delighted_starry_eyes",
+      "alyx_soft_blush_response",
+      "meme_playful_cute",
+      "meme_cute_cuddle"
+    ],
+    "playful": [
+      "alyx_cute_playful_greeting",
+      "alyx_smug_confident_sparkle",
+      "meme_playful_cute",
+      "meme_playful_punch",
+      "meme_tease"
+    ],
+    "shy": [
+      "alyx_bashful_tremble",
+      "alyx_shy_finger_bite_blush",
+      "alyx_uneasy_clutch_blush",
+      "alyx_shy_clutch",
+      "alyx_soft_blush_response"
+    ],
+    "love": [
+      "alyx_blow_kiss_love",
+      "alyx_happy_heart_clasp",
+      "alyx_shy_finger_bite_blush",
+      "alyx_soft_blush_response"
+    ],
+    "angry": [
+      "alyx_angry_impatient",
+      "alyx_angry_pout",
+      "alyx_angry_warning",
+      "meme_angry"
+    ],
+    "pout": [
+      "alyx_angry_impatient",
+      "alyx_angry_pout",
+      "alyx_pout_hug_fish",
+      "alyx_pout_tsundere_speechless",
+      "alyx_shy_annoyed_pout",
+      "meme_angry"
+    ],
+    "surprised": [
+      "alyx_excited_surprised",
+      "alyx_shocked_clutch_blush",
+      "alyx_shocked_confused_headscratch",
+      "alyx_delighted_starry_eyes",
+      "alyx_startled_question",
+      "meme_shocked",
+      "meme_surprised"
+    ],
+    "confused": [
+      "alyx_curious_confused",
+      "alyx_shocked_confused_headscratch",
+      "alyx_startled_question",
+      "meme_confused_question"
+    ],
+    "curious": [
+      "alyx_curious_confused",
+      "alyx_doubtful_curious",
+      "alyx_shocked_confused_headscratch",
+      "alyx_startled_question",
+      "meme_confused_question",
+      "meme_question_doubt"
+    ],
+    "nervous": [
+      "alyx_bashful_tremble",
+      "alyx_shy_finger_bite_blush",
+      "alyx_shocked_clutch_blush",
+      "alyx_uneasy_clutch_blush",
+      "alyx_guilty_scolded",
+      "alyx_shy_clutch",
+      "alyx_uncomfortable_nervous_smile"
+    ],
+    "flustered": [
+      "alyx_shy_finger_bite_blush",
+      "alyx_shocked_clutch_blush",
+      "alyx_uneasy_clutch_blush"
+    ],
+    "proud": [
+      "alyx_smug_confident_sparkle"
+    ],
+    "smug": [
+      "alyx_smug_confident_sparkle"
+    ],
+    "affection": [
+      "alyx_blow_kiss_love",
+      "alyx_happy_heart_clasp",
+      "alyx_shy_finger_bite_blush",
+      "alyx_soft_blush_response"
+    ],
+    "heart": [
+      "alyx_blow_kiss_love",
+      "alyx_happy_heart_clasp"
+    ],
+    "comfort": [
+      "alyx_uneasy_clutch_blush",
+      "alyx_pout_hug_fish",
+      "alyx_shy_annoyed_pout",
+      "meme_cute_cuddle",
+      "meme_welcome_hug"
+    ],
+    "sleepy": [
+      "alyx_sleepy_rub_eye"
+    ],
+    "speechless": [
+      "alyx_calm_deadpan",
+      "alyx_deadpan_unimpressed",
+      "alyx_pout_tsundere_speechless",
+      "alyx_uncomfortable_nervous_smile",
+      "meme_speechless_blank",
+      "meme_thinking_speechless"
+    ],
+    "annoyed": [
+      "alyx_angry_impatient",
+      "alyx_angry_pout",
+      "alyx_deadpan_unimpressed",
+      "alyx_pout_tsundere_speechless",
+      "alyx_shy_annoyed_pout",
+      "alyx_uncomfortable_nervous_smile"
+    ],
+    "warning": [
+      "alyx_angry_warning",
+      "meme_angry"
+    ],
+    "thanks": [
+      "alyx_cute_happy_enjoy",
+      "alyx_cheerful_wave",
+      "alyx_happy_heart_clasp",
+      "alyx_happy_sparkle_smile"
+    ],
+    "greeting": [
+      "alyx_cheerful_wave",
+      "alyx_cute_playful_greeting"
+    ],
+    "excited": [
+      "alyx_cheerful_wave",
+      "alyx_excited_surprised",
+      "alyx_delighted_starry_eyes"
+    ],
+    "tease": [
+      "alyx_cute_playful_greeting",
+      "alyx_smug_confident_sparkle",
+      "meme_tease",
+      "meme_mocking_happy"
+    ],
+    "pitiful": [
+      "alyx_uneasy_clutch_blush",
+      "alyx_pout_hug_fish",
+      "alyx_shy_annoyed_pout",
+      "meme_poor_sad"
+    ],
+    "kiss": [
+      "alyx_blow_kiss_love"
+    ]
+  },
+  "stickers": {
+    "alyx_angry_impatient": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 抱臂不耐烦",
+      "description": "Alyx 抱臂皱眉，明显不耐烦。",
+      "tags": [
+        "angry",
+        "annoyed",
+        "impatient",
+        "pout",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_annoyed_arms_crossed_01.png"
+      ],
+      "mood": "angry_impatient",
+      "fit_when": "烦躁、催促、轻度生气。",
+      "avoid_when": "温柔安慰、甜蜜互动。"
+    },
+    "alyx_angry_pout": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 鼓腮生气",
+      "description": "Alyx 鼓着脸表达可爱不满。",
+      "tags": [
+        "angry",
+        "pout",
+        "annoyed",
+        "cute_angry",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_angry_puffed_cheeks_01.jpg"
+      ],
+      "mood": "angry_pout",
+      "fit_when": "轻度炸毛、抗议、被欺负后的不满。",
+      "avoid_when": "正式处罚、温柔安慰。"
+    },
+    "alyx_angry_warning": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 张嘴警告",
+      "description": "Alyx 张嘴严肃警告。",
+      "tags": [
+        "angry",
+        "warning",
+        "scold",
+        "serious",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_angry_open_mouth_warning_01.jpg"
+      ],
+      "mood": "angry_warning",
+      "fit_when": "被冒犯、警告、强烈不满。",
+      "avoid_when": "撒娇、开心、轻松玩笑。"
+    },
+    "alyx_bashful_tremble": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 低头羞怯",
+      "description": "Alyx 低头脸红、拘谨害羞。",
+      "tags": [
+        "shy",
+        "bashful",
+        "blush",
+        "nervous",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_bashful_downcast_blush_01.jpg"
+      ],
+      "mood": "bashful_downcast",
+      "fit_when": "害羞、被夸后不知所措、软软回应。",
+      "avoid_when": "强硬警告、正式工作。"
+    },
+    "alyx_blow_kiss_love": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 飞吻示爱",
+      "description": "Alyx 闭眼送出飞吻。",
+      "tags": [
+        "love",
+        "kiss",
+        "blow_kiss",
+        "heart",
+        "affection",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_blowing_kiss_01.jpg"
+      ],
+      "mood": "blowing_kiss_love",
+      "fit_when": "主动亲亲、表达喜欢、甜蜜收尾。",
+      "avoid_when": "普通工作、陌生互动。"
+    },
+    "alyx_calm_deadpan": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 冷静侧目",
+      "description": "Alyx 平静侧目观察。",
+      "tags": [
+        "calm",
+        "deadpan",
+        "stare",
+        "speechless",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_calm_side_glance_01.jpg"
+      ],
+      "mood": "calm_side_glance",
+      "fit_when": "冷静观察、等解释、轻度无语。",
+      "avoid_when": "热烈庆祝、害羞撒娇。"
+    },
+    "alyx_cheerful_wave": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 开心挥手",
+      "description": "Alyx 露齿笑着挥手。",
+      "tags": [
+        "happy",
+        "thanks",
+        "joyful",
+        "greeting",
+        "wave",
+        "excited",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_joyful_waving_smile_01.jpg"
+      ],
+      "mood": "joyful_wave",
+      "fit_when": "开心问候、庆祝、活跃气氛。",
+      "avoid_when": "严肃警告、伤心安慰。"
+    },
+    "alyx_curious_confused": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 歪头疑问",
+      "description": "Alyx 歪头并带问号，好奇困惑。",
+      "tags": [
+        "curious",
+        "confused",
+        "question",
+        "thinking",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_curious_questioning_01.png",
+        "alyx_self/alyx_curious_questioning_02.jpg"
+      ],
+      "mood": "curious_questioning",
+      "fit_when": "疑问、追问、需要确认、好奇观察。",
+      "avoid_when": "强烈生气、明确庆祝。"
+    },
+    "alyx_cute_happy_enjoy": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 可爱大笑",
+      "description": "Alyx 闭眼大笑，享受又开心。",
+      "tags": [
+        "happy",
+        "thanks",
+        "cute",
+        "laugh",
+        "joyful",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_cute_laughing_01.png"
+      ],
+      "mood": "cute_laugh",
+      "fit_when": "开心、撒娇、被夸、甜甜回应。",
+      "avoid_when": "严肃工作、生气警告。"
+    },
+    "alyx_cute_playful_greeting": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 调皮眨眼比耶",
+      "description": "Alyx 眨眼比耶，活泼问候。",
+      "tags": [
+        "happy",
+        "cute",
+        "playful",
+        "greeting",
+        "wink",
+        "tease",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_playful_winking_peace_01.png"
+      ],
+      "mood": "playful_wink",
+      "fit_when": "友好问候、轻松开场、活跃气氛。",
+      "avoid_when": "严肃请求、训人、伤心安慰。"
+    },
+    "alyx_deadpan_unimpressed": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 半睁眼无语",
+      "description": "Alyx 半睁眼冷淡审视。",
+      "tags": [
+        "deadpan",
+        "unimpressed",
+        "speechless",
+        "annoyed",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_unimpressed_half_lidded_01.png"
+      ],
+      "mood": "unimpressed_deadpan",
+      "fit_when": "冷脸审视、无语、离谱吐槽。",
+      "avoid_when": "撒娇卖萌、热烈庆祝。"
+    },
+    "alyx_doubtful_curious": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 怀疑侧眼",
+      "description": "Alyx 侧眼审视，半信半疑。",
+      "tags": [
+        "doubtful",
+        "curious",
+        "skeptical",
+        "question",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_doubtful_side_eye_01.png"
+      ],
+      "mood": "doubtful_side_eye",
+      "fit_when": "半信半疑、审视信息、追问细节。",
+      "avoid_when": "单纯开心、强烈恐慌。"
+    },
+    "alyx_excited_surprised": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 惊喜握拳",
+      "description": "Alyx 张嘴握拳，惊喜又兴奋。",
+      "tags": [
+        "happy",
+        "excited",
+        "surprised",
+        "energetic",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_excited_raised_fist_01.jpg"
+      ],
+      "mood": "excited_raised_fist",
+      "fit_when": "惊喜、精神一振、突然好消息。",
+      "avoid_when": "平淡无语、伤心。"
+    },
+    "alyx_shocked_clutch_blush": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 震惊攥衣",
+      "description": "Alyx 瞪大眼攥着衣角，震惊脸红。",
+      "tags": [
+        "shocked",
+        "surprised",
+        "flustered",
+        "blush",
+        "nervous",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_shocked_clutch_blush_01.jpg"
+      ],
+      "mood": "shocked_clutch_blush",
+      "fit_when": "突然被吓到、震惊、慌乱反应。",
+      "avoid_when": "平静确认、轻松庆祝。"
+    },
+    "alyx_uneasy_clutch_blush": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 不安攥衣",
+      "description": "Alyx 脸红攥衣、眼神不安的同一表情组。",
+      "tags": [
+        "uneasy",
+        "nervous",
+        "flustered",
+        "shy",
+        "blush",
+        "comfort",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_uneasy_clutch_blush_01.jpg",
+        "alyx_self/alyx_uneasy_clutch_blush_02.jpg",
+        "alyx_self/alyx_uneasy_clutch_blush_03.jpg"
+      ],
+      "mood": "uneasy_clutch_blush",
+      "fit_when": "不安、委屈、被调侃后紧张、需要安抚。",
+      "avoid_when": "强硬警告、热烈庆祝。"
+    },
+    "alyx_guilty_scolded": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 心虚低头",
+      "description": "Alyx 低头抿嘴，像被训后心虚。",
+      "tags": [
+        "guilty",
+        "apologetic",
+        "sad",
+        "nervous",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_guilty_downcast_01.png"
+      ],
+      "mood": "guilty_downcast",
+      "fit_when": "心虚认错、被训后委屈、做错事。",
+      "avoid_when": "开心庆祝、强硬警告。"
+    },
+    "alyx_happy_heart_clasp": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 抱心感谢",
+      "description": "Alyx 闭眼抱心，开心又感谢。",
+      "tags": [
+        "happy",
+        "heart",
+        "love",
+        "thanks",
+        "affection",
+        "cute",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_grateful_heart_clasp_01.jpg"
+      ],
+      "mood": "grateful_heart_clasp",
+      "fit_when": "甜蜜开心、感谢、被哄开心。",
+      "avoid_when": "严肃正事、强硬训人。"
+    },
+    "alyx_happy_sparkle_smile": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 闪闪微笑",
+      "description": "Alyx 带星光温柔微笑。",
+      "tags": [
+        "happy",
+        "thanks",
+        "smile",
+        "sparkle",
+        "cute",
+        "encourage",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_sparkle_smiling_01.jpg"
+      ],
+      "mood": "sparkle_smile",
+      "fit_when": "开心回应、鼓励、轻松收尾。",
+      "avoid_when": "严肃批评、伤心安慰。"
+    },
+    "alyx_shy_finger_bite_blush": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 侧脸咬指害羞",
+      "description": "Alyx 侧脸咬着手指、脸红躲闪的五张同姿态变体。",
+      "tags": [
+        "shy",
+        "blush",
+        "flustered",
+        "nervous",
+        "love",
+        "affection",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_shy_finger_bite_blush_01.jpg",
+        "alyx_self/alyx_shy_finger_bite_blush_02.jpg",
+        "alyx_self/alyx_shy_finger_bite_blush_03.jpg",
+        "alyx_self/alyx_shy_finger_bite_blush_04.jpg",
+        "alyx_self/alyx_shy_finger_bite_blush_05.jpg"
+      ],
+      "mood": "shy_finger_bite_blush",
+      "fit_when": "害羞、心动、被夸后躲闪、想被关注。",
+      "avoid_when": "严肃工作、真实冲突。"
+    },
+    "alyx_pout_hug_fish": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 抱鱼撅嘴",
+      "description": "Alyx 抱着鱼玩偶撅嘴委屈。",
+      "tags": [
+        "pout",
+        "pitiful",
+        "comfort",
+        "cute",
+        "jealous",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_pouting_hugging_fish_01.jpg"
+      ],
+      "mood": "pout_hug_fish",
+      "fit_when": "求抱抱、求哄、撒娇装可怜。",
+      "avoid_when": "严肃管理、明确开心。"
+    },
+    "alyx_pout_tsundere_speechless": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 傲娇侧脸撅嘴",
+      "description": "Alyx 侧脸撅嘴，傲娇又无语。",
+      "tags": [
+        "pout",
+        "tsundere",
+        "speechless",
+        "unimpressed",
+        "annoyed",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_tsundere_pout_side_glance_01.png"
+      ],
+      "mood": "tsundere_pout",
+      "fit_when": "吐槽、嘴硬、不服气、轻度嫌弃。",
+      "avoid_when": "真诚安慰、开心庆祝。"
+    },
+    "alyx_shocked_confused_headscratch": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 震惊挠头",
+      "description": "Alyx 睁大眼挠头，震惊又困惑。",
+      "tags": [
+        "shocked",
+        "surprised",
+        "confused",
+        "curious",
+        "headscratch",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_shocked_headscratch_01.jpg"
+      ],
+      "mood": "shocked_headscratch",
+      "fit_when": "意外、懵住、震惊困惑。",
+      "avoid_when": "平静开心、得意。"
+    },
+    "alyx_shy_annoyed_pout": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 含泪不满",
+      "description": "Alyx 眼含泪光，委屈又不满。",
+      "tags": [
+        "pitiful",
+        "tearful",
+        "annoyed",
+        "pout",
+        "comfort",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_tearful_annoyed_pout_01.jpg"
+      ],
+      "mood": "tearful_annoyed_pout",
+      "fit_when": "委屈、含泪、求哄、被欺负后可怜巴巴。",
+      "avoid_when": "害羞脸红、真诚开心、严肃警告。"
+    },
+    "alyx_shy_clutch": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 害羞攥领口",
+      "description": "Alyx 脸红攥住领口，乖巧害羞。",
+      "tags": [
+        "shy",
+        "blush",
+        "clutch",
+        "nervous",
+        "cute",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_shy_clutching_collar_01.jpg"
+      ],
+      "mood": "shy_clutching_collar",
+      "fit_when": "被夸、被撩、乖乖等回应。",
+      "avoid_when": "强硬生气、冷淡审视。"
+    },
+    "alyx_sleepy_rub_eye": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 困倦揉眼",
+      "description": "Alyx 闭眼张嘴揉眼，困得迷糊。",
+      "tags": [
+        "sleepy",
+        "tired",
+        "rub_eye",
+        "soft",
+        "cute",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_sleepy_rubbing_eye_01.jpg"
+      ],
+      "mood": "sleepy_rubbing_eye",
+      "fit_when": "早晚安、困困、刚醒撒娇。",
+      "avoid_when": "紧急事务、强烈情绪。"
+    },
+    "alyx_smug_confident_sparkle": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 自信闪闪",
+      "description": "Alyx 带星光自信微笑的四张近似变体。",
+      "tags": [
+        "smug",
+        "confident",
+        "proud",
+        "sparkle",
+        "happy",
+        "tease",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_smug_confident_sparkle_01.jpg",
+        "alyx_self/alyx_smug_confident_sparkle_02.jpg",
+        "alyx_self/alyx_smug_confident_sparkle_03.jpg",
+        "alyx_self/alyx_smug_confident_sparkle_04.jpg"
+      ],
+      "mood": "smug_confident_sparkle",
+      "fit_when": "被夸后得意、自信回应、轻松调侃。",
+      "avoid_when": "认错、警告、伤心。"
+    },
+    "alyx_delighted_starry_eyes": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 星星眼惊喜",
+      "description": "Alyx 睁着星星眼，纯粹开心又惊喜。",
+      "tags": [
+        "happy",
+        "delighted",
+        "excited",
+        "surprised",
+        "sparkle",
+        "cute",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_delighted_starry_eyes_01.jpg"
+      ],
+      "mood": "delighted_starry_eyes",
+      "fit_when": "惊喜、开心、看到喜欢的事物。",
+      "avoid_when": "严肃警告、安慰难过。"
+    },
+    "alyx_soft_blush_response": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 柔软脸红微笑",
+      "description": "Alyx 轻轻脸红微笑，温柔接受回应。",
+      "tags": [
+        "shy",
+        "blush",
+        "soft",
+        "affection",
+        "love",
+        "cute",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_soft_blush_smile_01.jpg"
+      ],
+      "mood": "soft_blush_smile",
+      "fit_when": "被温柔对待、害羞接受、甜甜回应。",
+      "avoid_when": "严肃工作、明确飞吻动作。"
+    },
+    "alyx_startled_question": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 惊讶提问",
+      "description": "Alyx 张嘴睁眼，像被突然信息吓到。",
+      "tags": [
+        "startled",
+        "surprised",
+        "confused",
+        "curious",
+        "question",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_startled_questioning_01.jpg"
+      ],
+      "mood": "startled_questioning",
+      "fit_when": "被突然信息吓到、轻微震惊、反问。",
+      "avoid_when": "平静确认、开心庆祝。"
+    },
+    "alyx_uncomfortable_nervous_smile": {
+      "layer": "alyx_self",
+      "identity": "alyx_self",
+      "identity_description": "Alyx 本体表情包",
+      "category": "Alyx 尴尬苦笑",
+      "description": "Alyx 挠头苦笑，尴尬又不舒服。",
+      "tags": [
+        "uncomfortable",
+        "awkward",
+        "nervous",
+        "annoyed",
+        "speechless",
+        "alyx_self"
+      ],
+      "variants": [
+        "alyx_self/alyx_uncomfortable_awkward_smile_01.jpg"
+      ],
+      "mood": "uncomfortable_awkward_smile",
+      "fit_when": "被冒犯、尴尬、礼貌拉开距离。",
+      "avoid_when": "甜蜜害羞、开心心动。"
+    },
+    "meme_angry": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "泛用生气",
+      "description": "泛用生气。",
+      "tags": [
+        "angry",
+        "warning",
+        "pout",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_angry_01.jpg"
+      ],
+      "mood": "angry",
+      "fit_when": "生气、轻度炸毛、吐槽警告。",
+      "avoid_when": "温柔安慰、感谢。"
+    },
+    "meme_blame": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "责备吐槽",
+      "description": "责备吐槽。",
+      "tags": [
+        "blame",
+        "scold",
+        "angry",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_blame_01.jpg"
+      ],
+      "mood": "blame",
+      "fit_when": "轻度训话、指出问题、吐槽对方。",
+      "avoid_when": "真诚感谢、温柔安慰。"
+    },
+    "meme_confused_question": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "困惑提问",
+      "description": "困惑提问。",
+      "tags": [
+        "confused",
+        "question",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_confused_question_01.webp"
+      ],
+      "mood": "confused_question",
+      "fit_when": "困惑、提问、看不懂、想确认。",
+      "avoid_when": "Alyx 本体第一人称情绪。"
+    },
+    "meme_cute_cuddle": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "可爱抱抱",
+      "description": "可爱抱抱。",
+      "tags": [
+        "cute",
+        "cuddle",
+        "hug",
+        "comfort",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_cute_cuddle_01.gif"
+      ],
+      "mood": "cute_cuddle",
+      "fit_when": "可爱撒娇、抱抱贴贴、安抚。",
+      "avoid_when": "严肃工作、强烈警告。"
+    },
+    "meme_cute_dance": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "可爱跳舞",
+      "description": "可爱跳舞。",
+      "tags": [
+        "cute",
+        "dance",
+        "happy",
+        "celebrate",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_cute_dance_01.gif"
+      ],
+      "mood": "cute_dance",
+      "fit_when": "开心、庆祝、跳舞、活跃气氛。",
+      "avoid_when": "严肃问题、伤心安慰。"
+    },
+    "meme_despair_panic": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "绝望慌乱",
+      "description": "绝望慌乱。",
+      "tags": [
+        "despair",
+        "panic",
+        "shocked",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_despair_panic_01.png"
+      ],
+      "mood": "despair_panic",
+      "fit_when": "崩溃、绝望、慌乱、出大事。",
+      "avoid_when": "轻松开心、普通疑问。"
+    },
+    "meme_doubtful": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "将信将疑",
+      "description": "将信将疑。",
+      "tags": [
+        "doubtful",
+        "skeptical",
+        "question",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_doubtful_01.webp"
+      ],
+      "mood": "doubtful",
+      "fit_when": "将信将疑、保留态度。",
+      "avoid_when": "已经确认、热烈庆祝。"
+    },
+    "meme_mocking_happy": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "笑哭调侃",
+      "description": "笑哭调侃。",
+      "tags": [
+        "mocking",
+        "happy",
+        "tease",
+        "laugh",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_mocking_happy_01.gif"
+      ],
+      "mood": "mocking_happy",
+      "fit_when": "轻度调侃、幸灾乐祸、玩笑。",
+      "avoid_when": "严肃安慰、真实痛苦。"
+    },
+    "meme_playful_cute": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "调皮可爱",
+      "description": "调皮可爱。",
+      "tags": [
+        "playful",
+        "cute",
+        "tease",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_playful_cute_01.webp"
+      ],
+      "mood": "playful_cute",
+      "fit_when": "调皮卖萌、轻松玩笑。",
+      "avoid_when": "严肃安全话题、真实冲突。"
+    },
+    "meme_playful_punch": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "可爱挥拳",
+      "description": "可爱挥拳。",
+      "tags": [
+        "playful",
+        "punch",
+        "cute",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_playful_punch_01.gif"
+      ],
+      "mood": "playful_punch",
+      "fit_when": "加油打气、活泼问候、轻度傲娇威胁。",
+      "avoid_when": "真实冲突、严肃警告。"
+    },
+    "meme_pleased_blush": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "害羞满足",
+      "description": "害羞满足。",
+      "tags": [
+        "pleased",
+        "blush",
+        "happy",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_pleased_blush_01.gif"
+      ],
+      "mood": "pleased_blush",
+      "fit_when": "害羞开心、被夸后满足。",
+      "avoid_when": "强烈不满、真实冲突。"
+    },
+    "meme_poor_sad": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "贫穷难过",
+      "description": "贫穷难过。",
+      "tags": [
+        "poor",
+        "sad",
+        "pitiful",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_poor_sad_01.webp"
+      ],
+      "mood": "poor_sad",
+      "fit_when": "没钱、贫穷、委屈、难过。",
+      "avoid_when": "开心庆祝、强硬生气。"
+    },
+    "meme_question_doubt": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "质问怀疑",
+      "description": "质问怀疑。",
+      "tags": [
+        "question",
+        "doubt",
+        "skeptical",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_question_doubt_01.jpg"
+      ],
+      "mood": "question_doubt",
+      "fit_when": "反问、怀疑、不太信。",
+      "avoid_when": "已经确认、纯开心。"
+    },
+    "meme_shocked": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "震惊警醒",
+      "description": "震惊警醒。",
+      "tags": [
+        "shocked",
+        "surprised",
+        "alert",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_shocked_02.jpg"
+      ],
+      "mood": "shocked",
+      "fit_when": "强烈吃惊、难以置信、警觉提醒。",
+      "avoid_when": "平静日常、柔和亲近。"
+    },
+    "meme_shy_thinking": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "害羞思考",
+      "description": "害羞思考。",
+      "tags": [
+        "shy",
+        "thinking",
+        "blush",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_shy_thinking_01.gif"
+      ],
+      "mood": "shy_thinking",
+      "fit_when": "害羞、犹豫、乖巧卖萌。",
+      "avoid_when": "Alyx 本体羞涩。"
+    },
+    "meme_speechless_blank": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "无语空白",
+      "description": "无语空白。",
+      "tags": [
+        "speechless",
+        "blank",
+        "awkward",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_speechless_blank_01.webp"
+      ],
+      "mood": "speechless_blank",
+      "fit_when": "无语、沉默、脑袋空白。",
+      "avoid_when": "热烈开心、明确安慰。"
+    },
+    "meme_surprised": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "惊讶思考",
+      "description": "惊讶思考。",
+      "tags": [
+        "surprised",
+        "shocked",
+        "thinking",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_surprised_01.jpg",
+        "generic_meme/meme_surprised_02.jpg"
+      ],
+      "mood": "surprised",
+      "fit_when": "意外、吃惊、突然发现问题。",
+      "avoid_when": "平静确认、温柔安抚。"
+    },
+    "meme_tease": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "调皮吐槽",
+      "description": "调皮吐槽。",
+      "tags": [
+        "tease",
+        "playful",
+        "cute",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_tease_01.jpg",
+        "generic_meme/meme_tease_02.jpg"
+      ],
+      "mood": "tease",
+      "fit_when": "开玩笑、轻松挑逗、活跃气氛。",
+      "avoid_when": "严肃/安全/付款话题。"
+    },
+    "meme_thinking_speechless": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "思考无语",
+      "description": "思考无语。",
+      "tags": [
+        "thinking",
+        "speechless",
+        "helpless",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_thinking_speechless_01.jpg"
+      ],
+      "mood": "thinking_speechless",
+      "fit_when": "思考、卡壳、复杂判断、吐槽。",
+      "avoid_when": "开心庆祝、明确表扬。"
+    },
+    "meme_turn_transform_ominous": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "轮到你变了",
+      "description": "轮到你变了。",
+      "tags": [
+        "turn",
+        "ominous",
+        "mild_threat",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_turn_transform_ominous_01.webp"
+      ],
+      "mood": "turn_transform_ominous",
+      "fit_when": "诡异转折、整活式轮到你。",
+      "avoid_when": "温柔问候、真诚安慰。"
+    },
+    "meme_welcome_hug": {
+      "layer": "generic_meme",
+      "identity": "nonself",
+      "identity_description": "泛用 meme 表情包",
+      "category": "欢迎抱抱",
+      "description": "欢迎抱抱。",
+      "tags": [
+        "welcome",
+        "hug",
+        "friendly",
+        "comfort",
+        "generic_meme",
+        "nonself"
+      ],
+      "variants": [
+        "generic_meme/meme_welcome_hug_01.webp"
+      ],
+      "mood": "welcome_hug",
+      "fit_when": "欢迎、抱抱、友好招呼、安抚。",
+      "avoid_when": "生气警告、冷淡无语。"
+    }
+  }
+}

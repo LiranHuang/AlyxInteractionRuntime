@@ -9,7 +9,7 @@ from pathlib import Path
 
 from plugins.comfyui_wai.plugin import ComfyUIWAIService
 from plugins.multimodal_companion.plugin import MultimodalCompanionPlugin
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 
 
 IMAGE_BYTES = b'\x89PNG\r\n\x1aproduction-wai-plugin-test'
@@ -105,7 +105,7 @@ def main() -> None:
             reply = plugin.on_message(PluginContext(content='多模态 图片 星空', user_id='u1'))
             assert reply.payload['image_path']
             assert ComfyHandler.workflows[-1]['2']['inputs']['text'] == '星空'
-            adapter_source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
+            adapter_source = (Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime/app/multimodal_service_adapter.py').read_text(encoding='utf-8')
             assert 'windows_speech' not in adapter_source
             assert 'synthesize_voice' not in adapter_source
         print('OK: WAI remains plugin-owned and the legacy voice adapter is retired')

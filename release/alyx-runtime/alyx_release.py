@@ -8,7 +8,9 @@ running AIR deployment.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
@@ -55,6 +57,36 @@ _PERSONA_MODE_VALUES = {'native_persona', 'generic_persona_injection_required'}
 _PLAN_MODES = {'plan', 'deploy'}
 _PERSONA_PATH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
 _INSTANCE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,62}$')
+_IMAGE_TAG_RE = re.compile(r'^[0-9a-f]{7,64}$')
+HOST_RUNTIME_FILES = (
+    'scripts/steam_wotb_windows_runner_host.py',
+    'scripts/steam_wotb_store_page_runner.py',
+    'scripts/steam_wotb_capture_sample.py',
+    'scripts/steam_wotb_login_once.py',
+    'scripts/steam_wotb_purchase_planner.py',
+    'scripts/steam_wotb_safe_action_plan.py',
+    'scripts/steam_wotb_screen_recognizer.py',
+    'plugins/__init__.py',
+    'plugins/arsenal/__init__.py',
+    'plugins/arsenal/qqma_recharge_post_action.py',
+)
+
+
+def adopted_image_tag() -> str:
+    configured = str(os.getenv('ALYX_IMAGE_TAG') or '').strip().lower()
+    if configured:
+        if not _IMAGE_TAG_RE.fullmatch(configured):
+            raise ReleaseContractError('invalid_adopted_image_tag')
+        return configured
+    repository_root = BUNDLE_ROOT.parents[1].resolve()
+    result = subprocess.run(
+        ['git', '-C', str(repository_root), 'rev-parse', 'HEAD'],
+        capture_output=True, text=True, check=False,
+    )
+    revision = str(result.stdout or '').strip().lower()
+    if result.returncode != 0 or not _IMAGE_TAG_RE.fullmatch(revision):
+        raise ReleaseContractError('adopted_image_tag_required')
+    return revision
 _ENV_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]*$')
 
 
@@ -64,6 +96,49 @@ class ReleaseContractError(ValueError):
 
 class ReleaseDeploymentError(RuntimeError):
     """A validated Compose phase failed without exposing command output or secrets."""
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def materialize_host_runtime(instance_root: Path, revision: str) -> Path:
+    """Copy the immutable Windows runner closure into one versioned instance root."""
+    clean_revision = str(revision or '').strip().lower()
+    if not _IMAGE_TAG_RE.fullmatch(clean_revision):
+        raise ReleaseContractError('invalid_host_runtime_revision')
+    repository_root = BUNDLE_ROOT.parents[1].resolve()
+    destination_root = instance_root.resolve() / 'host-runtime' / clean_revision
+    if destination_root.exists():
+        raise ReleaseContractError('host_runtime_revision_exists')
+    destination_root.mkdir(parents=True, exist_ok=False)
+    manifest_entries: list[dict[str, str]] = []
+    try:
+        for relative_text in HOST_RUNTIME_FILES:
+            relative = Path(relative_text)
+            source = (repository_root / relative).resolve(strict=True)
+            if repository_root not in source.parents or not source.is_file():
+                raise ReleaseContractError(f'host_runtime_source_invalid:{relative.as_posix()}')
+            destination = destination_root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+            manifest_entries.append({
+                'path': relative.as_posix(),
+                'sha256': _file_sha256(destination),
+            })
+        (destination_root / 'manifest.json').write_text(json.dumps({
+            'schema': 'air.host-runtime.v1',
+            'revision': clean_revision,
+            'files': manifest_entries,
+        }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    except Exception:
+        shutil.rmtree(destination_root, ignore_errors=True)
+        raise
+    return destination_root
 
 
 def load_capabilities(path: Path = CAPABILITIES_PATH) -> dict[str, Any]:
@@ -266,27 +341,39 @@ def provision_instance(
         runtime_root.mkdir()
         (target / 'openclaw').mkdir()
         (target / 'state').mkdir()
+        (target / 'hot').mkdir()
+        (target / 'artifacts').mkdir()
         (target / 'logs').mkdir()
         (target / 'logs' / 'service').mkdir()
         (target / 'logs' / 'audit').mkdir()
         (target / 'media').mkdir()
+        (target / 'host-runtime').mkdir()
+        image_tag = adopted_image_tag()
+        host_runtime_root = materialize_host_runtime(target, image_tag)
+        (target / 'host-runner').mkdir()
+        (target / 'host-runner' / 'requests').mkdir()
+        (target / 'migration-backups').mkdir()
         rendered = render_release_plan(plan, runtime_root)
         (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {}}\n', encoding='utf-8')
         environment = '\n'.join((
             f'ALYX_INSTANCE={instance_name}',
             f'ALYX_INBOUND_ADAPTER={inbound_id}',
             f'ALYX_RUNTIME_ROOT_HOST={runtime_root}',
-            f'ALYX_OPENCLAW_CONFIG_HOST={target / "openclaw"}',
+            f'ALYX_OPENCLAW_CONFIG_ROOT_HOST={target / "openclaw"}',
             f'ALYX_STATE_ROOT_HOST={target / "state"}',
+            f'ALYX_HOT_STATE_ROOT_HOST={target / "hot"}',
             f'ALYX_SERVICE_LOG_ROOT_HOST={target / "logs" / "service"}',
-            f'ALYX_AUDIT_LOG_ROOT_HOST={target / "logs" / "audit"}',
+            f'ALYX_AUDIT_ROOT_HOST={target / "logs" / "audit"}',
             f'ALYX_MEDIA_ROOT_HOST={target / "media"}',
+            f'ALYX_ARTIFACT_ROOT_HOST={target / "artifacts"}',
+            f'ALYX_WINDOWS_RUNTIME_ROOT_HOST={host_runtime_root}',
+            f'ALYX_RUNNER_REQUEST_ROOT_HOST={target / "host-runner" / "requests"}',
             f'ALYX_INGRESS_HOST_PORT={ports[0]}',
             f'ALYX_MCP_HOST_PORT={ports[1]}',
             'ALYX_SNOWLUMA_CONFIG_HOST=replace-with-snowluma-config',
             'ALYX_DSH_PROFILE_CONFIG_HOST=replace-with-dsh-profile-config',
             'ALYX_DSH_INSTANCE_ID=replace-with-dsh-instance-id',
-            'ALYX_IMAGE_TAG=local',
+            f'ALYX_IMAGE_TAG={image_tag}',
             'ALYX_OPENCLAW_VERSION=2026.10.5',
             '',
         ))
@@ -297,7 +384,8 @@ def provision_instance(
             f'Fill runtime/{_inbound_config_filename(inbound_id)}, runtime/alyx-runtime.runtime-config.yaml,\n'
             'runtime/plugins.yaml outside Git, then initialize the instance-owned secrets.env with\n'
             'ALYX_MCP_TOKEN, ALYX_SNOWLUMA_WEBHOOK_TOKEN, and ALYX_SNOWLUMA_API_TOKEN.\n'
-            'Port A receives inbound events; port B is the sole model-platform MCP interface.\n', encoding='utf-8')
+            'Port A receives inbound events; port B is the sole model-platform MCP interface.\n'
+            f'All writable mounts remain below this instance root; host-runtime/{image_tag} is read-only in AIR.\n', encoding='utf-8')
     except Exception:
         if created and target.exists():
             shutil.rmtree(target)
@@ -362,6 +450,9 @@ def _validated_deploy_instance(
     instance = _require_real_environment_value(values, 'ALYX_INSTANCE')
     if not _INSTANCE_NAME_RE.fullmatch(instance):
         raise ReleaseContractError('compose_environment_invalid_instance_name')
+    image_tag = _require_real_environment_value(values, 'ALYX_IMAGE_TAG').lower()
+    if not _IMAGE_TAG_RE.fullmatch(image_tag):
+        raise ReleaseContractError('compose_environment_invalid_image_tag')
     try:
         ingress_port = int(_require_real_environment_value(values, 'ALYX_INGRESS_HOST_PORT'))
         mcp_port = int(_require_real_environment_value(values, 'ALYX_MCP_HOST_PORT'))
@@ -381,11 +472,15 @@ def _validated_deploy_instance(
         raise ReleaseContractError('instance_secret_snowluma_api_token_missing')
     expected_paths = {
         'ALYX_RUNTIME_ROOT_HOST': root / 'runtime',
-        'ALYX_OPENCLAW_CONFIG_HOST': root / 'openclaw',
+        'ALYX_OPENCLAW_CONFIG_ROOT_HOST': root / 'openclaw',
         'ALYX_STATE_ROOT_HOST': root / 'state',
+        'ALYX_HOT_STATE_ROOT_HOST': root / 'hot',
         'ALYX_SERVICE_LOG_ROOT_HOST': root / 'logs' / 'service',
-        'ALYX_AUDIT_LOG_ROOT_HOST': root / 'logs' / 'audit',
+        'ALYX_AUDIT_ROOT_HOST': root / 'logs' / 'audit',
         'ALYX_MEDIA_ROOT_HOST': root / 'media',
+        'ALYX_ARTIFACT_ROOT_HOST': root / 'artifacts',
+        'ALYX_WINDOWS_RUNTIME_ROOT_HOST': root / 'host-runtime' / image_tag,
+        'ALYX_RUNNER_REQUEST_ROOT_HOST': root / 'host-runner' / 'requests',
     }
     for key, expected in expected_paths.items():
         configured = Path(_require_real_environment_value(values, key)).expanduser().resolve()

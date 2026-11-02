@@ -37,5 +37,5 @@ outbound:
 # These paths are inside this instance's AIR state volume, not the image layer.
 external_dependencies:
   '{{ active_agent_id }}':
-    arsenal_knowledge_root: /opt/alyx/qq_agent_service/state/plugins/arsenal/knowledge_base
-    weekly_report_context_root: /opt/alyx/qq_agent_service/state/plugins/weekly_legion_report/group_memory
+    arsenal_knowledge_root: /var/lib/alyx/state/plugins/arsenal/knowledge_base
+    weekly_report_context_root: /var/lib/alyx/state/plugins/weekly_legion_report/group_memory

@@ -1,6 +1,6 @@
 # Ironblood Farm Plugin
 
-Top-level QQA plugin boundary for Ironblood Farm commands.
+Top-level AIR plugin boundary for Ironblood Farm commands.
 
 This plugin owns farm command routing, state, economy, rendering, command execution, and admin metadata through `plugins.farm.runtime`. The former skill import path was removed after caller migration.
 

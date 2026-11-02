@@ -37,7 +37,7 @@ for _key, _value in {
 
 from plugins.arsenal import maintenance
 from plugins.arsenal.plugin import ArsenalRouteService
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
 
 
 class _Runner:

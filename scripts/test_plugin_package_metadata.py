@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the package descriptors for every configured QQA plugin."""
+"""Guard the package descriptors for every configured AIR plugin."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIG_PATH = ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml'
+CONFIG_PATH = ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml'
 
 
 def main() -> None:

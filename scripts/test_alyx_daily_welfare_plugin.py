@@ -33,7 +33,7 @@ os.environ.update({
 
 from plugins.alyx_daily_welfare import runtime
 from plugins.alyx_daily_welfare.plugin import ALYX_DAILY_WELFARE_OUTPUT_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION, ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION, AlyxDailyWelfarePlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 class Patch:
@@ -148,8 +148,8 @@ def test_payload_uses_dedicated_session_and_safe_wai_contract() -> None:
 
 def test_recent_context_resolves_enabled_memory_or_empty_when_disabled(monkeypatch) -> None:
     from plugins.memory import group_recent_context
-    from qqa_core.plugin_host import PluginHost
-    from qqa_plugin_sdk.manifest import PluginManifest
+    from alyx_plugin_runtime.plugin_host import PluginHost
+    from alyx_plugin_sdk.manifest import PluginManifest
 
     expected = {'entries': [{'text': '群聊上下文'}]}
     monkeypatch.setattr(group_recent_context, 'get_group_recent_context', lambda group_id, *, limit: expected)
@@ -207,8 +207,8 @@ def test_air_mcp_submission_completes_validated_media_and_group_caption() -> Non
                 completion = submitted[0]['payload']['plugin_completion']
                 output_state = {'reply': plan, 'metadata': {}, 'audit_events': []}
                 plugin_result = plugin.on_message(PluginContext(content='', extras={
-                    '_qqa_internal_operation': ALYX_DAILY_WELFARE_OUTPUT_OPERATION,
-                    '_qqa_internal_payload': {
+                    '_alyx_internal_operation': ALYX_DAILY_WELFARE_OUTPUT_OPERATION,
+                    '_alyx_internal_payload': {
                         'state': output_state,
                         'context': {
                             'task_type': 'alyx_daily_welfare_generate',
@@ -310,7 +310,7 @@ def test_plugin_owned_scheduler_starts_once_and_stops() -> None:
     with Patch(plugin, 'process_due', lambda **_kwargs: invoked.set() or {'claimed': 0}):
         try:
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION,
+                '_alyx_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_START_OPERATION,
             })).to_legacy()
             assert result['decision'] == {'outcome': 'started'} and invoked.wait(2)
             thread = plugin._scheduler_thread
@@ -318,16 +318,16 @@ def test_plugin_owned_scheduler_starts_once_and_stops() -> None:
             assert plugin._scheduler_thread is thread
         finally:
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION,
+                '_alyx_internal_operation': ALYX_DAILY_WELFARE_SCHEDULER_STOP_OPERATION,
             })).to_legacy()
         assert result['decision'] == {'outcome': 'stopped'} and thread is not None and not thread.is_alive()
 
 
 def test_manifest_lifecycle_runs_only_the_enabled_plugin() -> None:
-    from qqa_core import PluginHost
-    from qqa_plugin_sdk import PluginManifest
+    from alyx_plugin_runtime import PluginHost
+    from alyx_plugin_sdk import PluginManifest
 
-    source = Path(__file__).resolve().parents[1] / 'qq_agent_service' / 'config' / 'plugins.yaml'
+    source = Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml'
     declaration = next(item for item in yaml.safe_load(source.read_text(encoding='utf-8'))['plugins'] if item['name'] == 'alyx_daily_welfare')
     config = copy.deepcopy(declaration['config'])
     config['scope'] = {'default': 'disabled', 'enabled_groups': [], 'disabled_groups': []}

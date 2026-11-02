@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE_ROOT)):
     while path in sys.path:
         sys.path.remove(path)
@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 
 def _load_main():
-    module_name = 'qqa_app_main_for_reply_to_bot_test'
+    module_name = 'alyx_app_main_for_reply_to_bot_test'
     spec = importlib.util.spec_from_file_location(module_name, ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

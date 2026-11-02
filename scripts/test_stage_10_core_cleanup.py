@@ -13,8 +13,8 @@ if str(ROOT) not in sys.path:
 import yaml
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
-from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
+from alyx_plugin_runtime import PluginHost, PluginRuntime, load_plugin_manifests
+from alyx_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
 
 class BrokenPlugin:
@@ -45,16 +45,15 @@ def _imports(path: Path) -> list[str]:
 
 
 def test_runtime_config_has_no_legacy_bridge() -> None:
-    manifests = load_plugin_manifests()
+    manifests = load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     names = [manifest.name for manifest in manifests]
     enabled_names = [manifest.name for manifest in manifests if manifest.enabled]
-    assert 'multimodal_companion' in names
-    assert 'multimodal_companion' in enabled_names
+    assert 'multimodal_companion' not in names
     assert 'legacy_skills' not in names
     assert len(names) == len(set(names))
     assert len(enabled_names) == len(set(enabled_names))
     assert all(manifest.name and manifest.module for manifest in manifests)
-    assert all(not manifest.module.startswith('qq_agent_service.skills') for manifest in manifests)
+    assert all(not manifest.module.startswith('alyx_interaction_runtime.skills') for manifest in manifests)
 
 
 def test_config_errors_fail_closed() -> None:
@@ -102,15 +101,11 @@ def test_dispatch_failure_isolated_and_runtime_reset_shuts_down() -> None:
 
 
 def test_backend_fallbacks_are_disabled() -> None:
-    config = yaml.safe_load((ROOT / 'qq_agent_service/config/config.yaml').read_text(encoding='utf-8'))
+    config = yaml.safe_load((ROOT / 'alyx_interaction_runtime/config/config.yaml').read_text(encoding='utf-8'))
     model = config['model_backend']
-    persistent = config['persistent_backend']
-    assert model['mode'] == 'persistent'
-    assert model['fallback_to_cli'] is False
-    assert persistent['implementation'] == 'node_worker'
-    assert persistent['fallback_to_subprocess_worker'] is False
-    assert persistent['fallback_to_default_session'] is False
-    assert persistent['fallback_to_cli'] is False
+    assert model['mode'] == 'air_mcp'
+    for retired in ('persistent_backend', 'openclaw_fallback', 'direct_model', 'generic_api'):
+        assert retired not in config
 
 
 def test_outbound_facing_envelope_contract_is_canonical() -> None:
@@ -163,19 +158,19 @@ def test_core_qqbot_webhook_delegates_provider_ingress_to_adapter_runtime() -> N
 
 
 def test_public_runtime_packages_stay_transport_neutral() -> None:
-    forbidden = ('app', 'qq_agent_service', 'plugins')
-    for package in ('qqa_core', 'qqa_plugin_sdk'):
+    forbidden = ('app', 'alyx_interaction_runtime', 'plugins')
+    for package in ('alyx_plugin_runtime', 'alyx_plugin_sdk'):
         for path in (ROOT / package).glob('*.py'):
             imports = _imports(path)
             assert not any(name == prefix or name.startswith(prefix + '.') for name in imports for prefix in forbidden), path
 
 
 def test_production_router_uses_core_directly() -> None:
-    imports = _imports(ROOT / 'qq_agent_service/app/router.py')
-    assert 'qq_agent_service.app.plugin_dispatch' in imports
-    assert 'qq_agent_service.skills.router' not in imports
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    dispatch_source = (ROOT / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
+    imports = _imports(ROOT / 'alyx_interaction_runtime/app/router.py')
+    assert 'alyx_interaction_runtime.app.plugin_dispatch' in imports
+    assert 'alyx_interaction_runtime.skills.router' not in imports
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    dispatch_source = (ROOT / 'alyx_interaction_runtime/app/plugin_dispatch.py').read_text(encoding='utf-8')
     assert '_PLUGIN_RUNTIME = PluginRuntime' not in source
     assert dispatch_source.count('_PLUGIN_RUNTIME = PluginRuntime') == 1
     assert 'skill_route(' not in source

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from qq_agent_service.app.reply_normalizer import final_outbound_text_guard, normalize_model_reply, normalize_model_reply_with_metadata, normalize_outbound_reply
+from alyx_interaction_runtime.app.reply_normalizer import final_outbound_text_guard, normalize_model_reply, normalize_model_reply_with_metadata, normalize_outbound_reply
 
 
 BAD_REPLY = '{reply:"好，主人再试一次", safety:"ok", reason:"casual"}'
@@ -140,7 +140,7 @@ def test_declared_plugin_metadata_survives_malformed_shell():
 
 
 def test_metadata_declaration_failure_does_not_block_visible_reply(monkeypatch):
-    from qq_agent_service.app import plugin_dispatch
+    from alyx_interaction_runtime.app import plugin_dispatch
     def fail():
         raise RuntimeError('declaration_unavailable')
     monkeypatch.setattr(plugin_dispatch, 'declared_qqma_model_metadata_keys', fail)
@@ -150,7 +150,7 @@ def test_metadata_declaration_failure_does_not_block_visible_reply(monkeypatch):
 
 
 def test_configured_plugins_supply_output_and_event_metadata_keys():
-    from qq_agent_service.app.plugin_dispatch import declared_qqma_model_metadata_keys
+    from alyx_interaction_runtime.app.plugin_dispatch import declared_qqma_model_metadata_keys
     keys = declared_qqma_model_metadata_keys()
     assert {'scene', 'affinity', 'item_changes', 'memory_build_evidence', 'meme_learning'} <= keys
 

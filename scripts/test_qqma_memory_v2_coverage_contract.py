@@ -88,7 +88,7 @@ def test_live_group_memory_requires_message_id_and_migration_is_explicit() -> No
         root = Path(tmp)
         old_root, old_log = group_memory.GROUP_MEMORY_ROOT, group_memory.LOG_PATH
         group_memory.GROUP_MEMORY_ROOT = root / 'group_memory'
-        group_memory.LOG_PATH = root / 'qqagent.log'
+        group_memory.LOG_PATH = root / 'alyx.log'
         try:
             assert group_memory.append_group_memory('100', '200', '这是没有消息编号的实时消息') is False
             assert group_memory.append_group_memory(
@@ -97,7 +97,7 @@ def test_live_group_memory_requires_message_id_and_migration_is_explicit() -> No
             ) is True
         finally:
             group_memory.GROUP_MEMORY_ROOT, group_memory.LOG_PATH = old_root, old_log
-        assert 'group_memory_write_skipped_missing_message_id' in (root / 'qqagent.log').read_text(encoding='utf-8')
+        assert 'group_memory_write_skipped_missing_message_id' in (root / 'alyx.log').read_text(encoding='utf-8')
 
 
 def test_l3_jobs_settle_only_with_audited_per_item_outcome() -> None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adapter for SoulX-Singer commit 81aeb3a official cli.inference API.
 
-It translates the QQA lyric-aligned note schema into the official target metadata
+It translates the AIR lyric-aligned note schema into the official target metadata
 schema, then calls cli.inference.build_model() and process() directly.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
-ADAPTER_ID = "qqa.soulx-singer-api-adapter"
+ADAPTER_ID = "alyx.soulx-singer-api-adapter"
 ADAPTER_VERSION = 1
 SOULX_COMMIT = "81aeb3ae772c70093c3de74dc23c92d983801ae4"
 OFFICIAL_REPOSITORY = "https://github.com/Soul-AILab/SoulX-Singer.git"
@@ -35,7 +35,7 @@ def _notes_to_metadata(notes: list[dict[str, Any]], repo: Path) -> list[dict[str
             text.append(str(note["lyric"])); pitches.append(str(int(note["pitch"]))); types.append("2")
         durations.append(f"{duration:.6f}")
     phoneme = " ".join(g2p_transform(text, "Mandarin"))
-    return [{"index": "qqa_soulx_score", "language": "Mandarin", "time": [0, round(sum(float(x) for x in durations) * 1000)], "duration": " ".join(durations), "text": " ".join(text), "phoneme": phoneme, "note_pitch": " ".join(pitches), "note_type": " ".join(types), "f0": ""}]
+    return [{"index": "alyx_soulx_score", "language": "Mandarin", "time": [0, round(sum(float(x) for x in durations) * 1000)], "duration": " ".join(durations), "text": " ".join(text), "phoneme": phoneme, "note_pitch": " ".join(pitches), "note_type": " ".join(types), "f0": ""}]
 
 
 def _validate_prompt_bundle(prompt_wav: Path, prompt_metadata: Path) -> None:

@@ -11,10 +11,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 DEFAULT_OUTPUT_ROOT = SERVICE_ROOT / 'state/plugins/comfyui_wai/generated'
 
 
@@ -76,7 +76,7 @@ def _merge_prompt_terms(*values: Any) -> str:
 
 
 class ComfyUIWAIService:
-    """Plugin-owned WAI submission API for all QQA and QQMA callers."""
+    """Plugin-owned WAI submission API for all AIR and QQMA callers."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = copy.deepcopy(config or {})
@@ -175,7 +175,7 @@ class ComfyUIWAIService:
         height = max(64, min(2048, int(request.get('height') or profile.get('height') or 1216)))
         output_dir = self._allowed_output_root(_path(request.get('output_dir'), _path(profile.get('output_dir'), DEFAULT_OUTPUT_ROOT)))
         output_dir.mkdir(parents=True, exist_ok=True)
-        filename_prefix = str(request.get('filename_prefix') or profile.get('filename_prefix') or f'qqa_{contract}').strip()
+        filename_prefix = str(request.get('filename_prefix') or profile.get('filename_prefix') or f'alyx_{contract}').strip()
         if not filename_prefix or any(char in filename_prefix for char in '/\\'):
             raise ComfyUIWAIError('wai_filename_prefix_invalid')
         requested_seed = request.get('seed')
@@ -277,9 +277,9 @@ class ComfyUIWAIPlugin:
         return {'outcome': 'success', 'result': dict(generated)}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
         if operation in {'comfyui_wai.generate.v1', 'comfyui_wai.http_generate.v1'}:
-            payload = context.extras.get('_qqa_internal_payload')
+            payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             decision = self._generate_decision(payload)
             if operation == 'comfyui_wai.http_generate.v1':
@@ -337,7 +337,7 @@ class ComfyUIWAIPlugin:
         return {
             'name': self.name,
             'title': 'ComfyUI WAI',
-            'description': 'Sole QQA-owned WAI/ComfyUI submission service for QQMA and QQA callers.',
+            'description': 'Sole AIR-owned WAI/ComfyUI submission service for QQMA and AIR callers.',
             'settings': [],
             'actions': [{'key': 'probe', 'label': 'Probe ComfyUI WAI', 'danger': False}],
             'status': self.service.probe(),

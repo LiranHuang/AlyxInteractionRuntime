@@ -5,7 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from qqa_plugin_sdk.economy import EconomyInsufficientFunds
+from alyx_plugin_sdk.economy import EconomyInsufficientFunds
 
 
 def _runtime_environment(root: Path) -> dict[str, str | None]:
@@ -112,8 +112,8 @@ def test_wotb_daily_pass_uses_only_the_economy_service() -> None:
                 wotb_stats._wotb_stats_pass_day = original_day  # noqa: SLF001
 
             runtime_source = Path(wotb_stats.__file__).read_text(encoding='utf-8')
-            assert 'qq_agent_service.app.merit_economy' not in runtime_source
-            assert 'qq_agent_service.app.merit_ledger' not in runtime_source
+            assert 'alyx_interaction_runtime.app.merit_economy' not in runtime_source
+            assert 'alyx_interaction_runtime.app.merit_ledger' not in runtime_source
         finally:
             _restore_environment(previous)
 

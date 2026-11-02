@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 
 from plugins.arsenal import arsenal_catalog, arsenal_orders, arsenal_steam_balance, qqma_recharge_dispatcher, qqma_recharge_login_worker, qqma_recharge_runner, qqma_recharge_session_lifecycle
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from plugins.arsenal import runtime as ironblood_arsenal
 
@@ -1383,7 +1383,7 @@ def test_qqma_recharge_prompt_makes_qqma_monitor_autonomous_runner():
             'allowed_commands': ['advance_runner', 'select_product', 'select_product_variant'],
         },
     }
-    from qq_agent_service.app import model_backend
+    from alyx_interaction_runtime.app import model_backend
 
     with Patch(model_backend, 'generate_reply', fake_generate_reply):
         result = qqma_recharge_dispatcher.submit_recharge_dispatch(dispatch, operator_user_id='534612161', runner_info={'started': True, 'pid': 123})
@@ -3086,9 +3086,9 @@ def test_login_worker_autonomous_scan_does_not_use_command_path_loop():
 
 def test_login_worker_normalizes_windows_unc_wsl_artifact_paths():
     path = qqma_recharge_login_worker._local_artifact_path(
-        r'\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04\\home\\leon\\OpenClawWorkspaces\\QQAgent\\artifacts\\sample.png'
+        r'\\\\wsl.localhost\\ReflexSAM-Ubuntu-24.04\\home\\leon\\OpenClawWorkspaces\\AlyxInteractionRuntime\\artifacts\\sample.png'
     )
-    assert path == Path('/home/leon/OpenClawWorkspaces/QQAgent/artifacts/sample.png')
+    assert path == Path('/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/sample.png')
 
 
 def test_non_master_order_detail_does_not_show_master_commands():
@@ -4642,7 +4642,7 @@ def test_pending_price_products_are_display_only():
 
 
 def test_private_default_menu_and_qqma_passthrough():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     calls = []
     model_calls = []
@@ -4740,7 +4740,7 @@ def test_private_default_menu_and_qqma_passthrough():
 
 
 def test_private_arsenal_shop_front_normal_text_forwards_to_qqma():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     model_payloads = []
 
@@ -4858,7 +4858,7 @@ def test_private_arsenal_shop_front_normal_text_forwards_to_qqma():
 
 
 def test_private_arsenal_return_session_digit_keeps_shop_front_context():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     def generate_model_reply(payload, timeout_seconds):
         return {
@@ -4922,7 +4922,7 @@ def test_private_arsenal_return_session_digit_keeps_shop_front_context():
 
 
 def test_private_qq_auto_reply_does_not_disrupt_arsenal_discount_session():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
@@ -4982,7 +4982,7 @@ def test_private_arsenal_return_session_digit_keeps_discount_context():
 
 
 def test_private_default_menu_returns_without_proactive_qqma_greeting():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     payloads = []
     sent = []
@@ -5020,7 +5020,7 @@ def test_private_default_menu_returns_without_proactive_qqma_greeting():
 
 
 def test_private_hash_menu_return_returns_without_proactive_qqma_greeting():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     from plugins.arsenal import runtime as ironblood_arsenal
 
     payloads = []
@@ -5183,7 +5183,7 @@ def test_private_merit_menu_is_fixed_three_item_list():
 
 
 def test_private_qqma_passthrough_uses_daily_free_access():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     charges = []
     payloads = []
@@ -5227,7 +5227,7 @@ def test_private_qqma_passthrough_uses_daily_free_access():
 
 
 def test_private_qqma_insufficient_merit_reply_includes_menu_return_hint():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     def charge(user_id, group_id, cost=1, quota_info=None, free_accesses=0):
         assert int(free_accesses or 0) == 10
@@ -5259,7 +5259,7 @@ def test_private_qqma_insufficient_merit_reply_includes_menu_return_hint():
 
 
 def test_private_qqma_master_bypasses_daily_access_charge():
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     charges = []
     payloads = []
@@ -5564,9 +5564,9 @@ def test_qqma_intervention_recharge_flow_submits_parallel_session_notice():
 
 def test_frontend_recharge_flow_parameter_switches_confirmed_order_entry() -> None:
     calls: dict[str, Any] = {}
-    original_mode = ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE
+    original_mode = ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE
     try:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
 
         def fake_dispatch_order(
             order_id: str,
@@ -5593,7 +5593,7 @@ def test_frontend_recharge_flow_parameter_switches_confirmed_order_entry() -> No
         with dispatch_patch:
             result = ironblood_arsenal._dispatch_confirmed_recharge_order('ARMTEST', '534612161')
     finally:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = original_mode
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = original_mode
 
     assert result['notice'] == 'ok'
     assert calls['order_id'] == 'ARMTEST'
@@ -5603,9 +5603,9 @@ def test_frontend_recharge_flow_parameter_switches_confirmed_order_entry() -> No
 
 def test_auto_confirmed_entry_submits_qqma_session_async() -> None:
     calls: dict[str, Any] = {}
-    original_mode = ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE
+    original_mode = ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE
     try:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
 
         def fake_dispatch_order(
             order_id: str,
@@ -5635,7 +5635,7 @@ def test_auto_confirmed_entry_submits_qqma_session_async() -> None:
                 submit_session_async=True,
             )
     finally:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = original_mode
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = original_mode
 
     assert calls['include_runtime_notice'] is False
     assert calls['flow_mode'] == ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
@@ -5644,9 +5644,9 @@ def test_auto_confirmed_entry_submits_qqma_session_async() -> None:
 
 def test_frontend_recharge_flow_parameter_switches_next_queue_dispatch() -> None:
     calls: dict[str, Any] = {}
-    original_mode = ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE
+    original_mode = ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE
     try:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = ironblood_arsenal.qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
 
         def fake_next_queue(
             *,
@@ -5671,7 +5671,7 @@ def test_frontend_recharge_flow_parameter_switches_next_queue_dispatch() -> None
                 include_runtime_notice=True,
             )
     finally:
-        ironblood_arsenal.QQA_FRONTEND_RECHARGE_FLOW_MODE = original_mode
+        ironblood_arsenal.AIR_FRONTEND_RECHARGE_FLOW_MODE = original_mode
 
     assert result['notice'] == 'queued'
     assert calls['operator_user_id'] == '534612161'
@@ -5730,7 +5730,7 @@ def test_arsenal_purchase_limit_display_is_static_and_not_order_scoped():
 
 
 def test_live_shop_front_slots_are_the_product_update_sequence_contract():
-    reset_paths(ROOT / 'qq_agent_service' / 'state' / 'merit' / 'arsenal')
+    reset_paths(ROOT / 'alyx_interaction_runtime' / 'state' / 'merit' / 'arsenal')
     entries = arsenal_catalog.shop_front_entries()
     slots = [int(entry.get('slot') or 0) for entry in entries]
     assert slots == list(range(1, len(entries) + 1)), slots

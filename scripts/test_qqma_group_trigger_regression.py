@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 sys.path[:0] = [str(ROOT), str(SERVICE_ROOT)]
 from fastapi.testclient import TestClient
 from plugins.interaction_trigger.plugin import classify_conversation_trigger
@@ -26,7 +26,7 @@ def test_plugin_owns_private_mentions_and_replies() -> None:
 
 
 def test_private_auto_reply_policy_is_owned_by_trigger_plugin() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     for text in ('[自动回复] 暂时离开', '【自动 回复】 暂时离开'):
         decision = classify_conversation_trigger({'scene': 'private', 'content': text})
@@ -48,7 +48,7 @@ def test_private_auto_reply_policy_is_owned_by_trigger_plugin() -> None:
 
 def test_trigger_plugin_loads_without_business_plugins(monkeypatch) -> None:
     from plugins.interaction_trigger import plugin as trigger_plugin
-    from qqa_plugin_sdk import PluginServices
+    from alyx_plugin_sdk import PluginServices
 
     configured = []
     monkeypatch.setattr(trigger_plugin.proactive_runtime, 'configure', lambda *args, **kwargs: configured.append(kwargs))
@@ -61,7 +61,7 @@ def test_trigger_plugin_loads_without_business_plugins(monkeypatch) -> None:
 
 
 def test_trigger_projection_excludes_image_data_without_losing_mentions() -> None:
-    from qq_agent_service.app.mention_rendering import trigger_message_segments, trigger_text_sample
+    from alyx_interaction_runtime.app.mention_rendering import trigger_message_segments, trigger_text_sample
 
     segments = [{'type': 'at', 'data': {'qq': '10001'}}, {'type': 'text', 'data': {'text': '看图'}}]
     segments += [{'type': 'image', 'data': {'file': 'x' * 100000}} for _ in range(10)]
@@ -75,7 +75,7 @@ def test_trigger_projection_excludes_image_data_without_losing_mentions() -> Non
 
 
 def load_main():
-    name = 'qqa_app_main_group_trigger_regression'
+    name = 'alyx_app_main_group_trigger_regression'
     spec = importlib.util.spec_from_file_location(name, ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -247,7 +247,7 @@ def test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route() -> None
 
 
 def test_router_bot_identity_uses_active_or_configured_account_only(monkeypatch, tmp_path) -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     config = tmp_path / 'snowluma.yaml'
     config.write_text('snowluma: {accounts: {default: {self_id: "10002"}}}\n', encoding='utf-8')
     monkeypatch.setattr(router, 'get_snowluma_adapter_config_path', lambda: config)
@@ -260,7 +260,7 @@ def test_router_bot_identity_uses_active_or_configured_account_only(monkeypatch,
 
 
 def test_empty_bot_identity_does_not_trigger_empty_at_segment(monkeypatch) -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     monkeypatch.setattr(router, '_bot_self_id', lambda: '')
     reply, events = router.handle_message('group', 'u1', 'g1', '普通聊天', message_segments=[{'type': 'at', 'data': {}}])
     assert reply == '__NO_REPLY__'
@@ -268,7 +268,7 @@ def test_empty_bot_identity_does_not_trigger_empty_at_segment(monkeypatch) -> No
 
 
 def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
     submitted: list[dict] = []
     prompt_contexts: list[dict] = []
@@ -279,12 +279,12 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
             assert account_id and conversation_id == 'group:g1'
             return {'session_id': 'group:g1', 'model_override': ''}
 
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
     def collect_prompt(payload):
         prompt_contexts.append(payload)
         result = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1', '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1', '_alyx_internal_payload': payload,
         })).to_legacy()['decision']
         return {'fragments': [{**item, 'owner': 'interaction_trigger', 'manifest_position': 0} for item in result['fragments']], 'source_facts': []}
     patches = [
@@ -311,7 +311,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         patch.object(router, 'release', lambda *args, **kwargs: None, create=True),
         patch.object(router, '_resolve_quoted_message', lambda *args, **kwargs: (None, [], [])),
         patch.object(router, 'build_manager_payload', lambda **kwargs: {'task_type': 'chat', 'content': kwargs.get('content', '')}, create=True),
-        patch('qq_agent_service.app.air_task_runtime.get_air_task_runtime', lambda: SessionRuntime()),
+        patch('alyx_interaction_runtime.app.air_task_runtime.get_air_task_runtime', lambda: SessionRuntime()),
         patch.object(router, 'generate_model_reply', lambda payload, timeout_seconds=20: submitted.append({'payload': payload, 'timeout_seconds': timeout_seconds}) or {
             'reply': '', 'reply_suppressed': True, 'reason': 'air_task_pending',
             'backend_used': 'air_mcp', 'task_id': 'task-1', 'session_key': 'group:g1',
@@ -362,7 +362,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
 
 
 def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     plugin = InteractionTriggerPlugin()
@@ -373,31 +373,31 @@ def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> N
                'raw_text': '@Alyx hello', 'self_id': '2267236706', 'message_segments': [],
                'sender_card': 'M团 LeonYellow', 'display_name': 'M团 LeonYellow', 'nickname': 'LeonYellow'}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'interaction_trigger.group_observation.v1', '_alyx_internal_payload': payload,
     })).to_legacy()
     assert result['decision'] == {'outcome': 'success', 'wrote': True}
     assert rows[0]['message_id'] == '-660845153' and rows[0]['group_id'] == '1149589927'
     assert rows[0]['username'] == 'LeonYellow'
     payload.update({'raw_text': 'second', 'nickname': '', 'display_name': 'Derived Name', 'sender_card': 'M团 Group Card'})
     plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'interaction_trigger.group_observation.v1', '_alyx_internal_payload': payload,
     }))
     assert rows[1]['username'] == ''
     payload['raw_text'] = 'password: private'
     plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'interaction_trigger.group_observation.v1', '_alyx_internal_payload': payload,
     }))
     assert len(rows) == 2
     payload['raw_text'] = 'hello'
     plugin.config = {'scope': {'default': 'disabled', 'enabled_groups': [], 'disabled_groups': []}}
     result = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.group_observation.v1', '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': 'interaction_trigger.group_observation.v1', '_alyx_internal_payload': payload,
     })).to_legacy()
     assert result['decision']['wrote'] is False and len(rows) == 2
 
 
 def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatch, tmp_path) -> None:
-    from qqa_plugin_sdk import PluginContext
+    from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger import runtime as trigger_runtime
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
@@ -417,8 +417,8 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     assert [row['message_id'] for row in projection['entries']] == ['-1001', '-1002']
 
     result = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': {
             'task_type': 'chat',
             'message_id': '-1002',
             'group': {'group_id': '1149589927'},
@@ -434,8 +434,8 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     assert 'message_id=' not in rendered
 
     non_direct = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
+        '_alyx_internal_payload': {
             'task_type': 'chat',
             'message_id': '-1002',
             'group': {'group_id': '1149589927'},
@@ -492,8 +492,8 @@ def test_direct_mention_projection_survives_count_seal(monkeypatch, tmp_path) ->
 
 
 def test_declared_group_observation_dispatch_reaches_trigger_without_memory() -> None:
-    from qqa_core.plugin_host import PluginHost
-    from qqa_plugin_sdk import PluginManifest
+    from alyx_plugin_runtime.plugin_host import PluginHost
+    from alyx_plugin_sdk import PluginManifest
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 
     actions = [{'action': action, 'operation': 'interaction_trigger.group_observation.v1', 'receipt': 'wrote_boolean'}

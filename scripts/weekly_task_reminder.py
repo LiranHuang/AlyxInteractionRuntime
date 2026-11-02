@@ -5,9 +5,9 @@ Runs every Monday 14:00 Beijing time via systemd timer.
 Sends @全体 reminder to cadres group (469117293).
 """
 import sys
-sys.path.insert(0, '/home/leon/OpenClawWorkspaces/QQAgent')
+sys.path.insert(0, '/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime')
 
-from qq_agent_service.app.outbound_service import send_group_segments
+from alyx_interaction_runtime.app.outbound_service import send_group_segments
 
 GROUP_ID = '469117293'  # 干部群
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qq_agent_service.app.openclaw_persistent_backend import _extra_system_prompt_for_payload
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _extra_system_prompt_for_payload
 
 
 def test_media_contract_lives_in_agents_not_backend_extra() -> None:

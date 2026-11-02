@@ -13,21 +13,22 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
-from qq_agent_service.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
 from plugins.economy.asset_market import NIUNIU_ITEM_CAP, NIUNIU_ITEM_PRICES
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user, fund_receive_user
 from plugins.economy.merit_messages import append_merit_balance_hint
 from plugins.economy.state.merit_wallet import MeritError, deduct_merit, get_wallet
-from qq_agent_service.app.snowluma_account_runtime import is_bot_user_id
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.snowluma_account_runtime import is_bot_user_id
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 from plugins.economy.state.user_warehouse import ITEM_CATALOG, WarehouseError, add_item as warehouse_add_item, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get_warehouse, item_category as warehouse_item_category, item_label as warehouse_item_label, remove_item as warehouse_remove_item, summary as warehouse_summary
-from qq_agent_service.app.time_service import beijing_now
+from alyx_interaction_runtime.app.time_service import beijing_now
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 BOT_QQ_IDS = {'2267236706'}  # Legacy public constant; runtime checks use is_bot_user_id().
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-STATE_DIR = SERVICE_ROOT / 'state'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+STATE_DIR = get_state_root() / 'plugins' / 'niuniu'
 STATE_PATH = STATE_DIR / 'niuniu_duel.json'
 LOCK_PATH = STATE_DIR / 'niuniu_duel.lock'
 
@@ -35,7 +36,7 @@ LOCK_PATH = STATE_DIR / 'niuniu_duel.lock'
 def configure_state_dir(state_dir: str | Path | None) -> None:
     """Bind all mutable niuniu state to the plugin-owned runtime directory."""
     global STATE_DIR, STATE_PATH, LOCK_PATH
-    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    root = Path(state_dir) if state_dir else get_state_root() / 'plugins' / 'niuniu'
     if not root.is_absolute():
         root = SERVICE_ROOT.parent / root
     STATE_DIR = root.resolve()

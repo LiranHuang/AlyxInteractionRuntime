@@ -13,8 +13,8 @@ for path in \
 done
 
 for retired in \
-  "$ROOT/deploy/systemd/qqagent-worker.service" \
-  "$ROOT/deploy/wsl/start_qqagent_worker.sh"; do
+  "$ROOT/deploy/systemd/alyx-worker.service" \
+  "$ROOT/deploy/wsl/start_alyx_worker.sh"; do
   [[ ! -e "$retired" ]] || { echo "retired Worker deployment remains: $retired" >&2; exit 1; }
 done
 
@@ -29,10 +29,10 @@ grep -Fq 'ALYX_MCP_PORT: 18911' "$ROOT/compose.yaml"
 for script in "$ROOT/scripts/restart.sh" "$ROOT/scripts/status.sh"; do
   grep -Fq 'docker compose' "$script"
   grep -Fq 'compose.yaml' "$script"
-  ! grep -Eq 'systemctl|qqagent-worker|18916' "$script"
+  ! grep -Eq 'systemctl|alyx-worker|18916' "$script"
 done
 
-! grep -Eq '127\.0\.0\.1:18916|persistent_backend|qqagent-worker' "$ROOT/qq_agent_service/app/admin_console.py"
+! grep -Eq '127\.0\.0\.1:18916|persistent_backend|alyx-worker' "$ROOT/alyx_interaction_runtime/app/admin_console.py"
 grep -Fq 'AIR MCP' "$ROOT/admin_ui/app.js"
 grep -Fq 'status.air_mcp' "$ROOT/admin_ui/app.js"
 grep -Fq '<title>AIR 管理台</title>' "$ROOT/admin_ui/index.html"

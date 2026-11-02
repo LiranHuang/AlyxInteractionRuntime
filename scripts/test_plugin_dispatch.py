@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qqa_core import PluginRuntime
-from qqa_plugin_sdk import PluginManifest, PluginServices
-from qq_agent_service.app import plugin_dispatch, router
+from alyx_plugin_runtime import PluginRuntime
+from alyx_plugin_sdk import PluginManifest, PluginServices
+from alyx_interaction_runtime.app import plugin_dispatch, router
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,10 +22,10 @@ def test_target_dispatch_uses_one_named_plugin_and_copies_payload_and_decision()
 
     assert decision == {'outcome': 'applied'}
     assert calls == [('persona_progression', '', {
-        '_qqa_internal_operation': 'op.v1',
-        '_qqa_internal_payload': {'nested': {'value': 1}},
+        '_alyx_internal_operation': 'op.v1',
+        '_alyx_internal_payload': {'nested': {'value': 1}},
     })]
-    assert calls[0][2]['_qqa_internal_payload'] is not payload
+    assert calls[0][2]['_alyx_internal_payload'] is not payload
     decision['outcome'] = 'changed'
     assert plugin_dispatch.request_plugin_decision('p', 'o', {}, dispatch=lambda *_args: {'decision': {'outcome': 'applied'}}) == {'outcome': 'applied'}
 
@@ -58,11 +58,11 @@ def test_manifest_declared_prompt_contributors_are_target_only_and_closed() -> N
     ]
     audits: list[tuple[str, dict]] = []
     runtime = PluginRuntime(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
-    runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost(manifests, services=runtime.services)
+    runtime._host = __import__('alyx_plugin_runtime.plugin_host', fromlist=['PluginHost']).PluginHost(manifests, services=runtime.services)
     calls: list[tuple[str, str, dict]] = []
 
     def dispatch(name: str, _content: str, context: dict | None = None):
-        calls.append((name, str((context or {}).get('_qqa_internal_operation') or ''), dict((context or {}).get('_qqa_internal_payload') or {})))
+        calls.append((name, str((context or {}).get('_alyx_internal_operation') or ''), dict((context or {}).get('_alyx_internal_payload') or {})))
         if name == 'alpha':
             return {'decision': {'outcome': 'available', 'fragments': [
                 {'slot': 'alpha_slot', 'priority': 25, 'lines': ['alpha']},
@@ -163,7 +163,7 @@ def test_disabled_required_prompt_contributor_is_not_silently_skipped() -> None:
 
 def test_host_exposes_disabled_required_contributor_only_for_generic_fail_closed_handling() -> None:
     runtime = PluginRuntime(services=PluginServices(logger=lambda _event, _payload: None))
-    runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+    runtime._host = __import__('alyx_plugin_runtime.plugin_host', fromlist=['PluginHost']).PluginHost([
         PluginManifest(name='ordinary_disabled', module='nope', enabled=False, qqma_prompt_injection={
             'operation': 'ordinary_disabled.prompt.v1',
         }),
@@ -236,7 +236,7 @@ def test_router_attaches_plugin_source_facts_to_the_qqma_payload() -> None:
 def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -> None:
     audits: list[tuple[str, dict]] = []
     runtime = PluginRuntime(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
-    runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+    runtime._host = __import__('alyx_plugin_runtime.plugin_host', fromlist=['PluginHost']).PluginHost([
         PluginManifest(name='identity', module='nope', enabled=True, priority=30, qqma_identity_augmentation={
             'operation': 'identity.qqma_identity.v1',
         }),
@@ -250,7 +250,7 @@ def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -
     calls: list[tuple[str, str, dict]] = []
 
     def dispatch(name: str, _content: str, context: dict | None = None):
-        calls.append((name, str((context or {}).get('_qqa_internal_operation') or ''), dict((context or {}).get('_qqa_internal_payload') or {})))
+        calls.append((name, str((context or {}).get('_alyx_internal_operation') or ''), dict((context or {}).get('_alyx_internal_payload') or {})))
         return {'decision': {'outcome': 'available', 'identity': {
             'user_id': '42', 'augmentation': {'profile_summary': 'bound'},
         }}}
@@ -275,7 +275,7 @@ def test_identity_augmentation_provider_is_unique_target_only_and_user_bound() -
     assert not any(event == 'qqma_identity_augmentation_receipt_invalid' for event, _ in audits[before:])
 
     ambiguous_runtime = PluginRuntime(services=PluginServices(logger=lambda _event, _payload: None))
-    ambiguous_runtime._host = __import__('qqa_core.plugin_host', fromlist=['PluginHost']).PluginHost([
+    ambiguous_runtime._host = __import__('alyx_plugin_runtime.plugin_host', fromlist=['PluginHost']).PluginHost([
         PluginManifest(name='first', module='nope', qqma_identity_augmentation={'operation': 'first.qqma_identity.v1'}),
         PluginManifest(name='second', module='nope', qqma_identity_augmentation={'operation': 'second.qqma_identity.v1'}),
     ], services=ambiguous_runtime.services)

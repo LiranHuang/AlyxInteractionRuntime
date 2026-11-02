@@ -4,11 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 from plugins.moderation.plugin import QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-from qq_agent_service.app.openclaw_persistent_backend import _message_text_for_payload
-from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
+from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
+from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
 from plugins.memory.assemble_qqma_memory_prompt import render_front_memory_sections
 
 
@@ -27,8 +27,8 @@ def _presence_lines(payload: dict, *, current_text: str, slot: str = 'alyx_prese
     identity = payload.get('identity_augmentation') if isinstance(payload.get('identity_augmentation'), dict) else {}
     plugin = PersonaProgressionPlugin(services=PluginServices(memory=memory)) if memory is not None else PersonaProgressionPlugin()
     decision = plugin.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {
             'user_id': str(speaker.get('user_id') or payload.get('user_id') or identity.get('user_id') or ''),
             'group_id': str(speaker.get('group_id') or payload.get('group_id') or ''),
             'current_text': current_text,
@@ -224,8 +224,8 @@ def test_persona_scene_read_is_memory_service_only_and_fails_closed() -> None:
 
     unavailable = PersonaProgressionPlugin(services=PluginServices(memory=object()))
     result = unavailable.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'current_text': '继续聊吧'},
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'current_text': '继续聊吧'},
     })).payload['decision']
     assert result.get('outcome') == 'available'
     unavailable_lines = [line for fragment in result.get('fragments', []) for line in fragment.get('lines', [])]
@@ -233,8 +233,8 @@ def test_persona_scene_read_is_memory_service_only_and_fails_closed() -> None:
     assert not any('Alyx 在花园里等候' in line for line in unavailable_lines)
 
     proactive = PersonaProgressionPlugin(services=PluginServices(memory=memory)).on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'task_type': 'group_proactive_topic'},
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {'user_id': 'u-scene', 'group_id': 'g-scene', 'task_type': 'group_proactive_topic'},
     })).payload['decision']
     assert proactive == {'outcome': 'available', 'fragments': []}
     assert memory.calls == [('u-scene', 'g-scene')]

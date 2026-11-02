@@ -1,5 +1,5 @@
 from plugins.deer import plugin as deer_plugin, runtime as deer
-from qqa_plugin_sdk import PluginContext, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginServices
 import pytest
 
 

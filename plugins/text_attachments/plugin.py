@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 OPERATION = 'text_attachments.qqma_prompt_fragments.v1'
 MAX_BYTES = 256 * 1024
@@ -81,9 +81,9 @@ class TextAttachmentsPlugin:
         return data
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        if context.extras.get('_qqa_internal_operation') != OPERATION:
+        if context.extras.get('_alyx_internal_operation') != OPERATION:
             return PluginResult.pass_(plugin=self.name)
-        payload = context.extras.get('_qqa_internal_payload')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if not self._enabled(str(payload.get('group_id') or '')):
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': []}})

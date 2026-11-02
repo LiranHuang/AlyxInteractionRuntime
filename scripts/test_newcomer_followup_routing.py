@@ -6,10 +6,10 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from plugins.join_workflows import newcomer_followup as nf
 from plugins.join_workflows import welcome as join_welcome
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 def _framework_bridge(submitter, *, runtime_config_loader=None, feature_enabled_lookup=None, group_text_sender=None, group_image_sender=None, group_mixed_text_image_sender=None):
@@ -352,7 +352,7 @@ def run() -> dict:
 
     def t_router_newcomer_projection_is_strict_and_scene_gated():
         from plugins.join_workflows.plugin import JoinWorkflowsPlugin
-        from qqa_plugin_sdk import PluginContext
+        from alyx_plugin_sdk import PluginContext
         plugin = JoinWorkflowsPlugin()
         old_active = nf.active_item
         original = router._resolve_router_capability
@@ -360,8 +360,8 @@ def run() -> dict:
             nf.active_item = lambda group_id, user_id: {'active': True}
             def resolve(_capability, payload):
                 return plugin.on_message(PluginContext(content='', extras={
-                    '_qqa_internal_operation': 'join_workflows.newcomer_followup_active.v1',
-                    '_qqa_internal_payload': payload,
+                    '_alyx_internal_operation': 'join_workflows.newcomer_followup_active.v1',
+                    '_alyx_internal_payload': payload,
                 })).payload['decision']
             router._resolve_router_capability = resolve
             assert router._configured_direct_turn_directive('private', 'g1', 'u1', True, 'm1') is None

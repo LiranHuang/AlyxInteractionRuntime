@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-RECHARGE_TOOL_PATH = QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+RECHARGE_TOOL_PATH = ALYX_ROOT / 'scripts' / 'qqma_recharge_tool.py'
 _TOOL_MODULE: Any = None
 _EMPTY_VALUES = ('', None, [], {})
 

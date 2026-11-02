@@ -35,7 +35,7 @@ os.environ.update({
 
 from plugins.wotb import news_watcher as watcher
 from plugins.wotb.plugin import WOTB_NEWS_REVIEW_OUTPUT_OPERATION, WotbPlugin
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 SUBMITTED_TASKS: list[dict] = []
@@ -52,7 +52,7 @@ def _submit_air_task(payload, scene, user_id, group_id, message_id, session_id):
 watcher.configure_framework_bridge(FrameworkBridge(
     feature_config=lambda _name: {},
     project_root=ROOT,
-    service_root=ROOT / 'qq_agent_service',
+    service_root=ROOT / 'alyx_interaction_runtime',
     session_key=lambda _agent: 'test-session',
     audit_event=lambda _event, _payload: None,
     preview_text=lambda text, limit: str(text)[:limit],
@@ -704,8 +704,8 @@ def test_wotb_output_postprocessor_completes_and_suppresses_model_json() -> None
             result = plugin.on_message(PluginContext(
                 content='',
                 extras={
-                    '_qqa_internal_operation': WOTB_NEWS_REVIEW_OUTPUT_OPERATION,
-                    '_qqa_internal_payload': {
+                    '_alyx_internal_operation': WOTB_NEWS_REVIEW_OUTPUT_OPERATION,
+                    '_alyx_internal_payload': {
                         'state': state,
                         'context': {
                             'task_type': 'wotb_news_review',

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from app.main import _mentioned_empty_message_prompt
 from app.inbound_turn import build_inbound_turn
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 
 
 def test_empty_mentioned_image_message_gets_image_prompt() -> None:

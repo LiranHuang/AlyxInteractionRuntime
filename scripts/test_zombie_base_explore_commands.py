@@ -4,8 +4,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from qqa_plugin_sdk import FrameworkBridge
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import PluginServices
 from plugins.zombie.plugin import ZombiePlugin
 from plugins.zombie import runtime as zombie_base
 

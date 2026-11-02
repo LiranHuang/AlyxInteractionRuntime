@@ -5,7 +5,7 @@ import hashlib
 import time
 import json
 from typing import Any
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 JOIN_WORKFLOWS_GROUP_ADD_REQUEST_OPERATION = 'join_workflows.group_add_request.v1'
@@ -164,8 +164,8 @@ class JoinWorkflowsPlugin:
         return {'handled': True, 'status': 'kicked_unauthorized_inviter' if success else 'kick_failed', 'operator_id': operator_id, 'success': success}
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == JOIN_WORKFLOWS_OUTPUT_GUARD_OPERATION:
             state = payload.get('state') if isinstance(payload.get('state'), dict) else None
@@ -344,8 +344,8 @@ class JoinWorkflowsPlugin:
             return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
         payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
         self.on_message(PluginContext.from_legacy('', {
-            '_qqa_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION,
-            '_qqa_internal_payload': dict(payload),
+            '_alyx_internal_operation': JOIN_WORKFLOWS_DIVISION_JOIN_NOTICE_OPERATION,
+            '_alyx_internal_payload': dict(payload),
         }))
         return PluginResult.handoff(plugin=self.name, reason='division_join_notice_checked')
 

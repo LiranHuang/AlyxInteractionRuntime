@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
 from plugins.non_at_business import runtime as non_at_group_commands
 from plugins.weekly_legion_report import runtime as weekly
 from plugins.weekly_legion_report import plugin as weekly_plugin_module
@@ -17,7 +17,7 @@ from plugins.weekly_legion_report.plugin import (
     WEEKLY_QQMA_TURN_POLICY_OPERATION,
     WeeklyLegionReportPlugin,
 )
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices
 
 
 def _mentioned_ctx(group_id: str, user_id: str = '534612161') -> dict:
@@ -55,48 +55,48 @@ def test_qqma_turn_policy_is_owned_by_weekly_plugin() -> None:
     )
     plugin = WeeklyLegionReportPlugin(services=PluginServices(framework=bridge))
     controlled = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
-        '_qqa_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
+        '_alyx_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
+        '_alyx_internal_payload': {'group_id': 'g1', 'content': '普通文本', 'raw_text': '生成本周汇报'},
     })).to_legacy()
     disabled = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
-        '_qqa_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
+        '_alyx_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
+        '_alyx_internal_payload': {'group_id': 'g2', 'content': '查看本周汇报状态', 'raw_text': ''},
     })).to_legacy()
     unrelated = plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
-        '_qqa_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
+        '_alyx_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
+        '_alyx_internal_payload': {'group_id': 'g1', 'content': '周报进度如何', 'raw_text': ''},
     })).to_legacy()
     unavailable = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
-        '_qqa_internal_payload': {'group_id': 'g1', 'content': '生成本周汇报', 'raw_text': ''},
+        '_alyx_internal_operation': WEEKLY_QQMA_TURN_POLICY_OPERATION,
+        '_alyx_internal_payload': {'group_id': 'g1', 'content': '生成本周汇报', 'raw_text': ''},
     })).to_legacy()
     assert controlled['decision'] == {'outcome': 'apply'}
     assert disabled['decision'] == {'outcome': 'pass'}
     assert unrelated['decision'] == {'outcome': 'pass'}
     assert unavailable['decision'] == {'outcome': 'failed', 'error': 'RuntimeError'}
     source = Path(weekly_plugin_module.__file__).read_text(encoding='utf-8')
-    assert 'qq_agent_service.app.group_registry' not in source
+    assert 'alyx_interaction_runtime.app.group_registry' not in source
 
 
 def test_main_group_id_uses_single_weekly_report_config_owner():
-    old_cfg = weekly._load_qqagent_cfg
+    old_cfg = weekly._load_alyx_cfg
     old_allowed = weekly._weekly_allowed_group_ids
     try:
         weekly._weekly_allowed_group_ids = lambda: {'1072756612'}
-        weekly._load_qqagent_cfg = lambda: {'weekly_report': {
+        weekly._load_alyx_cfg = lambda: {'weekly_report': {
             'main_group_id': '111840729',
             'target_main_group_id': '469117293',
             'forward_main_group_id': '894271601',
         }}
         assert weekly._weekly_main_group_id() == '111840729'
 
-        weekly._load_qqagent_cfg = lambda: {'weekly_report': {
+        weekly._load_alyx_cfg = lambda: {'weekly_report': {
             'target_main_group_id': '469117293',
             'forward_main_group_id': '894271601',
         }}
         assert weekly._weekly_main_group_id() == '1072756612'
     finally:
-        weekly._load_qqagent_cfg = old_cfg
+        weekly._load_alyx_cfg = old_cfg
         weekly._weekly_allowed_group_ids = old_allowed
 
 
@@ -1137,7 +1137,7 @@ def test_member_portraits_context_is_owned_by_qqma_memory_retrieval():
             source = Path(weekly.__file__).read_text(encoding='utf-8')
             assert source.count('画像上下文主路径') == 1
             assert 'QQMA 自己先从当前 group_memory 检索本周候选用户' in source
-            assert 'QQAgent 不提供预装候选用户或画像答案' in source
+            assert 'AlyxInteractionRuntime 不提供预装候选用户或画像答案' in source
             assert '不能读取 legacy tags/notes/facts/interests' in source
         finally:
             weekly.get_qqmanager_group_memory_root = old_group_root
@@ -1235,7 +1235,7 @@ def test_weekly_chat_quality_review_uses_plugin_dimensions_contract():
     assert '当前栏目：ChatQualityAnalyzer / 聊天质量锐评。' in source
     assert '优先使用前置栏目输出和结构元数据做综合判断' in source
     assert '由 QQMA 在同一 group_memory 范围内自行检索补齐质量维度证据' in source
-    assert 'QQAgent 不为本栏目预筛内容' in source
+    assert 'AlyxInteractionRuntime 不为本栏目预筛内容' in source
     assert '不要复述 TopicAnalyzer 的热点标题' in source
     assert '周报 Alyx 点评人格锚点来自 QQManagerAgent/SOUL.md' in source
     assert '像 Alyx 本喵在现场吐槽和撒娇' in source

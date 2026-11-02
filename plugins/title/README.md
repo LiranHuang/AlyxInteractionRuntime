@@ -1,6 +1,6 @@
 # Title Plugin
 
-Top-level QQA plugin for group title customization.
+Top-level AIR plugin for group title customization.
 
 ## Scope
 

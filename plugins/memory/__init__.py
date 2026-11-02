@@ -1,1 +1,1 @@
-"""QQA memory plugin."""
+"""AIR memory plugin."""

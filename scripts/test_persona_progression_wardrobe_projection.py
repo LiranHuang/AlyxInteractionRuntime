@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResultType, PluginServices
 from plugins.persona_progression import plugin as persona_progression
 
 
@@ -31,36 +31,36 @@ class _Profile:
 
 def _operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_WARDROBE_METADATA_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_WARDROBE_METADATA_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
 def _possible_scene_operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_POSSIBLE_SCENE_METADATA_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
 def _profile_context_operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
 def _prompt_fragment_operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
 def _record_seen_operation_context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.RECORD_USER_SEEN_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.RECORD_USER_SEEN_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
@@ -92,10 +92,10 @@ def test_plugin_owns_user_seen_write_and_failure_is_typed() -> None:
 
 
 def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    assert 'from qq_agent_service.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen' not in source
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    assert 'from alyx_interaction_runtime.app.user_profile_service import CHAPTER_STORYLINE, get_affinity_context, load_user_profile, update_user_seen' not in source
     original = router.shared_dispatch_configured_admitted_message_action
     calls: list[tuple[str, dict]] = []
     try:
@@ -131,7 +131,7 @@ def test_router_user_seen_adapter_is_single_attempt_and_nonterminal() -> None:
 
 
 def test_profile_service_adapter_forwards_user_seen_without_rewriting_state() -> None:
-    from qqa_plugin_sdk.profile import ProfileService
+    from alyx_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
@@ -180,10 +180,10 @@ def test_plugin_projects_identity_augmentation_and_failure_is_typed() -> None:
 
 
 def test_router_uses_generic_identity_augmentation_without_persona_reader() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
-    backend_source = (ROOT / 'qq_agent_service/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
+    backend_source = (ROOT / 'alyx_interaction_runtime/app/openclaw_persistent_backend.py').read_text(encoding='utf-8')
     assert 'collect_qqma_identity_augmentation(' in source
     assert '_persona_profile_context_for_qqma' not in source
     assert 'persona_progression.qqma_profile_context.v1' not in source
@@ -247,7 +247,7 @@ def test_plugin_owns_relationship_prompt_fragment_from_router_projection() -> No
 
 def test_router_real_collector_renders_persona_relationship_once() -> None:
     """Exercise router -> configured collector -> plugin -> generic prompt rendering."""
-    from qq_agent_service.app import openclaw_persistent_backend, router
+    from alyx_interaction_runtime.app import openclaw_persistent_backend, router
     from plugins.persona_progression import profile_state as user_profile_service
 
     original_load = user_profile_service.load_user_profile
@@ -429,9 +429,9 @@ def test_plugin_preserves_possible_scene_helper_receipt_and_failure() -> None:
 
 
 def test_router_receipts_do_not_fallback_to_direct_wardrobe_mutation() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'alyx_wardrobe import apply_wardrobe_update' not in source
     assert 'apply_wardrobe_update(' not in source
     assert 'build_l1_packet import update_possible_scene' not in source
@@ -459,9 +459,9 @@ def test_router_receipts_do_not_fallback_to_direct_wardrobe_mutation() -> None:
 
 
 def test_router_possible_scene_receipts_do_not_fallback_or_block() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
 
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert '_project_qqma_possible_scene_metadata' not in source
     original = router.run_qqma_output_postprocessors
     try:
@@ -479,7 +479,7 @@ def test_router_possible_scene_receipts_do_not_fallback_or_block() -> None:
 
 
 def test_scene_projection_failure_preserves_generated_qqma_reply() -> None:
-    from qq_agent_service.app import router
+    from alyx_interaction_runtime.app import router
     original = router.run_qqma_output_postprocessors
     try:
         router.run_qqma_output_postprocessors = lambda state, _context: {

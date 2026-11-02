@@ -9,14 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import arsenal_catalog
-from plugins.economy.state.merit_ledger import STATE_DIR
-from qq_agent_service.app.time_service import BEIJING_TZ, beijing_iso, beijing_now
+from alyx_interaction_runtime.app.config_service import get_state_root
+from alyx_interaction_runtime.app.time_service import BEIJING_TZ, beijing_iso, beijing_now
 
 
-RECORDING_ROOT = STATE_DIR / 'arsenal_catalog_update'
+ARSENAL_STATE_ROOT = get_state_root() / 'merit'
+RECORDING_ROOT = ARSENAL_STATE_ROOT / 'arsenal_catalog_update'
 RUNS_ROOT = RECORDING_ROOT / 'runs'
 STATE_PATH = RECORDING_ROOT / 'scheduler.json'
-ARSENAL_PRODUCT_IMAGE_ROOT = STATE_DIR / 'arsenal' / 'images'
+ARSENAL_PRODUCT_IMAGE_ROOT = ARSENAL_STATE_ROOT / 'arsenal' / 'images'
 PRODUCT_IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 ACTIVITY_OFFER_SOURCE_CATEGORY = 'activity_offer'
 TARGET_SOURCE_CATEGORIES = (ACTIVITY_OFFER_SOURCE_CATEGORY, 'hot', 'discount', 'tank', 'container')

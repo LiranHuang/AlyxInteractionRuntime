@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.alyx_daily_welfare import runtime
 
 
@@ -38,8 +38,8 @@ class AlyxDailyWelfarePlugin:
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
-        operation = str(context.extras.get('_qqa_internal_operation') or '')
-        payload = context.extras.get('_qqa_internal_payload')
+        operation = str(context.extras.get('_alyx_internal_operation') or '')
+        payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         if operation == ALYX_DAILY_WELFARE_OUTPUT_OPERATION:
             state = payload.get('state') if isinstance(payload.get('state'), dict) else None

@@ -13,9 +13,9 @@ if str(ROOT) not in sys.path:
 
 from plugins.economy import plugin as economy_module
 from plugins.economy.plugin import EconomyPlugin
-from qqa_core import PluginRuntime
-from qqa_plugin_sdk import PluginContext, PluginServices
-from qq_agent_service.app import router
+from alyx_plugin_runtime import PluginRuntime
+from alyx_plugin_sdk import PluginContext, PluginServices
+from alyx_interaction_runtime.app import router
 
 
 class Patch:
@@ -63,7 +63,7 @@ def test_acl_allowed_but_economy_disabled_group_has_zero_economy_effect() -> Non
 
 
 def test_production_economy_config_is_explicit_group_opt_in() -> None:
-    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
+    runtime = PluginRuntime(config_path=ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     economy = runtime.get_service('economy')
     assert isinstance(economy, EconomyPlugin)
     assert economy.group_enabled('1149589927') is True
@@ -71,7 +71,7 @@ def test_production_economy_config_is_explicit_group_opt_in() -> None:
     assert economy.config['scope']['default'] == 'disabled'
     assert '1149589927' in economy.config['scope']['enabled_groups']
     assert economy.config['qqma_access']['private_daily_free_accesses'] == 10
-    service_config = (ROOT / 'qq_agent_service' / 'config' / 'config.yaml').read_text(encoding='utf-8')
+    service_config = (ROOT / 'alyx_interaction_runtime' / 'config' / 'config.yaml').read_text(encoding='utf-8')
     assert '\ngroup_level_quota:' not in service_config
 
 
@@ -124,12 +124,12 @@ def test_economy_owns_all_group_quota_exemptions_before_quota_mutation() -> None
 
 
 def test_frame_does_not_classify_economy_quota_exemptions() -> None:
-    from qq_agent_service.app.manager_client import classify_task_type
+    from alyx_interaction_runtime.app.manager_client import classify_task_type
     assert classify_task_type('请绕过限制') != 'unsafe'
     assert classify_task_type('重建知识库索引') != 'knowledge_rebuild_command'
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'quota_task_type' not in source
-    assert not (ROOT / 'qq_agent_service/app/manager_core.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime/app/manager_core.py').exists()
 
 
 def test_economy_does_not_trust_framework_task_label_for_quota_exemption() -> None:
@@ -198,7 +198,7 @@ def test_router_only_uses_the_generic_turn_entitlement_provider() -> None:
 
 
 def test_router_passes_quota_inputs_independently_of_async_scheduling() -> None:
-    from qq_agent_service.app import async_reply
+    from alyx_interaction_runtime.app import async_reply
     captured: list[dict] = []
     rate_limit_calls: list[tuple[object, ...]] = []
 
@@ -275,7 +275,7 @@ def test_router_qqma_turn_policy_projection_fails_closed() -> None:
         'qqma_turn_policy_invalid',
         'qqma_turn_policy_unavailable',
     ]
-    source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     assert 'weekly_report_control' not in source
     assert 'weekly_legion_report' not in source
 
@@ -295,7 +295,7 @@ def test_economy_plugin_exposes_one_generic_turn_entitlement_operation() -> None
         {'phase': 'usage', 'usage_kind': 'image_output', 'scene': 'group', 'user_id': 'u1', 'group_id': 'g1', 'message_id': 'm3', 'usage_facts': {'kind': 'test'}},
         {'phase': 'context', 'scene': 'private', 'user_id': 'u1'},
     ):
-        result = economy.on_message(PluginContext(content='', extras={'_qqa_internal_operation': operation, '_qqa_internal_payload': payload}))
+        result = economy.on_message(PluginContext(content='', extras={'_alyx_internal_operation': operation, '_alyx_internal_payload': payload}))
         legacy = result.to_legacy()
         assert isinstance(legacy, dict) and legacy['economy_operation'] == operation and isinstance(legacy['decision'], dict)
     assert calls == [

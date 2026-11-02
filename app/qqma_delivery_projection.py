@@ -16,7 +16,7 @@ _REPLY_TARGET_MESSAGE_ID = re.compile(r'^-?\d{1,20}$')
 
 
 def runtime_from_events(audit_events: list[dict], scene: str, dry_run: bool) -> dict[str, Any]:
-    """Project QQMA audit events into the QQA outbound runtime receipt."""
+    """Project QQMA audit events into the AIR outbound runtime receipt."""
     runtime = {
         'backend_used': None,
         'fallback_to_cli': False,

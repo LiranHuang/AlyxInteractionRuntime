@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_l1_is_not_exposed_to_arsenal_or_plugin_service() -> None:
-    sdk = (ROOT / 'qqa_plugin_sdk' / 'memory.py').read_text(encoding='utf-8')
+    sdk = (ROOT / 'alyx_plugin_sdk' / 'memory.py').read_text(encoding='utf-8')
     service = (ROOT / 'plugins' / 'memory' / 'service.py').read_text(encoding='utf-8')
     dispatcher = (ROOT / 'plugins' / 'arsenal' / 'qqma_recharge_dispatcher.py').read_text(encoding='utf-8')
     tool_runtime = (ROOT / 'plugins' / 'arsenal' / 'qqma_recharge_tool_runtime.py').read_text(encoding='utf-8')

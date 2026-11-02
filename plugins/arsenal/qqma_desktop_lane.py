@@ -5,10 +5,11 @@ import contextlib
 import threading
 from pathlib import Path
 from typing import Iterator
+from alyx_interaction_runtime.app.config_service import get_state_root
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-LOCK_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'qqma_desktop_lane.lock'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+LOCK_PATH = get_state_root() / 'qqma_desktop_lane.lock'
 _THREAD_LOCK = threading.RLock()
 
 

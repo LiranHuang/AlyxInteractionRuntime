@@ -5,8 +5,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app import openclaw_persistent_backend as b
-from qq_agent_service.app import qqma_session_routes as routes
+from alyx_interaction_runtime.app import openclaw_persistent_backend as b
+from alyx_interaction_runtime.app import qqma_session_routes as routes
 
 
 def main() -> None:
@@ -15,7 +15,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         session_map = Path(tmp) / 'openclaw_sessions.json'
         conversations = Path(tmp) / 'conversations.json'
-        log_path = Path(tmp) / 'qqagent.log'
+        log_path = Path(tmp) / 'alyx.log'
         routes_path = Path(tmp) / 'qqma_session_routes.json'
         with patch.object(b, 'SESSION_MAP_PATH', session_map), patch.object(b, 'CONVERSATIONS_PATH', conversations), patch.object(b, 'LOG_PATH', log_path), patch.object(routes, 'ROUTES_PATH', routes_path):
             conv = b.build_conversation_id('', '534612161')

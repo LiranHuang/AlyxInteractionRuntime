@@ -14,9 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
+from alyx_interaction_runtime.app.config_service import get_qqmanager_memory_knowledge_root, get_qqmanager_memory_root
 from plugins.memory.knowledge_index import CHUNK_INDEX_PATH, rebuild_kb_index
-from qq_agent_service.app.document_storage import (
+from alyx_interaction_runtime.app.document_storage import (
     UserProfileDocumentLock,
     atomic_write_json_object,
     read_json_object,
@@ -41,7 +41,7 @@ from plugins.memory.machine_session_lifecycle import (
     complete_machine_session_event,
     prepare_machine_session,
 )
-from qq_agent_service.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
+from alyx_interaction_runtime.app.alyx_session_cli import OPENCLAW_BIN, assert_session_model, openclaw_cli_env
 
 SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 GROUP_SCHEMA_VERSION = 'qqma_memory_v2_group_profile_v1'

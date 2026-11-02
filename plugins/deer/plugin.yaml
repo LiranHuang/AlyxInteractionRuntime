@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - deer.checkin
   - deer.manage
-state_dir: qq_agent_service/state/plugins/deer
+state_dir: plugins/deer
 config:
   legacy_handler: plugins.deer.runtime.try_handle
   scope:

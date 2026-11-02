@@ -36,7 +36,7 @@ async function prepareBusinessAgent(agent, taskType, requestId, profile, ctx) {
   if (!config || !Array.isArray(config.tasks) || !config.tasks.includes(taskType) || !path.isAbsolute(config.moduleRoot || '')) throw new Error('DSH business scope unavailable');
   const api = config.api;
   if (!api || typeof api !== 'object') throw new Error('AIR business endpoints unavailable');
-  for (const key of ['qqagentActionUrl', 'arsenalCatalogActionUrl', 'recordingProductUrl']) {
+  for (const key of ['alyxActionUrl', 'arsenalCatalogActionUrl', 'recordingProductUrl']) {
     const url = new URL(api[key]);
     if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password) throw new Error('invalid AIR business endpoint');
   }

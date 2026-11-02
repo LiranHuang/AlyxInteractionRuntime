@@ -12,17 +12,18 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.group_registry import is_feature_enabled
-from qq_agent_service.app.audit_logger import audit, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.group_registry import is_feature_enabled
+from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id, safe_user_id
 from plugins.economy.state.merit_economy import EconomyError
 from plugins.economy.merit_messages import append_merit_balance_hint
-from qq_agent_service.app.time_service import beijing_date_str, beijing_iso, beijing_now
+from alyx_interaction_runtime.app.time_service import beijing_date_str, beijing_iso, beijing_now
 from plugins.economy.state.user_warehouse import FARM_CATEGORY as FARM_WAREHOUSE_CATEGORY, SPECIAL_CATEGORY as SPECIAL_WAREHOUSE_CATEGORY, WarehouseError, apply_changes as warehouse_apply_changes, get_warehouse as warehouse_get, item_category as warehouse_item_category, item_count as warehouse_item_count, item_label as warehouse_item_label
 from plugins.farm.render import farm_selection_background_paths, fishing_scene_background_path, render_farm_inventory_template, render_farm_status_image, render_farm_tv_image
+from alyx_interaction_runtime.app.config_service import get_state_root
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
 _FRAMEWORK_BRIDGE: FrameworkBridge | None = None
 _ECONOMY_SERVICE: Any | None = None
 _PROFILE_SERVICE: Any | None = None
@@ -71,7 +72,7 @@ def send_group_text(*args: Any, **kwargs: Any) -> dict[str, Any]:
     return _framework_bridge().send_group_text(*args, **kwargs)
 
 
-STATE_DIR = SERVICE_ROOT / 'state'
+STATE_DIR = get_state_root() / 'plugins' / 'farm'
 STATE_PATH = STATE_DIR / 'ironblood_farm.json'
 LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
 
@@ -79,7 +80,7 @@ LOCK_PATH = STATE_DIR / 'ironblood_farm.lock'
 def configure_state_dir(state_dir: str | Path | None) -> None:
     """Bind all mutable farm state to the plugin-owned runtime directory."""
     global STATE_DIR, STATE_PATH, LOCK_PATH
-    root = Path(state_dir) if state_dir else SERVICE_ROOT / 'state'
+    root = Path(state_dir) if state_dir else get_state_root() / 'plugins' / 'farm'
     if not root.is_absolute():
         root = SERVICE_ROOT.parent / root
     STATE_DIR = root.resolve()

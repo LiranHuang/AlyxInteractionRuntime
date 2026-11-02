@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any
 
-from qq_agent_service.app import qqbot_transport as transport
+from alyx_interaction_runtime.app import qqbot_transport as transport
 
 
 @contextmanager

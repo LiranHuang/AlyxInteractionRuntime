@@ -1,6 +1,6 @@
 # Arsenal Plugin
 
-`arsenal` is the top-level QQA plugin for the Ironblood Arsenal workflow.
+`arsenal` is the top-level AIR plugin for the Ironblood Arsenal workflow.
 
 It owns the user-facing arsenal commands that were previously routed through
 `ironblood_arsenal` or temporarily grouped under `economy`:
@@ -19,7 +19,7 @@ mutations.
 
 ## Admin Surface
 
-The plugin exposes `admin_schema()` for the future QQAgent frontend UI:
+The plugin exposes `admin_schema()` for the future AlyxInteractionRuntime frontend UI:
 
 - group allowlist and denylist
 - catalog mode

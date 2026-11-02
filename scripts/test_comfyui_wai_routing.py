@@ -14,7 +14,7 @@ from pathlib import Path
 
 from plugins.comfyui_wai import plugin as comfyui_wai
 from plugins.weekly_legion_report import runtime as weekly
-from qqa_core import PluginRuntime
+from alyx_plugin_runtime import PluginRuntime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +38,7 @@ class CaptureHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def test_qqma_nsfw_skill_is_only_a_qqa_plugin_client() -> None:
+def test_qqma_nsfw_skill_is_only_a_alyx_plugin_client() -> None:
     assert QQMA_SKILL_CLIENT.is_file()
     server = ThreadingHTTPServer(('127.0.0.1', 0), CaptureHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -47,7 +47,7 @@ def test_qqma_nsfw_skill_is_only_a_qqa_plugin_client() -> None:
         completed = subprocess.run(
             [
                 sys.executable, str(QQMA_SKILL_CLIENT), '--provider', 'comfyui', '--url', f'http://127.0.0.1:{server.server_port}',
-                'generate', '--model', 'wai-illustrious-v17', '--prompt', 'current scene', '--output', '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/assets/nfsw_image',
+                'generate', '--model', 'wai-illustrious-v17', '--prompt', 'current scene', '--output', '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/alyx_interaction_runtime/assets/nfsw_image',
                 'alyx_identity=true', 'width=768', 'height=1024',
             ],
             check=False,
@@ -64,7 +64,7 @@ def test_qqma_nsfw_skill_is_only_a_qqa_plugin_client() -> None:
         'profile': 'alyx_nsfw',
         'prompt': 'current scene',
         'negative_prompt': '',
-        'output_dir': '/mnt/d/OpenClawWorkspaces/QQAgent/qq_agent_service/assets/nfsw_image',
+        'output_dir': '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/alyx_interaction_runtime/assets/nfsw_image',
         'timeout_seconds': 240,
         'width': 768,
         'height': 1024,
@@ -87,13 +87,13 @@ def test_weekly_generation_uses_plugin_service() -> None:
     old_reference = weekly.WEEKLY_ALYX_REFERENCE_IMAGE
     old_fallback = weekly.WEEKLY_ALYX_FALLBACK_IMAGE
     old_service = weekly._WAI_SERVICE
-    old_fresh = os.environ.get('QQAGENT_WEEKLY_GENERATE_FRESH_ALYX')
+    old_fresh = os.environ.get('ALYX_WEEKLY_GENERATE_FRESH_ALYX')
     try:
         with tempfile.TemporaryDirectory() as td:
             weekly.WEEKLY_ALYX_REFERENCE_IMAGE = Path(td) / 'missing-reference.png'
             weekly.WEEKLY_ALYX_FALLBACK_IMAGE = Path(td) / 'missing-fallback.png'
             weekly.configure_wai_service(fake)
-            os.environ['QQAGENT_WEEKLY_GENERATE_FRESH_ALYX'] = '1'
+            os.environ['ALYX_WEEKLY_GENERATE_FRESH_ALYX'] = '1'
             media = weekly._generate_weekly_alyx_illustration('2026-W41', '1072756612', {'prompt': 'sunset briefing'})
             assert Path(media).is_file()
             assert fake.requests[0]['contract'] == 'weekly_legion_report'
@@ -104,9 +104,9 @@ def test_weekly_generation_uses_plugin_service() -> None:
         weekly.WEEKLY_ALYX_FALLBACK_IMAGE = old_fallback
         weekly.configure_wai_service(old_service)
         if old_fresh is None:
-            os.environ.pop('QQAGENT_WEEKLY_GENERATE_FRESH_ALYX', None)
+            os.environ.pop('ALYX_WEEKLY_GENERATE_FRESH_ALYX', None)
         else:
-            os.environ['QQAGENT_WEEKLY_GENERATE_FRESH_ALYX'] = old_fresh
+            os.environ['ALYX_WEEKLY_GENERATE_FRESH_ALYX'] = old_fresh
 
 
 def test_internal_endpoint_uses_manifest_declared_plugin_capability() -> None:
@@ -122,13 +122,13 @@ def test_internal_endpoint_uses_manifest_declared_plugin_capability() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'def internal_comfyui_wai_generate' not in source
     assert 'from plugins.comfyui_wai.plugin import ComfyUIWAIError' not in source
-    config = (ROOT / 'qq_agent_service/config/plugins.yaml').read_text(encoding='utf-8')
+    config = (ROOT / 'alyx_interaction_runtime/config/plugins.yaml').read_text(encoding='utf-8')
     assert 'comfyui-wai-generate:' in config
     assert 'operation: comfyui_wai.http_generate.v1' in config
 
 
 def test_manifest_capability_dispatches_only_the_configured_comfyui_plugin() -> None:
-    runtime = PluginRuntime(config_path=ROOT / 'qq_agent_service/config/plugins.yaml')
+    runtime = PluginRuntime(config_path=ROOT / 'alyx_interaction_runtime/config/plugins.yaml')
     try:
         host = runtime.host()
         plugin = host.get_plugin('comfyui_wai')
@@ -394,7 +394,7 @@ def test_comfyui_generation_caps_final_view_request_to_remaining_deadline() -> N
 
 
 if __name__ == '__main__':
-    test_qqma_nsfw_skill_is_only_a_qqa_plugin_client()
+    test_qqma_nsfw_skill_is_only_a_alyx_plugin_client()
     test_weekly_generation_uses_plugin_service()
     test_internal_endpoint_uses_manifest_declared_plugin_capability()
     test_manifest_capability_dispatches_only_the_configured_comfyui_plugin()
@@ -402,4 +402,4 @@ if __name__ == '__main__':
     test_comfyui_generation_retries_only_delayed_view_not_other_http_errors()
     test_comfyui_generation_does_not_sleep_past_download_deadline()
     test_comfyui_generation_caps_final_view_request_to_remaining_deadline()
-    print('OK: QQMA and QQA WAI routing is plugin-owned')
+    print('OK: QQMA and AIR WAI routing is plugin-owned')

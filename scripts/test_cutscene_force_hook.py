@@ -9,7 +9,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from plugins.persona_progression import plugin as persona_progression
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 
 
 class FakeWAI:
@@ -32,8 +32,8 @@ class FakeProfile:
 
 def _context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_CUTSCENE_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_CUTSCENE_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
@@ -83,15 +83,15 @@ def main() -> None:
         },
     }})
     output = plugin.on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_OUTPUT_AFFINITY_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': persona_progression.QQMA_OUTPUT_AFFINITY_OPERATION,
+        '_alyx_internal_payload': {
             'state': {'reply': 'reply', 'metadata': {'affinity': {'delta': 1}}, 'audit_events': [], 'media': [], 'delivery_effects': []},
             'context': {'actor_user_id': 'u-cutscene', 'group_id': 'g1', 'message_id': 'm1'},
         },
     })).payload['decision']
     assert output['outcome'] == 'available'
     assert output['state']['media'] == ['/tmp/cutscene-test.png']
-    router_source = (ROOT / 'qq_agent_service/app/router.py').read_text(encoding='utf-8')
+    router_source = (ROOT / 'alyx_interaction_runtime/app/router.py').read_text(encoding='utf-8')
     for retired in ('_persona_generated_media_path(', 'persona_progression.generate_qqma_cutscene.v1', 'comfyui_wai.generate.v1'):
         assert retired not in router_source, f'router retained persona cutscene policy: {retired}'
     persona_source = Path(persona_progression.__file__).read_text(encoding='utf-8')

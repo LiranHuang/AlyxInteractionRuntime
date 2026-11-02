@@ -9,7 +9,7 @@ permissions:
   - economy.purchase
   - economy.item_usage
   - economy.manage
-state_dir: qq_agent_service/state/plugins/economy
+state_dir: plugins/economy
 config:
   scope:
     default: disabled

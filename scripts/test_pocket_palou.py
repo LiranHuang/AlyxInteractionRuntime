@@ -10,7 +10,7 @@ from plugins.economy import runtime_item_usage as item_usage
 from plugins.niuniu import runtime as niuniu_duel
 from plugins.pocket_palou.plugin import PocketPalouPlugin
 from plugins.pocket_palou import runtime as p
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 
 
 class LowRng:
@@ -1855,7 +1855,7 @@ def test_default_outbound_sender_is_framework_bridge_owned_and_fails_closed():
         bridge = FrameworkBridge(
             feature_config=lambda _feature: {},
             project_root=Path(__file__).resolve().parents[1],
-            service_root=Path(__file__).resolve().parents[1] / 'qq_agent_service',
+            service_root=Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime',
             session_key=lambda value: value,
             audit_event=lambda _event, _payload: None,
             preview_text=lambda value, _limit: value,

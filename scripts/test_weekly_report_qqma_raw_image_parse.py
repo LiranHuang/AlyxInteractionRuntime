@@ -22,8 +22,8 @@ os.environ.update({
     'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
 })
 
-from qqa_plugin_sdk import FrameworkBridge, PluginContext
-from qq_agent_service.app.air_model_request import build_model_request
+from alyx_plugin_sdk import FrameworkBridge, PluginContext
+from alyx_interaction_runtime.app.air_model_request import build_model_request
 from plugins.weekly_legion_report import runtime as weekly
 from plugins.weekly_legion_report.plugin import WEEKLY_MODEL_OUTPUT_OPERATION, WeeklyLegionReportPlugin
 
@@ -858,8 +858,8 @@ def test_weekly_image_output_postprocessor_suppresses_raw_model_json():
             'reply_text': '复验完成喵：HHC-A 本周汇报截图已识别为 7/10。',
         }
         result = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
+            '_alyx_internal_payload': {
                 'state': state,
                 'context': {
                     'task_type': 'weekly_report_image_parse',
@@ -889,8 +889,8 @@ def test_weekly_analyzer_output_postprocessor_returns_final_media_through_air():
             'media': ['/state/final_report.png'],
         }
         result = WeeklyLegionReportPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': WEEKLY_MODEL_OUTPUT_OPERATION,
+            '_alyx_internal_payload': {
                 'state': state,
                 'context': {
                     'task_type': 'weekly_report_alyx_illustration_analyzer',
@@ -1286,7 +1286,7 @@ def test_weekly_plugin_consumes_final_air_delivery_receipt():
     assert result.type.value == 'HANDOFF'
     assert result.reason == 'weekly_report_delivery_finalized'
 
-def test_weekly_analyzer_does_not_use_qqagent_content_prefilter_helpers():
+def test_weekly_analyzer_does_not_use_alyx_content_prefilter_helpers():
     source = Path(weekly.__file__).read_text(encoding='utf-8')
 
     assert '_weekly_high_energy_quote_candidates' not in source

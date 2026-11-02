@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT))
 from plugins.arsenal.plugin import ArsenalPlugin
 from plugins.weekly_legion_report import runtime as weekly_runtime
 from plugins.weekly_legion_report.plugin import WeeklyLegionReportPlugin
-from qq_agent_service.app import admin_console
-from qqa_plugin_sdk import PluginServices
+from alyx_interaction_runtime.app import admin_console
+from alyx_plugin_sdk import PluginServices
 
 
 def test_plugin_owned_resource_actions() -> None:

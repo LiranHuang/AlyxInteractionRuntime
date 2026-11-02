@@ -1,1 +1,1 @@
-"""Top-level QQA plugin for team matching."""
+"""Top-level AIR plugin for team matching."""

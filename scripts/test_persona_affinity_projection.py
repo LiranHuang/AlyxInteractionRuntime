@@ -8,14 +8,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_plugin_sdk import PluginContext, PluginResultType, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResultType, PluginServices
 from plugins.persona_progression import plugin as persona_progression
 
 
 def _context(payload: dict) -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_AFFINITY_METADATA_OPERATION,
-        '_qqa_internal_payload': payload,
+        '_alyx_internal_operation': persona_progression.QQMA_AFFINITY_METADATA_OPERATION,
+        '_alyx_internal_payload': payload,
     })
 
 
@@ -57,8 +57,8 @@ def _identity_plugin(project) -> persona_progression.PersonaProgressionPlugin:
 
 def _identity_context(*, user_id: str = 'u-identity', group_id: str = 'g-identity', current_text: str = '继续聊天', task_type: str = 'chat') -> PluginContext:
     return PluginContext.from_legacy('', {
-        '_qqa_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION,
+        '_alyx_internal_payload': {
             'user_id': user_id,
             'group_id': group_id,
             'current_text': current_text,
@@ -118,7 +118,7 @@ def test_persona_scope_excludes_disabled_groups_and_preserves_enabled_private() 
     plugin.config = {'scope': {'default': 'disabled', 'enabled_groups': ['12345'], 'disabled_groups': ['99999'], 'private_enabled': True}}
     def invoke(operation, payload):
         return plugin.on_message(PluginContext.from_legacy('', {
-            '_qqa_internal_operation': operation, '_qqa_internal_payload': payload,
+            '_alyx_internal_operation': operation, '_alyx_internal_payload': payload,
         }))
     assert invoke(persona_progression.QQMA_IDENTITY_AUGMENTATION_OPERATION, {'user_id': '1001', 'group_id': '99999', 'task_type': 'chat'}).payload['decision'] == {'outcome': 'not_applicable'}
     assert invoke(persona_progression.QQMA_PROMPT_FRAGMENTS_OPERATION, {'user_id': '1001', 'group_id': '99999'}).payload['decision'] == {'outcome': 'available', 'fragments': []}
@@ -203,7 +203,7 @@ def test_router_explicit_empty_affinity_preserves_legacy_default_write() -> None
 
 
 def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
-    from qqa_plugin_sdk.profile import ProfileService
+    from alyx_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
@@ -231,7 +231,7 @@ def test_profile_service_adapter_preserves_canonical_writer_arguments() -> None:
 
 
 def test_profile_service_adapter_preserves_affinity_command_projection_contract() -> None:
-    from qqa_plugin_sdk.profile import ProfileService
+    from alyx_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 
@@ -289,7 +289,7 @@ def test_profile_service_adapter_preserves_affinity_command_projection_contract(
 
 
 def test_profile_service_adapter_projects_cutscene_and_notice_without_raw_profile() -> None:
-    from qqa_plugin_sdk.profile import ProfileService
+    from alyx_plugin_sdk.profile import ProfileService
     from plugins.persona_progression import profile_state as user_profile_service
     from plugins.persona_progression.profile_service import PersonaProfileService as ProfileServiceAdapter
 

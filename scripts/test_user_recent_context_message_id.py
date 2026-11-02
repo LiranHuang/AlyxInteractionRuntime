@@ -5,18 +5,18 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 from plugins.memory import user_recent_context as recent_context
 from plugins.memory import group_recent_context
 from plugins.memory.build_l1_packet import build_l1_packet, render_l1_packet
 from plugins.memory.assemble_qqma_memory_prompt import build_memory_recall_query
-from qq_agent_service.app import router
+from alyx_interaction_runtime.app import router
 from app.adapters.snowluma_inbound import normalize_snowluma_event
 from plugins.memory.plugin import MemoryPlugin, ROUTER_INSTRUCTION_INTERACTION_OPERATION
 import plugins.memory.plugin as memory_plugin_module
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_sdk import PluginContext
 
 
 def main() -> None:
@@ -38,7 +38,7 @@ def main() -> None:
             scene='group',
             role='user',
             text='测试 message id 写入',
-            message_id='qqa-in-2072926756',
+            message_id='alyx-in-2072926756',
             display_name='Leon Display',
             sender_card='LeonCard',
             nickname='LeonNick',
@@ -151,7 +151,7 @@ def main() -> None:
         assert len(segments.get('segment_1_latest') or []) <= 4
         assert (segments.get('inject_messages') or []) == [*(segments.get('segment_2_main') or []), *(segments.get('segment_1_latest') or [])]
         assert 'message_id=2072926756' in rendered, 'user recent renderer should expose short QQ/Snowluma message_id'
-        assert 'message_id=qqa-in-' not in rendered, 'user recent renderer must not expose QQA internal message ids'
+        assert 'message_id=alyx-in-' not in rendered, 'user recent renderer must not expose AIR internal message ids'
         assert 'message_id=snowluma-in-' not in rendered, 'user recent renderer must not expose snowluma-prefixed internal ids'
         assert '没有发送回执 id 的本地记录' in rendered, 'v2 temporary memory should preserve assistant turns in the user recent context window'
         assert '【稳定记忆】' not in rendered.split('【稳定记忆】', 1)[0], 'L1 should neutralize v2 stable-memory markers in recent text'
@@ -170,7 +170,7 @@ def main() -> None:
             'user_name': str(payload.get('display_name') or payload.get('nickname') or ''),
             'sender_card': str(payload.get('sender_card') or ''),
         }) or True  # type: ignore[assignment]
-        router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='qqa-in-unit', qqa_message_id='1440273785', display_name='Display', sender_card='Card', nickname='Nick')
+        router._append_conversation_turn('534612161', '1072756612', 'user', 'router 写入口透传', message_id='alyx-in-unit', alyx_message_id='1440273785', display_name='Display', sender_card='Card', nickname='Nick')
         assert captured.get('message_id') == '1440273785', 'router recent append path should prefer the short raw QQ message_id'
         assert captured.get('action') == 'router-turn-context'
         assert captured.get('user_name') == 'Display'
@@ -188,8 +188,8 @@ def main() -> None:
         try:
             memory_plugin_module.append_user_memory = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('instruction upgrade must not append stable memory'))  # type: ignore[assignment]
             result = MemoryPlugin().on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
-                '_qqa_internal_payload': {
+                '_alyx_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
+                '_alyx_internal_payload': {
                     'user_id': 'instruction-user', 'group_id': '', 'scene': 'private',
                     'role': 'user', 'text': '确认后继续处理订单', 'message_id': '1440273786',
                 },
@@ -202,8 +202,8 @@ def main() -> None:
         assert instruction_entries[0].get('instruction_interaction') is True
 
         unmatched_result = MemoryPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
+            '_alyx_internal_payload': {
                 'user_id': 'instruction-user', 'group_id': '', 'scene': 'private',
                 'role': 'user', 'text': 'a different message must not become an instruction entry', 'message_id': '1440273787',
             },
@@ -220,8 +220,8 @@ def main() -> None:
             message_id='1440273788',
         )
         same_text_wrong_message = MemoryPlugin().on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': ROUTER_INSTRUCTION_INTERACTION_OPERATION,
+            '_alyx_internal_payload': {
                 'user_id': 'same-text-user', 'group_id': '', 'scene': 'private',
                 'role': 'user', 'text': '相同文字必须按消息 id 区分', 'message_id': '1440273789',
             },

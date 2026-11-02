@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import yaml
 
-from qq_agent_service.app.config_service import get_napcat_adapter_config_path
+from alyx_interaction_runtime.app.config_service import get_napcat_adapter_config_path
 
 
 DEFAULT_TIMEOUT_SECONDS = 12

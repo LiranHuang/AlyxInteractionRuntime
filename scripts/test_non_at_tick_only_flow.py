@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_main():
-    spec = importlib.util.spec_from_file_location('qqa_main_non_at_tick_test', ROOT / 'app' / 'main.py')
+    spec = importlib.util.spec_from_file_location('alyx_main_non_at_tick_test', ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

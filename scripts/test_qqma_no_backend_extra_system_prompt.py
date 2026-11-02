@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from qq_agent_service.app import openclaw_persistent_backend as backend
+from alyx_interaction_runtime.app import openclaw_persistent_backend as backend
 
 
 def test_image_qqma_turn_is_final_reply_only() -> None:

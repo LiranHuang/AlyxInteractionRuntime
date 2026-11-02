@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE_ROOT)):
     while path in sys.path:
         sys.path.remove(path)
@@ -14,15 +14,15 @@ sys.path.insert(0, str(SERVICE_ROOT))
 sys.path.insert(0, str(ROOT))
 
 from fastapi.testclient import TestClient
-import app as qqagent_app
-from qq_agent_service.app import config_service, outbound_service
-from qq_agent_service.app.config_service import group_message_access_decision, load_runtime_config, private_message_access_decision
+import app as alyx_app
+from alyx_interaction_runtime.app import config_service, outbound_service
+from alyx_interaction_runtime.app.config_service import group_message_access_decision, load_runtime_config, private_message_access_decision
 
-assert str(Path(qqagent_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
+assert str(Path(alyx_app.__file__).resolve()).startswith(str((ROOT / 'app').resolve()))
 
 
 def _load_main():
-    module_name = 'qqa_app_main_for_group_reception_test'
+    module_name = 'alyx_app_main_for_group_reception_test'
     spec = importlib.util.spec_from_file_location(module_name, ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -162,7 +162,7 @@ def test_webhook_denies_group_missing_from_allowed_groups_before_raw_message_rou
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
 
 
-def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
+def test_webhook_denies_acl_blacklisted_user_before_any_alyx_route() -> None:
     main = _load_main()
     logs: list[tuple[str, dict]] = []
     old_load = main.load_runtime_config
@@ -177,7 +177,7 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
             },
         }
         main.audit = lambda event_type, payload=None, **kwargs: logs.append((str(event_type), dict(payload or kwargs or {})))
-        main.handle_message = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('ACL-blacklisted user must not enter QQA routing'))
+        main.handle_message = lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError('ACL-blacklisted user must not enter AIR routing'))
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         assert main._message_user_reception_gate('2737433832') == (False, 'user_blacklisted')
         assert main._message_user_reception_gate('2737433833') == (True, '')
@@ -189,8 +189,8 @@ def test_webhook_denies_acl_blacklisted_user_before_any_qqa_route() -> None:
                 'group_id': group_id,
                 'user_id': '2737433832',
                 'message_id': f'unit-acl-blacklist-{message_type}',
-                'raw_message': '这条不应进入 QQA',
-                'message': [{'type': 'text', 'data': {'text': '这条不应进入 QQA'}}],
+                'raw_message': '这条不应进入 AIR',
+                'message': [{'type': 'text', 'data': {'text': '这条不应进入 AIR'}}],
             })
             assert response.status_code == 200, response.text
             assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'user_blacklisted'}

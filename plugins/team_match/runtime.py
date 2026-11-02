@@ -10,12 +10,12 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from qqa_plugin_sdk import FrameworkBridge
+from alyx_plugin_sdk import FrameworkBridge
 
-from qq_agent_service.app.acl import is_leader_or_above
-from qq_agent_service.app.config_service import get_feature_config
-from qq_agent_service.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
-from qq_agent_service.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
+from alyx_interaction_runtime.app.acl import is_leader_or_above
+from alyx_interaction_runtime.app.config_service import get_feature_config, get_service_log_root, get_state_root
+from alyx_interaction_runtime.app.group_registry import get_group_config, get_groups_for_feature, is_feature_enabled
+from alyx_interaction_runtime.app.snowluma_account_runtime import bot_user_ids, is_bot_user_id
 from plugins.group_card_audit.runtime import parse_group_card
 
 BOT_QQ_ID = '2267236706'  # Legacy public constant; runtime checks use is_bot_user_id().
@@ -36,10 +36,10 @@ def _framework_bridge() -> FrameworkBridge:
 def send_group_segments(*args: Any, **kwargs: Any) -> dict[str, Any]:
     return _framework_bridge().send_group_segments(*args, **kwargs)
 
-SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'qq_agent_service'
-LOG_PATH = SERVICE_ROOT / 'logs/qqagent.log'
+SERVICE_ROOT = Path(__file__).resolve().parents[2] / 'alyx_interaction_runtime'
+LOG_PATH = get_service_log_root() / 'alyx.log'
 CONFIG_PATH = SERVICE_ROOT / 'config/config.yaml'
-STATE_DIR = SERVICE_ROOT / 'state' / 'team_match'
+STATE_DIR = get_state_root() / 'plugins' / 'team_match'
 PENDING_CONFIRM_PATH = STATE_DIR / 'pending_confirm.json'
 ACTIVE_REQUESTS_PATH = STATE_DIR / 'active_requests.json'
 PASSIVE_CANDIDATES_PATH = STATE_DIR / 'passive_candidates.json'
@@ -50,7 +50,7 @@ TEAM_MATCH_LOCK_PATH = STATE_DIR / 'team_match.lock'
 TICK_STATUS_PATH = STATE_DIR / 'tick_status.json'
 OUTBOUND_DEDUPE_PATH = STATE_DIR / 'outbound_dedupe.json'
 OUTBOUND_URL = 'http://127.0.0.1:18910/api/v1/messages/send'
-SYSTEMD_TIMER_NAME = 'qqagent-team-match-tick.timer'
+SYSTEMD_TIMER_NAME = 'alyx-team-match-tick.timer'
 
 TRIGGER_TERMS = [
     '有人组队吗', '有无组队', '求组队', '有没有人组队', '有一起玩的吗', '有没有一起玩的', '谁来组队', '来人组队',

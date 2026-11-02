@@ -9,9 +9,9 @@ artifacts/
 store_scans/
 tmp/
 windows_runner_host/
-qq_agent_service/assets/generated/
-qq_agent_service/assets/generated_images/
-qq_agent_service/assets/nfsw_image/
+alyx_interaction_runtime/assets/generated/
+alyx_interaction_runtime/assets/generated_images/
+alyx_interaction_runtime/assets/nfsw_image/
 *.log
 *.pid
 *.tmp

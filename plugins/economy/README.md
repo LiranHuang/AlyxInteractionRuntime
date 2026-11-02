@@ -1,6 +1,6 @@
 # Economy Plugin
 
-`economy` is the top-level QQA plugin for the shared economy boundary.
+`economy` is the top-level AIR plugin for the shared economy boundary.
 
 It owns the user-facing economy commands that were previously split across
 `merit_system` and `item_usage`:
@@ -18,7 +18,7 @@ helpers directly.
 
 ## Admin Surface
 
-The plugin exposes `admin_schema()` for the future QQAgent frontend UI:
+The plugin exposes `admin_schema()` for the future AlyxInteractionRuntime frontend UI:
 
 - group allowlist and denylist
 - ledger mode

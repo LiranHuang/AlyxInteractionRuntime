@@ -17,8 +17,8 @@ from plugins.arsenal import launch_notice_gate as gate
 from plugins.arsenal import catalog_update_flow as arsenal_catalog_update_flow
 from plugins.arsenal import arsenal_catalog_update_runner as runner
 from plugins.arsenal import qqma_recharge_login_worker, qqma_recharge_dispatcher
-from qq_agent_service.app import openclaw_persistent_backend
-from qq_agent_service.app import alyx_session_cli as session_cli
+from alyx_interaction_runtime.app import openclaw_persistent_backend
+from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
@@ -2667,8 +2667,8 @@ def test_catalog_action_rejects_grid_outside_current_run() -> None:
 def test_catalog_bridge_compacts_grid_and_returns_windows_command_path() -> None:
     visual_grid = {
         'ok': True,
-        'grid_json': '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.json',
-        'overlay_image': '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png',
+        'grid_json': '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current_qqma_grid.json',
+        'overlay_image': '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current_qqma_grid.png',
         'rows': 16,
         'cols': 24,
         'cells': [{'id': f'R01C{index:02d}'} for index in range(1, 25)],
@@ -2677,7 +2677,7 @@ def test_catalog_bridge_compacts_grid_and_returns_windows_command_path() -> None
         bridge = runner.bridge_for_capture({'page_type': 'shop_page'})
 
     compact = bridge['text_payload']['page']['capture']['visual_grid']
-    assert compact['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
+    assert compact['grid_json'] == r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_qqma_grid.json'
     assert compact['rows'] == 16
     assert compact['cols'] == 24
     assert 'cells' not in compact
@@ -2691,7 +2691,7 @@ def test_catalog_bridge_emits_only_the_current_grid_and_stays_compact() -> None:
     ]
     visual_grid = {
         'ok': True,
-        'grid_json': r'D:\\OpenClawWorkspaces\\QQAgent\\current_grid.json',
+        'grid_json': r'D:\\OpenClawWorkspaces\\AlyxInteractionRuntime\\current_grid.json',
         'overlay_image': '/mnt/d/current_grid.png',
         'rows': 16,
         'cols': 24,
@@ -3701,7 +3701,7 @@ def test_catalog_update_rejects_removed_legacy_page_actions() -> None:
 
 
 def test_catalog_detail_bind_returns_same_frame_candidate_without_removed_enrichment() -> None:
-    screenshot = r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\detail.png'
+    screenshot = r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\detail.png'
     capture = {'screenshot_path': screenshot, 'metadata_path': 'detail.json'}
     with (
         patch.object(runner, '_visual_grid_for_screenshot', return_value={'ok': True, 'grid_json': 'detail_grid.json'}),
@@ -3856,19 +3856,19 @@ def test_catalog_coordinate_click_carries_page_fact_window_rect_to_mocked_runner
 def test_catalog_update_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:
     command = runner._command_for_action('coordinate_click', {
         'target_type': 'shop_category',
-        'grid_json': '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_grid.json',
+        'grid_json': '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current_grid.json',
         'grid_cell': 'R05C02',
     })
-    assert command['agent_decision']['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_grid.json'
+    assert command['agent_decision']['grid_json'] == r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_grid.json'
 
 
 def test_catalog_bridge_converts_windows_capture_path_for_openclaw_runtime() -> None:
     fact = runner._source_fact(
-        r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png',
+        r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current.png',
         source='test',
         role='grid_cell_selection',
     )
-    assert fact['path'] == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
+    assert fact['path'] == '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current.png'
 
 
 def test_catalog_model_image_injection_uses_only_the_current_grid_from_same_capture() -> None:
@@ -3878,8 +3878,8 @@ def test_catalog_model_image_injection_uses_only_the_current_grid_from_same_capt
     ]
     visual_grid = {
         'ok': True,
-        'grid_json': r'D:\OpenClawWorkspaces\QQAgent\current_grid.json',
-        'overlay_image': r'D:\OpenClawWorkspaces\QQAgent\current_grid.png',
+        'grid_json': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\current_grid.json',
+        'overlay_image': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\current_grid.png',
     }
 
     with patch.object(runner, 'source_facts_for_capture', lambda _capture: (facts, visual_grid)):
@@ -3931,23 +3931,23 @@ def test_model_grid_image_keeps_clean_and_raw_capture_private() -> None:
 
 
 def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
-    capture_path = r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png'
+    capture_path = r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current.png'
     observed: list[str] = []
 
     def fake_visual_grid(path: str) -> dict:
         observed.append(path)
         return {
             'ok': True,
-            'grid_json': r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json',
-            'overlay_image': r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.png',
+            'grid_json': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_qqma_grid.json',
+            'overlay_image': r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_qqma_grid.png',
         }
 
     with patch.object(runner, '_visual_grid_for_screenshot', fake_visual_grid):
         facts, visual_grid = runner.source_facts_for_capture({'screenshot_path': capture_path})
 
     assert observed == [capture_path]
-    assert [fact['path'] for fact in facts] == ['/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current_qqma_grid.png']
-    assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current_qqma_grid.json'
+    assert [fact['path'] for fact in facts] == ['/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current_qqma_grid.png']
+    assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_qqma_grid.json'
 
 
 def test_catalog_submit_uses_air_mcp_and_retains_backend_session() -> None:
@@ -4262,7 +4262,7 @@ def test_catalog_forced_start_request_is_single_use() -> None:
 
 
 def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
-    with patch('qq_agent_service.app.model_backend.generate_reply', side_effect=AssertionError('must not submit')):
+    with patch('alyx_interaction_runtime.app.model_backend.generate_reply', side_effect=AssertionError('must not submit')):
         result = runner.resume_catalog_session('arsenal-catalog-update-resume-test')
 
     assert result == {
@@ -4313,10 +4313,10 @@ def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:
     with patch.object(qqma_recharge_login_worker.os, 'name', 'posix'), \
             patch.object(qqma_recharge_login_worker, 'Path', PurePosixPath):
         path = qqma_recharge_login_worker._local_artifact_path(
-            r'D:\OpenClawWorkspaces\QQAgent\artifacts\run\current.png'
+            r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current.png'
         )
 
-    assert str(path) == '/mnt/d/OpenClawWorkspaces/QQAgent/artifacts/run/current.png'
+    assert str(path) == '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current.png'
 
 
 def _synthetic_family_ocr_capture() -> dict:

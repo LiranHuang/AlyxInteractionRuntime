@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_persona_state_root
+from alyx_interaction_runtime.app.config_service import get_persona_state_root
 
 SCHEMA_VERSION = 'alyx_wardrobe_v2'
 OWNER_USER_ID = '534612161'

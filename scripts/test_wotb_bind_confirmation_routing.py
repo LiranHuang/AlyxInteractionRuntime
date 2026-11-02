@@ -7,7 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from qqa_plugin_sdk import PluginContext  # noqa: E402
+from alyx_plugin_sdk import PluginContext  # noqa: E402
 from plugins.wotb.plugin import WOTB_CHAT_GATE_BYPASS_OPERATION, WotbPlugin  # noqa: E402
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
@@ -16,8 +16,8 @@ def _chat_gate_bypass(plugin: WotbPlugin, text: str, *, help_command: object = F
     routed = plugin.on_message(PluginContext(
         content='',
         extras={
-            '_qqa_internal_operation': WOTB_CHAT_GATE_BYPASS_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': WOTB_CHAT_GATE_BYPASS_OPERATION,
+            '_alyx_internal_payload': {
                 'text': text,
                 'help_command': help_command,
                 'acl_command': acl_command,
@@ -32,15 +32,15 @@ def _chat_gate_bypass(plugin: WotbPlugin, text: str, *, help_command: object = F
 
 def main() -> None:
     assert wotb_stats.fetch_player_profile_frontend.__module__ == 'plugins.wotb.frontend_realtime'  # noqa: SLF001
-    assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_frontend_realtime.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime' / 'app' / 'wotb_frontend_realtime.py').exists()
 
     formatter_module_path = Path(wotb_stats.wotb_formatter.__file__).resolve()  # noqa: SLF001
     assert formatter_module_path == ROOT / 'plugins' / 'wotb' / 'formatter.py'
-    assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_formatter.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime' / 'app' / 'wotb_formatter.py').exists()
 
     pending_module_path = Path(wotb_stats.wotb_pending.__file__).resolve()  # noqa: SLF001
     assert pending_module_path == ROOT / 'plugins' / 'wotb' / 'pending.py'
-    assert not (ROOT / 'qq_agent_service' / 'app' / 'wotb_pending.py').exists()
+    assert not (ROOT / 'alyx_interaction_runtime' / 'app' / 'wotb_pending.py').exists()
 
     plugin = WotbPlugin()
     normal_chat = '可是军团群就是我的家，群友都是我的家人怎么办'

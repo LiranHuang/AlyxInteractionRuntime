@@ -10,7 +10,7 @@ from plugins.economy.state.merit_ledger import STATE_DIR, append_audit, append_j
 from plugins.economy.merit_products import get_product
 from plugins.economy.state.merit_economy import EconomyError, fund_receive_frozen_user, fund_receive_user
 from plugins.economy.state.merit_wallet import MeritError
-from qq_agent_service.app.time_service import beijing_iso
+from alyx_interaction_runtime.app.time_service import beijing_iso
 from plugins.economy.state.user_warehouse import item_category, item_label
 
 ORDERS_PATH = asset_service.LEGACY_ORDERS_PATH
@@ -59,13 +59,13 @@ def _history(order: dict[str, Any], event_type: str, operator_user_id: str | Non
 
 
 def _item_adds_for_product(product: dict[str, Any]) -> dict[str, int]:
-    if str(product.get('category') or '') != 'qqa_item':
+    if str(product.get('category') or '') != 'alyx_item':
         return {}
     item_key = str(product.get('item_key') or product.get('product_id') or '').strip()
     if not item_key:
         raise MeritOrderError('invalid item product')
     if ':' not in item_key:
-        item_key = f'qqa:{item_key}'
+        item_key = f'alyx:{item_key}'
     return {item_key: 1}
 
 
@@ -81,7 +81,7 @@ def deliver_auto_product(order: dict[str, Any], product: dict[str, Any]) -> str:
     category = str(product.get('category') or '')
     if category == 'llm_quota':
         raise MeritOrderError('Alyx 对话次数购买渠道已取消；普通群友当天第 1、6、11… 次 Alyx/QQMA 对话会自动扣除 1 功勋')
-    if category == 'qqa_item':
+    if category == 'alyx_item':
         item_key = next(iter(_item_adds_for_product(product).keys()))
         return f'已发放道具：{product.get("name") or item_label(item_key)}'
     return '自动交付完成'

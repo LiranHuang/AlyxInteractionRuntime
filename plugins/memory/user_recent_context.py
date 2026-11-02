@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_root
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.config_service import get_qqmanager_memory_root
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 
 MAX_TEXT_CHARS = 320
 MAX_IDENTITY_CHARS = 80

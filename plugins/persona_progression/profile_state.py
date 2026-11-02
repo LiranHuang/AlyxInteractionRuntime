@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from plugins.economy import cat_feeding
-from qq_agent_service.app.config_service import PROJECT_ROOT, get_persona_state_root
-from qq_agent_service.app.document_storage import (
+from alyx_interaction_runtime.app.config_service import get_persona_state_root, get_service_log_root
+from alyx_interaction_runtime.app.document_storage import (
     UserProfileDocumentLock,
     UserProfileStorageError,
     atomic_write_json_object,
@@ -22,7 +22,7 @@ from qq_agent_service.app.document_storage import (
 PERSONA_STATE_ROOT = get_persona_state_root()
 PROFILE_ROOT = PERSONA_STATE_ROOT / 'user_profile_v2'
 ARCHIVE_ROOT = PERSONA_STATE_ROOT / 'archive/user_profile_v2'
-LOG_PATH = PROJECT_ROOT / 'qq_agent_service/logs/qqagent.log'
+LOG_PATH = get_service_log_root() / 'alyx.log'
 V2_PROFILE_SCHEMA_VERSION = 'qqma_memory_v2_user_profile_v1'
 RUNTIME_PROFILE_SCHEMA_VERSION = 'qqma_user_profile_runtime_v1'
 RUNTIME_PROFILE_KEY = 'runtime_profile'

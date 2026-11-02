@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - title.customize
   - title.manage
-state_dir: qq_agent_service/state/plugins/title
+state_dir: plugins/title
 config:
   legacy_handler: plugins.title.runtime.try_handle
   scope:

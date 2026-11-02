@@ -453,14 +453,14 @@ describe("qqma recharge plugin metadata", () => {
 
   it("accepts the existing empty production config", () => {
     expect((configSchema as unknown as { additionalProperties: boolean }).additionalProperties).toBe(false);
-    expect(resolveRechargeConfig({}).qqagentActionUrl).toBe("http://127.0.0.1:18910/internal/qqma-recharge-action");
+    expect(resolveRechargeConfig({}).alyxActionUrl).toBe("http://127.0.0.1:18910/internal/qqma-recharge-action");
     expect(resolveRechargeConfig({}).arsenalCatalogActionUrl).toBe("http://127.0.0.1:18910/internal/arsenal-catalog-action");
     expect(resolveRechargeConfig({}).recordingProductUrl).toBe("http://127.0.0.1:18910/internal/recording-product");
     expect(resolveRechargeConfig({}).logoutTimeoutMs).toBe(DEFAULT_LOGOUT_TIMEOUT_MS);
   });
 
   it("returns a clear error for invalid required config", () => {
-    expect(() => resolveRechargeConfig({ qqagentActionUrl: "  " })).toThrow("qqma_recharge_action_missing_action_url");
+    expect(() => resolveRechargeConfig({ alyxActionUrl: "  " })).toThrow("qqma_recharge_action_missing_action_url");
     expect(() => resolveRechargeConfig({ timeoutMs: 0 })).toThrow("qqma_recharge_action_invalid_timeout_ms");
     expect(() => resolveRechargeConfig({ logoutTimeoutMs: 0 })).toThrow("qqma_recharge_action_invalid_logout_timeout_ms");
   });
@@ -637,7 +637,7 @@ describe("qqma recharge client", () => {
     expect(result).toMatchObject({ ok: true, dry_run: true, action: "waiting" });
   });
 
-  it("returns the QQAgent result for a successful HTTP response", async () => {
+  it("returns the AlyxInteractionRuntime result for a successful HTTP response", async () => {
     const fetchImpl = vi.fn(async () => response(200, { ok: true, result: { status: "store_page_action_executed" } }));
     const result = await runRechargeTool("scroll_store", { page_type: "shop_page", wheel_delta: -3, reason: "continue shop scan" }, {}, { fetchImpl });
     expect(result).toEqual({ status: "store_page_action_executed" });

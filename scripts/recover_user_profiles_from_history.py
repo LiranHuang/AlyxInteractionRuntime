@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.document_storage import (
+from alyx_interaction_runtime.app.document_storage import (
     UserProfileDocumentLock,
     atomic_write_json_object,
     read_json_object,

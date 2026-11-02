@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from plugins.persona_progression import profile_state as ups
-from qq_agent_service.app.document_storage import atomic_write_json_object, read_json_object
+from alyx_interaction_runtime.app.document_storage import atomic_write_json_object, read_json_object
 from scripts import recover_user_profiles_from_history as recovery
 
 
@@ -44,7 +44,7 @@ def main() -> None:
             "- [interest/neutral] 喜欢查看 WOTB 高伤战报 (confidence=0.76, evidence=2)\n",
             encoding="utf-8",
         )
-        log = root / "qqagent.log"
+        log = root / "alyx.log"
         log.write_text(
             "\n".join(
                 [

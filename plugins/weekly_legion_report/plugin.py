@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.weekly_legion_report import runtime as weekly_legion_report
 
 
@@ -46,9 +46,9 @@ class WeeklyLegionReportPlugin:
 
     def on_message(self, context: PluginContext) -> PluginResult:
         extras = context.extras if isinstance(context.extras, dict) else {}
-        operation = str(extras.get('_qqa_internal_operation') or '').strip()
+        operation = str(extras.get('_alyx_internal_operation') or '').strip()
         if operation == WEEKLY_MODEL_OUTPUT_OPERATION:
-            payload = extras.get('_qqa_internal_payload')
+            payload = extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             state = payload.get('state') if isinstance(payload.get('state'), dict) else None
             output_context = payload.get('context') if isinstance(payload.get('context'), dict) else {}
@@ -90,7 +90,7 @@ class WeeklyLegionReportPlugin:
             })
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'state': state}})
         if operation == WEEKLY_QQMA_TURN_POLICY_OPERATION:
-            payload = extras.get('_qqa_internal_payload')
+            payload = extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
             group_id = str(payload.get('group_id') or '').strip()
             text = f"{str(payload.get('content') or '')} {str(payload.get('raw_text') or '')}"

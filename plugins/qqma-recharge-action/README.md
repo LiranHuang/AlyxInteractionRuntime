@@ -1,17 +1,17 @@
 # QQMA Recharge Action
 
-OpenClaw tool plugin exposing QQAgent's stable `qqma_recharge_action` agent tool and the independent `arsenal_catalog_action` scan tool for QQMA-controlled arsenal catalog scans.
+OpenClaw tool plugin exposing AlyxInteractionRuntime's stable `qqma_recharge_action` agent tool and the independent `arsenal_catalog_action` scan tool for QQMA-controlled arsenal catalog scans.
 
 This package uses the public OpenClaw Plugin SDK entrypoint `openclaw/plugin-sdk/tool-plugin`. It does not import OpenClaw internal `dist` files.
 
-`qqma_recharge_action` forwards one bounded action to QQAgent's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from QQAgent. `arsenal_catalog_action` forwards scan movement to `/internal/arsenal-catalog-action`; its `recording_product` action forwards one product-detail fact record to `/internal/recording-product` and never clicks. Every action variant requires a non-empty `reason` describing the screenshot evidence and decision; the backend retains it in command history/audit artifacts. Tests mock all network calls.
+`qqma_recharge_action` forwards one bounded action to AlyxInteractionRuntime's local `/internal/qqma-recharge-action` endpoint and returns the JSON `result` object from AlyxInteractionRuntime. `arsenal_catalog_action` forwards scan movement to `/internal/arsenal-catalog-action`; its `recording_product` action forwards one product-detail fact record to `/internal/recording-product` and never clicks. Every action variant requires a non-empty `reason` describing the screenshot evidence and decision; the backend retains it in command history/audit artifacts. Tests mock all network calls.
 
 ## Release Runbook
 
 Use this sequence whenever the plugin source or `dist/` changes:
 
 ```bash
-cd /home/leon/OpenClawWorkspaces/QQAgent/plugins/qqma-recharge-action
+cd /home/leon/OpenClawWorkspaces/AlyxInteractionRuntime/plugins/qqma-recharge-action
 npm test
 npm run build
 npm run plugin:validate

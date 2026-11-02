@@ -10,9 +10,9 @@ sys.path.insert(0, str(ROOT))
 from scripts import help_plugin_test_support as _test_support  # noqa: F401,E402
 from plugins.wotb.plugin import WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION, WOTB_HANDLER_KEY, WotbPlugin  # noqa: E402
 from plugins.wotb import runtime as wotb_runtime  # noqa: E402
-from qqa_core.plugin_host import LoadedPlugin, PluginHost, build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginServices  # noqa: E402
-from qq_agent_service.app import router as router  # noqa: E402
+from alyx_plugin_runtime.plugin_host import LoadedPlugin, PluginHost, build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginManifest, PluginServices  # noqa: E402
+from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
 def _ctx() -> dict:
@@ -30,7 +30,7 @@ def _ctx() -> dict:
 
 def _framework_bridge(*, chat_gate: bool = False) -> FrameworkBridge:
     return FrameworkBridge(
-        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'qq_agent_service',
+        feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
@@ -184,15 +184,15 @@ def test_wotb_identity_gate_does_not_block_ordinary_qqma_turns() -> None:
     plugin.service.looks_like_command = lambda *_args: False
     plugin.service.chat_gate_identity_check = lambda *_args: (_ for _ in ()).throw(AssertionError('ordinary turn must not reach identity gate'))
     assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
-        '_qqa_internal_payload': ordinary,
+        '_alyx_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+        '_alyx_internal_payload': ordinary,
     })).to_legacy()['decision'] == {'outcome': 'pass'}
 
     plugin.service.looks_like_command = lambda *_args: True
     plugin.service.chat_gate_identity_check = lambda *_args: {'allowed': False, 'reply': '请先完成绑定喵。'}
     assert plugin.on_message(PluginContext(content='', extras={
-        '_qqa_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
-        '_qqa_internal_payload': {**ordinary, 'content': '@Alyx 我的战绩', 'mention_stripped_content': '我的战绩'},
+        '_alyx_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+        '_alyx_internal_payload': {**ordinary, 'content': '@Alyx 我的战绩', 'mention_stripped_content': '我的战绩'},
     })).to_legacy()['decision'] == {'outcome': 'handled', 'reply': '请先完成绑定喵。'}
 
 

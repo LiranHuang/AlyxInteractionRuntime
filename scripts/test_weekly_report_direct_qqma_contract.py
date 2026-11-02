@@ -45,7 +45,7 @@ def test_direct_qqma_contract_sends_original_image_and_only_requests_three_field
         ]
         prompt = captured["content"]
         assert "不裁图、不增强、不做 OCR 预识别" in prompt
-        assert "上传消息原文（未经 QQA 解析" in prompt and "B团进度" in prompt
+        assert "上传消息原文（未经 AIR 解析" in prompt and "B团进度" in prompt
         assert "HHC-Z" not in prompt
         assert "优先识别" in prompt and "x/10" in prompt
         assert "绝对不能把 x/7" in prompt

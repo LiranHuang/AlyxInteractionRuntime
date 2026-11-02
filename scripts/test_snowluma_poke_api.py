@@ -7,25 +7,25 @@ from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
+for path in (str(ROOT), str(ROOT / 'alyx_interaction_runtime')):
     while path in sys.path:
         sys.path.remove(path)
 sys.path.insert(0, str(ROOT))
-sys.path.insert(1, str(ROOT / 'qq_agent_service'))
+sys.path.insert(1, str(ROOT / 'alyx_interaction_runtime'))
 
 from fastapi.testclient import TestClient
-from qqa_core import PluginHost, load_plugin_manifests
-from qqa_plugin_sdk import PluginContext, PluginServices
-from qq_agent_service.app.snowluma_client import SnowlumaClientService
+from alyx_plugin_runtime import PluginHost, load_plugin_manifests
+from alyx_plugin_sdk import PluginContext, PluginServices
+from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
 
 
 def _load_runtime_main():
-    for path in (str(ROOT), str(ROOT / 'qq_agent_service')):
+    for path in (str(ROOT), str(ROOT / 'alyx_interaction_runtime')):
         while path in sys.path:
             sys.path.remove(path)
-    sys.path.insert(0, str(ROOT / 'qq_agent_service'))
+    sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
     sys.path.insert(0, str(ROOT))
-    module_name = 'qqa_app_main_for_poke_test'
+    module_name = 'alyx_app_main_for_poke_test'
     spec = importlib.util.spec_from_file_location(module_name, ROOT / 'app' / 'main.py')
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -90,7 +90,7 @@ def test_send_poke_uses_snowluma_private_api_without_group_id() -> None:
 
 
 def test_air_adapter_action_is_persistently_deduplicated(tmp_path, monkeypatch) -> None:
-    from qq_agent_service.app import outbound_service
+    from alyx_interaction_runtime.app import outbound_service
 
     calls: list[tuple[str, dict]] = []
     runtime = type('Runtime', (), {
@@ -183,7 +183,7 @@ def test_webhook_uses_bridge_self_id_when_event_omits_it() -> None:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
         bridge_trigger['self_id'] = '2267236706'
 
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', headers={'x-qqagent-transport': 'qqbot'}, json={
+        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', headers={'x-alyx-transport': 'qqbot'}, json={
             'post_type': 'notice',
             'notice_type': 'notify',
             'sub_type': 'poke',
@@ -372,8 +372,8 @@ def test_moderation_poke_audit_preserves_remote_failure_details() -> None:
         actions.get_snowluma_client = lambda: FakeClient()
         plugin = ModerationPlugin(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
         result = plugin.on_message(PluginContext(content='', extras={
-            '_qqa_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_qqa_internal_payload': {
+            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
+            '_alyx_internal_payload': {
                 'event': {'self_id': '2267236706', 'user_id': '534612161', 'group_id': '1072756612'},
                 'hook': 'notice.poke_self', 'transport': 'snowluma',
             },

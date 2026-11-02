@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE_ROOT = ROOT / 'qq_agent_service'
+SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE_ROOT)):
     while path in sys.path:
         sys.path.remove(path)
@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(SERVICE_ROOT))
 
 from fastapi.testclient import TestClient
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
 
 
 def run() -> dict:
@@ -30,8 +30,8 @@ def run() -> dict:
             out['failed_tests'].append({'name': name, 'error': str(exc)})
 
     m = importlib.import_module('app.main')
-    app_framework_bridge = importlib.import_module('qq_agent_service.app.framework_bridge')
-    router = importlib.import_module('qq_agent_service.app.router')
+    app_framework_bridge = importlib.import_module('alyx_interaction_runtime.app.framework_bridge')
+    router = importlib.import_module('alyx_interaction_runtime.app.router')
     join_plugin = importlib.import_module('plugins.join_workflows.plugin')
     poll_module = importlib.import_module('plugins.join_workflows.system_request_poll')
 
@@ -166,7 +166,7 @@ def run() -> dict:
             app_framework_bridge.active_qq_adapter_client = old_get
 
     def test_plugin_rejects_invalid_channel_without_external_approval() -> None:
-        from qqa_plugin_sdk import PluginContext
+        from alyx_plugin_sdk import PluginContext
 
         calls: list[str] = []
 
@@ -184,8 +184,8 @@ def run() -> dict:
             app_framework_bridge.active_qq_adapter_client = lambda: Client()
             plugin = join_plugin.JoinWorkflowsPlugin(services=PluginServices(framework=app_framework_bridge.build_framework_bridge()))
             result = plugin.on_message(PluginContext(content='', extras={
-                '_qqa_internal_operation': join_plugin.JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
-                '_qqa_internal_payload': {'event': {'flag': 'f1'}, 'hook': 'unexpected'},
+                '_alyx_internal_operation': join_plugin.JOIN_WORKFLOWS_FRIEND_REQUEST_APPROVAL_OPERATION,
+                '_alyx_internal_payload': {'event': {'flag': 'f1'}, 'hook': 'unexpected'},
             })).to_legacy()
             assert result is None, result
             assert calls == [], calls

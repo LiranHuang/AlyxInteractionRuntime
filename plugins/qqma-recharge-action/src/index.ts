@@ -66,7 +66,7 @@ export default defineToolPlugin({
     tool({
       name: TOOL_NAME,
       label: "QQMA Recharge Action",
-      description: "Execute exactly one bounded QQAgent recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
+      description: "Execute exactly one bounded AlyxInteractionRuntime recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
       parameters: ACTION_PARAMETERS,
       optional: true,
       factory: ({ config }) => {
@@ -74,7 +74,7 @@ export default defineToolPlugin({
           name: TOOL_NAME,
           label: "QQMA Recharge Action",
           catalogMode: "direct-only",
-          description: "Execute exactly one bounded QQAgent recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
+          description: "Execute exactly one bounded AlyxInteractionRuntime recharge action and return the fresh screenshot/result JSON for the next in-session decision.",
           parameters: ACTION_PARAMETERS,
           execute: async (_toolCallId, params, signal) => {
             signal?.throwIfAborted();

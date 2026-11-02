@@ -53,7 +53,7 @@ def test_one_air_service_exposes_exactly_two_listeners() -> None:
 def test_container_has_one_runtime_owner() -> None:
     entrypoint = (ROOT / "deploy/docker/entrypoint.sh").read_text(encoding="utf-8")
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "exec python3 -m qq_agent_service.app.container_runtime" in entrypoint
+    assert "exec python3 -m alyx_interaction_runtime.app.container_runtime" in entrypoint
     assert "air_mcp_token_required" in entrypoint
     assert "worker)" not in entrypoint
     assert "reconcile-account)" not in entrypoint
@@ -73,31 +73,47 @@ def test_container_persists_instance_state_and_logs() -> None:
     compose = _compose()
     air = compose["services"]["air"]
     mounts = air["volumes"]
-    assert "${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/opt/alyx/qq_agent_service/state" in mounts
-    assert "${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/opt/alyx/qq_agent_service/logs" in mounts
-    assert "${ALYX_AUDIT_LOG_ROOT_HOST:?set ALYX_AUDIT_LOG_ROOT_HOST}:/run/alyx/legacy-audit:ro" in mounts
-    assert "${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/openclaw/media" in mounts
-    assert "air-hot-state:/var/lib/alyx/hot" in mounts
-    assert "air-audit:/var/log/alyx/audit" in mounts
-    assert set(compose["volumes"]) == {"air-hot-state", "air-audit"}
+    expected = {
+        "${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/opt/alyx/runtime:ro",
+        "${ALYX_OPENCLAW_CONFIG_ROOT_HOST:?set ALYX_OPENCLAW_CONFIG_ROOT_HOST}:/opt/alyx/openclaw:ro",
+        "${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/var/lib/alyx/state",
+        "${ALYX_HOT_STATE_ROOT_HOST:?set ALYX_HOT_STATE_ROOT_HOST}:/var/lib/alyx/hot",
+        "${ALYX_SERVICE_LOG_ROOT_HOST:?set ALYX_SERVICE_LOG_ROOT_HOST}:/var/log/alyx/service",
+        "${ALYX_AUDIT_ROOT_HOST:?set ALYX_AUDIT_ROOT_HOST}:/var/log/alyx/audit",
+        "${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/media",
+        "${ALYX_ARTIFACT_ROOT_HOST:?set ALYX_ARTIFACT_ROOT_HOST}:/var/lib/alyx/artifacts",
+        "${ALYX_WINDOWS_RUNTIME_ROOT_HOST:?set ALYX_WINDOWS_RUNTIME_ROOT_HOST}:/opt/alyx/host-runtime:ro",
+        "${ALYX_RUNNER_REQUEST_ROOT_HOST:?set ALYX_RUNNER_REQUEST_ROOT_HOST}:/var/lib/alyx/host-runner/requests",
+    }
+    assert set(mounts) == expected
+    assert "volumes" not in compose
+    rendered = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert "${" not in rendered.replace("${ALYX_", "")
+    assert ":-./" not in rendered
+    assert "ALYX_LEGACY_" not in rendered
+    assert "ALYX_WINDOWS_REPO_ROOT" not in rendered
     assert air["environment"]["ALYX_TASK_DB_PATH"] == "/var/lib/alyx/hot/air_tasks.sqlite3"
-    assert air["environment"]["QQAGENT_AUDIT_PATH"] == "/var/log/alyx/audit/audit.jsonl"
+    assert air["environment"]["ALYX_AUDIT_PATH"] == "/var/log/alyx/audit/audit.jsonl"
+    assert air["environment"]["ALYX_STATE_ROOT"] == "/var/lib/alyx/state"
+    assert air["environment"]["ALYX_SERVICE_LOG_ROOT"] == "/var/log/alyx/service"
+    assert air["environment"]["ALYX_ARTIFACT_ROOT"] == "/var/lib/alyx/artifacts"
 
 
 def test_hot_state_paths_are_environment_owned(monkeypatch, tmp_path) -> None:
-    from qq_agent_service.app import air_task_runtime, audit_logger
+    _prepare_openclaw_env(monkeypatch, tmp_path)
+    from alyx_interaction_runtime.app import air_task_runtime, audit_logger
 
     task_path = tmp_path / "hot" / "tasks.sqlite3"
     audit_path = tmp_path / "audit" / "audit.jsonl"
     monkeypatch.setenv("ALYX_TASK_DB_PATH", str(task_path))
-    monkeypatch.setenv("QQAGENT_AUDIT_PATH", str(audit_path))
+    monkeypatch.setenv("ALYX_AUDIT_PATH", str(audit_path))
     assert air_task_runtime.default_task_database_path() == task_path
     assert audit_logger.default_audit_path() == audit_path
 
 
 def test_mcp_is_official_authenticated_and_not_a_private_dsh_protocol() -> None:
     requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    source = (ROOT / "qq_agent_service/app/air_mcp.py").read_text(encoding="utf-8")
+    source = (ROOT / "alyx_interaction_runtime/app/air_mcp.py").read_text(encoding="utf-8")
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     assert "mcp>=2,<3" in requirements
     assert "from mcp.server import MCPServer" in source
@@ -110,7 +126,7 @@ def test_mcp_is_official_authenticated_and_not_a_private_dsh_protocol() -> None:
 
 def test_retired_memory_plugin_is_not_shipped_or_configured() -> None:
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
-    plugin_config = (ROOT / "qq_agent_service/config/plugins.yaml").read_text(encoding="utf-8")
+    plugin_config = (ROOT / "alyx_interaction_runtime/config/plugins.yaml").read_text(encoding="utf-8")
     template = ROOT / "release/alyx-runtime/templates/alyx-runtime.runtime-config.yaml.template"
     template_text = template.read_text(encoding="utf-8")
     assert "plugins/memory/" in dockerignore
@@ -130,7 +146,7 @@ def test_retired_memory_plugin_is_not_shipped_or_configured() -> None:
 def test_selected_agent_owns_its_session_keys_and_model_policy(monkeypatch, tmp_path) -> None:
     import pytest
     path = _prepare_openclaw_env(monkeypatch, tmp_path)
-    from qq_agent_service.app import config_service, qqma_session_routes
+    from alyx_interaction_runtime.app import config_service, qqma_session_routes
 
     path.write_text(json.dumps({"agents": {"entries": {
         "qqmanageragent": {"modelPolicy": {"allow": ["first/model"]}, "model": {"primary": "first/model"}},
@@ -141,8 +157,8 @@ def test_selected_agent_owns_its_session_keys_and_model_policy(monkeypatch, tmp_
     monkeypatch.setattr(config_service, "get_feature_config", lambda name: agent if name == "agent_runtime" else {})
     assert config_service.get_active_chat_agent_id() == "leonyellow"
     monkeypatch.setattr(config_service, "load_runtime_config", lambda: {})
-    monkeypatch.setattr(config_service, "SERVICE_ROOT", tmp_path / "service")
-    assert config_service.get_external_dependency_roots()["memory_root"] == tmp_path / "service/state/plugins/memory/agents/leonyellow/memory"
+    dependency_roots = config_service.get_external_dependency_roots()
+    assert dependency_roots["memory_root"].parts[-4:] == ("agents", "leonyellow", "workspace", "memory")
     assert config_service.available_qqma_models() == ["second/model", "second/new"]
     assert config_service.set_qqma_primary_model("second/new")
     entries = json.loads(path.read_text(encoding="utf-8"))["agents"]["entries"]
@@ -160,8 +176,8 @@ def test_selected_agent_owns_its_session_keys_and_model_policy(monkeypatch, tmp_
 
 def test_snowluma_lifecycle_rejects_cross_account(monkeypatch, tmp_path) -> None:
     _prepare_openclaw_env(monkeypatch, tmp_path)
-    from qq_agent_service.app import snowluma_account_lifecycle as lifecycle
-    from qq_agent_service.app import snowluma_account_runtime
+    from alyx_interaction_runtime.app import snowluma_account_lifecycle as lifecycle
+    from alyx_interaction_runtime.app import snowluma_account_runtime
 
     state_path = tmp_path / "snowluma_active_account.json"
     monkeypatch.setattr(lifecycle, "STATE_PATH", state_path)

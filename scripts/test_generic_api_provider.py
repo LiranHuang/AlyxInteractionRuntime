@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qq_agent_service.app import generic_api_provider as provider
+from alyx_interaction_runtime.app import generic_api_provider as provider
 
 
 class FakeResponse:

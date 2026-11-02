@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-STICKER_ROOT = (PROJECT_ROOT / 'qq_agent_service' / 'assets' / 'stickers').resolve()
+STICKER_ROOT = (PROJECT_ROOT / 'alyx_interaction_runtime' / 'assets' / 'stickers').resolve()
 MANIFEST_PATH = STICKER_ROOT / 'manifest.json'
 
 

@@ -15,7 +15,7 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ups.PROFILE_ROOT = root / "profiles"
-            ups.LOG_PATH = root / "qqagent.log"
+            ups.LOG_PATH = root / "alyx.log"
             ups.PROFILE_ROOT.mkdir(parents=True)
 
             broken = ups.PROFILE_ROOT / "343282863.json"

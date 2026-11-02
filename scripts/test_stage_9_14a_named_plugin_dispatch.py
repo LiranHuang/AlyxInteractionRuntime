@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from qqa_core import PluginHost, PluginRuntime
-from qqa_core.plugin_host import LoadedPlugin
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
+from alyx_plugin_runtime import PluginHost, PluginRuntime
+from alyx_plugin_runtime.plugin_host import LoadedPlugin
+from alyx_plugin_sdk import PluginContext, PluginManifest, PluginResult, PluginServices
 
 
 def _loaded(name: str, instance: object) -> LoadedPlugin:
@@ -83,7 +83,7 @@ def test_named_dispatch_errors_follow_normal_audit_policy() -> None:
 
 
 def test_router_has_no_direct_all_members_counter_runtime_dependency() -> None:
-    router = ROOT / 'qq_agent_service/app/router.py'
+    router = ROOT / 'alyx_interaction_runtime/app/router.py'
     tree = ast.parse(router.read_text(encoding='utf-8'))
     imports = [
         alias.name if isinstance(node, ast.Import) else str(node.module or '')

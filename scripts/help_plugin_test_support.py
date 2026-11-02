@@ -26,7 +26,7 @@ os.environ.update({
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
 
-from qqa_plugin_sdk import FrameworkBridge, PluginServices
+from alyx_plugin_sdk import FrameworkBridge, PluginServices
 from plugins.pocket_palou import runtime as pocket_palou
 
 
@@ -35,7 +35,7 @@ def help_services(*, system_masters: set[str] | None = None) -> PluginServices:
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {},
         project_root=ROOT,
-        service_root=ROOT / 'qq_agent_service',
+        service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: str(value),
         audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: str(value),

@@ -8,7 +8,7 @@ import * as projection from '../../plugins/qqma-recharge-action/dist/result-proj
 import { createArsenalExecutor, createArsenalImageLoader, createArsenalRenderer, installArsenalTools } from './dsh_arsenal_tools.mjs';
 
 test('image loader admits only existing images below configured real roots', async () => {
-  const root = fileURLToPath(new URL('../../qq_agent_service/static/join/', import.meta.url));
+  const root = fileURLToPath(new URL('../../alyx_interaction_runtime/static/join/', import.meta.url));
   const image = path.join(root, 'main_group_111840729_qr.jpg');
   const load = createArsenalImageLoader({ roots: [root] });
   const result = await load(image);
@@ -101,7 +101,7 @@ test('authorized DSH calls reuse the existing AIR client and action routes', asy
     requests.push({ url, body: JSON.parse(options.body) });
     return { ok: true, async json() { return { result: { ok: true, status: 'waiting' } }; } };
   };
-  const config = { qqagentActionUrl: 'http://127.0.0.1/recharge', arsenalCatalogActionUrl: 'http://127.0.0.1/catalog', recordingProductUrl: 'http://127.0.0.1/record' };
+  const config = { alyxActionUrl: 'http://127.0.0.1/recharge', arsenalCatalogActionUrl: 'http://127.0.0.1/catalog', recordingProductUrl: 'http://127.0.0.1/record' };
   const execute = createArsenalExecutor({ client, config, fetchImpl });
   const dispose = installArsenalTools({ agent, contract, authorize: async () => true, execute,
     renderResult: async ({ result }) => [{ type: 'text', text: JSON.stringify(result) }] });
@@ -114,7 +114,7 @@ test('authorized DSH calls reuse the existing AIR client and action routes', asy
   const { action: _action, ...recordPayload } = record;
   assert.deepEqual(requests, [
     { url: config.arsenalCatalogActionUrl, body: args },
-    { url: config.qqagentActionUrl, body: args },
+    { url: config.alyxActionUrl, body: args },
     { url: config.recordingProductUrl, body: recordPayload },
   ]);
   dispose();

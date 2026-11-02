@@ -9,7 +9,7 @@ from plugins.arsenal import (
     qqma_recharge_runner_launcher,
     qqma_recharge_session_lifecycle,
 )
-from qq_agent_service.app.audit_logger import audit
+from alyx_interaction_runtime.app.audit_logger import audit
 
 
 AUTONOMOUS_FULL_RECHARGE_FLOW = 'autonomous_full_recharge_flow'

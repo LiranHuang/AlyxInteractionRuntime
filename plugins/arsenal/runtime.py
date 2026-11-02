@@ -8,21 +8,22 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
+from alyx_interaction_runtime.app.acl import is_deputy_or_above, is_leader_or_above, is_system_master, role_members
 from plugins.arsenal import arsenal_catalog, arsenal_orders, qqma_recharge_queue, qqma_recharge_session_lifecycle
 from plugins.economy.state import asset_service
 from plugins.arsenal import giftcard_market as arsenal_giftcard_market
 from plugins.economy.state.merit_economy import EconomyError, fund_grant_user
-from qq_agent_service.app.config_service import get_arsenal_knowledge_root
-from qq_agent_service.app.time_service import beijing_iso, berlin_now
-from qq_agent_service.app.outbound_service import send_private_file, send_private_reply
+from alyx_interaction_runtime.app.config_service import get_arsenal_knowledge_root
+from alyx_interaction_runtime.app.time_service import beijing_iso, berlin_now
+from alyx_interaction_runtime.app.outbound_service import send_private_file, send_private_reply
+from alyx_interaction_runtime.app.config_service import get_state_root
 from plugins.help import runtime as help_command
 from plugins.economy import runtime_merit as merit_system
 
 MERIT_RECHARGE_CNY_OPTIONS = (5, 10, 20, 50, 100)
 GIFTCARD_COMMANDS = ('礼品卡比价', '刷新礼品卡比价', '礼品卡比价源')
 MASTER_COMMANDS = ('军火库订单', '确认收款', '开始处理', '完成订单', '驳回付款', '取消订单', '清除凭据', '查看订单', *GIFTCARD_COMMANDS)
-QQA_FRONTEND_RECHARGE_FLOW_MODE = qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
+AIR_FRONTEND_RECHARGE_FLOW_MODE = qqma_recharge_queue.QQMA_INTERVENTION_RECHARGE_FLOW
 _WOTB_SERVICE: Any | None = None
 
 
@@ -32,7 +33,7 @@ def configure_wotb_service(service: Any | None) -> None:
 
 
 def _frontend_recharge_flow_mode() -> str:
-    return qqma_recharge_queue.normalize_recharge_flow_mode(QQA_FRONTEND_RECHARGE_FLOW_MODE)
+    return qqma_recharge_queue.normalize_recharge_flow_mode(AIR_FRONTEND_RECHARGE_FLOW_MODE)
 
 
 def _frontend_recharge_flow_label() -> str:
@@ -42,9 +43,10 @@ AUTO_PAYMENT_CONFIRM_WINDOW_LABEL = '24小时自动确认收款'
 QQMA_KNOWLEDGE_BASE_ROOT = get_arsenal_knowledge_root()
 CREED_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团信条'
 CHRONICLE_DIR = QQMA_KNOWLEDGE_BASE_ROOT / '军团编年史'
-LEGION_GIFT_CODE_PATH = asset_service.STATE_DIR / 'legion_gift_codes.json'
-LEGION_GIFT_CODE_LOCK_PATH = asset_service.STATE_DIR / 'legion_gift_codes.lock'
-PRIVATE_DOCUMENT_DIR = asset_service.STATE_DIR / 'private_documents'
+ARSENAL_STATE_ROOT = get_state_root() / 'merit'
+LEGION_GIFT_CODE_PATH = ARSENAL_STATE_ROOT / 'legion_gift_codes.json'
+LEGION_GIFT_CODE_LOCK_PATH = ARSENAL_STATE_ROOT / 'legion_gift_codes.lock'
+PRIVATE_DOCUMENT_DIR = ARSENAL_STATE_ROOT / 'private_documents'
 LEGION_GIFT_CODES = {
     'ILOVEALYX': {'amount': 50, 'label': 'ILOVEALYX', 'enabled': True},
 }
@@ -510,7 +512,7 @@ def _clear_session(user_id: str) -> None:
 
 class _GiftCodeLock:
     def __enter__(self):
-        asset_service.STATE_DIR.mkdir(parents=True, exist_ok=True)
+        ARSENAL_STATE_ROOT.mkdir(parents=True, exist_ok=True)
         self._fh = LEGION_GIFT_CODE_LOCK_PATH.open('a+', encoding='utf-8')
         fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
         return self

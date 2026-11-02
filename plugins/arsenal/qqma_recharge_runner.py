@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from qq_agent_service.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES
+from alyx_interaction_runtime.app.qqma_desktop_action_contract import PUBLIC_PAGE_TYPES
+from alyx_interaction_runtime.app.config_service import get_artifact_root
 
 from plugins.arsenal.qqma_recharge_order_flow import (
     SCREEN_MACROS,
@@ -21,8 +22,8 @@ from plugins.arsenal.qqma_recharge_main_control_rules import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DISPATCH_OVERRIDE_ENV = 'QQMA_RECHARGE_DISPATCH_OVERRIDE_PATH'
-QQAGENT_ROOT = REPO_ROOT
-RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts/qqma_recharge_runs'
+ALYX_ROOT = REPO_ROOT
+RUN_ARTIFACT_ROOT = get_artifact_root() / 'qqma_recharge_runs'
 QQMA_VISIBLE_COMMANDS = (
     'dismiss_popup',
     'retry_server_connect',
@@ -197,13 +198,13 @@ def build_runner_control_contract(task_id: str, source_order_id: str) -> dict[st
         'runner_role': 'login_preparer_and_tool_host',
         'source_order_id': str(source_order_id or ''),
         'event_path': str(paths['event']),
-        'qqma_recharge_tool': str(QQAGENT_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
+        'qqma_recharge_tool': str(ALYX_ROOT / 'scripts' / 'qqma_recharge_tool.py'),
         'command_history_dir': str(paths['command_history']),
         'page_fact_path': str(paths['page_fact']),
         'flow_state_path': str(paths['flow_state']),
         'store_action_result_path': str(paths['store_action_result']),
         'intervention_report_path': str(paths['intervention_report']),
-        'purchase_planner_script': str(QQAGENT_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
+        'purchase_planner_script': str(ALYX_ROOT / 'scripts/steam_wotb_purchase_planner.py'),
         'allowed_commands': list(QQMA_VISIBLE_COMMANDS),
         'payment_gate_policy': 'runner_local_first_with_qqma_intervention_payment_gate',
         'autonomous_full_recharge_flow': build_autonomous_full_recharge_flow(),

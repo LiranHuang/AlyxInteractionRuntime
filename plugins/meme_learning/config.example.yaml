@@ -14,4 +14,4 @@ feedback:
   auto_promote_score: 3
 
 outputs:
-  persona_memes_path: qq_agent_service/state/plugins/meme_learning/PERSONA_MEMES.md
+  persona_memes_path: plugins/meme_learning/PERSONA_MEMES.md

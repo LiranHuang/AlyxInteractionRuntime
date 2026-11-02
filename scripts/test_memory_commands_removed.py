@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from scripts.help_plugin_test_support import help_services
-from qq_agent_service.app.manager_client import classify_task_type
+from alyx_interaction_runtime.app.manager_client import classify_task_type
 from plugins.help import policy
 
 
@@ -12,7 +12,7 @@ def test_memory_words_route_as_normal_chat_or_safe_other_task() -> None:
     assert classify_task_type('重建知识库索引') == 'chat'
 
 
-def test_help_no_longer_advertises_qqa_memory_commands() -> None:
+def test_help_no_longer_advertises_alyx_memory_commands() -> None:
     services = help_services()
     basic, _ = policy.get_help_reply('help 展开', '534612161', services)
     master, _ = policy.get_help_reply('help master 534612161 展开', '534612161', services)
@@ -27,5 +27,5 @@ def test_help_no_longer_advertises_qqa_memory_commands() -> None:
 
 if __name__ == '__main__':
     test_memory_words_route_as_normal_chat_or_safe_other_task()
-    test_help_no_longer_advertises_qqa_memory_commands()
-    print('OK: QQA memory commands removed')
+    test_help_no_longer_advertises_alyx_memory_commands()
+    print('OK: AIR memory commands removed')

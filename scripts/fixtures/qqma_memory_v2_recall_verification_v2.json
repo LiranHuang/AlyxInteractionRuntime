@@ -449,7 +449,7 @@
     {
       "id": "qqma260-008",
       "category": "direct_exact",
-      "query": "谁维护 QQAgent",
+      "query": "谁维护 AlyxInteractionRuntime",
       "group_id": "g1",
       "expected_ids": [
         "qqma260-008-target"
@@ -470,7 +470,7 @@
       "documents": [
         {
           "id": "qqma260-008-target",
-          "text": "我负责维护 QQAgent。",
+          "text": "我负责维护 AlyxInteractionRuntime。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -497,7 +497,7 @@
         },
         {
           "id": "qqma260-008-g2",
-          "text": "我负责维护 QQAgent。",
+          "text": "我负责维护 AlyxInteractionRuntime。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",
@@ -1649,7 +1649,7 @@
     {
       "id": "qqma260-028",
       "category": "paraphrase",
-      "query": "QQAgent 的维护人是谁",
+      "query": "AlyxInteractionRuntime 的维护人是谁",
       "group_id": "g1",
       "expected_ids": [
         "qqma260-028-target"
@@ -1670,7 +1670,7 @@
       "documents": [
         {
           "id": "qqma260-028-target",
-          "text": "QQAgent 的维护工作由他负责。",
+          "text": "AlyxInteractionRuntime 的维护工作由他负责。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -1697,7 +1697,7 @@
         },
         {
           "id": "qqma260-028-g2",
-          "text": "QQAgent 的维护工作由他负责。",
+          "text": "AlyxInteractionRuntime 的维护工作由他负责。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",
@@ -2849,7 +2849,7 @@
     {
       "id": "qqma260-048",
       "category": "indirect_implication",
-      "query": "遇到 QQAgent 问题找谁",
+      "query": "遇到 AlyxInteractionRuntime 问题找谁",
       "group_id": "g1",
       "expected_ids": [
         "qqma260-048-target"
@@ -2870,7 +2870,7 @@
       "documents": [
         {
           "id": "qqma260-048-target",
-          "text": "QQAgent 的故障通常由他负责排查。",
+          "text": "AlyxInteractionRuntime 的故障通常由他负责排查。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -2897,7 +2897,7 @@
         },
         {
           "id": "qqma260-048-g2",
-          "text": "QQAgent 的故障通常由他负责排查。",
+          "text": "AlyxInteractionRuntime 的故障通常由他负责排查。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",
@@ -4070,7 +4070,7 @@
       "documents": [
         {
           "id": "qqma260-068-target",
-          "text": "QQAgent 我在维护。",
+          "text": "AlyxInteractionRuntime 我在维护。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -4097,7 +4097,7 @@
         },
         {
           "id": "qqma260-068-g2",
-          "text": "QQAgent 我在维护。",
+          "text": "AlyxInteractionRuntime 我在维护。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",
@@ -5249,7 +5249,7 @@
     {
       "id": "qqma260-088",
       "category": "owner_profile",
-      "query": "谁是 QQAgent 维护者",
+      "query": "谁是 AlyxInteractionRuntime 维护者",
       "group_id": "g1",
       "expected_ids": [
         "qqma260-088-target"
@@ -5270,7 +5270,7 @@
       "documents": [
         {
           "id": "qqma260-088-target",
-          "text": "主人是 QQAgent 的维护者。",
+          "text": "主人是 AlyxInteractionRuntime 的维护者。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -5297,7 +5297,7 @@
         },
         {
           "id": "qqma260-088-g2",
-          "text": "主人是 QQAgent 的维护者。",
+          "text": "主人是 AlyxInteractionRuntime 的维护者。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",
@@ -7250,7 +7250,7 @@
       "documents": [
         {
           "id": "qqma260-121-target",
-          "text": "Alyx 负责和我一起审查 QQAgent 的变更。",
+          "text": "Alyx 负责和我一起审查 AlyxInteractionRuntime 的变更。",
           "group_id": "g1",
           "subject_user_id": "u1",
           "scope": "group",
@@ -7277,7 +7277,7 @@
         },
         {
           "id": "qqma260-121-g2",
-          "text": "Alyx 负责和我一起审查 QQAgent 的变更。",
+          "text": "Alyx 负责和我一起审查 AlyxInteractionRuntime 的变更。",
           "group_id": "g2",
           "subject_user_id": "u1",
           "scope": "group",

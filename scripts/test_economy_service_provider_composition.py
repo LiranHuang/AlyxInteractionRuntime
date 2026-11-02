@@ -7,9 +7,9 @@ import tempfile
 import types
 from pathlib import Path
 
-from qqa_core.plugin_host import PluginHost
-from qqa_plugin_sdk.economy import EconomyService
-from qqa_plugin_sdk import PluginManifest, PluginServices
+from alyx_plugin_runtime.plugin_host import PluginHost
+from alyx_plugin_sdk.economy import EconomyService
+from alyx_plugin_sdk import PluginManifest, PluginServices
 
 
 class _Provider:
@@ -155,7 +155,7 @@ def test_actual_economy_plugin_exposes_the_typed_provider() -> None:
 
 
 def test_memory_plugin_exposes_typed_provider_without_core_adapter() -> None:
-    from qqa_plugin_sdk.memory import MemoryService
+    from alyx_plugin_sdk.memory import MemoryService
     from plugins.memory.plugin import MemoryPlugin
 
     plugin = MemoryPlugin(config={}, services=PluginServices())
@@ -190,9 +190,9 @@ def test_memory_provider_forwards_recent_context_to_its_owner(monkeypatch) -> No
 
 def test_core_dispatch_no_longer_owns_domain_adapters() -> None:
     root = Path(__file__).resolve().parents[1]
-    dispatch = (root / 'qq_agent_service/app/plugin_dispatch.py').read_text(encoding='utf-8')
+    dispatch = (root / 'alyx_interaction_runtime/app/plugin_dispatch.py').read_text(encoding='utf-8')
     assert 'EconomyServiceAdapter' not in dispatch
-    assert not (root / 'qq_agent_service/app/plugin_service_adapters.py').exists()
+    assert not (root / 'alyx_interaction_runtime/app/plugin_service_adapters.py').exists()
 
 
 if __name__ == '__main__':

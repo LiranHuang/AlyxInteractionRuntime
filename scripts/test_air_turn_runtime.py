@@ -49,7 +49,7 @@ def test_graceful_shutdown_has_bounded_wait() -> None:
 
 
 def test_unstarted_inbound_reservation_is_safely_released_for_retry() -> None:
-    from qq_agent_service.app import inbound_dedupe_service as dedupe
+    from alyx_interaction_runtime.app import inbound_dedupe_service as dedupe
 
     state = {}
     entry = {'scene': 'group', 'user_id': '1001', 'group_id': '12345',
@@ -68,7 +68,7 @@ def test_unstarted_inbound_reservation_is_safely_released_for_retry() -> None:
 
 
 def test_inbound_reservations_keep_duplicate_admission_atomic() -> None:
-    from qq_agent_service.app import inbound_dedupe_service as dedupe
+    from alyx_interaction_runtime.app import inbound_dedupe_service as dedupe
 
     state, results = {}, []
     barrier = threading.Barrier(2)

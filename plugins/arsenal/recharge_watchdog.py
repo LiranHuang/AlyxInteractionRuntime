@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from plugins.arsenal import arsenal_orders
-from qq_agent_service.app.audit_logger import audit
+from alyx_interaction_runtime.app.audit_logger import audit
+from alyx_interaction_runtime.app.config_service import get_artifact_root, get_state_root
 
 
-QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-RUN_ARTIFACT_ROOT = QQAGENT_ROOT / 'artifacts' / 'qqma_recharge_runs'
-STATE_PATH = QQAGENT_ROOT / 'qq_agent_service' / 'state' / 'qqma_recharge_watchdog.json'
+ALYX_ROOT = Path(__file__).resolve().parents[2]
+RUN_ARTIFACT_ROOT = get_artifact_root() / 'qqma_recharge_runs'
+STATE_PATH = get_state_root() / 'qqma_recharge_watchdog.json'
 IDLE_SLA_SECONDS = 45
 FIRST_ACTION_IDLE_SLA_SECONDS = 15
 REPOKE_SECONDS = 45

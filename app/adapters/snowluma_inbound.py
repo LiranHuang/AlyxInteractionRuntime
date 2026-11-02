@@ -9,7 +9,7 @@ import re
 import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_seconds
 
 
@@ -253,7 +253,7 @@ def format_group_reply(
 def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[str, Any]:
     """Translate one admitted provider event into the canonical envelope."""
 
-    transport = str(event.get('_qqa_transport') or 'snowluma').strip().lower()
+    transport = str(event.get('_alyx_transport') or 'snowluma').strip().lower()
     if transport not in {'snowluma', 'qqbot'}:
         transport = 'snowluma'
     message_type = event.get('message_type', 'unknown')
@@ -279,7 +279,7 @@ def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[s
             break
 
     return {
-        'message_id': raw_message_id or f"qqa-in-{uuid.uuid4()}",
+        'message_id': raw_message_id or f"alyx-in-{uuid.uuid4()}",
         'direction': 'inbound',
         'source': {'system': transport, 'adapter': f'{transport}_adapter', 'route_key': route_key},
         'target': {'system': 'openclaw', 'agent_id': 'a11_task_decomposer'},
@@ -309,11 +309,11 @@ def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[s
             'sender_title': sender_title,
             'raw_message': raw_message,
             'transport': transport,
-            'native_user_id': str(event.get('_qqa_native_user_id') or ''),
-            'native_group_id': str(event.get('_qqa_native_group_id') or ''),
-            'native_account_id': str(event.get('_qqa_account_id') or ''),
-            'explicitly_mentioned': bool(event.get('_qqa_explicitly_mentioned', False)),
-            'identity_trusted': bool(event.get('_qqa_identity_trusted', False)),
+            'native_user_id': str(event.get('_alyx_native_user_id') or ''),
+            'native_group_id': str(event.get('_alyx_native_group_id') or ''),
+            'native_account_id': str(event.get('_alyx_account_id') or ''),
+            'explicitly_mentioned': bool(event.get('_alyx_explicitly_mentioned', False)),
+            'identity_trusted': bool(event.get('_alyx_identity_trusted', False)),
         },
     }
 
@@ -352,7 +352,7 @@ def admit_snowluma_inbound(
                 reason=str(account_error), account_generation=account_generation,
                 diagnostics=MappingProxyType(diagnostics),
             )
-        event['_qqa_snowluma_account_generation'] = account_generation
+        event['_alyx_snowluma_account_generation'] = account_generation
 
     if transport == 'snowluma' and is_stale_replay_message(
         event,

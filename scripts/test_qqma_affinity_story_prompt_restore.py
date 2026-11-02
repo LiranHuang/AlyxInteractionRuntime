@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from plugins.persona_progression.plugin import PersonaProgressionPlugin, QQMA_PROMPT_FRAGMENTS_OPERATION
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_sdk import PluginContext
 
 
 def _payload() -> dict:
@@ -50,8 +50,8 @@ def _payload() -> dict:
 
 def _relationship_prompt_lines(payload: dict, *, current_text: str) -> list[str]:
     decision = PersonaProgressionPlugin().on_message(PluginContext.from_legacy('', {
-        '_qqa_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
-        '_qqa_internal_payload': {
+        '_alyx_internal_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
+        '_alyx_internal_payload': {
             'task_type': str(payload.get('task_type') or 'chat'),
             'current_text': current_text,
             'user_id': str(payload.get('user_id') or ''),

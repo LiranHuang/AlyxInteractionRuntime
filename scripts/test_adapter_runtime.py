@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / 'qq_agent_service'
+SERVICE = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE)):
     while path in sys.path:
         sys.path.remove(path)
@@ -50,7 +50,7 @@ from app.adapter_runtime import (
     build_qq_adapter_runtime,
     register_active_qq_adapter_runtime,
 )
-from qq_agent_service.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 from app.adapters.snowluma_adapter import build_snowluma_action_dispatcher
 
 
@@ -104,7 +104,7 @@ def test_active_runtime_requires_explicit_registration() -> None:
 
 def test_adapter_identity_tracks_active_account_without_local_fallback() -> None:
     from unittest.mock import patch
-    from qq_agent_service.app import snowluma_account_runtime as accounts
+    from alyx_interaction_runtime.app import snowluma_account_runtime as accounts
     active = {'ids': {'10001'}}
     with patch.object(accounts, 'bot_user_ids', lambda: set(active['ids'])):
         runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None, adapter_id='snowluma')
@@ -165,8 +165,8 @@ def test_instance_environment_separates_snowluma_credentials() -> None:
             encoding='utf-8',
         )
         runtime = build_qq_adapter_runtime(public_asset_url_resolver=lambda _path, _base: None)
-        from qq_agent_service.app.snowluma_client import SnowlumaClientService
-        from qq_agent_service.app.snowluma_account_lifecycle import snowluma_connection
+        from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
+        from alyx_interaction_runtime.app.snowluma_account_lifecycle import snowluma_connection
         assert runtime.auth.token == 'instance-webhook-token'
         client = SnowlumaClientService()
         assert client.snowluma_onebot_base == 'http://snowluma.invalid'

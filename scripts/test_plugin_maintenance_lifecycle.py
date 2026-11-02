@@ -48,13 +48,13 @@ from plugins.pocket_palou.plugin import (
     POCKET_PALOU_MAINTENANCE_STOP_OPERATION,
     PocketPalouPlugin,
 )
-from qqa_core import PluginHost, load_plugin_manifests
-from qqa_core.plugin_host import LoadedPlugin
-from qqa_plugin_sdk import PluginContext
+from alyx_plugin_runtime import PluginHost, load_plugin_manifests
+from alyx_plugin_runtime.plugin_host import LoadedPlugin
+from alyx_plugin_sdk import PluginContext
 
 
 def _operation(name: str) -> PluginContext:
-    return PluginContext.from_legacy('', {'_qqa_internal_operation': name})
+    return PluginContext.from_legacy('', {'_alyx_internal_operation': name})
 
 
 def _exercise(plugin, start_operation: str, stop_operation: str, callback_name: str) -> None:
@@ -91,7 +91,7 @@ def test_business_plugins_own_their_periodic_maintenance() -> None:
 def test_manifests_declare_plugin_owned_lifecycles() -> None:
     manifests = {
         item.name: item
-        for item in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
+        for item in load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
     }
     expected = {
         'economy': (ECONOMY_MAINTENANCE_START_OPERATION, ECONOMY_MAINTENANCE_STOP_OPERATION),
@@ -108,7 +108,7 @@ def test_manifests_declare_plugin_owned_lifecycles() -> None:
 def test_air_plugin_runtime_dispatches_business_lifecycles() -> None:
     manifests = {
         item.name: item
-        for item in load_plugin_manifests(ROOT / 'qq_agent_service' / 'config' / 'plugins.yaml')
+        for item in load_plugin_manifests(ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml')
         if item.name in {'economy', 'farm', 'pocket_palou'}
     }
     plugins = {

@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-QQAGENT_ROOT = Path("/home/leon/OpenClawWorkspaces/QQAgent")
-ROUTE_MAP_PATH = QQAGENT_ROOT / "qq_agent_service" / "state" / "openclaw_sessions.json"
+ALYX_ROOT = Path("/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime")
+ROUTE_MAP_PATH = ALYX_ROOT / "alyx_interaction_runtime" / "state" / "openclaw_sessions.json"
 SESSION_STORE_PATH = Path("/home/leon/.openclaw/agents/qqmanageragent/sessions/sessions.json")
 SESSIONS_DIR = SESSION_STORE_PATH.parent
 ARCHIVE_ROOT = SESSIONS_DIR.parent / "sessions_archive"

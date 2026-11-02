@@ -11,7 +11,7 @@ from plugins.economy.state.merit_ledger import STATE_DIR
 PRODUCTS_PATH = STATE_DIR / 'products.json'
 
 def _default_products() -> list[dict[str, Any]]:
-    from qq_agent_service.app.plugin_dispatch import request_plugin_decision
+    from alyx_interaction_runtime.app.plugin_dispatch import request_plugin_decision
     decision = request_plugin_decision('title', 'title.product_catalog.v1', {})
     products = decision.get('products') if isinstance(decision, dict) else None
     return [dict(product) for product in products] if isinstance(products, list) and all(isinstance(product, dict) for product in products) else []

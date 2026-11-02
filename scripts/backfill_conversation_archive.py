@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.snowluma_inbound import normalize_snowluma_event
-from qq_agent_service.app.conversation_archive import archive_admitted_message, conversation_archive_root
-from qq_agent_service.app.snowluma_account_runtime import active_snowluma_account_id, read_snowluma_account_state
-from qq_agent_service.app.snowluma_client import get_snowluma_client
-from qq_agent_service.app.time_service import BEIJING_TZ
+from alyx_interaction_runtime.app.conversation_archive import archive_admitted_message, conversation_archive_root
+from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowluma_account_id, read_snowluma_account_state
+from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+from alyx_interaction_runtime.app.time_service import BEIJING_TZ
 
 
 def _message_day(message: dict[str, Any]) -> date | None:
@@ -147,7 +147,7 @@ def backfill_group(
             'group_id': int(group_id),
             'self_id': account_id,
             'account_id': account_id,
-            '_qqa_transport': 'snowluma',
+            '_alyx_transport': 'snowluma',
         })
         envelope = normalize_snowluma_event(event, 'qq.group.message')
         metadata = envelope.setdefault('metadata', {})

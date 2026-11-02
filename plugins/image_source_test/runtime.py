@@ -9,11 +9,12 @@ import imghdr
 
 import httpx
 import yaml
+from alyx_interaction_runtime.app.config_service import get_service_log_root, get_state_root
 from plugins.weekly_legion_report.runtime import _extract_images, validate_weekly_report_image
 
 BASE = Path(__file__).resolve().parents[2]
-STATE_DIR = BASE / 'qq_agent_service' / 'state' / 'image_source_tests'
-LOG_PATH = BASE / 'qq_agent_service' / 'logs' / 'qqagent.log'
+STATE_DIR = get_state_root() / 'image_source_tests'
+LOG_PATH = get_service_log_root() / 'alyx.log'
 SNOWLUMA_CFG = yaml.safe_load((BASE / 'config' / 'adapters' / 'snowluma.yaml').read_text(encoding='utf-8')) or {}
 # test-only constant for debug skill trigger; not used by production feature gates.
 TEST_GROUP_ID = '1072756612'
@@ -144,7 +145,7 @@ def _copy_path(src: str, out_path: Path) -> tuple[bool, str]:
 
 
 def _call_snowluma(api: str, payload: dict[str, Any]) -> dict[str, Any]:
-    from qq_agent_service.app.snowluma_client import get_snowluma_client
+    from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
     result = get_snowluma_client().call_api(api, payload, timeout=15)
     return {'http_ok': bool(result.get('ok')), 'status_code': int(result.get('status_code') or 0), 'body': result.get('body') or {}}
 

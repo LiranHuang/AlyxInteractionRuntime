@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_agent_service.app.conversation_archive import (
+from alyx_interaction_runtime.app.conversation_archive import (
     ARCHIVE_CONTRACT,
     archive_admitted_message,
     archive_path_for_envelope,

@@ -4,7 +4,7 @@ ARG OPENCLAW_VERSION=2026.10.5
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    QQAGENT_REPO_ROOT=/opt/alyx \
+    ALYX_REPO_ROOT=/opt/alyx \
     OPENCLAW_BIN=/usr/local/bin/openclaw \
     ALYX_OPENCLAW_DIST=/usr/local/lib/node_modules/openclaw/dist
 
@@ -22,7 +22,7 @@ COPY . ./
 RUN sed -i 's/\r$//' /opt/alyx/deploy/docker/entrypoint.sh \
     && chmod 0755 /opt/alyx/deploy/docker/entrypoint.sh \
     && useradd --create-home --uid 10001 air \
-    && mkdir -p /opt/alyx/qq_agent_service/state /opt/alyx/qq_agent_service/logs /opt/alyx/logs /var/lib/alyx/openclaw /var/lib/alyx/hot /var/log/alyx/audit \
+    && mkdir -p /opt/alyx/runtime /opt/alyx/openclaw /opt/alyx/host-runtime /var/lib/alyx/state /var/lib/alyx/hot /var/lib/alyx/media /var/lib/alyx/artifacts /var/lib/alyx/host-runner/requests /var/log/alyx/service /var/log/alyx/audit \
     && chown -R air:air /opt/alyx /var/lib/alyx /var/log/alyx
 
 USER air

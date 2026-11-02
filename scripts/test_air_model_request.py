@@ -6,18 +6,18 @@ from pathlib import Path
 
 import yaml
 
-from qq_agent_service.app.air_model_request import (
+from alyx_interaction_runtime.app.air_model_request import (
     MODEL_REQUEST_CONTRACT,
     MODEL_RESPONSE_CONTRACT,
     build_model_request,
     model_response_contract,
     validate_model_response,
 )
-from qq_agent_service.app.air_task_runtime import AirTaskRuntime
+from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _current_speaker_prompt_lines
-from qq_agent_service.app.plugin_dispatch import collect_qqma_prompt_fragments
-from qqa_core import PluginHost, PluginRuntime, load_plugin_manifests
-from qqa_plugin_sdk import PluginContext, PluginManifest, PluginServices
+from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
+from alyx_plugin_runtime import PluginHost, PluginRuntime, load_plugin_manifests
+from alyx_plugin_sdk import PluginContext, PluginManifest, PluginServices
 
 
 def _affinity_output_field() -> dict:

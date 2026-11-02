@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - zombie.play
   - zombie.manage
-state_dir: qq_agent_service/state/plugins/zombie
+state_dir: plugins/zombie
 config:
   legacy_handler: plugins.zombie.runtime.try_handle
   scope:

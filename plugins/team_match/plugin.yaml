@@ -6,7 +6,7 @@ enabled: true
 permissions:
   - team_match.play
   - team_match.manage
-state_dir: qq_agent_service/state/plugins/team_match
+state_dir: plugins/team_match
 config:
   legacy_handler: plugins.team_match.runtime.try_handle
   scope:

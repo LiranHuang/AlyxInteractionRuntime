@@ -8,10 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from plugins.zombie.plugin import ZOMBIE_HANDLER_KEY, ZombiePlugin  # noqa: E402
-from qqa_core.plugin_host import build_default_plugin_host  # noqa: E402
-from qqa_plugin_sdk import PluginContext, PluginServices  # noqa: E402
+from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
+from alyx_plugin_sdk import PluginContext, PluginServices  # noqa: E402
 from plugins.non_at_business import runtime as non_at_group_commands
-from qq_agent_service.app import router as router
+from alyx_interaction_runtime.app import router as router
 from plugins.zombie import runtime as zombie_base  # noqa: E402
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from qqa_plugin_sdk import PluginServices
+from alyx_plugin_sdk import PluginServices
 from plugins.help import policy
 
 

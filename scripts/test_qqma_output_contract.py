@@ -4,7 +4,7 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
-from qq_agent_service.app.reply_normalizer import normalize_model_reply_with_metadata
+from alyx_interaction_runtime.app.reply_normalizer import normalize_model_reply_with_metadata
 from plugins.moderation.actions import apply_qqma_moderation_actions, normalize_moderation_actions
 from plugins.moderation import actions as qqma_moderation_actions
 from plugins.persona_progression.profile_state import apply_affinity_delta
@@ -53,7 +53,7 @@ def test_plugin_fields_are_carried_opaque_without_framework_aliases() -> None:
     }
     assert meta['item_changes'] == [{'item': '小鱼干', 'delta': -1, 'reason': '主人奖励Alyx吃小鱼干'}]
     assert 'impression' not in meta
-    source = (Path(__file__).resolve().parents[1] / 'qq_agent_service/app/reply_normalizer.py').read_text(encoding='utf-8')
+    source = (Path(__file__).resolve().parents[1] / 'alyx_interaction_runtime/app/reply_normalizer.py').read_text(encoding='utf-8')
     assert '_normalize_qqma_affinity' not in source
     assert 'MAX_CHAPTER_PROGRESS_DELTA' not in source
 

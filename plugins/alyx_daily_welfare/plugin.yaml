@@ -7,7 +7,7 @@ permissions:
   - alyx_daily_welfare.schedule
   - alyx_daily_welfare.generate
   - alyx_daily_welfare.send
-state_dir: qq_agent_service/state/plugins/alyx_daily_welfare
+state_dir: plugins/alyx_daily_welfare
 config:
   scope:
     default: disabled

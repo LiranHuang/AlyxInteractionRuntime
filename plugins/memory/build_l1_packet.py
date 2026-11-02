@@ -11,10 +11,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from qq_agent_service.app.config_service import get_qqmanager_memory_root
+from alyx_interaction_runtime.app.config_service import get_qqmanager_memory_root
 from plugins.memory.group_recent_context import get_group_recent_context
 from plugins.memory.group_today_nomic import recall_today_group_memory
-from qq_agent_service.app.message_ids import prompt_message_id
+from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from plugins.memory.user_recent_context import get_user_recent_context
 
 DEFAULT_USER_RECENT_LIMIT = 8

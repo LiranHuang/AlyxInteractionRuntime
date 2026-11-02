@@ -10,7 +10,7 @@ permissions:
   - memory.retention
   - memory.reliability
   - memory.manage
-state_dir: qq_agent_service/state/plugins/memory
+state_dir: plugins/memory
 config:
   owner_user_ids:
     - "534612161"

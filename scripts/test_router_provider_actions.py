@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICE = ROOT / 'qq_agent_service'
+SERVICE = ROOT / 'alyx_interaction_runtime'
 for path in (str(ROOT), str(SERVICE)):
     while path in sys.path:
         sys.path.remove(path)
@@ -26,7 +26,7 @@ os.environ.update({'ALYX_RUNTIME_ROOT': str(_RUNTIME), 'OPENCLAW_CONFIG_PATH': s
 
 from app.adapters.napcat_adapter import build_napcat_action_dispatcher  # noqa: E402
 from app.adapters.snowluma_adapter import build_snowluma_action_dispatcher  # noqa: E402
-from qq_agent_service.app import router  # noqa: E402
+from alyx_interaction_runtime.app import router  # noqa: E402
 
 
 class Runtime:
@@ -107,7 +107,7 @@ def test_adapter_runtime_binds_each_instance_container(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from app import adapter_runtime
     from app.adapters import snowluma_adapter
-    from qq_agent_service.app import config_service, snowluma_client
+    from alyx_interaction_runtime.app import config_service, snowluma_client
 
     class Client:
         def get_file(self, _file_id):
