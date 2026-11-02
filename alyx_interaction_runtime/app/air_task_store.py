@@ -53,6 +53,30 @@ class AirTaskStore:
         ):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE air_tasks ADD COLUMN {name} {declaration}')
+        # All hot-path task selection must stay index-backed.  The payload and
+        # reply columns can make a production task database hundreds of MB;
+        # scanning that table while AirTaskRuntime owns its process-wide lock
+        # blocks every MCP submit/claim operation on a bind-mounted database.
+        self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_lease_idx
+                 ON air_tasks(account, state, claim_lease_expires_at_ms, claim_attempts)'''
+        )
+        self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_owner_idx
+                 ON air_tasks(account, owner, state, priority)'''
+        )
+        self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_pending_idx
+                 ON air_tasks(account, state, priority)'''
+        )
+        self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_delivery_owner_idx
+                 ON air_tasks(account, state, delivery_state, delivery_owner, priority)'''
+        )
+        self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_delivery_pending_idx
+                 ON air_tasks(account, state, delivery_state, priority)'''
+        )
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_session_bindings (
             account TEXT NOT NULL, session_id TEXT NOT NULL, owner TEXT NOT NULL,
             backend_session_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,

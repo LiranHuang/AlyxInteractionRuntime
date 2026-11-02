@@ -198,6 +198,50 @@ def test_delivery_poll_is_read_only_without_new_pending_work():
     assert not any(statement.lstrip().upper().startswith('BEGIN') for statement in statements)
 
 
+def test_hot_task_selection_queries_are_index_backed():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    indexes = {
+        row[1] for row in store.db.execute("PRAGMA index_list('air_tasks')")
+    }
+    assert {
+        'air_tasks_claim_lease_idx',
+        'air_tasks_claim_owner_idx',
+        'air_tasks_pending_idx',
+        'air_tasks_delivery_owner_idx',
+        'air_tasks_delivery_pending_idx',
+    } <= indexes
+
+    plans = {
+        'expired': store.db.execute(
+            """EXPLAIN QUERY PLAN SELECT task_id FROM air_tasks
+                 WHERE account=? AND state='claimed' AND claim_lease_expires_at_ms<=?
+                   AND claim_attempts>=?""",
+            ('alyx', 1, 3),
+        ).fetchall(),
+        'owner': store.db.execute(
+            """EXPLAIN QUERY PLAN SELECT task_id FROM air_tasks
+                 WHERE account=? AND owner=? AND state='claimed'
+                 ORDER BY priority,rowid LIMIT 1""",
+            ('alyx', 'dsh'),
+        ).fetchall(),
+        'pending': store.db.execute(
+            """EXPLAIN QUERY PLAN SELECT task_id FROM air_tasks
+                 WHERE account=? AND state='pending'
+                 ORDER BY priority,rowid LIMIT 1""",
+            ('alyx',),
+        ).fetchall(),
+        'delivery': store.db.execute(
+            """EXPLAIN QUERY PLAN SELECT task_id FROM air_tasks
+                 WHERE account=? AND state='completed' AND delivery_state='pending'
+                 ORDER BY priority,rowid LIMIT 1""",
+            ('alyx',),
+        ).fetchall(),
+    }
+    for name, rows in plans.items():
+        detail = ' '.join(str(row[3]) for row in rows).upper()
+        assert 'USING INDEX' in detail, (name, rows)
+        assert 'SCAN AIR_TASKS' not in detail, (name, rows)
+
 def test_priority_lease_recovery_fencing_and_dead_letter(monkeypatch):
     store = AirTaskStore(sqlite3.connect(':memory:'))
     clock = [1_000_000]
