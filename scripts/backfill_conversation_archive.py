@@ -118,11 +118,24 @@ def _write_receipt(account_id: str, receipt: dict[str, Any], *, root: Path) -> P
     return target
 
 
-def backfill_group(group_id: str, start_date: date, end_date: date, *, max_pages: int = 200) -> dict[str, Any]:
+def backfill_group(
+    group_id: str,
+    start_date: date,
+    end_date: date,
+    *,
+    max_pages: int = 200,
+    page_size: int = 200,
+) -> dict[str, Any]:
     account_id = active_snowluma_account_id()
     if not account_id:
         raise RuntimeError('active_snowluma_account_required')
-    messages, receipt = fetch_group_window(group_id, start_date, end_date, max_pages=max_pages)
+    messages, receipt = fetch_group_window(
+        group_id,
+        start_date,
+        end_date,
+        max_pages=max_pages,
+        page_size=max(1, min(200, int(page_size))),
+    )
     generation = int(read_snowluma_account_state().get('generation') or 0)
     written = 0
     duplicates = 0
@@ -160,13 +173,20 @@ def main() -> int:
     parser.add_argument('--start-date', required=True)
     parser.add_argument('--end-date', required=True)
     parser.add_argument('--max-pages', type=int, default=200)
+    parser.add_argument('--page-size', type=int, default=200)
     args = parser.parse_args()
     start_date = date.fromisoformat(args.start_date)
     end_date = date.fromisoformat(args.end_date)
     if end_date < start_date:
         raise SystemExit('end_date_before_start_date')
     receipts = [
-        backfill_group(str(group_id), start_date, end_date, max_pages=max(1, int(args.max_pages)))
+        backfill_group(
+            str(group_id),
+            start_date,
+            end_date,
+            max_pages=max(1, int(args.max_pages)),
+            page_size=max(1, min(200, int(args.page_size))),
+        )
         for group_id in args.groups
     ]
     print(json.dumps({'receipts': receipts}, ensure_ascii=False, indent=2))
