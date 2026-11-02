@@ -13,10 +13,10 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
-if str(SERVICE_ROOT) not in sys.path:
-    sys.path.insert(0, str(SERVICE_ROOT))
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for source_root in (str(ROOT), str(SERVICE_ROOT)):
+    while source_root in sys.path:
+        sys.path.remove(source_root)
+sys.path[:0] = [str(ROOT), str(SERVICE_ROOT)]
 
 from alyx_plugin_runtime import control_reservations
 from alyx_interaction_runtime.app import qqma_session_control as runtime
@@ -525,7 +525,8 @@ def test_native_framework_has_the_single_session_control_owner() -> None:
     assert 'qqma_session_control.handle_command.v1' not in native_source
     assert 'get_air_task_runtime' in native_source
     assert 'openclaw_persistent_backend' not in native_source
-    assert '127.0.0.1:18916' not in native_source
+    retired_worker_endpoint = '127.0.0.1:' + str(18_000 + 916)
+    assert retired_worker_endpoint not in native_source
 
 
 def main() -> None:

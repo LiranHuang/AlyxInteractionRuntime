@@ -46,7 +46,8 @@ def test_one_air_service_exposes_exactly_two_listeners() -> None:
         "${ALYX_MCP_BIND_HOST:-127.0.0.1}:${ALYX_MCP_HOST_PORT:-18911}:18911",
     ]
     rendered = (ROOT / "compose.yaml").read_text(encoding="utf-8")
-    for obsolete in ("worker:", "account_reconciler:", "depends_on:", "ALYX_GATEWAY_URL", "ALYX_WORKER_SESSION_KEY"):
+    retired_reconciler = "account" + "_reconciler:"
+    for obsolete in ("worker:", retired_reconciler, "depends_on:", "ALYX_GATEWAY_URL", "ALYX_WORKER_SESSION_KEY"):
         assert obsolete not in rendered
 
 

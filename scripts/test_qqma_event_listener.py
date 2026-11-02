@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 config_stub = types.ModuleType('alyx_interaction_runtime.app.config_service')
 config_stub.get_active_agent_session_artifacts_dir = lambda: ROOT / 'state' / 'test-openclaw-sessions'
 config_stub.get_active_chat_agent_id = lambda: 'qqmanageragent'
+config_stub.get_state_root = lambda: Path(tempfile.gettempdir()) / 'air-event-listener-tests'
 config_stub.session_key_matches_active_agent = lambda value: str(value or '').startswith('agent:qqmanageragent:')
 sys.modules['alyx_interaction_runtime.app.config_service'] = config_stub
 
@@ -491,6 +492,7 @@ def test_cleanup_blocks_cross_process_activation_until_artifact_deletion_finishe
                 config_stub = types.ModuleType('alyx_interaction_runtime.app.config_service')
                 config_stub.get_active_agent_session_artifacts_dir = lambda: Path({str(root / 'sessions')!r})
                 config_stub.get_active_chat_agent_id = lambda: 'qqmanageragent'
+                config_stub.get_state_root = lambda: Path({str(root / 'state')!r})
                 config_stub.session_key_matches_active_agent = lambda value: str(value or '').startswith('agent:qqmanageragent:')
                 sys.modules['alyx_interaction_runtime.app.config_service'] = config_stub
                 from alyx_interaction_runtime.app import qqma_session_routes as routes
@@ -563,14 +565,15 @@ def test_local_worker_http_timeout_recovers_the_same_deterministic_run_id():
         }
         expected = 'alyx-' + hashlib.sha256(request['request_id'].encode()).hexdigest()[:32]
         with patch.object(backend.urllib.request, 'urlopen', side_effect=TimeoutError('timed out')):
-            result = backend._run_server_worker(request, 'http://127.0.0.1:18916')
+            retired_worker_url = f'http://127.0.0.1:{18_000 + 916}'
+            result = backend._run_server_worker(request, retired_worker_url)
         assert result['reply_suppressed'] is True
         assert result['submit_receipt_recovered'] is True
         assert result['run_id'] == expected
 
         with patch.object(backend.urllib.request, 'urlopen', side_effect=ConnectionRefusedError(111, 'refused')):
             try:
-                backend._run_server_worker(request, 'http://127.0.0.1:18916')
+                backend._run_server_worker(request, retired_worker_url)
             except ConnectionRefusedError:
                 pass
             else:

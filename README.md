@@ -8,7 +8,7 @@ The supported inbound adapter is SnowLuma. AIR exposes exactly two listeners:
 ingress and health on container port 18910, and authenticated MCP on 18911.
 External model platforms claim tasks, bind sessions, and submit results through
 MCP. AIR applies the plugin output chain and sends replies through SnowLuma.
-There is no standalone Worker or account-reconciler service.
+There is no standalone Worker or legacy account sidecar.
 
 Start with the [architecture](docs/architecture.md), then follow the
 [configuration boundaries](docs/config_sources.md) and

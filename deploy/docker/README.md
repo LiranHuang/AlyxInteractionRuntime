@@ -7,7 +7,7 @@ listener ports:
 - `18910`: SnowLuma webhook ingress and AIR health only.
 - `18911`: authenticated AIR MCP (`/mcp`) for DSH, Codex, and OpenClaw clients.
 
-There is no Worker or account-reconciler sidecar. The AIR process owns both
+There is no Worker or legacy account sidecar. The AIR process owns both
 listeners and the SnowLuma account lifecycle. Model clients never call
 SnowLuma directly: they claim work and return results through AIR MCP; AIR then
 runs the plugin output chain and its QQ Adapter actively calls the configured

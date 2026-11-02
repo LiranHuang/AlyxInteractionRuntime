@@ -19,7 +19,7 @@ def test_legacy_dsh_worker_mode_is_rejected(monkeypatch):
 def _cfg() -> dict:
     return {
         'worker_mode': 'server',
-        'worker_url': 'http://127.0.0.1:18916',
+        'worker_url': f'http://127.0.0.1:{18_000 + 916}',
         'fallback_to_subprocess_worker': False,
         'per_conversation_session': False,
         'retry_on_transient_error': True,

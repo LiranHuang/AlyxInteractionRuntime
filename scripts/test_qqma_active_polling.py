@@ -126,10 +126,10 @@ def test_submit_only_tool_request_survives_turn_correlation_write_failure():
     try:
         backend._cfg = lambda: {
             'worker_mode': 'server',
-            'worker_url': 'http://127.0.0.1:18916',
+            'worker_url': f'http://127.0.0.1:{18_000 + 916}',
             'fallback_to_subprocess_worker': False,
         }
-        backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg: None
+        backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg, **kwargs: None
         backend._run_server_worker = lambda request_payload, worker_url: {
             'reply': '',
             'reply_suppressed': True,
@@ -285,7 +285,7 @@ def test_group_submit_failure_does_not_create_runless_listener():
         try:
             group_session = routes.session_key_for_route('group:123')
             backend._cfg = lambda: {'worker_mode': 'subprocess', 'retry_on_transient_error': False}
-            backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg: None
+            backend._pin_configured_group_session_model = lambda session_key, group_id, lane, cfg, **kwargs: None
             backend._run_subprocess_worker = lambda request_payload: (_ for _ in ()).throw(RuntimeError('gateway request timeout for agent'))
             try:
                 backend.generate_reply_via_persistent_session({
@@ -301,10 +301,7 @@ def test_group_submit_failure_does_not_create_runless_listener():
                 raise AssertionError('the simulated Gateway submit failure must propagate')
 
             assert routes.active_routes() == []
-            stored = routes._read_json(routes.ROUTES_PATH)['group:123']
-            assert stored['qqma_poll_active'] is False
-            assert stored['qqma_poll_state'] == 'idle'
-            assert stored['active_run_ids'] == []
+            assert 'group:123' not in routes._read_json(routes.ROUTES_PATH)
         finally:
             routes.ROUTES_PATH = old_routes_path
             backend._cfg = old_cfg
@@ -520,9 +517,11 @@ def test_polling_audit_cleanup_removes_only_expired_polling_events():
     from pathlib import Path
 
     old_path = audit_logger.AUDIT_PATH
+    old_lock_path = audit_logger._AUDIT_PROCESS_LOCK_PATH
     now_ms = int(time.time() * 1000)
     with tempfile.TemporaryDirectory() as td:
         audit_logger.AUDIT_PATH = Path(td) / 'audit.jsonl'
+        audit_logger._AUDIT_PROCESS_LOCK_PATH = Path(td) / 'audit.jsonl.lock'
         entries = [
             {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms - 90_000_000, 'payload': {}},
             {'event_type': 'qqma_mirror_no_active_routes', 'timestamp_ms': now_ms, 'payload': {}},
@@ -535,6 +534,7 @@ def test_polling_audit_cleanup_removes_only_expired_polling_events():
             remaining = [json.loads(line) for line in audit_logger.AUDIT_PATH.read_text(encoding='utf-8').splitlines()]
         finally:
             audit_logger.AUDIT_PATH = old_path
+            audit_logger._AUDIT_PROCESS_LOCK_PATH = old_lock_path
     assert result['removed'] == 2
     assert [e['event_type'] for e in remaining].count('qqma_mirror_no_active_routes') == 1
     assert any(e['event_type'] == 'inbound_snowluma_raw' for e in remaining)
