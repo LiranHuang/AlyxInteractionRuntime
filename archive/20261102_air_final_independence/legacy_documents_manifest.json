@@ -1,0 +1,309 @@
+{
+  "schema": "air.artifact-migration.v1",
+  "source_revision": "a6360452feca9c3d256fbbf8dfca7d403512f698",
+  "source_root": "D:\\OpenClawWorkspaces\\QQAgent",
+  "target_root": "D:\\OpenClawWorkspaces\\QQAgent",
+  "entries": [
+    {
+      "artifact_id": "air-legacy-doc-78b709c8266b5d728a0021c6",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.baseline\\files-20260509-165316.sha256",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.baseline\\files-20260509-165316.sha256",
+      "sha256": "264a0f1ca3ac736ac1a586ee58de0b7df86f1ea23092767f0f61b0cb9e61ed8e",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/.baseline/files-20260509-165316.sha256"
+    },
+    {
+      "artifact_id": "air-legacy-doc-ab80554f442c88cc489112b3",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.recovery_audit\\feature_buckets.json",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.recovery_audit\\feature_buckets.json",
+      "sha256": "1074065d07e7394cb184d37ecea0e988480c9fbb74c06c134d7556ed669e644b",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/.recovery_audit/feature_buckets.json"
+    },
+    {
+      "artifact_id": "air-legacy-doc-2ee73db79f29d85f10aa62bc",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.recovery_audit\\overview.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\.recovery_audit\\overview.txt",
+      "sha256": "1c1fec5c699a33cd29241cb578639d563c53c8d0a49e03f9c7fc8209e9f9bfd1",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/.recovery_audit/overview.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-89ab9a26a20638811ab040cd",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\DEER_CHECKIN_DESIGN_DRAFT_20260510.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\DEER_CHECKIN_DESIGN_DRAFT_20260510.md",
+      "sha256": "98cd218655ec1648605171c161132b50afed77c62103833b8456a8f721bccfae",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/DEER_CHECKIN_DESIGN_DRAFT_20260510.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-af26ff82fefd5553d1aa828b",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\NEXTSTEP_ARCHITECTURE_ALIGNMENT_REPORT_20260506.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\NEXTSTEP_ARCHITECTURE_ALIGNMENT_REPORT_20260506.md",
+      "sha256": "4021ade56e174391320e031888b06b6465b196d191771fdcfe2f348f69019b98",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/NEXTSTEP_ARCHITECTURE_ALIGNMENT_REPORT_20260506.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-ea6691657d807873bf3f9fe4",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_10_SCOPED_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_10_SCOPED_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md",
+      "sha256": "8832ced7a48efd4f3a36199ce58537701b173ea187c5efffc4ec3379fa8eaa51",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_10_SCOPED_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-9665c283b05a4729e68c5127",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_11_HOTPATH_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_11_HOTPATH_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md",
+      "sha256": "15f4136d99c5da92695c0b05cc1bcedbf9f0eddb1a5ad1b0c2dc8e5c09583fec",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_11_HOTPATH_ABSOLUTE_PATH_CLEANUP_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-5d484d7644283223aa2b9df9",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_12_CROSS_PROJECT_PATH_DEPENDENCY_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_12_CROSS_PROJECT_PATH_DEPENDENCY_REPORT_20260507.md",
+      "sha256": "f495a24ad47b833987702bbf151e493c255f8a11b2b0f3de82adfdae37b43f07",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_12_CROSS_PROJECT_PATH_DEPENDENCY_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-b5052662b2270a92f3cf5e4e",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_13_EXTERNAL_DEPENDENCY_ROOT_BOUNDARY_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_13_EXTERNAL_DEPENDENCY_ROOT_BOUNDARY_REPORT_20260507.md",
+      "sha256": "22088230f526731a62514c4fd6e9e8b8594c71e8b6ddb791c8c483bf1be45aa9",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_13_EXTERNAL_DEPENDENCY_ROOT_BOUNDARY_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-3cfdc0a5d5cc2f028401a56d",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_5_HEALTH_ENDPOINT_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_5_HEALTH_ENDPOINT_REPORT_20260507.md",
+      "sha256": "a77a49ad96ed0607d265e28c23ec6e21f44783afe8c2fd3e1a5209f43e32900e",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_5_HEALTH_ENDPOINT_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-2779ddf0e9b5bae60f8b0d54",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_6_RUNTIME_PATH_CONSISTENCY_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_6_RUNTIME_PATH_CONSISTENCY_REPORT_20260507.md",
+      "sha256": "6756cc4de10bc61ff83330b749bc560a23d7ff685902a4ae23b26438318be2a5",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_6_RUNTIME_PATH_CONSISTENCY_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-5ad2837df56d91356850e32e",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_7_SECONDARY_RUNTIME_PATH_CLEANUP_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_7_SECONDARY_RUNTIME_PATH_CLEANUP_REPORT_20260507.md",
+      "sha256": "fcf5ad7fbe4d94314a713a9912c289503ebdf5c31d43e2b10283e2953feb70f0",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_7_SECONDARY_RUNTIME_PATH_CLEANUP_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-a2e6d0b871f6e4cc69ca2cc5",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_8_SAFE_ROOT_SINGLE_SOURCE_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_8_SAFE_ROOT_SINGLE_SOURCE_REPORT_20260507.md",
+      "sha256": "ce46779f9e9ff5059846b0a1e53fcc4e417d4f622ec931a091b99726ce8606d3",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_8_SAFE_ROOT_SINGLE_SOURCE_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-91adc6df68730c7ea2071a56",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_9_PERSISTENT_BACKEND_BASE_CLEANUP_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P2_9_PERSISTENT_BACKEND_BASE_CLEANUP_REPORT_20260507.md",
+      "sha256": "e1e7523d2906cfe7bd98f7b912266e30ac18580c46e2410723e43ac36f6abad4",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P2_9_PERSISTENT_BACKEND_BASE_CLEANUP_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-c8ac41f8548966ec84f39ba0",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_1_JOIN_REQUEST_AUTO_APPROVAL_DIAGNOSIS_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_1_JOIN_REQUEST_AUTO_APPROVAL_DIAGNOSIS_REPORT_20260507.md",
+      "sha256": "ec342767bccadf76882c18e4479db5c3e5cc56d829c283f34a591211e60f3baa",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P3_1_JOIN_REQUEST_AUTO_APPROVAL_DIAGNOSIS_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-0cc6e753630f390f587ad871",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_2_WOTB_QUERY_ENTRY_UNIFICATION_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_2_WOTB_QUERY_ENTRY_UNIFICATION_REPORT_20260507.md",
+      "sha256": "b8ab4a41aca5d2390887e1df96357e23ae60beb841dae8814546985c34ae55d3",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P3_2_WOTB_QUERY_ENTRY_UNIFICATION_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-7462e7fa63156d5643033b5b",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_4_WOTB_STATS_QUERY_RESOLVER_CLOSURE_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_4_WOTB_STATS_QUERY_RESOLVER_CLOSURE_REPORT_20260507.md",
+      "sha256": "5203e669de1906d3736fc0e25672657f855fe2e0f03c76525458af483ac305ec",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P3_4_WOTB_STATS_QUERY_RESOLVER_CLOSURE_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-14f2ee2e3ac107975c4a277d",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_5_WOTB_LIVE_VALIDATION_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P3_5_WOTB_LIVE_VALIDATION_REPORT_20260507.md",
+      "sha256": "754f4feff4fadbf5f28b7f224b16a4a2b03792443f6943524be995294d58026e",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P3_5_WOTB_LIVE_VALIDATION_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-b827fae598cd7e070dafb973",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P4_0_MESSAGE_LATENCY_BASELINE_REPORT_20260507.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P4_0_MESSAGE_LATENCY_BASELINE_REPORT_20260507.md",
+      "sha256": "1e199875cb5f49a6184334ee6ceda08eb0a7c6da416b3f99db3b824a17f9088f",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P4_0_MESSAGE_LATENCY_BASELINE_REPORT_20260507.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-5e6e744af1039278929ebec3",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P4_7_IMAGE_ATTACHMENT_LANE_ISOLATION_REPORT_20260509.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\P4_7_IMAGE_ATTACHMENT_LANE_ISOLATION_REPORT_20260509.md",
+      "sha256": "eab78656316b338d0576af6a0872eab0e42f5111d4ac3f3ae9e2930d16fdc040",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/P4_7_IMAGE_ATTACHMENT_LANE_ISOLATION_REPORT_20260509.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-9ce66ebb2eaacd67edf1c7e4",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\QQMA_MEMORY_L1_TODAY_GROUP_RECALL_STAGE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\QQMA_MEMORY_L1_TODAY_GROUP_RECALL_STAGE.md",
+      "sha256": "c14ea96033a0a5091784e6daeeef38cd25a738df2d3bb210afdd6e7a8ee0dfbf",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/QQMA_MEMORY_L1_TODAY_GROUP_RECALL_STAGE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-a5e86ceb2da8faa9c33d3fea",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\QQMA_MEMORY_TICK20_STAGE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\QQMA_MEMORY_TICK20_STAGE.md",
+      "sha256": "954cfac6250371945be430209e7473ce5c915501952f87a6c821fe97097a80f5",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/QQMA_MEMORY_TICK20_STAGE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-fea365fdf979ec770c10d3f6",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE1_4_L0_HISTORY_BACKFILL_ACCEPTANCE_QA_CLAW1_20260611_REPORT.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE1_4_L0_HISTORY_BACKFILL_ACCEPTANCE_QA_CLAW1_20260611_REPORT.md",
+      "sha256": "2ab9801a1cd35f52255e5fc5b3d14112a101942efd7c4434e628a2b68fcb04cb",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE1_4_L0_HISTORY_BACKFILL_ACCEPTANCE_QA_CLAW1_20260611_REPORT.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-67162ab2a6f73a3ce8a949a4",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE1_4_L0_LAYOUT_QA_CLAW1_20260610_REPORT.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE1_4_L0_LAYOUT_QA_CLAW1_20260610_REPORT.md",
+      "sha256": "081e191b7bb61a5de6ccc3316d017d4b6c57f64437120c72a0a84d468168a0af",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE1_4_L0_LAYOUT_QA_CLAW1_20260610_REPORT.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-d9fc5f0e4044085c96fe1d72",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_AFFINITY_IMPRESSIONS_TOP10.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_AFFINITY_IMPRESSIONS_TOP10.md",
+      "sha256": "04cdfec4312cf6b19e680530520cde2261735691da47ab1ba463d951e3ada5a9",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_AFFINITY_IMPRESSIONS_TOP10.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-8b14348590dbe2b40e1b6cc2",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_ALYX_STICKER_MULTIFAMILY_RECLASSIFICATION.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_ALYX_STICKER_MULTIFAMILY_RECLASSIFICATION.md",
+      "sha256": "c19cbed4d10cebe8ad766126c8183a7730fe4ef9f6239740ad0c23d56fb71114",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_ALYX_STICKER_MULTIFAMILY_RECLASSIFICATION.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-22c5d977f26d4459a2199841",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_POCKET_PALOU_NOTIFICATION_SCOPE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_POCKET_PALOU_NOTIFICATION_SCOPE.md",
+      "sha256": "b8bfad4749caba335a9494b39c9cfd3d5fd75dc392862496547fda44aa3894ba",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_POCKET_PALOU_NOTIFICATION_SCOPE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-595d491b950d562687d0130f",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_QQA_9_14A_NAMED_PLUGIN_DISPATCH.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_QQA_9_14A_NAMED_PLUGIN_DISPATCH.md",
+      "sha256": "0371a0584e4e4525eb5460d4385b8eae865fa76597f18f3a29eb977b800ad359",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_QQA_9_14A_NAMED_PLUGIN_DISPATCH.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-c3dd537c78b7c4575cd5e5e4",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_QQA_9_14B_PLUGIN_RUNTIME_CLOSURE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_QQA_9_14B_PLUGIN_RUNTIME_CLOSURE.md",
+      "sha256": "a93f76539b132c21a0178d6bf352dabebc2a0cb6a09b3206f64d6172ad2caa16",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_QQA_9_14B_PLUGIN_RUNTIME_CLOSURE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-86629280616b3b65fff6ab33",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_WEEKLY_2026W39_ERRORS_FIX_ANCHOR.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\STAGE_WEEKLY_2026W39_ERRORS_FIX_ANCHOR.md",
+      "sha256": "235a4f4e1599c30339c7f2f05ba1edf13048ec89c8805ef1d78215d991f1123d",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/STAGE_WEEKLY_2026W39_ERRORS_FIX_ANCHOR.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-f8ac906744d56afb10d30f28",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\deer_preview\\preview_534612161_2026-05.png",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\deer_preview\\preview_534612161_2026-05.png",
+      "sha256": "a99efdb8d3569becb3d749df668f6083bbf1f37f633b96e129487d05ae3a7a61",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/deer_preview/preview_534612161_2026-05.png"
+    },
+    {
+      "artifact_id": "air-legacy-doc-42cdd4f195cbaa1c58af43ef",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\deer_preview\\preview_u_2026-05.png",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\deer_preview\\preview_u_2026-05.png",
+      "sha256": "00c4c42e9277d0006b2325ba62de76e813d3e0e63e4ad52aec78832eec00a5ea",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/deer_preview/preview_u_2026-05.png"
+    },
+    {
+      "artifact_id": "air-legacy-doc-268f526f8e89dc6ba0640a51",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\anchor-name.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\anchor-name.txt",
+      "sha256": "e9a8fa2b4d94ec2e0756050e9858113ba39b300240ec8e5ad28ec957519b18de",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/anchor-name.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-212c1b50c91401bc66bbb4fc",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\git-status.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\git-status.txt",
+      "sha256": "7285d0f450b690ecb918ecd8ec4cc3d8372ab3ed5855101603e0b7cbdfeaf28d",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/git-status.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-2b4f7b6da56ebda0af36aae2",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\head-oneline.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\head-oneline.txt",
+      "sha256": "7c134a5ad8c67713f4ad994284c813d7d326e34d39134dad27859bed5adaa521",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/head-oneline.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-81d29be059b2d0fc08c74c68",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\head.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\head.txt",
+      "sha256": "a6864c337c6e0ecba89dda6ba2737975b7ede0288eb0b0fd65eaa63d6ed52985",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/head.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-d0ead311a23b26cbeaa3ef71",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\stash-commit.txt",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\stash-commit.txt",
+      "sha256": "cdf891fd946ad4fc7b28226a5d10a3216c362eae742d0a35299561d9b9767776",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/stash-commit.txt"
+    },
+    {
+      "artifact_id": "air-legacy-doc-c863e82f4376f20720fe2164",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\worktree.diff",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\pre-deer-calendar-qqa-20260510-120052\\worktree.diff",
+      "sha256": "ac709f31eda1741acf08da3cf242fe5ece6b1f412d097bb41e25170ca7444f14",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/pre-deer-calendar-qqa-20260510-120052/worktree.diff"
+    },
+    {
+      "artifact_id": "air-legacy-doc-75a68f46ce0cc30e1222e281",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\qqagent-root-config-reference-disabled-20260510-142958.yaml",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\AI\\qqagent-root-config-reference-disabled-20260510-142958.yaml",
+      "sha256": "dfe48addd46b6f4a7523c511009909a7db3b257885fb13369b270eb359ddf2e0",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/AI/qqagent-root-config-reference-disabled-20260510-142958.yaml"
+    },
+    {
+      "artifact_id": "air-legacy-doc-8a4550fb72209ccb2168a152",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\BASELINE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\BASELINE.md",
+      "sha256": "85ce2780990b1536895858e8b91aac2d85a4478303814d4d9922d44de4926d51",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/BASELINE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-56f3f787e0776c5795c083d9",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\MIGRATION_FROM_MESSAGE_BRIDGE.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\MIGRATION_FROM_MESSAGE_BRIDGE.md",
+      "sha256": "3356a480b55b2fa8620a6d87c5d35ec8efbb3223752df1bdfc716204a2d5f9e4",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/MIGRATION_FROM_MESSAGE_BRIDGE.md"
+    },
+    {
+      "artifact_id": "air-legacy-doc-e5a380aa709852bb2a51be41",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\RECOVERY_OVERLAY_MANIFEST.tsv",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\RECOVERY_OVERLAY_MANIFEST.tsv",
+      "sha256": "d6fae69de1fa797ae2f7b3b996ecd2fcf6bfa282e8ed423d03270e7c8a4140c7",
+      "purpose": "Archived pre-AIR historical record: archive/20261102_air_final_independence/legacy_documents/RECOVERY_OVERLAY_MANIFEST.tsv"
+    },
+    {
+      "artifact_id": "air-legacy-doc-fc661bf771408d118ec973d2",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\README.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_documents\\README.md",
+      "sha256": "07fc6272897ab1bd7c1e37f1edc966c9f2bb30c17bce46ee8566beb43e742bda",
+      "purpose": "Archive boundary notice for retired legacy documents"
+    }
+  ]
+}
