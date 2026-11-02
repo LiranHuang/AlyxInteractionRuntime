@@ -13,7 +13,10 @@ import yaml
 FILES = ('alyx-runtime.runtime-config.yaml', 'plugins.yaml', 'alyx-runtime.bridge.yaml')
 RETIRED = ('persistent_backend', 'qqma_session_mirror', 'openclaw_fallback', 'direct_model', 'generic_api')
 STATE = '/var/lib/alyx/state'
-QR_OLD = 'AlyxInteractionRuntime/alyx_interaction_runtime/static/join/main_group_111840729_qr.jpg'
+QR_OLD = {
+    'AlyxInteractionRuntime/alyx_interaction_runtime/static/join/main_group_111840729_qr.jpg',
+    'QQAgent/qq_agent_service/static/join/main_group_111840729_qr.jpg',
+}
 QR_NEW = '/opt/alyx/alyx_interaction_runtime/static/join/main_group_111840729_qr.jpg'
 
 
@@ -68,10 +71,6 @@ def transform(runtime, plugins, bridge, agent):
     mapping(runtime.setdefault('agent_runtime', {}), 'agent_runtime')['active_agent_id'] = agent
     runtime['model_backend'] = {'mode': 'air_mcp'}
     runtime['external_dependencies'] = {agent: {
-        'project_root': f'{STATE}/agents/{agent}/workspace',
-        'memory_root': f'{STATE}/agents/{agent}/workspace/memory',
-        'knowledge_root': f'{STATE}/agents/{agent}/workspace/memory/knowledge_base',
-        'memory_knowledge_root': f'{STATE}/agents/{agent}/workspace/memory/knowledge_base',
         'wotb_state_root': f'{STATE}/plugins/wotb',
         'arsenal_knowledge_root': f'{STATE}/plugins/arsenal/knowledge_base',
         'weekly_report_context_root': f'{STATE}/plugins/weekly_legion_report/group_memory',
@@ -80,10 +79,14 @@ def transform(runtime, plugins, bridge, agent):
     groups = mapping(welcome.get('group_templates', {}), 'group_templates')
     for group in groups.values():
         group = mapping(group, 'group_template')
-        if group.get('qr_image_path') == QR_OLD:
+        if group.get('qr_image_path') in QR_OLD:
             group['qr_image_path'] = QR_NEW
     wotb = mapping(runtime.get('wotb', {}), 'wotb')
     wotb.pop('worker_url', None)
+    wotb_news = mapping(runtime.get('wotb_news', {}), 'wotb_news')
+    wotb_news.pop('worker_endpoint', None)
+    if 'state_path' in wotb_news:
+        wotb_news['state_path'] = 'wotb_news_watch.json'
     rows = plugins.get('plugins')
     if not isinstance(rows, list):
         raise ValueError('invalid plugins')
