@@ -3893,6 +3893,7 @@ def _structured_weekly_report_payload(week_id: str, group_id: str) -> dict:
     group_memory_daily_activity = _weekly_group_memory_daily_activity(memory_window)
     memory_retrieval_request = {
         'scope': 'previous_week_weekly_report_enabled_groups',
+        'account_id': memory_window['account_id'],
         'group_ids': list(memory_window.get('group_ids') or []),
         'conversation_archive_root': memory_window['root'],
         'group_memory_root': memory_window['root'],
@@ -4028,6 +4029,7 @@ def _weekly_qqma_analyzer_base_context(
         'group_memory_retrieval_request': structured.get('group_memory_retrieval_request'),
     }
     memory_context = {
+        'account_id': str(memory_window.get('account_id') or ''),
         'group_ids': list(memory_window.get('group_ids') or []),
         'groups': list(memory_window.get('groups') or []),
         'path': str(memory_window.get('root') or conversation_archive_root()),
@@ -4176,6 +4178,7 @@ def _weekly_analyzer_payload(
         ],
         'knowledge_context': [],
         'group_memory_context': {
+            'account_id': str(memory_window.get('account_id') or ''),
             'group_ids': list(memory_window.get('group_ids') or []),
             'groups': list(memory_window.get('groups') or []),
             'path': str(memory_window.get('root') or conversation_archive_root()),
