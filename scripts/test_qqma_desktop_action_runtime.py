@@ -58,12 +58,49 @@ def test_docker_artifact_paths_project_to_the_configured_windows_root(monkeypatc
     assert login_worker._local_artifact_path(expected) == docker_grid
 
 
+def test_windows_broker_json_write_retries_transient_replace_denial(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    path = tmp_path / 'broker.status.json'
+    original_replace = Path.replace
+    replace_attempts = 0
+
+    def replace_with_transient_denial(source: Path, target: Path) -> Path:
+        nonlocal replace_attempts
+        replace_attempts += 1
+        if replace_attempts == 1:
+            raise PermissionError('temporarily locked by a reader')
+        return original_replace(source, target)
+
+    monkeypatch.setattr(Path, 'replace', replace_with_transient_denial)
+    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
+
+    windows_runner_broker.write_json(path, {'state': 'ready'})
+
+    assert json.loads(path.read_text(encoding='utf-8')) == {'state': 'ready'}
+    assert replace_attempts == 2
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_windows_broker_waits_for_visible_wotb_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    observations = [
+        SimpleNamespace(returncode=0, stdout='wotblitz.exe 123 Console 1 100,000 K N/A', stderr=''),
+        SimpleNamespace(returncode=0, stdout='wotblitz.exe 123 Console 1 100,000 K Running WoT Blitz', stderr=''),
+    ]
+    run = Mock(side_effect=observations)
+    monkeypatch.setattr(windows_runner_broker.subprocess, 'run', run)
+    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
+
+    assert windows_runner_broker._wait_for_wotb_process(timeout_seconds=10) is True
+    assert run.call_count == 2
+    assert run.call_args_list[0].args[0] == ['tasklist.exe', '/FI', 'IMAGENAME eq wotblitz.exe', '/V', '/NH']
+
+
 def test_windows_broker_stops_existing_wotb_before_steam_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     started: list[str] = []
     stopped = SimpleNamespace(returncode=0, stdout='SUCCESS', stderr='')
     run = Mock(return_value=stopped)
     monkeypatch.setattr(windows_runner_broker.subprocess, 'run', run)
     monkeypatch.setattr(windows_runner_broker.os, 'startfile', started.append)
+    monkeypatch.setattr(windows_runner_broker, '_wait_for_wotb_process', lambda: True)
     monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
 
     result = windows_runner_broker.handle({
@@ -77,6 +114,7 @@ def test_windows_broker_stops_existing_wotb_before_steam_launch(monkeypatch: pyt
 
     assert result['ok'] is True
     assert result['prelaunch_wotb_stop_returncode'] == 0
+    assert result['wotb_process_observed'] is True
     assert run.call_args.args[0] == ['taskkill.exe', '/IM', 'wotblitz.exe', '/T', '/F']
     assert started == ['steam://rungameid/444200']
 

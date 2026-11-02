@@ -19,7 +19,7 @@ from plugins.arsenal.qqma_recharge_main_control_rules import (
 # dispatch/state/artifact records and prompts, never in the session key.
 RECHARGE_SESSION_KEY_PREFIX = 'agent:qqmanageragent:qqma-recharge'
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
-RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS = 120.0
+RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS = 180.0
 AUTONOMOUS_PROMPT_MODE = 'minimal_runner_tool_v1'
 MAIN_CONTROL_PROMPT_MODE = 'qqma_main_control_runner_vision_v1'
 RECHARGE_TOOL_COMMAND_TEMPLATE = (

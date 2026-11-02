@@ -19,6 +19,7 @@ from typing import Any, Iterator
 
 from qq_agent_service.app.audit_logger import audit
 from qq_agent_service.app import alyx_session_cli as session_cli
+from plugins.arsenal import qqma_desktop_lane
 
 
 QQAGENT_ROOT = Path(__file__).resolve().parents[2]
@@ -212,10 +213,18 @@ def lane_available() -> bool:
         return not record or str(record.get('state') or '') in _REUSABLE_STATES
 
 
+def _catalog_lane_available() -> bool:
+    # Imported lazily to avoid coupling module initialization of both lifecycle owners.
+    from plugins.arsenal import arsenal_session_lifecycle
+
+    lease = arsenal_session_lifecycle.load_lease()
+    return not str(lease.get('owner_run_id') or '').strip() or bool(lease.get('released_at'))
+
+
 def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> dict[str, Any]:
     """Reserve the fixed lane before a submit; never infer ownership from history."""
     identity = _dispatch_identity(dispatch, operator_user_id)
-    with _execution_lock(blocking=False) as owner:
+    with qqma_desktop_lane.locked(), _execution_lock(blocking=False) as owner:
         if not owner:
             return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy'}
         with _lock():
@@ -225,6 +234,8 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
                 if same and str(record.get('state') or '') == 'RESERVED':
                     return {'acquired': True, 'idempotent': True, 'record': dict(record)}
                 return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
+        if not _catalog_lane_available():
+            return {'acquired': False, 'reason': 'qqma_desktop_lane_held:catalog'}
         backend = 'air_mcp'
         record = {
             **identity,
@@ -418,7 +429,7 @@ def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict
         record = _read()
         if (
             not record
-            or str(record.get('state') or '') not in {'RUNNING', 'TERMINAL_PENDING_DELETE'}
+            or str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE'}
             or str(record.get('task_id') or '') != str(dispatch.get('task_id') or '')
             or str(record.get('order_id') or '') != str(dispatch.get('source_order_id') or '')
         ):
@@ -712,6 +723,22 @@ def sweep_once() -> dict[str, Any]:
             return {'state': 'IDLE'}
 
         if _retained_session_backend(record):
+            if (
+                str(record.get('state') or '') == 'HOLD_SUBMISSION_UNCONFIRMED'
+                and not str(record.get('submission_run_id') or '')
+                and not str(record.get('candidate_run_id') or '')
+                and str(record.get('last_error') or '') == 'submit_exception:arsenal framework bridge is not configured'
+            ):
+                record.update(
+                    state='COMPLETE',
+                    cleanup={
+                        'confirmed_by': 'pre_submit_framework_bridge_precondition',
+                        'at': _now(),
+                    },
+                )
+                with _lock():
+                    _write(record)
+                return {'state': 'COMPLETE', 'deleted': False, 'session_retained': True}
             if str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT':
                 record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
                 with _lock():

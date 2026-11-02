@@ -90,7 +90,7 @@ def start_autonomous_login_runner(
 
     cmd = [
         sys.executable,
-        'qq_agent_service/app/qqma_recharge_login_worker.py',
+        'plugins/arsenal/qqma_recharge_login_worker.py',
         '--order-id',
         source_order_id,
         '--operator-user-id',

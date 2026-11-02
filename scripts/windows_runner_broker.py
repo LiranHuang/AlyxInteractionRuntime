@@ -19,6 +19,33 @@ from pathlib import Path
 from typing import Any
 
 POLL_SECONDS = 0.10
+STEAM_LAUNCH_READY_TIMEOUT_SECONDS = 60.0
+
+
+def _wait_for_wotb_process(timeout_seconds: float = STEAM_LAUNCH_READY_TIMEOUT_SECONDS) -> bool:
+    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    while time.monotonic() < deadline:
+        observed = subprocess.run(
+            ['tasklist.exe', '/FI', 'IMAGENAME eq wotblitz.exe', '/V', '/NH'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=10,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        process_line = observed.stdout.lower()
+        if (
+            observed.returncode == 0
+            and 'wotblitz.exe' in process_line
+            and 'n/a' not in process_line
+            and 'unknown' not in process_line
+        ):
+            return True
+        time.sleep(1)
+    return False
 
 
 def utc_now() -> str:
@@ -27,9 +54,19 @@ def utc_now() -> str:
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    temporary.replace(path)
+    try:
+        for attempt in range(20):
+            try:
+                temporary.replace(path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def inside(path_value: str, roots: tuple[Path, ...]) -> Path:
@@ -68,10 +105,13 @@ def handle(request: dict[str, Any], *, roots: tuple[Path, ...]) -> dict[str, Any
             raise RuntimeError(f'failed to stop existing WOTB process: {stopped.stderr[-240:]}')
         time.sleep(2)
         os.startfile(uri)  # type: ignore[attr-defined]
+        if not _wait_for_wotb_process():
+            raise RuntimeError('Steam accepted launch URI but wotblitz.exe did not start within timeout')
         return {
             'ok': True, 'request_id': request_id, 'kind': kind, 'returncode': 0,
             'stdout': '', 'stderr': '', 'completed_at': utc_now(),
             'prelaunch_wotb_stop_returncode': int(stopped.returncode),
+            'wotb_process_observed': True,
         }
     if executable != 'py' or not arguments or str(arguments[0]) != '-3.13':
         raise ValueError('only the pinned Windows Python launcher is allowed')

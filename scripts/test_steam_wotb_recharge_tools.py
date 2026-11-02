@@ -5849,6 +5849,7 @@ def test_runner_launcher_resets_volatile_artifacts_before_same_task_rerun() -> N
             pid = 4321
 
         def fake_popen(cmd, **kwargs):
+            assert cmd[1] == "plugins/arsenal/qqma_recharge_login_worker.py"
             kwargs["stdout"].write(b"fresh stdout")
             kwargs["stderr"].write(b"fresh stderr")
             return DummyProc()
@@ -10472,10 +10473,10 @@ def test_login_worker_payment_page_reveal_limit_is_bounded() -> None:
     assert worker.PAYMENT_AUTHORIZE_REVEAL_MAX_ATTEMPTS == 3
 
 
-def test_login_worker_abort_terminal_no_longer_requires_logout() -> None:
+def test_login_worker_terminal_commands_require_verified_logout() -> None:
     worker = load_repo_module("qq_agent_service/app/qqma_recharge_login_worker.py")
 
-    assert worker._terminal_requires_logout("abort_with_report") is False
+    assert worker._terminal_requires_logout("abort_with_report") is True
     assert worker._terminal_requires_logout("finalize_purchase_success") is True
 
 
@@ -13229,7 +13230,7 @@ def test_recharge_dispatcher_main_control_defers_submit_until_first_capture_read
 def test_recharge_dispatcher_main_control_first_capture_wait_budget_covers_live_login_capture() -> None:
     dispatcher = load_repo_module("qq_agent_service/app/qqma_recharge_dispatcher.py")
 
-    assert dispatcher.RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS >= 90.0
+    assert dispatcher.RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS >= 180.0
 
 
 def test_recharge_dispatcher_initial_screenshot_fact_accepts_unknown_page_type() -> None:

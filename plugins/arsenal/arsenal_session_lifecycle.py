@@ -16,6 +16,7 @@ from typing import Any, Iterator
 
 from qq_agent_service.app import config_service
 from plugins.economy.state.merit_ledger import STATE_DIR
+from plugins.arsenal import qqma_desktop_lane, qqma_recharge_session_lifecycle
 from plugins.arsenal.qqma_recharge_runner import QQAGENT_ROOT, safe_task_id
 
 
@@ -234,7 +235,7 @@ def acquire_run(
     requested = str(run_id or '').strip()
     if not requested:
         raise LifecycleInvariantError('missing_arsenal_run_id')
-    with _locked():
+    with qqma_desktop_lane.locked(), _locked():
         lease = _read_json(LEASE_PATH)
         owner = str(lease.get('owner_run_id') or '').strip()
         released_at = lease.get('released_at')
@@ -243,6 +244,8 @@ def acquire_run(
         existing = _read_json(_record_path(requested))
         if owner == requested and not released_at and existing:
             return existing
+        if not qqma_recharge_session_lifecycle.lane_available():
+            raise LifecycleConflict('qqma_desktop_lane_held:recharge')
         epoch = int(lease.get('epoch') or 0) + 1
         created_at = now_iso()
         root = Path(artifact_root) if artifact_root else RUN_ARTIFACT_ROOT / safe_task_id(requested)
@@ -746,7 +749,7 @@ def release_unsubmitted(run_id: str, *, reason: str) -> dict[str, Any]:
             return record
         turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
         if (
-            record.get('state') not in {'LEASED', 'CLEANUP_FAILED_HELD'}
+            record.get('state') not in {'LEASED', 'BUSINESS_FAILED', 'CLEANUP_FAILED_HELD'}
             or (
                 record.get('state') == 'CLEANUP_FAILED_HELD'
                 and not str(record.get('failure_reason') or '').startswith('bootstrap_reconciliation_describe_failed:')
@@ -772,18 +775,22 @@ def release_unsubmitted(run_id: str, *, reason: str) -> dict[str, Any]:
         lease['released_at'] = released_at
         status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
         runner_status = _read_json(status_path)
-        runner_status.update({
-            'run_id': requested,
-            'task_type': 'arsenal_catalog_update_dispatch',
-            'ok': False,
-            'started': False,
-            'submitted': False,
-            'terminal': True,
-            'status': 'bootstrap_failed_before_session_bind',
-            'reason': record['failure_reason'],
-            'lifecycle_epoch': int(record.get('lifecycle_epoch') or 0),
-            'updated_at': released_at,
-        })
+        if not (
+            runner_status.get('terminal') is True
+            and str(runner_status.get('status') or '') == 'aborted_by_qqma'
+        ):
+            runner_status.update({
+                'run_id': requested,
+                'task_type': 'arsenal_catalog_update_dispatch',
+                'ok': False,
+                'started': False,
+                'submitted': False,
+                'terminal': True,
+                'status': 'bootstrap_failed_before_session_bind',
+                'reason': record['failure_reason'],
+                'lifecycle_epoch': int(record.get('lifecycle_epoch') or 0),
+                'updated_at': released_at,
+            })
         _write_json(status_path, runner_status)
         _write_json(LEASE_PATH, lease)
         _write_json(_record_path(requested), record)
@@ -1332,9 +1339,9 @@ def reconcile_retained_nonterminal_turn_end(
         if (
             not task_id
             or str(status.get('task_id') or '').strip() != task_id
-            or task_state not in {'failed', 'completed'}
+            or task_state not in {'failed', 'completed', 'cancelled'}
             or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
-            or int(status.get('claim_lease_expires_at_ms') or 0) != 0
+            or (task_state != 'cancelled' and int(status.get('claim_lease_expires_at_ms') or 0) != 0)
         ):
             raise LifecycleInvariantError('retained_turn_end_air_task_not_terminal')
         identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
@@ -1418,9 +1425,12 @@ def release_failed_retained_run(
         task_id = str(record.get('openclaw_run_id') or '').strip()
         if (
             str(status.get('task_id') or '').strip() != task_id
-            or str(status.get('state') or '').strip() not in {'failed', 'completed'}
+            or str(status.get('state') or '').strip() not in {'failed', 'completed', 'cancelled'}
             or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
-            or int(status.get('claim_lease_expires_at_ms') or 0) != 0
+            or (
+                str(status.get('state') or '').strip() != 'cancelled'
+                and int(status.get('claim_lease_expires_at_ms') or 0) != 0
+            )
         ):
             raise LifecycleInvariantError('retained_failure_release_air_task_not_terminal')
         identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}

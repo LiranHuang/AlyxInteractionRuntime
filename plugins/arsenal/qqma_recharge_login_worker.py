@@ -2682,7 +2682,7 @@ def _auto_terminal_command_after_verified_logout(dispatch: dict[str, Any], paths
 
 
 def _terminal_requires_logout(action: str) -> bool:
-    return action in {'finalize_purchase_success'}
+    return action in {'abort_with_report', 'finalize_purchase_success'}
 
 
 def _execute_command(

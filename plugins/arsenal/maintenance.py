@@ -68,6 +68,14 @@ def _catalog_marker_still_blocks_today(
         try:
             if runner.active_run_id() == run_id:
                 return True
+            if runner.catalog_run_retry_suppressed(run_id):
+                state['last_retry_suppressed_result'] = {
+                    **last_start_result,
+                    'reason': 'catalog_run_explicitly_aborted_by_operator',
+                }
+                state.pop('retry_needed', None)
+                state.pop('last_incomplete_result', None)
+                return True
             marker_finalized = runner.catalog_run_finalized(run_id)
         except Exception as exc:
             state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
@@ -151,6 +159,21 @@ def _process_catalog_update(
     ):
         return data
     run_key = f'force:{force_request_id}' if forced else dt.strftime('%Y-%m-%d')
+    if not forced:
+        try:
+            aborted_run_id = runner.operator_aborted_catalog_run_for_beijing_date(run_key)
+        except Exception as exc:
+            state['last_error'] = f'{exc.__class__.__name__}: {str(exc)[:180]}'
+            return data
+        if aborted_run_id:
+            state['last_retry_suppressed_result'] = {
+                'run_id': aborted_run_id,
+                'reason': 'catalog_run_explicitly_aborted_by_operator',
+            }
+            state['last_started_run_key'] = run_key
+            state.pop('retry_needed', None)
+            state.pop('last_incomplete_result', None)
+            return data
     if _catalog_marker_still_blocks_today(state, run_key=run_key, runner=runner):
         return data
     last_attempt_run_key = str(state.get('last_attempt_run_key') or '')

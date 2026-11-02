@@ -51,11 +51,65 @@ def _gateway_failed_snapshot(**changes: object) -> dict:
     }
 
 
+@pytest.fixture(autouse=True)
+def isolated_recharge_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep catalog lifecycle tests independent from the production recharge lane."""
+    monkeypatch.setattr(lifecycle.qqma_recharge_session_lifecycle, 'lane_available', lambda: True)
+
+
 def test_failed_session_is_quiescent_only_for_explicit_failed_cleanup() -> None:
     record = {'openclaw_run_id': 'turn-1'}
     failed = _gateway_done_snapshot(status='failed')
     assert lifecycle._session_quiescence_blocker(record, failed) == 'session_not_quiescent'
     assert lifecycle._session_quiescence_blocker(record, failed, allow_failed=True) == ''
+
+
+def test_abort_before_submission_can_release_business_failed_lease(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(lifecycle.qqma_recharge_session_lifecycle, 'lane_available', lambda: True)
+    record = lifecycle.acquire_run('run-1')
+    lifecycle.hold_run('run-1', reason='operator abort before submission', state='BUSINESS_FAILED')
+    status_path = Path(record['artifact_root']) / 'runner_status.json'
+    status_path.parent.mkdir(parents=True, exist_ok=True)
+    status_path.write_text(json.dumps({
+        'run_id': 'run-1',
+        'terminal': True,
+        'status': 'aborted_by_qqma',
+        'reason': 'operator abort before submission',
+    }), encoding='utf-8')
+
+    released = lifecycle.release_unsubmitted('run-1', reason='operator abort before submission')
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert lifecycle.load_lease()['released_at'] == released['lease']['released_at']
+    assert json.loads(status_path.read_text(encoding='utf-8'))['status'] == 'aborted_by_qqma'
+
+
+def test_catalog_acquire_rejects_active_recharge_lane(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(lifecycle.qqma_recharge_session_lifecycle, 'lane_available', lambda: False)
+
+    with pytest.raises(lifecycle.LifecycleConflict, match='qqma_desktop_lane_held:recharge'):
+        lifecycle.acquire_run('run-1')
+
+    assert lifecycle.load_lease() == {}
 
 
 def test_gateway_failed_turn_without_output_becomes_durable_failed_terminal(tmp_path, monkeypatch) -> None:
@@ -2507,6 +2561,42 @@ def test_failed_air_mcp_run_releases_only_with_exact_terminal_task_receipt(tmp_p
     assert released['state'] == 'BUSINESS_FAILED'
     assert released['lease']['released_at']
     assert released['turn']['completion_receipt']['source'] == 'air_task_terminal'
+    assert not active.exists()
+
+
+def test_cancelled_air_mcp_run_releases_with_exact_terminal_task_receipt(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(artifacts / 'runner_status.json', {'run_id': 'run-1', 'terminal': True, 'status': 'aborted_by_qqma'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
+    lifecycle.hold_run('run-1', reason='operator stopped run', state='BUSINESS_FAILED')
+
+    status = {
+        'task_id': 'air-task-1', 'state': 'cancelled', 'owner': '',
+        'claim_epoch': 1, 'claim_lease_expires_at_ms': 123456,
+        'failure_reason': '',
+    }
+    reconciled = lifecycle.reconcile_retained_nonterminal_turn_end(
+        'run-1', operator_user_id='operator', air_task_status=status,
+    )
+    released = lifecycle.release_failed_retained_run(
+        'run-1', operator_user_id='operator', reason='operator requested stop',
+        air_task_status=status,
+    )
+
+    assert reconciled['failure_reason'] == 'air_retained_turn_stopped_without_business_terminal'
+    assert released['lease']['released_at']
+    assert released['turn']['completion_receipt']['task_state'] == 'cancelled'
     assert not active.exists()
 
 

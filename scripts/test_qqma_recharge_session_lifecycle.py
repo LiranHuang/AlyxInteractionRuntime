@@ -57,6 +57,8 @@ def isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(lifecycle, 'RUNS_DIR', tmp_path / 'state' / 'runs')
     monkeypatch.setattr(lifecycle, 'LOCK_PATH', tmp_path / 'state' / 'fixed_lane.lock')
     monkeypatch.setattr(lifecycle, 'EXECUTION_LOCK_PATH', tmp_path / 'state' / 'fixed_lane.execution.lock')
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', tmp_path / 'state' / 'desktop_lane.lock')
+    monkeypatch.setattr(lifecycle, '_catalog_lane_available', lambda: True)
     monkeypatch.setattr(lifecycle, '_terminal_report_path', lambda dispatch: str(tmp_path / f"{dispatch['task_id']}_terminal.json"))
     monkeypatch.setattr(lifecycle.openclaw_cli, 'reset_session', lambda *_args, **_kwargs: {'ok': True, 'key': lifecycle.RECHARGE_SESSION_KEY})
     lifecycle.stop_coordinator()
@@ -146,6 +148,15 @@ def test_air_mcp_recharge_session_is_retained_after_terminal_business_result(
     assert lifecycle.sweep_once() == {'state': 'COMPLETE', 'deleted': False, 'session_retained': True}
     assert not reset_calls and not describe_calls and not delete_calls
     assert (lifecycle.RUNS_DIR / f"{dispatch['task_id']}.json").exists()
+
+
+def test_recharge_submission_rejects_active_catalog_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lifecycle, '_catalog_lane_available', lambda: False)
+
+    acquired = lifecycle.acquire_submission(_dispatch(), operator_user_id='operator')
+
+    assert acquired == {'acquired': False, 'reason': 'qqma_desktop_lane_held:catalog'}
+    assert lifecycle.state() == {}
 
 
 def test_active_writer_without_last_run_id_waits_instead_of_holding_identity_drift(
@@ -674,6 +685,23 @@ def test_terminal_without_verified_logout_holds_artifacts(monkeypatch: pytest.Mo
     assert result['ok'] is False
     assert lifecycle.state()['state'] == 'HOLD_TERMINAL_EVIDENCE'
     assert report.exists()
+
+
+def test_safe_terminal_evidence_can_recover_hold_after_verified_logout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    dispatch = _bound(monkeypatch)
+    report = _report(tmp_path / 'terminal.json', dispatch, 'aborted_by_qqma')
+    verified = False
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda _paths, _status: verified)
+
+    held = lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'aborted_by_qqma', 'terminal': True})
+    assert held['ok'] is False
+    assert lifecycle.state()['state'] == 'HOLD_TERMINAL_EVIDENCE'
+
+    verified = True
+    recovered = lifecycle.mark_terminal(dispatch, {'intervention_report': report}, {'status': 'aborted_by_qqma', 'terminal': True})
+    assert recovered['ok'] is True
+    assert lifecycle.state()['state'] == 'COMPLETE'
+    assert lifecycle.state()['cleanup']['confirmed_by'] == 'business_terminal_air_mcp_session_retained'
 
 
 def test_terminal_before_submission_binding_cannot_arm_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

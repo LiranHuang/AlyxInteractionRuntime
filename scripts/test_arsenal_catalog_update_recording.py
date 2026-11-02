@@ -113,6 +113,25 @@ def _waiting_for_qqma_capture() -> dict[str, object]:
     }
 
 
+def test_catalog_retry_suppression_requires_matching_run_identity(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        paths = runner.artifact_paths('run-requested')
+        paths['status'].parent.mkdir(parents=True, exist_ok=True)
+        paths['status'].write_text(json.dumps({
+            'run_id': 'run-foreign',
+            'terminal': True,
+            'status': 'aborted_by_qqma',
+        }), encoding='utf-8')
+        assert runner.catalog_run_retry_suppressed('run-requested') is False
+
+        paths['status'].write_text(json.dumps({
+            'run_id': 'run-requested',
+            'terminal': True,
+            'status': 'aborted_by_qqma',
+        }), encoding='utf-8')
+        assert runner.catalog_run_retry_suppressed('run-requested') is True
+
+
 def test_family_recording_observations_commit_on_declared_final_member_without_wrap() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

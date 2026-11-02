@@ -439,6 +439,47 @@ def catalog_run_finalized(run_id: str) -> bool:
     return isinstance(payload, dict) and payload.get('ok') is not False
 
 
+def catalog_run_retry_suppressed(run_id: str) -> bool:
+    """Return whether an explicit operator abort must suppress daily retries."""
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        return False
+    try:
+        status = json.loads(artifact_paths(requested_run_id)['status'].read_text(encoding='utf-8'))
+    except Exception:
+        return False
+    return (
+        isinstance(status, dict)
+        and str(status.get('run_id') or '').strip() == requested_run_id
+        and status.get('terminal') is True
+        and str(status.get('status') or '') == 'aborted_by_qqma'
+    )
+
+
+def operator_aborted_catalog_run_for_beijing_date(date_key: str) -> str:
+    """Return the newest explicit operator-aborted run begun on a Beijing date."""
+    requested_date = str(date_key or '').strip()
+    try:
+        requested_day = datetime.strptime(requested_date, '%Y-%m-%d').date()
+    except ValueError:
+        return ''
+    beijing_tz = ZoneInfo('Asia/Shanghai')
+    candidates: list[tuple[datetime, str]] = []
+    for task_root in RUN_ARTIFACT_ROOT.glob('arsenal-catalog-update-*'):
+        if not task_root.is_dir():
+            continue
+        run_id = task_root.name
+        try:
+            began_at = datetime.strptime(run_id.removeprefix('arsenal-catalog-update-'), '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if began_at.astimezone(beijing_tz).date() != requested_day:
+            continue
+        if catalog_run_retry_suppressed(run_id):
+            candidates.append((began_at, run_id))
+    return max(candidates)[1] if candidates else ''
+
+
 def successful_catalog_run_for_beijing_date(
     date_key: str,
     *,
