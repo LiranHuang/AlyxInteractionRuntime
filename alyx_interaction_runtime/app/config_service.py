@@ -15,6 +15,7 @@ from alyx_interaction_runtime.app.runtime_paths import (
     artifact_root,
     audit_root,
     hot_state_root,
+    qqbot_config_path,
     runner_request_root,
     service_log_root,
     state_root,
@@ -162,10 +163,10 @@ def resolve_bridge_config_path() -> Path:
 
 def get_qqbot_adapter_config_path() -> Path:
     """Return an explicit future QQBot config; SnowLuma never falls back to it."""
-    configured = str(os.getenv('ALYX_QQBOT_CONFIG_PATH') or '').strip()
-    if not configured:
+    configured = qqbot_config_path()
+    if configured is None:
         raise RuntimeConfigError('qqbot_config_required')
-    return _resolve_regular_file(Path(configured).expanduser(), 'qqbot_config')
+    return _resolve_regular_file(configured, 'qqbot_config')
 
 
 def get_snowluma_adapter_config_path() -> Path:
