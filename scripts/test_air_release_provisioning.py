@@ -85,12 +85,14 @@ def main() -> None:
         assert all(key not in env for key in ('ALYX_AIR_PORT=', 'ALYX_GATEWAY_URL=', 'OPENCLAW_GATEWAY_TOKEN=', 'ALYX_WORKER_SESSION_KEY=', 'ALYX_MCP_TOKEN=', 'ALYX_SNOWLUMA_WEBHOOK_TOKEN=', 'ALYX_SNOWLUMA_API_TOKEN=', 'ALYX_SNOWLUMA_TOKEN='))
         assert 'QQAGENT_' not in env
         assert 'docker ' not in env.lower()
-        napcat_target = base / 'napcat'
-        napcat_receipt = release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='napcat_1', instance_root=napcat_target, ingress_port=18913, mcp_port=18914)
-        assert napcat_receipt['selection'] == {'inbound': 'napcat', 'llm': 'openclaw'}
-        assert (napcat_target / 'runtime' / 'napcat.yaml').is_file()
-        assert not (napcat_target / 'runtime' / 'snowluma.yaml').exists()
-        assert 'ALYX_INBOUND_ADAPTER=napcat' in (napcat_target / 'compose.env').read_text(encoding='utf-8')
+        napcat_plan = release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw')
+        assert napcat_plan['production_deployable'] is False
+        assert napcat_plan['maturity']['inbound'] == 'planned'
+        expect_error(
+            lambda: release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='napcat_1', instance_root=base / 'napcat', ingress_port=18913, mcp_port=18914),
+            'selection_not_production_deployable',
+        )
+        assert not (base / 'napcat').exists()
         empty = base / 'empty'
         empty.mkdir()
         expect_error(lambda: release.provision_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_name='empty', instance_root=empty, ingress_port=18911, mcp_port=18912), 'instance_root_exists')
@@ -183,7 +185,7 @@ def main() -> None:
         assert [command[-1] for command in commands[1:]] == ['config', '--build', 'ps']
         assert commands[2][-3:] == ['up', '-d', '--build']
         assert all(str(target / 'secrets.env') in command for command in commands[1:])
-        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'compose_environment_inbound_mismatch')
+        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'selection_not_production_deployable')
         (runtime / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
         expect_error(lambda: release.deploy_instance(capabilities, inbound_id='snowluma', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_configuration_invalid')
         (runtime / 'snowluma.yaml').write_text('snowluma:\n  auth:\n    enabled: true\n    header_name: Authorization\n    token: ""\n  accounts:\n    default:\n      self_id: "1"\n      token: ""\n  mapping: {private_scene_route: qq_friend_default, group_scene_route: qq_group_default}\n  onebot_base: http://snowluma\n', encoding='utf-8')
@@ -216,32 +218,14 @@ def main() -> None:
             assert str(exc) == 'instance_secret_preflight_failed'
         else:
             raise AssertionError('compose failure expected')
-    with tempfile.TemporaryDirectory() as temporary_directory:
-        base = Path(temporary_directory)
-        target = base / 'napcat-ready'
-        release.provision_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_name='napcat_ready', instance_root=target, ingress_port=18921, mcp_port=18922)
-        runtime = target / 'runtime'
-        (runtime / 'alyx-runtime.runtime-config.yaml').write_text('acl:\n  allowed_groups: ["1"]\nagent_runtime: {active_agent_id: napcat_ready}\nmodel_backend: {mode: air_mcp}\nexternal_dependencies: {}\n', encoding='utf-8')
-        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "30001"\n', encoding='utf-8')
-        (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: outbound\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
-        (runtime / 'plugins.yaml').write_text('plugins:\n  - name: economy\n', encoding='utf-8')
-        (target / 'openclaw' / 'openclaw.json').write_text('{"gateway": {"port": 18789}}', encoding='utf-8')
-        write_secrets(target)
-        bind_consumers(target, 'napcat_ready', snowluma=False)
-        environment = (target / 'compose.env').read_text(encoding='utf-8')
-        (target / 'compose.env').write_text(environment, encoding='utf-8')
-        commands: list[list[str]] = []
-        class Result:
-            returncode = 0
-        receipt = release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda argv: commands.append(argv) or Result())
-        assert receipt['compose_started'] is True and [command[-1] for command in commands[1:]] == ['config', '--build', 'ps']
-        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "different-account"\n', encoding='utf-8')
-        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_identity_mismatch')
-        (runtime / 'alyx-runtime.bridge.yaml').write_text('trigger:\n  self_id: "30001"\n', encoding='utf-8')
-        (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "not-a-qq"\n  onebot_base: http://napcat\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
-        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_incomplete')
-        (runtime / 'napcat.yaml').write_text('napcat:\n  self_id: "30001"\n  onebot_base: http://napcat\n  access_token: ""\n  auth:\n    enabled: true\n    header_name: X-NapCat-Token\n    token: inbound\n', encoding='utf-8')
-        expect_error(lambda: release.deploy_instance(capabilities, inbound_id='napcat', llm_id='openclaw', instance_root=target, command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('runner called'))), 'runtime_napcat_incomplete')
+    expect_error(
+        lambda: release.deploy_instance(
+            capabilities, inbound_id='napcat', llm_id='openclaw',
+            instance_root=Path('missing-napcat-instance'),
+            command_runner=lambda _argv: (_ for _ in ()).throw(AssertionError('Docker runner called')),
+        ),
+        'selection_not_production_deployable',
+    )
     with tempfile.TemporaryDirectory() as temporary_directory:
         base = Path(temporary_directory)
         alpha, beta = base / 'alpha', base / 'beta'

@@ -3,7 +3,7 @@
 
 This planner owns the public capability matrix.  It intentionally does not
 install dependencies, contact providers, write service units, or manage a
-running QQAgent deployment.
+running AIR deployment.
 """
 from __future__ import annotations
 

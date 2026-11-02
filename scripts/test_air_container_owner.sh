@@ -23,7 +23,7 @@ grep -Fq 'CMD ["air"]' "$ROOT/Dockerfile"
 grep -Fq 'ALYX_MODEL_BACKEND_MODE: air_mcp' "$ROOT/compose.yaml"
 grep -Fq 'ALYX_INGRESS_PORT: 18910' "$ROOT/compose.yaml"
 grep -Fq 'ALYX_MCP_PORT: 18911' "$ROOT/compose.yaml"
-[[ "$(grep -c '^  [a-zA-Z0-9_-]*:$' "$ROOT/compose.yaml")" -eq 1 ]]
+[[ "$(awk '/^services:/{inside=1;next} inside && /^[^ ]/{inside=0} inside && /^  [a-zA-Z0-9_-]+:$/{count++} END{print count+0}' "$ROOT/compose.yaml")" -eq 1 ]]
 ! grep -Eq 'worker:|account_reconciler:|18916' "$ROOT/compose.yaml"
 
 for script in "$ROOT/scripts/restart.sh" "$ROOT/scripts/status.sh"; do

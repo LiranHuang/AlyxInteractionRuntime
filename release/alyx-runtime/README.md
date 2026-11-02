@@ -7,7 +7,7 @@ into a caller-provided directory. The bounded instance command can subsequently
 validate and run Compose only after the operator completes that external input.
 
 It does not contact providers, log in, install packages, change systemd units,
-restart services, or mutate GitHub. It also does not read current QQAgent
+restart services, or mutate GitHub. It also does not read current AIR
 production configuration.
 
 Each plan renders one secret-free, path-neutral **external runtime root** with
@@ -30,13 +30,13 @@ provider account is configured or that deployment has occurred.
 | Inbound | Status | Production deployment |
 | --- | --- | --- |
 | SnowLuma | Implemented | Yes, with OpenClaw after the external account configuration is completed |
-| NapCat | Implemented | Yes, with OpenClaw after the external OneBot configuration is completed |
+| NapCat | Planned | No; dry-run planning only, provision/apply rejected before Docker |
 
 | LLM integration | Persona policy | Status | Production deployment |
 | --- | --- | --- | --- |
-| OpenClaw | Native persona | Implemented baseline | Yes, after the production installer slice is implemented |
+| OpenClaw | Native persona | Implemented baseline | Yes, through AIR MCP after external platform configuration |
 | Codex | Native persona | Experimental | No; Codex app-server must not be used as a production transport |
-| DeepSeek harness | Injected persona | Planned | No |
+| DeepSeek harness | Native persona | Implemented | Yes, through AIR MCP after external profile configuration |
 | WorkBuddy | Native persona | Planned | No |
 | Generic API | Injected persona | Planned | No |
 
@@ -70,8 +70,9 @@ capabilities have real adapters and acceptance evidence.
 
 ## Provision one external instance
 
-The implemented SnowLuma, AIR MCP, OpenClaw and DeepSeek Harness paths can be
-provisioned. The
+SnowLuma with OpenClaw or DeepSeek Harness can be provisioned. NapCat plans
+remain available through the dry-run planner; instance provisioning and apply
+reject NapCat with `selection_not_production_deployable` before Docker. The
 PowerShell and Bash wrappers call the same Python owner and create a **new**
 external directory containing operator templates; they do not start Docker,
 log in, contact a provider, or write credentials.

@@ -27,38 +27,32 @@ an explicitly allowlisted hostname. `ALYX_MCP_ALLOWED_HOSTS` and
 `ALYX_MCP_ALLOWED_ORIGINS` are exact MCP DNS-rebinding allowlists, not CORS
 wildcards.
 
-`OPENCLAW_CONFIG_PATH` remains mounted during the MCP migration because the
-current Session Runtime still reads existing model/session compatibility
-configuration. It is not a second task or reply interface and will be removed
-with the old mirror/Worker implementation.
+The OpenClaw mount contains compatibility configuration only. Model tasks and
+results use AIR MCP. It is not a second task or reply interface.
 
 ## Configure and start
 
-Copy `air.env.example` to one untracked file per account and replace every
-`replace-with` value. The mounted runtime root must contain:
+Use the [release workflow](../../release/alyx-runtime/README.md) to provision a
+new external instance, complete its runtime files, create its instance-owned
+`secrets.env`, and configure its SnowLuma and model-platform consumers.
+The supported selection is SnowLuma; NapCat is planned and apply is blocked.
 
-- `alyx-runtime.runtime-config.yaml`
-- `alyx-runtime.bridge.yaml`
-- `snowluma.yaml`
-- `plugins.yaml`
-
-The OpenClaw compatibility mount must currently contain `openclaw.json`.
-Never commit instance environment files, credentials, runtime state, media, or
-provider configuration.
+For an instance already started through the release apply command, pass its
+`compose.env` to the canonical restart and status owners from a clean checkout:
 
 ```bash
-docker compose --env-file .env.air-alpha config
-docker compose --env-file .env.air-alpha build
-docker compose --env-file .env.air-alpha up -d
-docker compose --env-file .env.air-alpha ps
-curl "http://127.0.0.1:${ALYX_INGRESS_HOST_PORT}/health"
+scripts/restart.sh /absolute/path/to/instance/compose.env
+scripts/status.sh /absolute/path/to/instance/compose.env
 ```
 
+Both owners validate the instance's secret projections before invoking Compose.
+Never commit instance configuration, credentials, state, media, or external
+provider configuration.
+
 An MCP client connects to
-`http://127.0.0.1:${ALYX_MCP_HOST_PORT}/mcp` with
-`Authorization: Bearer ${ALYX_MCP_TOKEN}`. Missing or invalid credentials fail
-closed with HTTP 401. The MCP listener does not expose the ingress health or
-webhook routes, and the ingress listener does not expose MCP.
+`http://127.0.0.1:${ALYX_MCP_HOST_PORT}/mcp` with the instance MCP bearer token.
+Missing or invalid credentials fail closed with HTTP 401. The MCP listener does
+not expose ingress health or webhook routes; ingress does not expose MCP.
 
 ## SnowLuma attachments
 

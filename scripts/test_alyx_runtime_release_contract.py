@@ -74,8 +74,13 @@ def main() -> None:
         'status': 'operator_template',
         'deployment_complete': False,
     }
-    napcat_openclaw_plan = alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw', mode='deploy')
-    assert napcat_openclaw_plan['production_deployable'] is True
+    napcat_openclaw_plan = alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw')
+    assert napcat_openclaw_plan['production_deployable'] is False
+    assert napcat_openclaw_plan['maturity']['inbound'] == 'planned'
+    expect_error(
+        lambda: alyx_release.build_release_plan(capabilities, inbound_id='napcat', llm_id='openclaw', mode='deploy'),
+        'selection_not_production_deployable',
+    )
     assert napcat_openclaw_plan['external_runtime_root']['artifacts'] == [
         'alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'napcat.yaml', 'plugins.yaml',
     ]

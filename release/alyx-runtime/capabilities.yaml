@@ -18,9 +18,10 @@ inbound:
       - Configure a SnowLuma account outside the tracked release bundle.
       - Supply the inbound webhook URL and outbound account credentials through the deployment secret store.
   napcat:
-    maturity: implemented
-    production_deployable: true
+    maturity: planned
+    production_deployable: false
     requirements:
+      - Complete adapter acceptance before enabling production provisioning or apply.
       - Configure one externally operated NapCat/OneBot account per AIR instance.
       - Supply the inbound webhook token and outbound OneBot access token through the deployment secret store.
 llm:
@@ -44,7 +45,7 @@ llm:
     persona_mode: native_persona
     requirements:
       - Install the AIR DSH adapter in the selected DeepSeek Harness profile.
-      - Configure the AIR MCP URL, account identity, workspace, preset, and token environment variable.
+      - Configure the AIR MCP URL, account identity, workspace, preset, and instance-owned secret file/key binding.
   workbuddy:
     maturity: planned
     production_deployable: false
