@@ -2,9 +2,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
+import sqlite3
+import subprocess
+import sys
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -61,7 +66,64 @@ def _expect_error(expected: str, action) -> None:
         raise AssertionError(f'expected {expected}')
 
 
+def _test_root_cli() -> None:
+    old = r'D:\OpenClawWorkspaces\QQAgent'
+    new = r'D:\OpenClawWorkspaces\AlyxInteractionRuntime'
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        script = root / 'scripts' / 'artifact_ledger.py'
+        script.parent.mkdir()
+        shutil.copyfile(_LEDGER_PATH, script)
+        def cli(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, str(script), *args], text=True, capture_output=True)
+        assert cli('init').returncode == 0
+        db = root / 'state' / 'artifact_lifecycle.sqlite3'
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute('DELETE FROM governed_roots')
+            con.execute('INSERT INTO governed_roots VALUES (?)', (old,))
+            for name, location in [('a', old + r'\a.txt'), ('b', old.lower() + r'\nested\b.txt'),
+                                   ('outside', old + r'-other\a.txt')]:
+                con.execute("""INSERT INTO artifacts(artifact_id,location,owner,producer,purpose,classification,state,
+                            entry_revision,created_at,updated_at,references_json)
+                            VALUES (?,?, 'owner','producer','purpose','long_term','active',1,'t','t','[]')""", (name, location))
+        args = ('relocate-root', '--old-root', old, '--new-root', new, '--actor', 'test', '--evidence', 'test',
+                '--expected-global-revision', '0')
+        def snapshot():
+            result = cli('status')
+            assert result.returncode == 0, result.stderr
+            return json.loads(result.stdout)
+        before = snapshot()
+        conflict = cli(*args[:-1], '1')
+        assert conflict.returncode != 0 and 'global_revision_conflict' in conflict.stderr
+        mismatch = cli('relocate-root', '--old-root', old.lower(), '--new-root', new, '--actor', 'test',
+                       '--evidence', 'test', '--expected-global-revision', '0')
+        assert mismatch.returncode != 0 and 'governed_root_exact_match_required' in mismatch.stderr
+        assert snapshot() == before
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute("UPDATE artifacts SET location=? WHERE artifact_id='outside'", (new.lower() + r'\A.TXT',))
+        collision_before = snapshot()
+        collision = cli(*args)
+        assert collision.returncode != 0 and 'artifact_location_collision' in collision.stderr
+        assert snapshot() == collision_before
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute("UPDATE artifacts SET location=? WHERE artifact_id='outside'", (old + r'-other\a.txt',))
+        result = cli(*args)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['members'] == 2
+        after = snapshot()
+        assert after['global_revision'] == 1 and after['governed_roots'] == [new]
+        locations = {item['artifact_id']: item for item in after['artifacts']}
+        assert locations['a']['location'] == new + r'\a.txt'
+        assert locations['b']['location'] == new + r'\nested\b.txt'
+        assert locations['outside']['location'] == old + r'-other\a.txt'
+        assert locations['a']['entry_revision'] == 2 and locations['outside']['entry_revision'] == 1
+        with closing(sqlite3.connect(db)) as con, con:
+            events = con.execute('SELECT operation,expected_global_revision,committed_global_revision FROM artifact_events').fetchall()
+        assert events == [('relocate_root', 0, 1), ('relocate_root', 0, 1)]
+
+
 def main() -> None:
+    _test_root_cli()
     original_path, original_roots = ledger.DB_PATH, ledger.GOVERNED_ROOTS
     try:
         with tempfile.TemporaryDirectory() as raw:

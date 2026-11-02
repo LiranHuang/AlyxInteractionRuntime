@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -235,6 +236,73 @@ def relocate(args: argparse.Namespace) -> dict[str, Any]:
         con.close()
 
 
+def relocate_root(args: argparse.Namespace) -> dict[str, Any]:
+    """Atomically relocate one Windows governed root and its artifact locations."""
+    old, new = args.old_root, args.new_root
+    def key(path: str) -> str:
+        return ntpath.normcase(ntpath.normpath(path))
+    def under(path: str, root: str) -> bool:
+        path_key, root_key = key(path), key(root)
+        return path_key == root_key or path_key.startswith(root_key + '\\')
+    for root in (old, new):
+        if not ntpath.isabs(root) or not ntpath.splitdrive(root)[0] or ntpath.normpath(root) != root or root.endswith('\\'):
+            raise ValueError('governed_root_invalid')
+    if under(old, new) or under(new, old):
+        raise ValueError('governed_roots_overlap')
+    con = _connect()
+    try:
+        con.execute('BEGIN IMMEDIATE')
+        current = int(con.execute('SELECT global_revision FROM ledger_meta WHERE singleton=1').fetchone()['global_revision'])
+        if current != args.expected_global_revision:
+            raise RuntimeError(f'global_revision_conflict:{current}')
+        roots = [str(row['location']) for row in con.execute('SELECT location FROM governed_roots')]
+        if roots.count(old) != 1:
+            raise RuntimeError('governed_root_exact_match_required')
+        if any(under(root, old) or under(root, new) or under(new, root) for root in roots if root != old):
+            raise RuntimeError('governed_root_collision')
+        rows = list(con.execute('SELECT artifact_id,location,entry_revision FROM artifacts'))
+        moves = []
+        occupied = set()
+        for row in rows:
+            location = str(row['location'])
+            if under(location, old):
+                # Normalization would hide ambiguous dot segments or change the suffix.
+                if ntpath.normpath(location) != location:
+                    raise RuntimeError('artifact_location_not_normalized')
+                suffix = location[len(old):]
+                moves.append((row, new + suffix))
+            else:
+                occupied.add(key(location))
+        if not moves:
+            raise RuntimeError('governed_root_has_no_artifacts')
+        for row, destination in moves:
+            destination_key = key(destination)
+            if destination_key in occupied:
+                raise RuntimeError('artifact_location_collision')
+            occupied.add(destination_key)
+        now = _now(); committed = current + 1
+        con.execute('UPDATE governed_roots SET location=? WHERE location=?', (new, old))
+        for row, destination in moves:
+            entry = int(row['entry_revision'])
+            evidence = json.dumps({'from_location': str(row['location']), 'to_location': destination,
+                                   'from_root': old, 'to_root': new, 'reason': str(args.evidence)},
+                                  ensure_ascii=False, separators=(',', ':'))
+            con.execute('UPDATE artifacts SET location=?,entry_revision=?,updated_at=? WHERE artifact_id=?',
+                        (destination, entry + 1, now, row['artifact_id']))
+            con.execute('''INSERT INTO artifact_events(
+                artifact_id,actor,operation,expected_global_revision,expected_entry_revision,
+                committed_global_revision,committed_entry_revision,created_at,evidence
+            ) VALUES (?,?,?,?,?,?,?,?,?)''',
+                        (row['artifact_id'], args.actor, 'relocate_root', current, entry, committed, entry + 1, now, evidence))
+        con.execute('UPDATE ledger_meta SET global_revision=?,updated_at=? WHERE singleton=1', (committed, now))
+        con.commit()
+        return {'from_root': old, 'to_root': new, 'members': len(moves), 'global_revision': committed}
+    except Exception:
+        con.rollback(); raise
+    finally:
+        con.close()
+
+
 def reassign_owner(args: argparse.Namespace) -> dict[str, Any]:
     """Transfer one active artifact's write owner without changing its lifecycle."""
     owner = str(args.owner or '').strip()
@@ -435,6 +503,10 @@ def main() -> int:
     move.add_argument('--actor', required=True); move.add_argument('--evidence', required=True)
     move.add_argument('--expected-global-revision', type=int, required=True)
     move.add_argument('--expected-entry-revision', type=int, required=True)
+    root_move = sub.add_parser('relocate-root')
+    root_move.add_argument('--old-root', required=True); root_move.add_argument('--new-root', required=True)
+    root_move.add_argument('--actor', required=True); root_move.add_argument('--evidence', required=True)
+    root_move.add_argument('--expected-global-revision', type=int, required=True)
     reassign = sub.add_parser('reassign-owner')
     reassign.add_argument('--artifact-id', required=True); reassign.add_argument('--owner', required=True)
     reassign.add_argument('--actor', required=True); reassign.add_argument('--evidence', required=True)
@@ -450,7 +522,7 @@ def main() -> int:
     result = (
         init() if args.command == 'init' else status() if args.command == 'status' else
         register(args) if args.command == 'register' else transition(args) if args.command == 'transition' else
-        relocate(args) if args.command == 'relocate' else reassign_owner(args) if args.command == 'reassign-owner' else
+        relocate(args) if args.command == 'relocate' else relocate_root(args) if args.command == 'relocate-root' else reassign_owner(args) if args.command == 'reassign-owner' else
         apply_closed_manifest(args)
     )
     print(json.dumps(result, ensure_ascii=False, indent=2)); return 0
