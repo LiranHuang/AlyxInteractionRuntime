@@ -16,4 +16,4 @@
 ## Development and runtime changes
 
 - `agent-engineering-mindset` owns every Git-backed code, configuration, test, documentation, merge, deployment, restart, or runtime-promotion task; concrete repairs also use `clean-direct-fix`.
-- The development runtime owner is the per-account Docker Compose project defined by `compose.yaml`. Use `scripts/restart.sh <instance-env-file>` and `scripts/status.sh <instance-env-file>` from a clean adopted main checkout. Each AIR instance owns one `air` container and exactly two listeners: SnowLuma ingress on container port `18910` and authenticated AIR MCP on `18911`; no standalone Worker or account reconciler belongs to the instance.
+- The development runtime owner is the per-account Docker Compose project defined by `compose.yaml`. Use `scripts/restart.sh <instance-env-file>` and `scripts/status.sh <instance-env-file>` from a clean adopted main checkout. Each AIR instance owns one `air` container and exactly two listeners: SnowLuma ingress on container port `18910` and authenticated AIR MCP on `18911`; no standalone Worker or auxiliary account daemon belongs to the instance.

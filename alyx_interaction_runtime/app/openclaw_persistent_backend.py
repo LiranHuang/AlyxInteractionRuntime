@@ -1123,7 +1123,9 @@ def generate_reply_via_persistent_session(payload: dict, timeout_seconds: int) -
     failure_threshold = int(system_presence_cfg.get('failure_threshold', 2) or 2)
     system_presence_enabled = bool(system_presence_cfg.get('enabled', False)) or bool(payload.get('debug_health_check', False)) or (_CONSECUTIVE_WORKER_FAILURES >= failure_threshold)
     system_presence_reason = 'enabled_by_config' if bool(system_presence_cfg.get('enabled', False)) else ('debug_health_check' if bool(payload.get('debug_health_check', False)) else ('failure_threshold_reached' if _CONSECUTIVE_WORKER_FAILURES >= failure_threshold else 'disabled_for_normal_request'))
-    worker_url = str(cfg.get('worker_url', 'http://127.0.0.1:18916') or 'http://127.0.0.1:18916').strip()
+    worker_url = str(cfg.get('worker_url') or '').strip()
+    if not worker_url:
+        raise RuntimeError('retired_worker_url_required')
     allow_server_fallback = bool(cfg.get('fallback_to_subprocess_worker', False)) and not bool(
         payload.get('disable_subprocess_worker_fallback', False)
     )

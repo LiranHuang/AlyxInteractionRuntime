@@ -13,7 +13,7 @@ This plugin owns the management boundary for the existing `qqma_memory_v2` runti
 - reliability audit entry points
 - future admin UI schema for memory settings
 
-The current prompt injection path remains in `alyx_interaction_runtime.app.openclaw_persistent_backend` during Stage 6. This plugin exposes a stable `MemoryService` facade first, then later stages can move prompt assembly behind that service boundary.
+This plugin is retired and excluded from AIR production images. Its sources are retained only as migration history; it is not a prompt-injection owner.
 
 ## Commands
 

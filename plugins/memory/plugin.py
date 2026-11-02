@@ -791,7 +791,7 @@ class MemoryPlugin:
                 'state_dir': str(self.services.state_dir or ''),
                 'owner_user_ids': list(self.owner_user_ids),
                 'runtime_module': 'plugins.memory',
-                'prompt_injection_owner': 'alyx_interaction_runtime.app.openclaw_persistent_backend',
+                'prompt_injection_owner': 'retired_memory_plugin',
             },
         }
 

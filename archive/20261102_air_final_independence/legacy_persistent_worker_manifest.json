@@ -1,0 +1,78 @@
+{
+  "schema": "air.artifact-migration.v1",
+  "source_revision": "680ee92f8001f28607084c0117746ab4dc451a36",
+  "source_root": "D:\\OpenClawWorkspaces\\QQAgent",
+  "target_root": "D:\\OpenClawWorkspaces\\QQAgent",
+  "entries": [
+    {
+      "artifact_id": "qqagent-project-instructions",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\AGENTS.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\AGENTS.md",
+      "sha256": "d30a36d3673eb4d1421262e6f61e41b19643cccf54345ab7b040cbb763ee0f56",
+      "purpose": "Retire legacy persistent-worker production wiring: AGENTS.md"
+    },
+    {
+      "artifact_id": "qqagent-snowluma-migrate-a6845e4ca025",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\app\\main.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\app\\main.py",
+      "sha256": "06698371d379216a2663bdac29cf4a695ea59b58b1239330c5320e182cf524d4",
+      "purpose": "Retire legacy persistent-worker production wiring: app\\main.py"
+    },
+    {
+      "artifact_id": "qqagent-snowluma-migrate-f9f06db9db9c",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\config_service.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\config_service.py",
+      "sha256": "9c0563d71647eb4e38763c9268dd0bd63f3dec8a64afc2fce342291018a6576c",
+      "purpose": "Retire legacy persistent-worker production wiring: alyx_interaction_runtime\\app\\config_service.py"
+    },
+    {
+      "artifact_id": "qqagent-snowluma-active-f9c32ab4223f",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\snowluma_account_runtime.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\snowluma_account_runtime.py",
+      "sha256": "c86ce03224c07a3240040fc059b8395a2dadeabc0812034b87604fa8286ec122",
+      "purpose": "Retire legacy persistent-worker production wiring: alyx_interaction_runtime\\app\\snowluma_account_runtime.py"
+    },
+    {
+      "artifact_id": "qqagent-openclaw-prompt-plan-owner",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\openclaw_persistent_backend.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\app\\openclaw_persistent_backend.py",
+      "sha256": "29a9aa63aa186965b0e503e44d1a8a9a2dc762ee61e7a5598dda86ba48ad607c",
+      "purpose": "Retire legacy persistent-worker production wiring: alyx_interaction_runtime\\app\\openclaw_persistent_backend.py"
+    },
+    {
+      "artifact_id": "qqagent-openclaw-gateway-worker-server-history-window",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\node_helpers\\openclaw_gateway_worker_server.js",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\alyx_interaction_runtime\\node_helpers\\openclaw_gateway_worker_server.js",
+      "sha256": "a6fe8462bd903085f1742581fda542e5ff290d3f0cf78917dc91b6d3af92cbef",
+      "purpose": "Retire legacy persistent-worker production wiring: alyx_interaction_runtime\\node_helpers\\openclaw_gateway_worker_server.js"
+    },
+    {
+      "artifact_id": "qqagent-build-l2-memory-restore-20261025",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\build_l2_memory.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\build_l2_memory.py",
+      "sha256": "c9ebe463819d8a86da23f20302dce4d958fe3ee5a4daf4ab13b41ac3d5c4be30",
+      "purpose": "Retire legacy persistent-worker production wiring: plugins\\memory\\build_l2_memory.py"
+    },
+    {
+      "artifact_id": "qqagent-memory-plugin-group-capture",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\plugin.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\plugin.py",
+      "sha256": "da36e2108dc0da8c61302e052ee0e8c87550c93221676d335568b64f91253ea4",
+      "purpose": "Retire legacy persistent-worker production wiring: plugins\\memory\\plugin.py"
+    },
+    {
+      "artifact_id": "air-identity-9b209621b1bdb3af434854b5",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\README.md",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\plugins\\memory\\README.md",
+      "sha256": "f50eb5ac60500860c93191db1ead22b9bf9d263c87be3d5c890b50d3cc4a51a2",
+      "purpose": "Retire legacy persistent-worker production wiring: plugins\\memory\\README.md"
+    },
+    {
+      "artifact_id": "air-identity-712e649289c28d6543b51086",
+      "source": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_persistent_worker\\oneoff_rotate_active_qqma_sessions_for_agents_reload_20260622.py",
+      "destination": "D:\\OpenClawWorkspaces\\QQAgent\\archive\\20261102_air_final_independence\\legacy_persistent_worker\\oneoff_rotate_active_qqma_sessions_for_agents_reload_20260622.py",
+      "sha256": "73e36eec3a1f3e203d024d832ed518b0cefdf9a09688cc24d73da112dcd10ace",
+      "purpose": "Retire legacy persistent-worker production wiring: archive\\20261102_air_final_independence\\legacy_persistent_worker\\oneoff_rotate_active_qqma_sessions_for_agents_reload_20260622.py"
+    }
+  ]
+}

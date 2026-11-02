@@ -271,10 +271,6 @@ def get_roles_config() -> dict[str, Any]:
     return get_feature_config('roles')
 
 
-def get_persistent_backend_config() -> dict[str, Any]:
-    return get_feature_config('persistent_backend')
-
-
 def get_active_chat_agent_id() -> str:
     """Return the single OpenClaw agent selected for every AIR model lane."""
     runtime = get_feature_config('agent_runtime')

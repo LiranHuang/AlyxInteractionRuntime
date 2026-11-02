@@ -10,7 +10,7 @@ STATE_PATH = state_root() / 'snowluma_active_account.json'
 
 
 def read_snowluma_account_state() -> dict[str, Any]:
-    """Read the account state owned by the Snowluma account reconciler."""
+    """Read the account state owned by the SnowLuma adapter lifecycle."""
     try:
         value = json.loads(STATE_PATH.read_text(encoding='utf-8')) if STATE_PATH.exists() else {}
     except Exception:
