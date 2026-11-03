@@ -83,6 +83,25 @@ def _guess_image_mime(name: str) -> str:
     return 'image/jpeg'
 
 
+def _image_identity(path: Path, fallback_name: str = '') -> tuple[str, str]:
+    """Return a MIME type and suffix that agree with the materialized bytes."""
+    with path.open('rb') as image_file:
+        header = image_file.read(16)
+    if header.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg', '.jpg'
+    if header.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png', '.png'
+    if header.startswith((b'GIF87a', b'GIF89a')):
+        return 'image/gif', '.gif'
+    if header.startswith(b'RIFF') and header[8:12] == b'WEBP':
+        return 'image/webp', '.webp'
+    if header.startswith(b'BM'):
+        return 'image/bmp', '.bmp'
+    name = fallback_name or path.name
+    suffix = Path(name).suffix.lower() or '.jpg'
+    return _guess_image_mime(name), suffix
+
+
 def _safe_inbound_image_name(message_id: str, index: int, suffix: str) -> str:
     stem = re.sub(r'[^A-Za-z0-9_.-]+', '-', str(message_id or '').strip())[:80].strip('.-')
     observed_cache = stem.startswith('observed-')
@@ -125,7 +144,7 @@ def _prune_observed_inbound_images(now: float | None = None) -> tuple[int, int]:
 
 
 def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, index: int) -> tuple[str, str]:
-    suffix = source_path.suffix.lower() or '.jpg'
+    _, suffix = _image_identity(source_path, source_path.name)
     out_path = _openclaw_inbound_image_path(message_id, index, suffix)
     if source_path.resolve() != out_path.resolve():
         shutil.copyfile(source_path, out_path)
@@ -133,21 +152,30 @@ def _materialize_openclaw_inbound_image(source_path: Path, message_id: str, inde
 
 
 def _download_inbound_image(url: str, message_id: str, index: int) -> tuple[str, str]:
-    suffix = Path(url.split('?', 1)[0]).suffix.lower() or '.jpg'
-    out_path = _openclaw_inbound_image_path(message_id, index, suffix)
+    url_name = Path(url.split('?', 1)[0]).name
+    provisional_suffix = Path(url_name).suffix.lower() or '.jpg'
+    out_path = _openclaw_inbound_image_path(message_id, index, provisional_suffix)
     req = urllib.request.Request(url, headers={'User-Agent': 'AlyxInteractionRuntime/1.0'})
     total = 0
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        with out_path.open('wb') as f:
-            while True:
-                chunk = resp.read(64 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_INBOUND_IMAGE_BYTES:
-                    raise ValueError('image_too_large')
-                f.write(chunk)
-    return str(out_path.resolve()), out_path.name
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            with out_path.open('wb') as f:
+                while True:
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_INBOUND_IMAGE_BYTES:
+                        raise ValueError('image_too_large')
+                    f.write(chunk)
+        _, detected_suffix = _image_identity(out_path, url_name)
+        final_path = _openclaw_inbound_image_path(message_id, index, detected_suffix)
+        if final_path != out_path:
+            out_path.replace(final_path)
+        return str(final_path.resolve()), final_path.name
+    except Exception:
+        out_path.unlink(missing_ok=True)
+        raise
 
 
 def prepare_inbound_image_sources(media: dict | None, message_segments: list[dict] | None, message_id: str, *, image_context: str = 'current_user_message') -> tuple[list[dict], list[dict]]:
@@ -191,7 +219,7 @@ def prepare_inbound_image_sources(media: dict | None, message_segments: list[dic
                 note = exc.__class__.__name__ if exc.__class__.__name__ != 'ValueError' else str(exc)
         if chosen_path:
             path_obj = Path(chosen_path)
-            mime_type = _guess_image_mime(path_obj.name)
+            mime_type, _ = _image_identity(path_obj, path_obj.name)
             image_sources.append({
                 'type': 'qq_chat_image_path',
                 'index': idx,

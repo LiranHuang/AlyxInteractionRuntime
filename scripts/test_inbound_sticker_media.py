@@ -71,6 +71,23 @@ def test_sticker_image_candidate_is_materialized_for_openclaw_image_tool() -> No
     assert 'qq_sticker_image_skipped' not in str(audit)
 
 
+def test_downloaded_gif_bytes_override_misleading_jpeg_url() -> None:
+    gif_bytes = b'GIF89a' + (b'\x00' * 32)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with patch.object(inbound_image_sources, 'OPENCLAW_INBOUND_MEDIA_DIR', root), \
+             patch.object(inbound_image_sources.urllib.request, 'urlopen', return_value=io.BytesIO(gif_bytes)):
+            sources, audit = inbound_image_sources.prepare_inbound_image_sources(
+                {'images': [{'url': 'https://example.invalid/sticker.jpg'}]}, [], 'mime-mismatch')
+
+        assert len(sources) == 1
+        assert sources[0]['name'].endswith('.gif')
+        assert sources[0]['mime_type'] == 'image/gif'
+        assert Path(sources[0]['path']).read_bytes() == gif_bytes
+        assert not list(root.glob('*.jpg'))
+        assert audit[0]['mime_type'] == 'image/gif'
+
+
 def test_media_materialization_ttl_and_context() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -103,6 +120,7 @@ def test_download_limit_and_forward_context() -> None:
 if __name__ == '__main__':
     test_snowluma_mface_is_preserved_as_inbound_media()
     test_sticker_image_candidate_is_materialized_for_openclaw_image_tool()
+    test_downloaded_gif_bytes_override_misleading_jpeg_url()
     test_media_materialization_ttl_and_context()
     test_download_limit_and_forward_context()
     print('OK: inbound sticker media is forwarded to OpenClaw image tool')
