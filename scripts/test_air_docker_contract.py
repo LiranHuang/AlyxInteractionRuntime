@@ -96,6 +96,7 @@ def test_container_persists_instance_state_and_logs() -> None:
     assert air["environment"]["ALYX_TASK_DB_PATH"] == "/var/lib/alyx/hot/air_tasks.sqlite3"
     assert air["environment"]["ALYX_AUDIT_PATH"] == "/var/log/alyx/audit/audit.jsonl"
     assert air["environment"]["ALYX_STATE_ROOT"] == "/var/lib/alyx/state"
+    assert air["environment"]["ALYX_ECONOMY_STATE_DIR"] == "/var/lib/alyx/state/merit"
     assert air["environment"]["ALYX_SERVICE_LOG_ROOT"] == "/var/log/alyx/service"
     assert air["environment"]["ALYX_ARTIFACT_ROOT"] == "/var/lib/alyx/artifacts"
 

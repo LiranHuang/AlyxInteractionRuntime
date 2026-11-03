@@ -27,6 +27,7 @@ services:
       ALYX_MCP_ALLOWED_ORIGINS: ${ALYX_MCP_ALLOWED_ORIGINS:-http://127.0.0.1:*,http://localhost:*,http://[::1]:*}
       ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS: ${ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS:-30}
       ALYX_STATE_ROOT: /var/lib/alyx/state
+      ALYX_ECONOMY_STATE_DIR: /var/lib/alyx/state/merit
       ALYX_HOT_STATE_ROOT: /var/lib/alyx/hot
       ALYX_TASK_DB_PATH: /var/lib/alyx/hot/air_tasks.sqlite3
       ALYX_SERVICE_LOG_ROOT: /var/log/alyx/service
