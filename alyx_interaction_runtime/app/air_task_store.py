@@ -720,6 +720,20 @@ class AirTaskStore:
         exclusion_sql = f" AND task_id NOT IN ({','.join('?' for _ in excluded)})" if excluded else ''
         now_ms = self._now_ms()
         lease_expires_at_ms = now_ms + lease_ms
+        # Long-polling adapters call claim even when the queue is idle.  Do not
+        # acquire SQLite's single writer lock unless this call can actually
+        # refresh/recover/claim work.  A concurrent local submit wakes the
+        # runtime condition; an external submit is observed on the next bounded
+        # poll, while genuine write contention still fails closed below.
+        actionable = self.db.execute(
+            """SELECT 1 FROM air_tasks WHERE account=? AND (
+                       (state='claimed' AND claim_lease_expires_at_ms<=?)
+                    OR (state='claimed' AND owner=?"""
+            + exclusion_sql + ") OR (state='pending'" + exclusion_sql + ")) LIMIT 1",
+            (account, now_ms, owner, *excluded, *excluded),
+        ).fetchone()
+        if actionable is None:
+            return None
         self.db.execute('BEGIN IMMEDIATE')
         try:
             # Requeue abandoned work and dead-letter repeatedly abandoned tasks.

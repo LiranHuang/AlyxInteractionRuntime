@@ -137,6 +137,21 @@ def test_claim_excludes_tasks_already_active_in_the_same_adapter_process():
     assert recovered['claim_epoch'] == running['claim_epoch'] + 1
 
 
+def test_idle_claim_does_not_compete_for_sqlite_writer_lock(tmp_path):
+    path = tmp_path / 'air-tasks.sqlite3'
+    reader = sqlite3.connect(path, timeout=0.01)
+    writer = sqlite3.connect(path, timeout=0.01)
+    try:
+        store = AirTaskStore(reader)
+        writer.execute('BEGIN IMMEDIATE')
+
+        assert store.claim('alyx', 'adapter') is None
+    finally:
+        writer.rollback()
+        writer.close()
+        reader.close()
+
+
 def test_archived_rebind_resets_the_old_backend_output_cursor():
     store = AirTaskStore(sqlite3.connect(':memory:'))
     store.submit('turn', 'alyx', 'group:1', {'text': 'hello'})
