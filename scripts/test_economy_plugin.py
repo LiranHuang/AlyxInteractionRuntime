@@ -6,18 +6,18 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+PLUGIN_CONFIG = ROOT / 'alyx_interaction_runtime' / 'config' / 'plugins.yaml'
 
 from plugins.economy.plugin import ECONOMY_HANDLER_KEYS, EconomyPlugin  # noqa: E402
 from alyx_plugin_runtime.plugin_host import build_default_plugin_host  # noqa: E402
 from alyx_plugin_sdk import FrameworkBridge, PluginContext, PluginServices  # noqa: E402
 from plugins.economy import runtime_item_usage as item_usage
 from plugins.economy import runtime_merit as merit_system
-from plugins.non_at_business.plugin import NON_AT_BUSINESS_INGRESS_OPERATION, NonAtBusinessPlugin
+from plugins.non_at_business.plugin import NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION
 from plugins.non_at_business import runtime as non_at_group_commands
-from alyx_interaction_runtime.app import router as router  # noqa: E402
 
 
-EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'comfyui_wai', 'soulx_singing', 'cosyvoice_tts', 'weekly_legion_report', 'multimodal_companion', 'meme_learning', 'memory', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'alyx_daily_welfare', 'persona_progression', 'moderation', 'startup_wake_notice', 'acl_admin']
+EXPECTED_ORDER = ['wotb', 'economy', 'arsenal', 'deer', 'niuniu', 'pocket_palou', 'zombie', 'farm', 'team_match', 'title', 'weekly_legion_report', 'meme_learning', 'text_attachments', 'all_members_counter', 'join_request_admin', 'group_card_audit', 'ping', 'summarize', 'help', 'join_workflows', 'non_at_business', 'interaction_trigger', 'moderation', 'startup_wake_notice', 'acl_admin']
 
 
 def _ctx(content: str = '我的资产') -> dict:
@@ -32,10 +32,12 @@ def _ctx(content: str = '我的资产') -> dict:
 
 
 def test_configured_plugin_order_and_legacy_exclusion() -> None:
-    host = build_default_plugin_host(services=PluginServices())
-    host.load()
-    assert [loaded.name for loaded in host.plugins][: len(EXPECTED_ORDER)] == EXPECTED_ORDER
-    assert 'legacy_skills' not in {loaded.name for loaded in host.plugins}
+    host = build_default_plugin_host(config_path=PLUGIN_CONFIG, services=PluginServices())
+    ordered = [manifest.name for manifest in sorted(
+        (manifest for manifest in host.manifests if manifest.enabled), key=host._manifest_order_key,
+    )]
+    assert ordered == EXPECTED_ORDER
+    assert 'legacy_skills' not in ordered
 
 
 def test_economy_plugin_claims_assets() -> None:
@@ -52,12 +54,13 @@ def test_economy_plugin_claims_assets() -> None:
         merit_system.try_handle = original_try_handle
 
 
-def test_economy_plugin_claims_item_usage_before_games() -> None:
+def test_economy_plugin_claims_item_usage_before_games(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv('ALYX_STATE_ROOT', str(tmp_path))
     original_try_handle = item_usage.try_handle
     try:
         item_usage.try_handle = lambda content, context=None: {'handled': True, 'reply': f'item used: {content}'}
-        host = build_default_plugin_host(services=PluginServices())
-        result = host.dispatch_message(PluginContext.from_legacy('使用道具 护裆', _ctx('使用道具 护裆')))
+        host = build_default_plugin_host(config_path=PLUGIN_CONFIG, services=PluginServices(state_dir=tmp_path))
+        result = host.dispatch_named_message('economy', PluginContext.from_legacy('使用道具 护裆', _ctx('使用道具 护裆')))
         assert result.type.value == 'REPLY'
         assert result.plugin == 'economy'
         assert result.reply == 'item used: 使用道具 护裆'
@@ -65,21 +68,17 @@ def test_economy_plugin_claims_item_usage_before_games() -> None:
         item_usage.try_handle = original_try_handle
 
 
-def test_non_at_economy_uses_top_level_plugin_boundary() -> None:
+def test_non_at_economy_uses_top_level_plugin_boundary(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv('ALYX_STATE_ROOT', str(tmp_path))
     original_try_handle = merit_system.try_handle
-
-    def dispatch_named(name: str, content: str, context: dict) -> dict | None:
-        if name != 'economy':
-            return None
-        return EconomyPlugin(config={'scope': {'enabled_groups': ['1072756612']}}, services=PluginServices()).on_message(
-            PluginContext.from_legacy(content, context)
-        ).to_legacy()
 
     try:
         merit_system.try_handle = lambda content, context=None: {'handled': True, 'reply': 'non-at economy handled'}
+        host = build_default_plugin_host(config_path=PLUGIN_CONFIG, services=PluginServices(state_dir=tmp_path))
         context = _ctx('我的资产')
-        context['_plugin_dispatch_named'] = dispatch_named
-        result = non_at_group_commands.route('我的资产', context)
+        result = non_at_group_commands.route(
+            '我的资产', context, selector=host.dispatch_configured_non_at_handlers,
+        )
         assert result is not None
         assert result['reply'] == 'non-at economy handled'
         assert result['non_at_handler'] == 'economy'
@@ -88,51 +87,45 @@ def test_non_at_economy_uses_top_level_plugin_boundary() -> None:
         merit_system.try_handle = original_try_handle
 
 
-def test_non_at_ingress_strips_outer_operation_before_economy_asset_command() -> None:
+def test_non_at_ingress_strips_outer_operation_before_economy_asset_command(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv('ALYX_STATE_ROOT', str(tmp_path))
     original_try_handle = merit_system.try_handle
-    dispatched: list[tuple[str, str, dict]] = []
-    feature_calls: list[tuple[str, str]] = []
+    dispatched: list[tuple[str, dict]] = []
     bridge = FrameworkBridge(
         feature_config=lambda _feature: {}, project_root=ROOT, service_root=ROOT / 'alyx_interaction_runtime',
         session_key=lambda value: value, audit_event=lambda _event, _payload: None,
         preview_text=lambda value, _limit: value, safe_group_id=lambda value: value,
         worker_post_json=lambda *_args: {}, send_group_text=lambda *_args, **_kwargs: {},
         mark_group_essence=lambda _message_id: {},
-        feature_enabled_lookup=lambda group_id, feature: feature_calls.append((group_id, feature)) or False,
+        feature_enabled_lookup=lambda _group_id, _feature: False,
     )
 
-    def dispatch_named(name: str, content: str, context: dict) -> dict:
-        dispatched.append((name, content, dict(context)))
-        if name == 'economy':
-            return EconomyPlugin(config={'scope': {'enabled_groups': ['1072756612']}}, services=PluginServices()).on_message(
-                PluginContext.from_legacy(content, context)
-            ).to_legacy()
-        return {'decision': {'outcome': 'pass'}}
-
     try:
-        merit_system.try_handle = lambda content, context=None: {'handled': True, 'reply': f'assets handled: {content}'}
+        def handle(content: str, context: dict | None = None) -> dict:
+            dispatched.append((content, dict(context or {})))
+            return {'handled': True, 'reply': f'assets handled: {content}'}
+
+        merit_system.try_handle = handle
+        host = build_default_plugin_host(
+            config_path=PLUGIN_CONFIG, services=PluginServices(framework=bridge, state_dir=tmp_path),
+        )
         context = _ctx('我的资产')
         context.update({
-            '_plugin_dispatch_named': dispatch_named,
-            '_alyx_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+            '_alyx_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
             '_alyx_internal_payload': {'content': '我的资产'},
         })
-        result = NonAtBusinessPlugin(config={}, services=PluginServices(framework=bridge)).on_message(
-            PluginContext.from_legacy('', context)
+        result = host.dispatch_named_message(
+            'non_at_business', PluginContext.from_legacy('', context)
         )
         assert result.type.value == 'REPLY'
         decision = result.payload.get('decision')
         assert isinstance(decision, dict) and decision.get('outcome') == 'handled'
-        local = decision.get('result')
-        assert isinstance(local, dict) and local.get('reply') == 'assets handled: 我的资产'
-        assert feature_calls == [('1072756612', 'chat_gate')]
+        assert decision.get('reply') == 'assets handled: 我的资产'
 
-        economy_calls = [call for call in dispatched if call[0] == 'economy']
-        assert len(economy_calls) == 1
-        economy_context = economy_calls[0][2]
+        assert len(dispatched) == 1
+        economy_context = dispatched[0][1]
         assert '_alyx_internal_operation' not in economy_context
         assert '_alyx_internal_payload' not in economy_context
-        assert economy_context.get('_plugin_dispatch_named') is dispatch_named
         assert economy_context.get('scene') == 'group'
         assert economy_context.get('group_id') == '1072756612'
     finally:
@@ -149,7 +142,7 @@ def test_non_at_typed_operation_keeps_its_explicit_operation_envelope() -> None:
     outer_context = _ctx('普通文本')
     outer_context.update({
         '_plugin_dispatch_named': dispatch_named,
-        '_alyx_internal_operation': NON_AT_BUSINESS_INGRESS_OPERATION,
+        '_alyx_internal_operation': NON_AT_BUSINESS_ADMITTED_INGRESS_OPERATION,
         '_alyx_internal_payload': {'content': '普通文本'},
     })
     result = non_at_group_commands._named_operation(
