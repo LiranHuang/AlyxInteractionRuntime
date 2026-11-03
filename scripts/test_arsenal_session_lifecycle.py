@@ -2482,7 +2482,7 @@ def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> 
             )
 
 
-def test_air_mcp_catalog_session_is_retained_after_business_completion(tmp_path, monkeypatch) -> None:
+def test_air_mcp_catalog_session_waits_for_required_notice_before_completion(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
     final_apply = artifacts / 'final_apply.json'
@@ -2495,7 +2495,56 @@ def test_air_mcp_catalog_session_is_retained_after_business_completion(tmp_path,
         'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
     }.items():
         monkeypatch.setattr(lifecycle, name, path)
-    _write(final_apply, {'ok': True})
+    _write(final_apply, {'ok': True, 'notification_skus': ['sku-1']})
+    _write(ledger, {'products': []})
+    _write(status, {'terminal': True})
+
+    record = lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    assert record['session_backend'] == 'air_mcp'
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
+    assert lifecycle.process_run_once('run-1')['state'] == 'TURN_RUNNING'
+
+    incomplete = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=artifacts / 'missing-notice.json', notice_state='none', logout_evidence_path=status,
+    )
+    assert incomplete['state'] == 'BUSINESS_DURABLE'
+    assert lifecycle.load_lease()['released_at'] is None
+
+    notice = artifacts / 'launch_notice_delivery.json'
+    _write(notice, {'run_id': 'run-1', 'status': 'failed', 'sent': False})
+    failed = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=notice, notice_state='failed', logout_evidence_path=status,
+    )
+    assert failed['state'] == 'BUSINESS_DURABLE'
+    assert lifecycle.load_lease()['released_at'] is None
+
+    _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
+    complete = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=notice, notice_state='sent', logout_evidence_path=status,
+    )
+    assert complete['state'] == 'COMPLETE'
+    assert lifecycle.load_lease()['released_at']
+    assert not lifecycle.ACTIVE_RUN_PATH.exists()
+
+
+def test_air_mcp_catalog_session_without_notification_skus_keeps_legacy_completion(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(final_apply, {'ok': True, 'notification_skus': []})
     _write(ledger, {'products': []})
     _write(status, {'terminal': True})
 

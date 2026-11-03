@@ -471,6 +471,10 @@ def mark_business_durable(
     if not isinstance(logout_payload, dict) or logout_payload.get('terminal') is not True:
         raise LifecycleInvariantError('logout_not_verified')
     normalized_notice_state = str(notice_state or '').strip() or 'none'
+    raw_notification_skus = apply_payload.get('notification_skus')
+    notice_required = isinstance(raw_notification_skus, list) and any(
+        str(sku or '').strip() for sku in raw_notification_skus
+    )
     notice_persisted = notice.exists()
     if normalized_notice_state != 'none' and not notice_persisted:
         raise LifecycleInvariantError('notice_state_not_durable')
@@ -518,8 +522,18 @@ def mark_business_durable(
             record['late_submission_recovered_at'] = now_iso()
             record.pop('failure_reason', None)
         if _retained_session_backend(record):
-            record['state'] = 'COMPLETE'
-            _release_verified_lease(record)
+            # Retaining the AIR session removes the transcript-delete phase, but
+            # it does not waive the required launch-notice delivery.  Keep the
+            # run and its lease durable until the notice gate proves every
+            # target delivery; failed/unknown/pending previews must never make
+            # the catalog run appear fully accepted.
+            if not notice_required or normalized_notice_state == 'sent':
+                record['state'] = 'COMPLETE'
+                _release_verified_lease(record)
+                return record
+            record['state'] = 'BUSINESS_DURABLE'
+            record['updated_at'] = now_iso()
+            _write_json(_record_path(requested), record)
             return record
         record['state'] = 'TURN_EXIT_WAIT'
         record['updated_at'] = now_iso()

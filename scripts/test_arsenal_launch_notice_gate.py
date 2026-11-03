@@ -349,6 +349,40 @@ def test_historical_master_confirmation_authorizes_existing_dispatcher_once() ->
         assert sent == [target]
 
 
+def test_sent_gate_finalizes_retained_lifecycle_through_existing_owner() -> None:
+    sent: list[str] = []
+    finalized: list[dict] = []
+    def send(group_id, *_args, **_kwargs):
+        sent.append(group_id)
+        return {'success': True, 'message_id': f'target-{group_id}'}
+    with _sandbox(send) as root:
+        state, text, images = _unknown_preview_state('NOTICE')
+        target = gate.REMAINING_GROUP_IDS[0]
+        state.update({'status': 'approved', 'approved_at': gate._now(),
+                      'preview_message_id': '123',
+                      'preview_delivery': {'status': 'sent', 'message_id': '123'},
+                      'target_group_ids': [target],
+                      'remaining_deliveries': {target: {'group_id': target, 'status': 'pending'}}})
+        state['delivery_path'] = str(root / 'delivery.json')
+        (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
+        business = {'final_apply_path': str(root / 'final.json'), 'product_ledger_path': str(root / 'ledger.json'),
+                    'logout_evidence_path': str(root / 'status.json'), 'notice_state': 'pending'}
+        def finalize(run_id, **kwargs):
+            finalized.append({'run_id': run_id, **kwargs})
+            return {'state': 'COMPLETE'}
+        with patch('plugins.arsenal.arsenal_session_lifecycle.load_record', return_value={'business': business}), \
+             patch('plugins.arsenal.arsenal_session_lifecycle.mark_business_durable', side_effect=finalize), \
+             patch('plugins.arsenal.arsenal_session_lifecycle.notify_coordinator') as notify:
+            result = gate.sweep_due_gates(now_epoch=99999)
+        assert result['dispatched_run_ids'] == ['receipt-run']
+        assert sent == [target]
+        assert finalized == [{'run_id': 'receipt-run', 'final_apply_path': business['final_apply_path'],
+                              'product_ledger_path': business['product_ledger_path'],
+                              'notice_path': Path(state['delivery_path']), 'notice_state': 'sent',
+                              'logout_evidence_path': business['logout_evidence_path']}]
+        notify.assert_called_once_with()
+
+
 def test_later_historical_pause_overrides_earlier_confirmation() -> None:
     def no_send(*_args, **_kwargs):
         raise AssertionError('later pause must suppress historical confirmation dispatch')

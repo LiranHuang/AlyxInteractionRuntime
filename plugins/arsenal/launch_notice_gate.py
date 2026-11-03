@@ -208,6 +208,28 @@ def _sync_delivery(state: dict[str, Any]) -> None:
                      'auto_dispatch_at_epoch': state.get('auto_dispatch_at_epoch', 0),
                      'delivery_path': path, 'updated_at': _now()})
     _atomic_json(target, existing)
+    if state.get('status') == 'sent':
+        # The retained AIR backend has no later transcript-cleanup callback.
+        # Re-enter the canonical lifecycle mutation owner only after this
+        # delivery mirror durably proves every required target was sent.
+        try:
+            from plugins.arsenal import arsenal_session_lifecycle
+            run_id = str(state.get('run_id') or '').strip()
+            record = arsenal_session_lifecycle.load_record(run_id)
+            business = record.get('business') if isinstance(record.get('business'), dict) else {}
+            if record and str(business.get('notice_state') or '') != 'sent':
+                arsenal_session_lifecycle.mark_business_durable(
+                    run_id,
+                    final_apply_path=str(business.get('final_apply_path') or ''),
+                    product_ledger_path=str(business.get('product_ledger_path') or ''),
+                    notice_path=target,
+                    notice_state='sent',
+                    logout_evidence_path=str(business.get('logout_evidence_path') or ''),
+                )
+                arsenal_session_lifecycle.notify_coordinator()
+        except Exception as exc:
+            audit('arsenal_launch_notice_lifecycle_finalize_failed',
+                  run_id=state.get('run_id'), error=f'{type(exc).__name__}: {str(exc)[:240]}')
 
 
 def _remaining_groups(state: dict[str, Any]) -> tuple[str, ...]:
