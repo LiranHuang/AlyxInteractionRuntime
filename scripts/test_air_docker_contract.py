@@ -83,8 +83,6 @@ def test_container_persists_instance_state_and_logs() -> None:
         "${ALYX_AUDIT_ROOT_HOST:?set ALYX_AUDIT_ROOT_HOST}:/var/log/alyx/audit",
         "${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/media",
         "${ALYX_ARTIFACT_ROOT_HOST:?set ALYX_ARTIFACT_ROOT_HOST}:/var/lib/alyx/artifacts",
-        "${ALYX_WINDOWS_RUNTIME_ROOT_HOST:?set ALYX_WINDOWS_RUNTIME_ROOT_HOST}:/opt/alyx/host-runtime:ro",
-        "${ALYX_RUNNER_REQUEST_ROOT_HOST:?set ALYX_RUNNER_REQUEST_ROOT_HOST}:/var/lib/alyx/host-runner/requests",
     }
     assert set(mounts) == expected
     assert "volumes" not in compose
@@ -93,6 +91,10 @@ def test_container_persists_instance_state_and_logs() -> None:
     assert ":-./" not in rendered
     assert "ALYX_LEGACY_" not in rendered
     assert "ALYX_WINDOWS_REPO_ROOT" not in rendered
+    assert "ALYX_WINDOWS_RUNTIME_ROOT" not in rendered
+    assert "ALYX_RUNNER_REQUEST_ROOT" not in rendered
+    assert "/opt/alyx/host-runtime" not in rendered
+    assert "/var/lib/alyx/host-runner" not in rendered
     assert air["environment"]["ALYX_TASK_DB_PATH"] == "/var/lib/alyx/hot/air_tasks.sqlite3"
     assert air["environment"]["ALYX_AUDIT_PATH"] == "/var/log/alyx/audit/audit.jsonl"
     assert air["environment"]["ALYX_STATE_ROOT"] == "/var/lib/alyx/state"

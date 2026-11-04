@@ -41,6 +41,7 @@ export declare const ACTION_PARAMETERS: Type.TObject<{
 export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
     price_text: Type.TString;
     is_family_product: Type.TLiteral<false>;
+    page_type: Type.TLiteral<"product_detail_page">;
     product_title: Type.TString;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;
@@ -59,6 +60,7 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
         remaining_delist_time: Type.TString;
     }>>;
     price_text: Type.TOptional<Type.TLiteral<"">>;
+    page_type: Type.TLiteral<"product_detail_page">;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;
     remaining_delist_time: Type.TString;
@@ -69,6 +71,7 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
     is_family_product: Type.TLiteral<true>;
     family_display_mode: Type.TLiteral<"paged_next">;
     family_collection_complete: Type.TOptional<Type.TBoolean>;
+    page_type: Type.TLiteral<"product_detail_page">;
     product_title: Type.TString;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;

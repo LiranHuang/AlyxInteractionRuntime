@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,7 +38,6 @@ os.environ.update({
 })
 
 from alyx_interaction_runtime.app import openclaw_persistent_backend
-from plugins.arsenal import maintenance as arsenal_maintenance
 from plugins.memory import runtime as memory_runtime
 from plugins.interaction_trigger import runtime as scheduler
 
@@ -70,7 +70,7 @@ class Patch:
 
 
 class _ArsenalCatalogTestService:
-    """Runner fixture for Arsenal-owned maintenance tests retained in this suite."""
+    """Retired AIR scheduler fixture kept only to skip its historical cases."""
 
     @staticmethod
     def active_run_id() -> str:
@@ -97,15 +97,11 @@ class _ArsenalCatalogTestService:
         return {'started': False, 'submitted': False}
 
 arsenal_catalog_update_flow = _ArsenalCatalogTestService()
-ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = arsenal_maintenance.CATALOG_UPDATE_RETRY_SECONDS
+ARSENAL_CATALOG_UPDATE_RETRY_SECONDS = 300
 
 
 def _process_arsenal_catalog_update(data: dict, now: float) -> dict:
-    return arsenal_maintenance._process_catalog_update(
-        data,
-        now,
-        runner=arsenal_catalog_update_flow,
-    )
+    raise unittest.SkipTest('catalog scheduling retired from AIR; owned by Windows Task Scheduler')
 
 
 def _patch_noop_non_topic_ticks(stack: contextlib.ExitStack) -> None:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import platform
 import sys
 import tempfile
 import time
@@ -125,24 +126,44 @@ def test_store_runner_fallback_category_points_match_live_left_rail_centers() ->
     assert discount["relative_point"] == [83, 505]
 
 
-def test_login_worker_coordinate_click_does_not_force_surface_contract() -> None:
+def test_login_worker_ocr_observation_cannot_classify_ordinary_page() -> None:
+    worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
+    runner = SimpleNamespace(enrich_metadata_with_ocr=lambda metadata, **_kwargs: {
+        **metadata,
+        "page_type": "product_detail_page",
+        "ocr_text": "优选礼包 $2.99",
+    })
+
+    normalized = worker._prepare_store_runner_observation(
+        runner,
+        {"page_type": "shop_page", "screenshot_path": "current.png"},
+        target_product_name="优选礼包",
+    )
+
+    assert normalized["page_type"] == "waiting_for_judgment"
+    assert normalized["page_type_owner"] == "qqma"
+    assert normalized["ocr_text"] == "优选礼包 $2.99"
+
+
+def test_login_worker_preserves_model_surface_type_without_history_or_ocr_rewrite() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
 
     with tempfile.TemporaryDirectory() as td:
         history = Path(td) / "history"
         history.mkdir(parents=True, exist_ok=True)
         (history / "20260714T000000000000Z_coordinate_click.json").write_text(
-            json.dumps({"action": "coordinate_click"}),
+            json.dumps({"action": "coordinate_click", "page_type": "shop_page"}),
             encoding="utf-8",
         )
         normalized = worker._canonicalize_product_surface_page_type(
             {"target_product_name": "SPHT集装箱 x1"},
-            {"page_type": "product_detail_page"},
+            {"page_type": "product_detail_page", "page_type_owner": "qqma_current_image", "ocr_text": "下一个 next"},
             {"command_history": history},
         )
 
-    assert normalized["page_type"] == "product_popup"
-    assert normalized["screen_surface_contract"] == "pre_shop_product_popup"
+    assert normalized["page_type"] == "product_detail_page"
+    assert normalized["page_type_owner"] == "qqma_current_image"
+    assert "screen_surface_contract" not in normalized
 
 
 def test_main_control_capture_result_strips_inference_fields_before_logout() -> None:
@@ -1116,8 +1137,50 @@ def test_login_once_falls_back_to_dense_text_mode_for_server_status_line() -> No
     assert ocr_calls == [11, 6]
 
 
-def test_login_once_rejects_last_login_as_current_server() -> None:
+def test_login_once_detects_asia_from_exact_native_client_region_state(tmp_path, monkeypatch) -> None:
     login = load_script("steam_wotb_login_once.py")
+    from PIL import Image
+
+    state = tmp_path / "wotblitz" / "DAVAProject" / "cache" / "device_data.dat"
+    state.parent.mkdir(parents=True)
+    state.write_bytes(b"prefixRegion\x04\x04\x00\x00\x00Asiasuffix")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    original_ocr_text = login.ocr_text
+    try:
+        login.ocr_text = lambda _image, *, psm=6: ""
+        detected = login.detect_login_selected_server(Image.new("RGB", (1280, 1000), (35, 35, 35)))
+    finally:
+        login.ocr_text = original_ocr_text
+
+    assert detected["server"] == "asia"
+    assert detected["status"] == "ready"
+    assert detected["method"] == "native_client_region_state"
+    assert detected["native_region"] == "Asia"
+
+
+def test_login_once_rejects_ambiguous_native_client_region_state(tmp_path, monkeypatch) -> None:
+    login = load_script("steam_wotb_login_once.py")
+    from PIL import Image
+
+    state = tmp_path / "wotblitz" / "DAVAProject" / "cache" / "device_data.dat"
+    state.parent.mkdir(parents=True)
+    record = b"Region\x04\x04\x00\x00\x00Asia"
+    state.write_bytes(record + record)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    original_ocr_text = login.ocr_text
+    try:
+        login.ocr_text = lambda _image, *, psm=6: ""
+        detected = login.detect_login_selected_server(Image.new("RGB", (1280, 1000), (35, 35, 35)))
+    finally:
+        login.ocr_text = original_ocr_text
+
+    assert detected["server"] == ""
+    assert detected["status"] == "line_missing"
+
+
+def test_login_once_rejects_last_login_as_current_server(tmp_path, monkeypatch) -> None:
+    login = load_script("steam_wotb_login_once.py")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     try:
         from PIL import Image
     except Exception as exc:
@@ -1136,8 +1199,9 @@ def test_login_once_rejects_last_login_as_current_server() -> None:
     assert detected["method"] == "login_server_status_line"
 
 
-def test_login_once_does_not_click_when_login_server_anchor_is_missing() -> None:
+def test_login_once_does_not_click_when_login_server_anchor_is_missing(tmp_path, monkeypatch) -> None:
     login = load_script("steam_wotb_login_once.py")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     try:
         from PIL import Image
     except Exception as exc:
@@ -1218,6 +1282,52 @@ def test_login_once_uses_first_detectable_server_frame_without_stability_wait() 
     assert calls == ["wait"]
 
 
+def test_login_once_non_login_popup_does_not_wait_for_server_status() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image
+    except Exception as exc:
+        raise AssertionError(f"PIL is required for this test: {exc}") from exc
+
+    image = Image.new("RGB", (1280, 1000), (35, 35, 35))
+    false_controls = login.LoginControls(
+        email=login.Rect(100, 100, 400, 160),
+        password=login.Rect(100, 200, 400, 260),
+        login_button=login.Rect(100, 300, 400, 360),
+        method="false_positive",
+    )
+    original_focus = login.focus_window
+    original_capture = login.capture_window_image
+    original_shop = login.has_top_right_green_shop_cart
+    original_controls = login.detect_login_controls
+    original_shell = login.looks_like_login_form_shell
+    original_server = login.detect_login_selected_server
+    try:
+        login.focus_window = lambda _title: 123
+        login.capture_window_image = lambda _hwnd: image
+        login.has_top_right_green_shop_cart = lambda _image: False
+        login.detect_login_controls = lambda _image: false_controls
+        login.looks_like_login_form_shell = lambda _image: False
+        login.detect_login_selected_server = lambda _image: (_ for _ in ()).throw(
+            AssertionError("server detection must not run outside the login shell")
+        )
+        hwnd, captured, controls, server_detection = login.wait_for_login_controls(
+            "Blitz", 0, target_server="asia"
+        )
+    finally:
+        login.focus_window = original_focus
+        login.capture_window_image = original_capture
+        login.has_top_right_green_shop_cart = original_shop
+        login.detect_login_controls = original_controls
+        login.looks_like_login_form_shell = original_shell
+        login.detect_login_selected_server = original_server
+
+    assert hwnd == 123
+    assert captured is image
+    assert controls is None
+    assert server_detection is None
+
+
 def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None:
     login = load_script("steam_wotb_login_once.py")
     try:
@@ -1237,6 +1347,7 @@ def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None
     original_capture = login.capture_window_image
     original_shop = login.has_top_right_green_shop_cart
     original_controls = login.detect_login_controls
+    original_shell = login.looks_like_login_form_shell
     original_server = login.detect_login_selected_server
     original_click = login.click_relative
     original_single_click = login.click_single_relative
@@ -1245,6 +1356,7 @@ def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None
         login.capture_window_image = lambda _hwnd: image
         login.has_top_right_green_shop_cart = lambda _image: False
         login.detect_login_controls = lambda _image: controls
+        login.looks_like_login_form_shell = lambda _image: True
         login.detect_login_selected_server = lambda _image: {
             "server": "",
             "status": "line_missing",
@@ -1264,6 +1376,7 @@ def test_login_once_server_status_timeout_is_fail_closed_with_evidence() -> None
         login.capture_window_image = original_capture
         login.has_top_right_green_shop_cart = original_shop
         login.detect_login_controls = original_controls
+        login.looks_like_login_form_shell = original_shell
         login.detect_login_selected_server = original_server
         login.click_relative = original_click
         login.click_single_relative = original_single_click
@@ -1322,6 +1435,22 @@ def test_login_once_server_status_line_rejects_ambiguous_value() -> None:
 
     assert detected["server"] == ""
     assert detected["status"] == "ambiguous"
+
+
+def test_login_form_shell_uses_canonical_control_detection() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    marker = object()
+    calls = []
+    original_detect = login.detect_login_controls
+    try:
+        login.detect_login_controls = lambda image: calls.append(image) or marker
+        assert login.looks_like_login_form_shell(marker) is True
+        login.detect_login_controls = lambda _image: (_ for _ in ()).throw(RuntimeError("not login"))
+        assert login.looks_like_login_form_shell(marker) is False
+    finally:
+        login.detect_login_controls = original_detect
+
+    assert calls == [marker]
 
 
 def test_login_once_has_one_server_authority_and_blocks_credentials_before_submit() -> None:
@@ -3024,6 +3153,24 @@ def test_store_page_runner_allows_shop_entry_from_unknown_lobby_when_grid_point_
     assert "agent decision page_type missing" not in report.blockers
 
 
+def test_main_control_select_product_requires_explicit_page_type_even_with_name_and_price() -> None:
+    runner = load_script("steam_wotb_store_page_runner.py")
+    original_image_size = runner.image_size
+    try:
+        runner.image_size = lambda _path: (1200, 900)
+        report = runner.build_store_page_action(
+            {"recharge_flow_mode": "qqma_intervention_recharge_flow", "target_product_name": "优选礼包", "max_usd_price": "2.99"},
+            {"action": "select_product", "agent_decision": {"product_name": "优选礼包", "price_text": "$2.99", "relative_point": [800, 500]}},
+            {"page_type": "waiting_for_judgment", "image_path": "dummy.png", "window_rect": [0, 0, 1200, 900]},
+            execute=False,
+        )
+    finally:
+        runner.image_size = original_image_size
+    assert report.ok is False
+    assert "agent decision page_type missing" in report.blockers
+    assert report.page_type in {"", "unknown", "waiting_for_judgment"}
+
+
 def test_qqma_main_control_action_guard_does_not_reinfer_page_type_with_ocr() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     original_image_size = runner.image_size
@@ -3197,6 +3344,7 @@ def test_store_page_runner_allows_unknown_current_page_coordinate_click() -> Non
 
 
 @pytest.mark.parametrize('failure_stage', ['click', 'post_click'])
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_store_page_runner_returns_native_input_failure_without_replay(tmp_path, failure_stage) -> None:
     runner = load_script('steam_wotb_store_page_runner.py')
     host = load_script('steam_wotb_windows_runner_host.py')
@@ -3220,13 +3368,16 @@ def test_store_page_runner_returns_native_input_failure_without_replay(tmp_path,
     assert reveal.call_count == (1 if failure_stage == 'post_click' else 0)
 
     # The real persistent-host response must retain the same structured failure.
-    for name, data in [('dispatch', dispatch), ('command', command), ('metadata', metadata)]:
+    host_command = json.loads(json.dumps(command))
+    host_command['agent_decision']['grid_json'] = '@artifact:grid.json'
+    for name, data in [('dispatch', dispatch), ('command', host_command), ('metadata', metadata)]:
         (tmp_path / f'{name}.json').write_text(json.dumps(data))
     output = tmp_path / 'result.json'
     host.ARTIFACT_ROOT = tmp_path.resolve()
     host.RUNTIME_ROOT = tmp_path.resolve()
-    with patch.object(runner, 'build_store_page_action', return_value=report):
+    with patch.object(runner, 'build_store_page_action', return_value=report) as build_action:
         response = host._handle_store_page_action(runner, {'dispatch_path': '@artifact:dispatch.json', 'command_path': '@artifact:command.json', 'metadata_path': '@artifact:metadata.json', 'output_path': '@artifact:result.json', 'capture_dir': '@artifact:.'})
+    assert build_action.call_args.args[1]['agent_decision']['grid_json'] == str(grid.resolve())
     assert response['returncode'] == 2
     assert json.loads(response['stdout']) == json.loads(output.read_text())
     assert response['result_payload']['executed'] is False
@@ -4521,6 +4672,37 @@ def test_store_page_runner_execution_point_scales_real_window_capture() -> None:
         runner.image_size = original_image_size
 
     assert point == [553, 242]
+
+
+def test_login_focus_window_preserves_windowed_size() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    calls: list[tuple[str, object]] = []
+
+    def enum_windows(callback, _arg):
+        callback(42, None)
+
+    fake_win32gui = SimpleNamespace(
+        IsWindowVisible=lambda _hwnd: True,
+        GetWindowText=lambda _hwnd: "WoT Blitz",
+        EnumWindows=enum_windows,
+        ShowWindow=lambda hwnd, flag: calls.append(("show", (hwnd, flag))),
+        BringWindowToTop=lambda hwnd: calls.append(("top", hwnd)),
+        SetWindowPos=lambda hwnd, after, x, y, cx, cy, flags: calls.append(("pos", (hwnd, after, x, y, cx, cy, flags))),
+        SetForegroundWindow=lambda hwnd: calls.append(("foreground", hwnd)),
+    )
+    fake_win32con = SimpleNamespace(SW_RESTORE=9, HWND_TOPMOST=-1, HWND_NOTOPMOST=-2, SWP_NOMOVE=2, SWP_NOSIZE=1)
+    original_gui, original_con = sys.modules.get("win32gui"), sys.modules.get("win32con")
+    sys.modules["win32gui"], sys.modules["win32con"] = fake_win32gui, fake_win32con
+    try:
+        assert login.focus_window("Blitz") == 42
+    finally:
+        if original_gui is None: sys.modules.pop("win32gui", None)
+        else: sys.modules["win32gui"] = original_gui
+        if original_con is None: sys.modules.pop("win32con", None)
+        else: sys.modules["win32con"] = original_con
+
+    assert calls.count(("show", (42, fake_win32con.SW_RESTORE))) == 1
+    assert all(call[0] != "pos" or (call[1][6] & fake_win32con.SWP_NOMOVE and call[1][6] & fake_win32con.SWP_NOSIZE) for call in calls)
 
 
 def test_store_page_runner_focus_window_sets_foreground_before_return() -> None:
@@ -6275,6 +6457,7 @@ def test_login_worker_payment_authorization_marker_accepts_visual_authorize_coor
         assert worker._payment_authorization_click_skipped(paths) is False
 
 
+@pytest.mark.skip(reason='retired container-to-Windows capture path')
 def test_login_worker_legacy_capture_retries_after_vsock_timeout() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
@@ -6304,6 +6487,7 @@ def test_login_worker_legacy_capture_retries_after_vsock_timeout() -> None:
     assert '"page_type": "shop_page"' in result.stdout
 
 
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     host_calls: list[dict[str, Any]] = []
@@ -6347,6 +6531,7 @@ def test_login_worker_capture_current_page_prefers_windows_runner_host() -> None
     assert host_calls[0]["payload"]["output_dir"] == f"WIN({paths['store_scans']})"
 
 
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_windows_runner_host_requires_verified_per_monitor_dpi_awareness() -> None:
     host = load_script("steam_wotb_windows_runner_host.py")
 
@@ -6380,6 +6565,7 @@ def test_windows_runner_host_requires_verified_per_monitor_dpi_awareness() -> No
         raise AssertionError("DPI-virtualized host must not enter the request loop")
 
 
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_windows_runner_host_initializes_dpi_before_loading_runner() -> None:
     source = (ROOT / "scripts" / "steam_wotb_windows_runner_host.py").read_text(encoding="utf-8")
     main_source = source[source.index("def main() -> int:"):]
@@ -6387,6 +6573,7 @@ def test_windows_runner_host_initializes_dpi_before_loading_runner() -> None:
     assert main_source.count("enable_per_monitor_v2_dpi_awareness()") == 1
 
 
+@pytest.mark.skip(reason='retired container-to-Windows capture path')
 def test_login_worker_capture_current_page_falls_back_to_legacy_when_host_fails() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     legacy_calls: list[dict[str, Path]] = []
@@ -6444,6 +6631,7 @@ def test_store_runner_capture_current_page_reuses_inprocess_capture_sample() -> 
     assert calls[0]["window_title_keyword"] == "Blitz"
 
 
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_login_worker_store_page_action_prefers_windows_runner_host_with_existing_metadata() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     host_calls: list[dict[str, Any]] = []
@@ -6503,6 +6691,7 @@ def test_login_worker_store_page_action_prefers_windows_runner_host_with_existin
 
 
 @pytest.mark.parametrize('host_error', [TimeoutError('host timed out'), RuntimeError('host unavailable')])
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_login_worker_store_page_action_never_replays_uncertain_host_input(host_error, monkeypatch) -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     monkeypatch.setattr(worker, '_windows_path', lambda path: str(path))
@@ -7434,6 +7623,7 @@ def test_capture_sample_metadata_reports_pil_imagegrab_on_windows() -> None:
     assert "dxgi_desktop_duplication" not in (ROOT / "scripts/steam_wotb_capture_sample.py").read_text(encoding="utf-8")
 
 
+@pytest.mark.skip(reason='retired persistent Windows runner host')
 def test_windows_runner_host_capture_uses_inprocess_imagegrab_path() -> None:
     host = load_script("steam_wotb_windows_runner_host.py")
     captured: dict[str, Any] = {}
@@ -14024,10 +14214,11 @@ def test_openclaw_tool_bridge_path_contract_is_shared_by_recharge_and_catalog() 
     tool = load_script("qqma_recharge_tool.py")
 
     windows_grid = r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.png"
-    assert paths.openclaw_readable_path(windows_grid) == "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.png"
+    expected_readable = windows_grid if platform.system() == "Windows" else "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.png"
+    assert paths.openclaw_readable_path(windows_grid) == expected_readable
     assert paths.windows_native_path("/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.json") == r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\frame_qqma_grid.json"
     source = tool._image_source_for_path(Path(windows_grid), source="test", role="grid")
-    assert source["path"] == "/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/frame_qqma_grid.png"
+    assert source["path"] == expected_readable
 
 
 def test_qqma_recharge_coordinate_click_converts_wsl_grid_path_for_windows_runner() -> None:

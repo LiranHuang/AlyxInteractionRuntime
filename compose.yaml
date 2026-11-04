@@ -34,8 +34,6 @@ services:
       ALYX_AUDIT_ROOT: /var/log/alyx/audit
       ALYX_AUDIT_PATH: /var/log/alyx/audit/audit.jsonl
       ALYX_ARTIFACT_ROOT: /var/lib/alyx/artifacts
-      ALYX_WINDOWS_RUNTIME_ROOT: /opt/alyx/host-runtime
-      ALYX_RUNNER_REQUEST_ROOT: /var/lib/alyx/host-runner/requests
       OPENCLAW_CONFIG_PATH: /opt/alyx/openclaw/openclaw.json
       OPENCLAW_BIN: /usr/local/bin/openclaw
       OPENCLAW_MEDIA_INBOUND_DIR: /var/lib/alyx/media/inbound
@@ -49,8 +47,6 @@ services:
       - ${ALYX_AUDIT_ROOT_HOST:?set ALYX_AUDIT_ROOT_HOST}:/var/log/alyx/audit
       - ${ALYX_MEDIA_ROOT_HOST:?set ALYX_MEDIA_ROOT_HOST}:/var/lib/alyx/media
       - ${ALYX_ARTIFACT_ROOT_HOST:?set ALYX_ARTIFACT_ROOT_HOST}:/var/lib/alyx/artifacts
-      - ${ALYX_WINDOWS_RUNTIME_ROOT_HOST:?set ALYX_WINDOWS_RUNTIME_ROOT_HOST}:/opt/alyx/host-runtime:ro
-      - ${ALYX_RUNNER_REQUEST_ROOT_HOST:?set ALYX_RUNNER_REQUEST_ROOT_HOST}:/var/lib/alyx/host-runner/requests
     ports:
       - "${ALYX_INGRESS_BIND_HOST:-127.0.0.1}:${ALYX_INGRESS_HOST_PORT:-18910}:18910"
       - "${ALYX_MCP_BIND_HOST:-127.0.0.1}:${ALYX_MCP_HOST_PORT:-18911}:18911"

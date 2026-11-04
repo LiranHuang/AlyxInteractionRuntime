@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import platform
 import re
 from pathlib import Path
 from typing import Any
@@ -7,10 +8,7 @@ from typing import Any
 
 def _instance_wire_path(text: str) -> str:
     normalized = text.replace('\\', '/')
-    mappings = (
-        ('/var/lib/alyx/artifacts', '@artifact:'),
-        ('/opt/alyx/host-runtime', '@runtime:'),
-    )
+    mappings = (('/var/lib/alyx/artifacts', '@artifact:'),)
     for source, prefix in mappings:
         if normalized != source and not normalized.startswith(source + '/'):
             continue
@@ -29,6 +27,8 @@ def openclaw_readable_path(value: Any) -> str:
         return normalized
     drive_match = re.match(r'^([A-Za-z]):/(.+)$', normalized)
     if drive_match:
+        if platform.system() == 'Windows':
+            return text
         drive, remainder = drive_match.groups()
         return f'/mnt/{drive.lower()}/{remainder}'
     return normalized if normalized.startswith(('/mnt/', '/home/')) else text

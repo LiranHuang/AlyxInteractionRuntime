@@ -17,7 +17,8 @@ class AirTaskStore:
         self.db = connection
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_tasks (
             task_id TEXT PRIMARY KEY, account TEXT NOT NULL, session_id TEXT NOT NULL,
-            payload TEXT NOT NULL, state TEXT NOT NULL, owner TEXT, reply TEXT,
+            payload TEXT NOT NULL, task_type TEXT NOT NULL DEFAULT 'chat',
+            state TEXT NOT NULL, owner TEXT, reply TEXT,
             backend_session_id TEXT, created_at_ms INTEGER NOT NULL DEFAULT 0,
             updated_at_ms INTEGER NOT NULL DEFAULT 0,
             delivery_context TEXT NOT NULL DEFAULT '{}',
@@ -33,7 +34,9 @@ class AirTaskStore:
             claim_lease_expires_at_ms INTEGER NOT NULL DEFAULT 0
         )''')
         columns = {str(row[1]) for row in self.db.execute('PRAGMA table_info(air_tasks)')}
+        task_type_added = 'task_type' not in columns
         for name, declaration in (
+            ('task_type', "TEXT NOT NULL DEFAULT 'chat'"),
             ('backend_session_id', 'TEXT'),
             ('created_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
             ('updated_at_ms', 'INTEGER NOT NULL DEFAULT 0'),
@@ -53,21 +56,33 @@ class AirTaskStore:
         ):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE air_tasks ADD COLUMN {name} {declaration}')
+        if task_type_added:
+            rows = self.db.execute('SELECT task_id,payload FROM air_tasks').fetchall()
+            for task_id, encoded_payload in rows:
+                try:
+                    payload = json.loads(str(encoded_payload))
+                except (TypeError, ValueError):
+                    payload = {}
+                task_type = self._task_type(payload) if isinstance(payload, dict) else 'chat'
+                self.db.execute(
+                    'UPDATE air_tasks SET task_type=? WHERE task_id=?',
+                    (task_type, task_id),
+                )
         # All hot-path task selection must stay index-backed.  The payload and
         # reply columns can make a production task database hundreds of MB;
         # scanning that table while AirTaskRuntime owns its process-wide lock
         # blocks every MCP submit/claim operation on a bind-mounted database.
         self.db.execute(
-            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_lease_idx
-                 ON air_tasks(account, state, claim_lease_expires_at_ms, claim_attempts)'''
+            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_lease_type_idx
+                 ON air_tasks(account, state, task_type, claim_lease_expires_at_ms, claim_attempts)'''
         )
         self.db.execute(
-            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_owner_idx
-                 ON air_tasks(account, owner, state, priority)'''
+            '''CREATE INDEX IF NOT EXISTS air_tasks_claim_owner_type_idx
+                 ON air_tasks(account, owner, state, task_type, priority)'''
         )
         self.db.execute(
-            '''CREATE INDEX IF NOT EXISTS air_tasks_pending_idx
-                 ON air_tasks(account, state, priority)'''
+            '''CREATE INDEX IF NOT EXISTS air_tasks_pending_type_idx
+                 ON air_tasks(account, state, task_type, priority)'''
         )
         self.db.execute(
             '''CREATE INDEX IF NOT EXISTS air_tasks_delivery_owner_idx
@@ -122,6 +137,11 @@ class AirTaskStore:
         if task_type.startswith('group_proactive') or 'proactive' in task_type:
             return 200
         return 100
+
+    @staticmethod
+    def _task_type(payload: dict[str, Any]) -> str:
+        value = str(payload.get('task_type') or 'chat').strip().lower()
+        return value or 'chat'
 
     @staticmethod
     def _claim_epoch(value: Any) -> int:
@@ -615,12 +635,12 @@ class AirTaskStore:
                 now_ms = self._now_ms()
                 self.db.execute(
                     '''INSERT INTO air_tasks(
-                           task_id,account,session_id,payload,state,owner,reply,
+                           task_id,account,session_id,payload,task_type,state,owner,reply,
                            backend_session_id,created_at_ms,updated_at_ms,
                            delivery_context,delivery_state,delivery_updated_at_ms,priority
-                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (
-                        task_id, account, session_ref, encoded_payload, 'completed', owner,
+                        task_id, account, session_ref, encoded_payload, 'chat', 'completed', owner,
                         encoded_reply, backend_session_id, now_ms, now_ms,
                         encoded_delivery, 'pending', now_ms, 100,
                     ),
@@ -661,10 +681,10 @@ class AirTaskStore:
         now_ms = self._now_ms()
         with self.db:
             self.db.execute('''INSERT OR IGNORE INTO air_tasks(
-                task_id,account,session_id,payload,state,created_at_ms,updated_at_ms,
+                task_id,account,session_id,payload,task_type,state,created_at_ms,updated_at_ms,
                 delivery_context,delivery_updated_at_ms,priority
-            ) VALUES(?,?,?,?,?,?,?,?,?,?)''', (
-                task_id, account, session_id, encoded, 'staged', now_ms, now_ms,
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (
+                task_id, account, session_id, encoded, self._task_type(payload), 'staged', now_ms, now_ms,
                 encoded_delivery, now_ms, self._task_priority(payload),
             ))
             row = self.db.execute(

@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_interaction_runtime.app.runtime_paths import artifact_root
 
 
 LOG_PATH = Path(__file__).resolve().parents[1] / "logs/alyx.log"
@@ -346,6 +347,22 @@ def _mime_for_image_path(path: str) -> str:
     return mime if mime.startswith("image/") else "image/jpeg"
 
 
+def _model_attachment_path(value: Any) -> Path:
+    raw = str(value or "").strip()
+    normalized = raw.replace("\\", "/")
+    mappings = (
+        ("@artifact:", artifact_root()),
+    )
+    for prefix, root in mappings:
+        if normalized.startswith(prefix):
+            return root / normalized[len(prefix):].lstrip("/")
+    artifact_marker = "/artifacts/"
+    marker_index = normalized.lower().find(artifact_marker)
+    if re.match(r"^[A-Za-z]:/", normalized) and marker_index >= 0:
+        return artifact_root() / normalized[marker_index + len(artifact_marker):]
+    return Path(raw)
+
+
 def _model_direct_image_bytes(path: Path, mime_type: str) -> tuple[bytes, str, str]:
     raw = path.read_bytes()
     if len(raw) <= DIRECT_IMAGE_INLINE_MAX_BYTES:
@@ -379,7 +396,7 @@ def attachments_for_model_direct(
     loader = byte_loader or _model_direct_image_bytes
     attachments: list[dict[str, Any]] = []
     for item in image_facts[:IMAGE_TOOL_SOURCE_LIMIT]:
-        path = Path(str(item.get("path") or "").strip())
+        path = _model_attachment_path(item.get("path"))
         mime_type = str(item.get("mimeType") or item.get("mime_type") or _mime_for_image_path(path.name))
         try:
             image_bytes, attachment_mime, file_name = loader(path, mime_type)
@@ -639,6 +656,7 @@ def build_model_request(
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
+        "task_id": str(payload.get("run_id") or payload.get("task_id") or ""),
         "model": str(payload.get("model") or ""),
         "content": content,
         "extra_system_prompt": "\n\n".join(filter(None, (business_instructions, response_instructions))),

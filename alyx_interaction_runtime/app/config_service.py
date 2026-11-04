@@ -16,10 +16,8 @@ from alyx_interaction_runtime.app.runtime_paths import (
     audit_root,
     hot_state_root,
     qqbot_config_path,
-    runner_request_root,
     service_log_root,
     state_root,
-    windows_runtime_root,
 )
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
@@ -60,14 +58,6 @@ def get_audit_root() -> Path:
 
 def get_artifact_root() -> Path:
     return artifact_root()
-
-
-def get_windows_runtime_root() -> Path:
-    return windows_runtime_root()
-
-
-def get_runner_request_root() -> Path:
-    return runner_request_root()
 
 
 def _resolve_regular_file(candidate: Path, error_prefix: str) -> Path:

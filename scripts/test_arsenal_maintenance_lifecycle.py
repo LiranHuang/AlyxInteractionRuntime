@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,67 +39,21 @@ from plugins.arsenal.plugin import ArsenalRouteService
 from alyx_plugin_sdk import PluginServices
 
 
-class _Runner:
-    def __init__(self) -> None:
-        self.starts: list[dict] = []
-        self.active = ''
-        self.finalized = False
-        self.adopted = ''
-
-    def active_run_id(self) -> str:
-        return self.active
-
-    def catalog_run_finalized(self, _run_id: str) -> bool:
-        return self.finalized
-
-    def successful_catalog_run_for_beijing_date(self, _date: str, **_window) -> str:
-        return self.adopted
-
-    def start_catalog_update(self) -> dict:
-        self.starts.append({})
-        return {'run_id': 'run-new', 'task_id': 'task-new', 'started': True, 'submitted': True}
-
-
-def test_run_once_adopts_legacy_state_and_runs_watchdog(tmp_path: Path) -> None:
-    runner = _Runner()
-    runner.active = 'run-active'
+def test_run_once_marks_catalog_scheduler_retired_and_runs_watchdog(tmp_path: Path) -> None:
     state_path = tmp_path / 'maintenance.json'
-    legacy_path = tmp_path / 'qqma_proactive_scheduler.json'
-    legacy_path.write_text(json.dumps({'arsenal_catalog_update': {
-        'last_started_run_key': '2026-07-27',
-        'last_start_result': {'run_id': 'run-active', 'started': True, 'submitted': True, 'schedule_window_qualified': True},
-    }}), encoding='utf-8')
     watchdog_calls: list[float] = []
-    now = datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp()
+    now = 1785136200.0
     with patch.object(maintenance, 'STATE_PATH', state_path), \
-         patch.object(maintenance, 'LEGACY_STATE_PATH', legacy_path), \
-         patch.object(maintenance, '_RUNNER', runner), \
          patch.object(maintenance, '_WATCHDOG_RUN_ONCE', lambda *, now: watchdog_calls.append(now) or {'ok': True}):
         result = maintenance.run_once(now=now)
     saved = json.loads(state_path.read_text(encoding='utf-8'))
     assert watchdog_calls == [now]
-    assert runner.starts == []
     assert result['recharge_watchdog']['ok'] is True
-    assert saved['catalog_update']['last_start_result']['run_id'] == 'run-active'
-
-
-def test_catalog_schedule_retries_only_after_canonical_window() -> None:
-    runner = _Runner()
-    before = datetime(2026, 7, 27, 7, 9, tzinfo=timezone.utc).timestamp()
-    due = datetime(2026, 7, 27, 7, 10, tzinfo=timezone.utc).timestamp()
-    data: dict = {}
-    maintenance._process_catalog_update(data, before, runner=runner)
-    maintenance._process_catalog_update(data, due, runner=runner)
-    maintenance._process_catalog_update(data, due + 1, runner=runner)
-    assert len(runner.starts) == 1
-    assert data['arsenal_catalog_update']['retry_needed'] is True
-    maintenance._process_catalog_update(
-        data,
-        due + maintenance.CATALOG_UPDATE_RETRY_SECONDS,
-        runner=runner,
-    )
-    assert len(runner.starts) == 2
-    assert data['arsenal_catalog_update']['last_started_run_key'] == '2026-07-27'
+    assert saved['catalog_update'] == {
+        'owner': 'windows_task_scheduler',
+        'status': 'retired_from_air_maintenance',
+    }
+    assert not hasattr(maintenance, '_process_catalog_update')
 
 
 def test_route_service_lifecycle_owns_maintenance_task() -> None:

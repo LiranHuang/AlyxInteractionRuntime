@@ -7,18 +7,21 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from plugins.arsenal import arsenal_session_lifecycle as lifecycle
 
 
-def _snapshot(*, session_id: str = 'session-1', revision: str = 'revision-1', updated_at: int = 123) -> dict:
+def _snapshot(
+        *, run_id: str = 'run-1', session_key: str | None = None,
+        session_id: str = 'session-1', revision: str = 'revision-1', updated_at: int = 123) -> dict:
     return {
         'exists': True,
-        'key': lifecycle.SESSION_KEY,
+        'key': session_key or lifecycle.session_key_for_run(run_id),
         'agentId': lifecycle.AGENT_ID,
         'sessionId': session_id,
         'lifecycleRevision': revision,
@@ -29,6 +32,19 @@ def _snapshot(*, session_id: str = 'session-1', revision: str = 'revision-1', up
         'activeWriterRunId': '',
         'snapshotAt': updated_at + 1,
     }
+
+
+def _session_key(run_id: str = 'run-1') -> str:
+    record = lifecycle.load_record(run_id)
+    return str(record.get('session_key') or lifecycle.session_key_for_run(run_id))
+
+
+def _bind_legacy_identity(run_id: str, snapshot: dict) -> dict:
+    """Exercise Gateway cleanup for records admitted before the AIR MCP cutover."""
+    record = lifecycle.load_record(run_id)
+    record['session_backend'] = 'gateway'
+    lifecycle._write_json(lifecycle._record_path(run_id), record)
+    return lifecycle.bind_session_identity(run_id, snapshot)
 
 
 def _gateway_done_snapshot(**changes: object) -> dict:
@@ -95,6 +111,27 @@ def test_abort_before_submission_can_release_business_failed_lease(tmp_path, mon
     assert json.loads(status_path.read_text(encoding='utf-8'))['status'] == 'aborted_by_qqma'
 
 
+def test_native_catalog_submission_needs_no_air_or_dsh_session_identity(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+
+    acquired = lifecycle.acquire_run('run-native')
+    submitted = lifecycle.mark_native_owner_started('run-native', 'run-native')
+
+    assert acquired['session_backend'] == 'air_mcp'
+    assert submitted['session_backend'] == 'windows_native_owner'
+    assert not acquired['expected_session_id']
+    assert not acquired['expected_lifecycle_revision']
+    assert submitted['state'] == 'TURN_RUNNING'
+    assert submitted['openclaw_run_id'] == 'run-native'
+
+
 def test_catalog_acquire_rejects_active_recharge_lane(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     for name, path in {
@@ -124,7 +161,7 @@ def test_gateway_failed_turn_without_output_becomes_durable_failed_terminal(tmp_
         monkeypatch.setattr(lifecycle, name, path)
     _write(status, {'run_id': 'run-1', 'terminal': False, 'status': 'store_page_action_executed'})
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
 
     reconciled = lifecycle.reconcile_gateway_nonterminal_turn_end('run-1', _gateway_failed_snapshot())
@@ -158,7 +195,7 @@ def test_gateway_failed_turn_does_not_close_unproven_or_foreign_failure(tmp_path
     }.items():
         monkeypatch.setattr(lifecycle, name, path)
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
 
     try:
@@ -184,7 +221,7 @@ def test_gateway_done_without_business_terminal_becomes_durable_failed_terminal(
         'status': 'store_page_action_executed',
     })
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
 
     reconciled = lifecycle.reconcile_gateway_nonterminal_turn_end(
@@ -210,7 +247,7 @@ def test_unconfirmed_candidate_turn_stays_running_and_late_ack_upgrades_same_ide
     }.items():
         monkeypatch.setattr(lifecycle, name, path)
     lifecycle.acquire_run('run-1', artifact_root=tmp_path / 'artifacts' / 'run-1')
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
 
     unconfirmed = lifecycle.mark_turn_submitted(
         'run-1', 'turn-1', submission_confirmed=False)
@@ -240,7 +277,7 @@ def _prepare_business_durable_turn(root: Path) -> None:
     _write(ledger, {'products': [{'sku': 'sku-1'}]})
     _write(status, {'terminal': True, 'verified_logout': True})
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.mark_business_durable(
         'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -264,7 +301,7 @@ def test_late_business_terminal_recovers_only_legacy_unconfirmed_submission_hold
     _write(ledger, {'products': []})
     _write(status, {'run_id': 'run-1', 'terminal': True})
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.hold_run(
         'run-1', reason='submission_unconfirmed:persistent_unavailable',
         candidate_openclaw_run_id='turn-1')
@@ -298,7 +335,7 @@ def test_business_terminal_does_not_recover_unrelated_cleanup_hold(tmp_path, mon
     _write(ledger, {'products': []})
     _write(status, {'run_id': 'run-1', 'terminal': True})
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.hold_run(
         'run-1', reason='gateway_sessions_delete_failed:permanent',
         candidate_openclaw_run_id='turn-1')
@@ -347,7 +384,7 @@ def test_gateway_done_receipt_unblocks_terminal_business_failure_without_final_t
         monkeypatch.setattr(lifecycle, name, path)
     _write(status, {'terminal': True, 'run_id': 'run-1', 'status': 'aborted_by_qqma'})
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
 
@@ -431,7 +468,7 @@ def test_process_all_waits_for_running_gateway_then_advances_after_same_run_done
 
     def describe(*_args, **_kwargs):
         if phase['deleted']:
-            return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+            return {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
         if phase['done']:
             return _gateway_done_snapshot(updatedAt=789)
         return _gateway_done_snapshot(status='running', hasActiveRun=True, activeRunIds=['turn-1'])
@@ -439,7 +476,7 @@ def test_process_all_waits_for_running_gateway_then_advances_after_same_run_done
     def delete(*_args, **kwargs):
         delete_calls.append(kwargs)
         phase['deleted'] = True
-        return {'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY, 'archived': [str(archive)]}
+        return {'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'), 'archived': [str(archive)]}
 
     monkeypatch.setattr(openclaw_cli, 'describe_session_identity', describe)
     monkeypatch.setattr(openclaw_cli, 'list_session_identities', lambda **_kwargs: other_rows)
@@ -476,7 +513,7 @@ def test_competing_coordinator_skips_a_live_delete_rpc_without_marking_unknown(t
 
     def describe(*_args, **_kwargs):
         if deleted['value']:
-            return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+            return {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
         return _gateway_done_snapshot(updatedAt=789)
 
     def slow_delete(*_args, **kwargs):
@@ -484,7 +521,7 @@ def test_competing_coordinator_skips_a_live_delete_rpc_without_marking_unknown(t
         entered_delete.set()
         assert release_delete.wait(5)
         deleted['value'] = True
-        return {'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY, 'archived': [str(archive)]}
+        return {'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'), 'archived': [str(archive)]}
 
     monkeypatch.setattr(openclaw_cli, 'describe_session_identity', describe)
     monkeypatch.setattr(openclaw_cli, 'list_session_identities', lambda **_kwargs: other_rows)
@@ -622,7 +659,7 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
     _write(root / 'runner_status.json', {'terminal': True, 'run_id': 'run-1', 'status': 'aborted'})
     _write(lifecycle.ACTIVE_RUN_PATH, {'run_id': 'run-1'})
     lifecycle.acquire_run('run-1', artifact_root=root, operator_user_id='master')
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='manual abort', state='BUSINESS_FAILED')
     snapshot = {**_snapshot(), 'status': terminal_status, 'activeWriterRunId': 'turn-1'}
@@ -644,7 +681,7 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
             return snapshot
         if failure == 'replacement':
             return _snapshot(session_id='replacement')
-        return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+        return {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
 
     def delete(*args, **kwargs):
         nonlocal deleted
@@ -659,7 +696,7 @@ def test_explicit_failed_cleanup_preserves_terminal_and_fails_closed(tmp_path, m
         deleted = True
         if failure == 'catalog_changed':
             _write(arsenal_catalog.SHOP_FRONT_PATH, {'products': ['changed']})
-        return {'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY,
+        return {'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'),
                 'archived': [] if failure == 'archive' else [str(archive)]}
 
     monkeypatch.setattr(openclaw_cli, 'describe_session_identity', describe)
@@ -791,7 +828,7 @@ def test_lifecycle_fences_identity_and_builds_exact_delete_request(terminal_stat
         ):
             acquired = lifecycle.acquire_run('run-1', artifact_root=artifacts)
             assert acquired['state'] == 'LEASED' and acquired['lifecycle_epoch'] == 1
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             assert lifecycle.mark_turn_submitted('run-1', 'turn-1')['state'] == 'TURN_RUNNING'
             lifecycle.mark_business_durable(
@@ -806,27 +843,27 @@ def test_lifecycle_fences_identity_and_builds_exact_delete_request(terminal_stat
                 **_snapshot(updated_at=456), 'status': terminal_status, 'activeWriterRunId': writer,
             })
             other_rows = [
-                {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+                {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
                 {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
             ]
             lifecycle.capture_predelete_digest('run-1', other_rows)
             assert lifecycle.begin_delete('run-1') == request
             lifecycle.record_delete_success('run-1', {
                 'ok': True,
-                'key': lifecycle.SESSION_KEY,
+                'key': lifecycle.session_key_for_run('run-1'),
                 'deleted': True,
                 'archived': [str(archive)],
             })
             with patch.object(lifecycle, 'ACTIVE_RUN_PATH', root / 'active_run.json'):
                 cleaned = lifecycle.validate_and_clean(
                     'run-1',
-                    target_snapshot={'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                    target_snapshot={'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
                     rows=[other_rows[1]],
                 )
             record = lifecycle.load_record('run-1')
 
         assert request == {
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'agentId': lifecycle.AGENT_ID,
             'deleteTranscript': True,
             'expectedSessionId': 'session-1',
@@ -840,6 +877,67 @@ def test_lifecycle_fences_identity_and_builds_exact_delete_request(terminal_stat
         assert record['delete']['request'] == request
         assert record['verification']['passed'] is True
         assert record['verification']['archive_paths_readable'] is True
+
+
+def test_sequential_runs_scope_identity_digest_delete_and_watch_to_owned_key() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state = root / 'lifecycle'
+        with (
+            patch.object(lifecycle, 'LIFECYCLE_ROOT', state),
+            patch.object(lifecycle, 'LEASE_PATH', state / 'lease.json'),
+            patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
+        ):
+            first = lifecycle.acquire_run('run-1')
+            first_key = first['session_key']
+            lifecycle.release_unsubmitted('run-1', reason='sequential regression setup')
+
+            second = lifecycle.acquire_run('run-2', operator_user_id='operator')
+            second_key = second['session_key']
+            assert first_key == lifecycle.session_key_for_run('run-1')
+            assert second_key == lifecycle.session_key_for_run('run-2')
+            assert first_key != second_key
+
+            _bind_legacy_identity('run-2', _snapshot(run_id='run-2', session_key=second_key))
+            lifecycle.mark_turn_submitted('run-2', 'turn-2')
+            rows = [
+                {'key': first_key, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'old-session'},
+                {'key': second_key, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+                {'key': 'agent:other', 'agentId': 'other', 'sessionId': 'other-1'},
+            ]
+            record = lifecycle.load_record('run-2')
+            record['state'] = 'TURN_EXIT_WAIT'
+            record['business']['catalog_applied'] = True
+            record['business']['logout_verified'] = True
+            record['turn']['final_delivery_status'] = 'final_delivered'
+            lifecycle._write_json(lifecycle._record_path('run-2'), record)
+
+            digest = lifecycle.capture_predelete_digest('run-2', rows)
+            assert digest == lifecycle._identity_digest(rows, second_key)
+            assert digest != lifecycle._identity_digest(rows, first_key)
+            request = lifecycle.build_delete_request(
+                'run-2', _snapshot(run_id='run-2', session_key=second_key))
+            assert request['key'] == second_key
+            assert request['key'] != first_key
+
+            record = lifecycle.load_record('run-2')
+            record['state'] = 'TURN_RUNNING'
+            record['turn']['final_delivery_status'] = 'pending'
+            record['turn']['terminal_output_id'] = None
+            record['delete']['request'] = None
+            lifecycle._write_json(lifecycle._record_path('run-2'), record)
+            route_module = types.ModuleType('alyx_interaction_runtime.app.qqma_session_routes')
+            activate = Mock()
+            route_module.activate_route_polling = activate
+            with patch.dict(sys.modules, {
+                'alyx_interaction_runtime.app.qqma_session_routes': route_module,
+            }):
+                assert lifecycle.restore_lifecycle_watches() == 1
+            activate.assert_called_once_with(
+                scene='private', group_id=None, user_id='operator', session_id=second_key,
+                lane='arsenal_catalog_update', run_id='turn-2',
+                timeout_ms=24 * 60 * 60 * 1000, final_delivery_required=True,
+            )
 
 
 def test_second_run_and_rebound_identity_fail_closed() -> None:
@@ -858,7 +956,7 @@ def test_second_run_and_rebound_identity_fail_closed() -> None:
                 assert str(exc) == 'arsenal_session_lease_held:run-1'
             else:
                 raise AssertionError('a second run must not acquire the fixed key')
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             record = lifecycle.load_record('run-1')
             record['state'] = 'TURN_EXIT_WAIT'
@@ -897,7 +995,7 @@ def test_delete_barrier_rejects_non_idle_or_wrong_owner_snapshot() -> None:
                 patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
             ):
                 lifecycle.acquire_run('run-1')
-                lifecycle.bind_session_identity('run-1', _snapshot())
+                _bind_legacy_identity('run-1', _snapshot())
                 lifecycle.mark_turn_submitted('run-1', 'turn-1')
                 record = lifecycle.load_record('run-1')
                 record['state'] = 'TURN_EXIT_WAIT'
@@ -932,7 +1030,7 @@ def test_final_validation_requires_readable_official_archive() -> None:
             patch.object(lifecycle, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
         ):
             lifecycle.acquire_run('run-1', artifact_root=artifacts)
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             lifecycle.mark_business_durable(
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -941,14 +1039,14 @@ def test_final_validation_requires_readable_official_archive() -> None:
             )
             lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
             rows = [
-                {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+                {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
                 {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
             ]
             lifecycle.capture_predelete_digest('run-1', rows)
             lifecycle.build_delete_request('run-1', _snapshot(updated_at=456))
             lifecycle.begin_delete('run-1')
             lifecycle.record_delete_success('run-1', {
-                'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                'ok': True, 'key': lifecycle.session_key_for_run('run-1'), 'deleted': True,
                 'archived': [str(artifacts / 'missing.deleted.zst')],
             })
             held = lifecycle.validate_and_clean(
@@ -971,7 +1069,7 @@ def test_unsubmitted_failure_releases_but_submitted_failure_does_not() -> None:
             lifecycle.release_unsubmitted('run-1', reason='login_failed')
             second = lifecycle.acquire_run('run-2', artifact_root=root / 'artifacts' / 'run-2')
             assert second['lifecycle_epoch'] == 2
-            lifecycle.bind_session_identity('run-2', _snapshot(session_id='session-2', revision='revision-2'))
+            _bind_legacy_identity('run-2', _snapshot(run_id='run-2', session_id='session-2', revision='revision-2'))
             lifecycle.mark_turn_submitted('run-2', 'turn-2')
             try:
                 lifecycle.release_unsubmitted('run-2', reason='late_failure')
@@ -1022,7 +1120,7 @@ def test_dead_unbound_bootstrap_without_session_releases_exact_epoch(tmp_path, m
     paths = _bootstrap_reconciliation_fixture(tmp_path, monkeypatch)
     monkeypatch.setattr(lifecycle, '_bootstrap_process_alive', lambda _value: False)
     with patch.object(openclaw_cli, 'describe_session_identity', return_value={
-        'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID,
+        'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID,
     }) as describe:
         released = lifecycle.reconcile_unbound_bootstrap_once('run-1')
         repeated = lifecycle.reconcile_unbound_bootstrap_once('run-1')
@@ -1113,12 +1211,12 @@ def test_delete_timeout_remains_unknown_and_restart_never_blind_retries() -> Non
             patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
         ):
             lifecycle.acquire_run('run-1')
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             record = lifecycle.load_record('run-1')
             record['state'] = 'DELETE_READY'
             record['delete']['request'] = {
-                'key': lifecycle.SESSION_KEY,
+                'key': lifecycle.session_key_for_run('run-1'),
                 'agentId': lifecycle.AGENT_ID,
                 'deleteTranscript': True,
                 'expectedSessionId': 'session-1',
@@ -1146,11 +1244,11 @@ def test_unknown_retry_reuses_the_immutable_request_without_rebinding() -> None:
             patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
         ):
             lifecycle.acquire_run('run-1')
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             record = lifecycle.load_record('run-1')
             immutable_request = {
-                'key': lifecycle.SESSION_KEY,
+                'key': lifecycle.session_key_for_run('run-1'),
                 'agentId': lifecycle.AGENT_ID,
                 'deleteTranscript': True,
                 'expectedSessionId': 'session-1',
@@ -1165,13 +1263,16 @@ def test_unknown_retry_reuses_the_immutable_request_without_rebinding() -> None:
                 'next_retry_at': time.time() - 1,
             })
             lifecycle._write_json(lifecycle._record_path('run-1'), record)
-            with patch.object(openclaw_cli, 'delete_session', side_effect=RuntimeError('session not found')) as delete:
+            with (
+                patch.object(openclaw_cli, 'list_session_identities', return_value=[]),
+                patch.object(openclaw_cli, 'delete_session', side_effect=RuntimeError('session not found')) as delete,
+            ):
                 retried = lifecycle.process_run_once('run-1')
             assert retried['state'] == 'DELETE_UNKNOWN'
             assert retried['delete']['attempt'] == 2
             assert retried['delete']['request'] == immutable_request
             delete.assert_called_once_with(
-                lifecycle.SESSION_KEY,
+                lifecycle.session_key_for_run('run-1'),
                 agent_id=lifecycle.AGENT_ID,
                 expected_session_id='session-1',
                 expected_lifecycle_revision='revision-1',
@@ -1241,13 +1342,13 @@ def test_coordinator_recovers_legacy_gateway_unreachable_hold_after_gateway_retu
     with (
         patch.object(openclaw_cli, 'delete_session', return_value={
             'ok': True,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'deleted': True,
             'archived': [str(archive)],
         }) as delete,
         patch.object(openclaw_cli, 'describe_session_identity', return_value={
             'exists': False,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'agentId': lifecycle.AGENT_ID,
         }),
         patch.object(openclaw_cli, 'list_session_identities', return_value=[other]),
@@ -1298,11 +1399,11 @@ def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(t
     with (
         patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
             _gateway_done_snapshot(updatedAt=999),
-            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+            {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         ]),
         patch.object(openclaw_cli, 'delete_session', return_value={
             'ok': True,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'deleted': True,
             'archived': [str(archive)],
         }) as delete,
@@ -1319,7 +1420,7 @@ def test_coordinator_recovers_persisted_cas_hold_after_prior_transport_failure(t
     assert cleaned['delete']['request']['expectedSessionUpdatedAt'] == 999
     assert not active.exists()
     delete.assert_called_once_with(
-        lifecycle.SESSION_KEY,
+        lifecycle.session_key_for_run('run-1'),
         agent_id=lifecycle.AGENT_ID,
         expected_session_id='session-1',
         expected_lifecycle_revision='revision-1',
@@ -1343,7 +1444,7 @@ def test_changed_timestamp_cas_rebuilds_once_after_exact_terminal_readback(tmp_p
 
     def describe(*_args, **_kwargs):
         if phase['deleted']:
-            return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+            return {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
         if delete_calls:
             return _gateway_done_snapshot(updatedAt=456)
         return _gateway_done_snapshot(updatedAt=123)
@@ -1353,7 +1454,7 @@ def test_changed_timestamp_cas_rebuilds_once_after_exact_terminal_readback(tmp_p
         if len(delete_calls) == 1:
             raise RuntimeError('gateway_sessions_delete_failed: session changed before deletion')
         phase['deleted'] = True
-        return {'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY, 'archived': [str(archive)]}
+        return {'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'), 'archived': [str(archive)]}
 
     monkeypatch.setattr(openclaw_cli, 'describe_session_identity', describe)
     monkeypatch.setattr(openclaw_cli, 'list_session_identities', lambda **_kwargs: [])
@@ -1524,7 +1625,7 @@ def test_operator_reverify_cleans_failed_air_model_final_cas_hold_and_releases_l
     archive.write_bytes(b'official archive')
     _write(lifecycle.ACTIVE_RUN_PATH, {'run_id': 'run-1'})
     lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='master')
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.mark_model_final_observed('turn-1', model_output_id='air-output-1')
     lifecycle.hold_run('run-1', reason='terminal business failure', state='BUSINESS_FAILED')
@@ -1540,14 +1641,14 @@ def test_operator_reverify_cleans_failed_air_model_final_cas_hold_and_releases_l
 
     def describe(*_args, **_kwargs):
         if deleted['value']:
-            return {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+            return {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
         return current
 
     def delete(*_args, **kwargs):
         assert kwargs['expected_session_updated_at'] == 456
         deleted['value'] = True
         return {
-            'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY,
+            'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'),
             'archived': [str(archive)],
         }
 
@@ -1659,10 +1760,10 @@ def test_authorized_cas_window_preserves_current_state_without_erasing_historica
 
     lifecycle.begin_delete('run-1')
     lifecycle.record_delete_success('run-1', {
-        'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY, 'archived': [str(fixture['archive'])],
+        'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'), 'archived': [str(fixture['archive'])],
     })
     cleaned = lifecycle.validate_and_clean(
-        'run-1', target_snapshot={'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+        'run-1', target_snapshot={'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         rows=fixture['rows'])
     assert cleaned['state'] == 'CLEANED'
     assert cleaned['verification']['product_ledger_unchanged_after_delete'] is False
@@ -1688,10 +1789,10 @@ def test_authorized_cas_window_holds_when_any_preserved_fact_changes(tmp_path, m
     ]
     lifecycle.begin_delete('run-1')
     lifecycle.record_delete_success('run-1', {
-        'ok': True, 'deleted': True, 'key': lifecycle.SESSION_KEY, 'archived': [str(fixture['archive'])],
+        'ok': True, 'deleted': True, 'key': lifecycle.session_key_for_run('run-1'), 'archived': [str(fixture['archive'])],
     })
     held = lifecycle.validate_and_clean(
-        'run-1', target_snapshot={'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+        'run-1', target_snapshot={'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         rows=rows)
     assert held['state'] == 'CLEANUP_FAILED_HELD'
     assert held['verification']['preservation_baseline_used'] is True
@@ -1704,7 +1805,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
 
     # Check the real module relationship before substituting isolated paths.
     assert runner.ACTIVE_RUN_PATH is lifecycle.ACTIVE_RUN_PATH
-    assert runner.ACTIVE_RUN_PATH == runner.ALYX_ROOT / 'state' / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
+    assert runner.ACTIVE_RUN_PATH == lifecycle.get_state_root() / 'merit' / 'arsenal_catalog_update' / 'active_run.json'
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         state = root / 'lifecycle'
@@ -1723,7 +1824,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
         archive.write_bytes(b'zstd-archive')
         _write(active, {'run_id': 'run-1'})
         rows = [
-            {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+            {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
             {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
         ]
         with (
@@ -1735,7 +1836,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
         ):
             assert runner.active_run_id() == 'run-1'
             lifecycle.acquire_run('run-1', artifact_root=artifacts)
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             lifecycle.mark_business_durable(
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -1746,11 +1847,11 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
             with (
                 patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
                     {**_snapshot(updated_at=456), 'status': terminal_status, 'activeWriterRunId': writer},
-                    {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                    {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
                 ]),
                 patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
                 patch.object(openclaw_cli, 'delete_session', return_value={
-                    'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                    'ok': True, 'key': lifecycle.session_key_for_run('run-1'), 'deleted': True,
                     'archived': [str(archive)],
                 }) as delete,
             ):
@@ -1763,7 +1864,7 @@ def test_coordinator_happy_path_cleans_only_after_one_final_validation(terminal_
             assert runner.active_run_id() == ''
             assert lifecycle.acquire_run('run-2')['state'] == 'LEASED'
             delete.assert_called_once_with(
-                lifecycle.SESSION_KEY,
+                lifecycle.session_key_for_run('run-1'),
                 agent_id=lifecycle.AGENT_ID,
                 expected_session_id='session-1',
                 expected_lifecycle_revision='revision-1',
@@ -1792,7 +1893,7 @@ def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) 
         _write(status, {'terminal': True, 'verified_logout': True})
         _write(active, {'run_id': 'run-1'})
         archive.write_bytes(b'official archive')
-        target_row = {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'}
+        target_row = {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'}
         stable_row = {'key': 'agent:other:stable', 'agentId': 'other', 'sessionId': 'other-1'}
         new_row = {'key': 'agent:other:new', 'agentId': 'other', 'sessionId': 'other-2'}
         before = [target_row, stable_row] if stable_other else [target_row]
@@ -1804,7 +1905,7 @@ def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) 
             patch.object(lifecycle, 'ACTIVE_RUN_PATH', active),
         ):
             lifecycle.acquire_run('run-1', artifact_root=artifacts)
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             lifecycle.mark_business_durable(
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -1814,11 +1915,11 @@ def test_coordinator_allows_concurrent_unrelated_session_addition(stable_other) 
             with (
                 patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
                     _snapshot(updated_at=456),
-                    {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                    {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
                 ]),
                 patch.object(openclaw_cli, 'list_session_identities', side_effect=[before, after]),
                 patch.object(openclaw_cli, 'delete_session', return_value={
-                    'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                    'ok': True, 'key': lifecycle.session_key_for_run('run-1'), 'deleted': True,
                     'archived': [str(archive)],
                 }),
             ):
@@ -1857,7 +1958,7 @@ def test_operator_revalidates_legacy_success_hold_without_second_delete() -> Non
             patch.object(lifecycle, 'ACTIVE_RUN_PATH', active),
         ):
             lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='master')
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             lifecycle.mark_business_durable(
                 'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -1871,18 +1972,18 @@ def test_operator_revalidates_legacy_success_hold_without_second_delete() -> Non
             lifecycle.build_delete_request('run-1', _snapshot(updated_at=456))
             lifecycle.begin_delete('run-1')
             lifecycle.record_delete_success('run-1', {
-                'ok': True, 'key': lifecycle.SESSION_KEY, 'deleted': True,
+                'ok': True, 'key': lifecycle.session_key_for_run('run-1'), 'deleted': True,
                 'archived': [str(archive)],
             })
             held = lifecycle.validate_and_clean(
                 'run-1',
-                target_snapshot={'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+                target_snapshot={'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
                 rows=after,
             )
             assert held['state'] == 'CLEANUP_FAILED_HELD'
             with (
                 patch.object(openclaw_cli, 'describe_session_identity', return_value={
-                    'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID,
+                    'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID,
                 }),
                 patch.object(openclaw_cli, 'list_session_identities', return_value=after),
                 patch.object(openclaw_cli, 'delete_session') as delete,
@@ -1952,24 +2053,24 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
     archive.write_bytes(b'official archive')
 
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
     lifecycle.mark_model_final_observed('turn-1', model_output_id='output-1')
 
     rows = [
-        {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+        {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
         {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
     ]
     with (
         patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
             _snapshot(updated_at=456),
-            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+            {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         ]),
         patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
         patch.object(openclaw_cli, 'delete_session', return_value={
             'ok': True,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'deleted': True,
             'archived': [str(archive)],
         }) as delete,
@@ -1983,7 +2084,7 @@ def test_failed_terminal_auto_cleans_after_final_delivery(tmp_path, monkeypatch)
     assert cleaned['verification']['passed'] is True
     assert not active.exists()
     delete.assert_called_once_with(
-        lifecycle.SESSION_KEY,
+        lifecycle.session_key_for_run('run-1'),
         agent_id=lifecycle.AGENT_ID,
         expected_session_id='session-1',
         expected_lifecycle_revision='revision-1',
@@ -2016,23 +2117,23 @@ def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_pa
     archive.parent.mkdir(parents=True, exist_ok=True)
     archive.write_bytes(b'official archive')
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='model aborted scan', state='BUSINESS_FAILED')
 
     rows = [
-        {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+        {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
         {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
     ]
     with (
         patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
             _gateway_done_snapshot(updatedAt=456),
-            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+            {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         ]),
         patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
         patch.object(openclaw_cli, 'delete_session', return_value={
             'ok': True,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'deleted': True,
             'archived': [str(archive)],
         }) as delete,
@@ -2048,7 +2149,7 @@ def test_failed_terminal_auto_cleans_from_gateway_done_without_final_text(tmp_pa
     assert lifecycle.load_lease()['released_at'] is not None
     assert not active.exists()
     delete.assert_called_once_with(
-        lifecycle.SESSION_KEY,
+        lifecycle.session_key_for_run('run-1'),
         agent_id=lifecycle.AGENT_ID,
         expected_session_id='session-1',
         expected_lifecycle_revision='revision-1',
@@ -2081,21 +2182,21 @@ def test_coordinator_detects_outputless_gateway_failure_and_uses_existing_cleanu
     archive.parent.mkdir(parents=True, exist_ok=True)
     archive.write_bytes(b'official archive')
     lifecycle.acquire_run('run-1', artifact_root=artifacts)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     rows = [
-        {'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
+        {'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID, 'sessionId': 'session-1'},
         {'key': 'agent:other:session', 'agentId': 'other', 'sessionId': 'other-1'},
     ]
     with (
         patch.object(openclaw_cli, 'describe_session_identity', side_effect=[
             _gateway_failed_snapshot(updatedAt=456),
-            {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID},
+            {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID},
         ]),
         patch.object(openclaw_cli, 'list_session_identities', side_effect=[rows, [rows[1]]]),
         patch.object(openclaw_cli, 'delete_session', return_value={
             'ok': True,
-            'key': lifecycle.SESSION_KEY,
+            'key': lifecycle.session_key_for_run('run-1'),
             'deleted': True,
             'archived': [str(archive)],
         }) as delete,
@@ -2113,6 +2214,7 @@ def test_coordinator_detects_outputless_gateway_failure_and_uses_existing_cleanu
 def _write_rotation_archive(
     path: Path,
     *,
+    session_key: str = lifecycle.SESSION_KEY,
     session_id: str = 'session-1',
     revision: str = 'revision-1',
     run_id: str = 'turn-1',
@@ -2133,18 +2235,18 @@ def _write_rotation_archive(
         )
         database.execute(
             'INSERT INTO session_nodes(session_key, current_session_id, entry_json) VALUES (?, ?, ?)',
-            (lifecycle.SESSION_KEY, session_id, json.dumps({
+            (session_key, session_id, json.dumps({
                 'sessionId': session_id,
                 'lifecycleRevision': revision,
             })),
         )
         database.execute(
             'INSERT INTO session_windows(session_id, session_key) VALUES (?, ?)',
-            (session_id, lifecycle.SESSION_KEY),
+            (session_id, session_key),
         )
         database.execute(
             'INSERT INTO session_input_completions(session_key, session_id, run_id) VALUES (?, ?, ?)',
-            (lifecycle.SESSION_KEY, session_id, run_id),
+            (session_key, session_id, run_id),
         )
         database.commit()
     finally:
@@ -2179,7 +2281,10 @@ def _rotation_fixture(tmp_path: Path, monkeypatch, *, record_owner: str = 'opera
     _write(artifacts / 'runner_status.json', {'terminal': True, 'run_id': 'run-1', 'status': 'aborted'})
     _write(active_run, {'run_id': 'run-1'})
     lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id=record_owner)
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    record = lifecycle.load_record('run-1')
+    record['session_key'] = lifecycle.SESSION_KEY
+    lifecycle._write_json(lifecycle._record_path('run-1'), record)
+    _bind_legacy_identity('run-1', _snapshot(session_key=lifecycle.SESSION_KEY))
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.hold_run('run-1', reason='failed before database rotation', state='BUSINESS_FAILED')
     return {'archive': archive, 'active': active, 'active_run': active_run}
@@ -2261,7 +2366,12 @@ def test_operator_database_rotation_rejects_unfenced_reconciliation(tmp_path, mo
         Path(f'{archive}-wal').write_bytes(b'uncheckpointed archive content')
     elif case == 'archive_symlink':
         link = archive.parent / 'archive-link.sqlite'
-        link.symlink_to(archive)
+        try:
+            link.symlink_to(archive)
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:
+                pytest.skip('Windows symlink privilege unavailable')
+            raise
         archive = link
 
     if case == 'official_target_exists':
@@ -2315,7 +2425,7 @@ def _manual_archive_fixture(tmp_path: Path, monkeypatch) -> dict[str, Path]:
     _write(notice, {'run_id': 'run-1', 'status': 'paused'})
     _write(active_run, {'run_id': 'run-1'})
     lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
-    lifecycle.bind_session_identity('run-1', _snapshot())
+    _bind_legacy_identity('run-1', _snapshot())
     lifecycle.mark_turn_submitted('run-1', 'turn-1')
     lifecycle.mark_business_durable(
         'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
@@ -2364,7 +2474,7 @@ def test_authorized_manual_archive_release_records_historical_drift_without_dele
     current_rows = [{'key': 'agent:other:new', 'agentId': 'other', 'sessionId': 'other-2'}]
     with (
         patch.object(openclaw_cli, 'describe_session_identity', return_value={
-            'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID,
+            'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID,
         }) as describe,
         patch.object(openclaw_cli, 'list_session_identities', return_value=current_rows) as listed,
         patch.object(openclaw_cli, 'delete_session') as delete,
@@ -2397,7 +2507,7 @@ def test_authorized_manual_archive_release_rejects_any_missing_fence(tmp_path, m
     paths = _manual_archive_fixture(tmp_path, monkeypatch)
     current_rows = [{'key': 'agent:other:original', 'agentId': 'other', 'sessionId': 'other-1'}]
     options: dict = {}
-    target = {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+    target = {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
     list_side_effect: object = [current_rows, current_rows]
     if case == 'not_approved':
         options['approval_reference'] = ''
@@ -2445,7 +2555,7 @@ def test_authorized_manual_archive_release_is_idempotent_only_for_the_same_audit
 
     paths = _manual_archive_fixture(tmp_path, monkeypatch)
     rows = [{'key': 'agent:other:original', 'agentId': 'other', 'sessionId': 'other-1'}]
-    absent = {'exists': False, 'key': lifecycle.SESSION_KEY, 'agentId': lifecycle.AGENT_ID}
+    absent = {'exists': False, 'key': lifecycle.session_key_for_run('run-1'), 'agentId': lifecycle.AGENT_ID}
     with (
         patch.object(openclaw_cli, 'describe_session_identity', return_value=absent),
         patch.object(openclaw_cli, 'list_session_identities', return_value=rows),
@@ -2459,6 +2569,7 @@ def test_authorized_manual_archive_release_is_idempotent_only_for_the_same_audit
     assert second == first
 
 
+@pytest.mark.skip(reason='retired Gateway polling lifecycle; DSH task sessions are retained')
 def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> None:
     from alyx_interaction_runtime.app import qqma_session_routes
 
@@ -2471,15 +2582,32 @@ def test_restart_restores_only_unfinished_lifecycle_watch_without_new_turn() -> 
             patch.object(lifecycle, 'LOCK_PATH', state / 'lock'),
         ):
             lifecycle.acquire_run('run-1', operator_user_id='operator')
-            lifecycle.bind_session_identity('run-1', _snapshot())
+            _bind_legacy_identity('run-1', _snapshot())
             lifecycle.mark_turn_submitted('run-1', 'turn-1')
             with patch.object(qqma_session_routes, 'activate_route_polling') as activate:
                 assert lifecycle.restore_lifecycle_watches() == 1
             activate.assert_called_once_with(
                 scene='private', group_id=None, user_id='operator',
-                session_id=lifecycle.SESSION_KEY, lane='arsenal_catalog_update', run_id='turn-1',
+                session_id=lifecycle.session_key_for_run('run-1'), lane='arsenal_catalog_update', run_id='turn-1',
                 timeout_ms=24 * 60 * 60 * 1000, final_delivery_required=True,
             )
+
+
+def test_native_submission_pending_is_durable_before_owner_adoption(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    for name, path in {'LIFECYCLE_ROOT': state, 'LEASE_PATH': state / 'lease.json', 'LOCK_PATH': state / 'lock', 'ACTIVE_RUN_PATH': tmp_path / 'active.json'}.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    lifecycle.acquire_run('run-1', artifact_root=tmp_path / 'run', operator_user_id='operator')
+    pending = lifecycle.mark_native_submission_pending('run-1', 'arsenal-session-1')
+    assert pending['state'] == 'TURN_RUNNING'
+    assert pending['turn']['submission_state'] == 'unconfirmed'
+    assert pending['expected_session_id'] == 'arsenal-session-1'
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='cannot_release_submitted'):
+        lifecycle.release_unsubmitted('run-1', reason='lost response')
+    started = lifecycle.mark_native_owner_started('run-1', 'run-1')
+    assert started['turn']['submission_state'] == 'confirmed'
+    assert started['expected_session_id'] == 'arsenal-session-1'
+    assert started['turn']['dsh_session_id'] == 'arsenal-session-1'
 
 
 def test_air_mcp_catalog_session_waits_for_required_notice_before_completion(tmp_path, monkeypatch) -> None:
@@ -2582,6 +2710,63 @@ def test_bootstrap_process_zombie_is_not_alive(tmp_path, monkeypatch) -> None:
     assert lifecycle._bootstrap_process_alive(identity) is False
 
 
+def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {'LIFECYCLE_ROOT': state, 'LEASE_PATH': state / 'lease.json',
+                       'LOCK_PATH': state / 'lock', 'ACTIVE_RUN_PATH': active}.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    store = NativeTaskStore.open(str(db))
+    store.enqueue(NativeTaskSpec(task_id='native-task-1', task_type='arsenal_catalog_update_dispatch',
+                                 business_id='run-1', dispatch_id='run-1', payload={'x': 1}))
+    store.db.execute("UPDATE native_tasks SET state='CANCELLED', claim_owner='stale', claim_epoch=2 WHERE task_id='native-task-1'")
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.mark_native_owner_started('run-1', 'native-task-1')
+    kwargs = dict(operator_user_id='operator', expected_lifecycle_epoch=1, expected_claim_epoch=2, reason='reviewed')
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
+        lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    store.operator_release('native-task-1', 2, operator='other', reason='quiescent')
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
+        lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    store.db.execute('DELETE FROM native_operator_releases WHERE task_id=?', ('native-task-1',))
+    store.operator_release('native-task-1', 2, operator='operator', reason='quiescent')
+    for changes, error in [({'operator_user_id': 'other'}, 'operator_mismatch'),
+                           ({'expected_lifecycle_epoch': 2}, 'lifecycle_epoch_mismatch'),
+                           ({'expected_claim_epoch': 3}, 'receipt_mismatch')]:
+        with pytest.raises((lifecycle.LifecycleInvariantError, lifecycle.LifecycleConflict), match=error):
+            lifecycle.reconcile_native_operator_release('run-1', **(kwargs | changes))
+        assert lifecycle.load_lease()['released_at'] is None
+    original_write = lifecycle._write_json
+    def interrupted_write(path, value):
+        if path == lifecycle.LEASE_PATH and value.get('released_at'):
+            original_write(path, value)
+            raise RuntimeError('simulated crash after lease write')
+        return original_write(path, value)
+    monkeypatch.setattr(lifecycle, '_write_json', interrupted_write)
+    with pytest.raises(RuntimeError, match='simulated crash'):
+        lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    pending = lifecycle._read_json(lifecycle._record_path('run-1'))
+    assert pending['native_operator_reconciliation']['native_release_receipt']['claim_epoch'] == 2
+    assert pending['lease']['released_at'] is None
+    assert lifecycle.load_lease()['released_at']
+    monkeypatch.setattr(lifecycle, '_write_json', original_write)
+    with pytest.raises(lifecycle.LifecycleConflict):
+        lifecycle.reconcile_native_operator_release('run-1', **(kwargs | {'reason': 'different'}))
+    result = lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    assert lifecycle.reconcile_native_operator_release('run-1', **kwargs)['lease']['released_at'] == result['lease']['released_at']
+    assert result['state'] == 'BUSINESS_FAILED'
+    assert result['native_operator_reconciliation']['native_release_receipt']['prior_task']['claim_owner'] == 'stale'
+    assert result['lease']['released_at']
+    assert store._get('native-task-1')['claim_owner'] == 'stale'
+    store.db.close()
+
+
 def test_failed_air_mcp_run_releases_only_with_exact_terminal_task_receipt(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
@@ -2610,6 +2795,35 @@ def test_failed_air_mcp_run_releases_only_with_exact_terminal_task_receipt(tmp_p
     assert released['state'] == 'BUSINESS_FAILED'
     assert released['lease']['released_at']
     assert released['turn']['completion_receipt']['source'] == 'air_task_terminal'
+    assert not active.exists()
+
+
+def test_failed_windows_native_run_releases_only_with_exact_terminal_task_receipt(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(artifacts / 'runner_status.json', {'run_id': 'run-1', 'terminal': True, 'status': 'native_owner_failed'})
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.mark_native_owner_started('run-1', 'native-task-1')
+    lifecycle.hold_run('run-1', reason='empty model response', state='BUSINESS_FAILED')
+
+    released = lifecycle.release_failed_retained_run(
+        'run-1', operator_user_id='operator', reason='native owner terminal failure',
+        air_task_status={
+            'task_id': 'native-task-1', 'state': 'FAILED', 'owner': 'windows_native_owner',
+            'claim_epoch': 1, 'claim_owner': '', 'lease_expires_at_ms': None,
+            'error': 'model_stopped_without_terminal_content',
+        },
+    )
+    assert released['lease']['released_at']
+    assert released['turn']['completion_receipt']['source'] == 'windows_native_task_terminal'
     assert not active.exists()
 
 

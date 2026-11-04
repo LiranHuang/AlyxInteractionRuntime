@@ -118,6 +118,25 @@ def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
     assert store.claim('alyx', 'adapter')['task_id'] == 'next'
 
 
+def test_dsh_adapter_claims_business_tasks_as_model_session_owner():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    for task_id, task_type in (
+        ('catalog', 'arsenal_catalog_update_dispatch'),
+        ('recharge', 'qqma_recharge_dispatch'),
+        ('chat', 'chat'),
+    ):
+        store.submit(task_id, 'alyx', f'private:{task_id}', {'task_type': task_type, 'text': task_id})
+        store.activate(task_id, 'alyx', f'private:{task_id}')
+    claimed_ids = []
+    for _ in range(3):
+        claimed = store.claim('alyx', 'dsh-adapter')
+        assert claimed
+        claimed_ids.append(claimed['task_id'])
+        store.fail(claimed['task_id'], 'alyx', 'dsh-adapter', claimed['claim_epoch'], 'test_complete')
+    assert set(claimed_ids) == {'catalog', 'recharge', 'chat'}
+    assert store.claim('alyx', 'dsh-adapter') is None
+
+
 def test_claim_excludes_tasks_already_active_in_the_same_adapter_process():
     store = AirTaskStore(sqlite3.connect(':memory:'))
     for task_id in ('running', 'next'):
@@ -219,9 +238,9 @@ def test_hot_task_selection_queries_are_index_backed():
         row[1] for row in store.db.execute("PRAGMA index_list('air_tasks')")
     }
     assert {
-        'air_tasks_claim_lease_idx',
-        'air_tasks_claim_owner_idx',
-        'air_tasks_pending_idx',
+        'air_tasks_claim_lease_type_idx',
+        'air_tasks_claim_owner_type_idx',
+        'air_tasks_pending_type_idx',
         'air_tasks_delivery_owner_idx',
         'air_tasks_delivery_pending_idx',
     } <= indexes
@@ -229,8 +248,8 @@ def test_hot_task_selection_queries_are_index_backed():
     plans = {
         'expired': store.db.execute(
             """EXPLAIN QUERY PLAN SELECT task_id FROM air_tasks
-                 WHERE account=? AND state='claimed' AND claim_lease_expires_at_ms<=?
-                   AND claim_attempts>=?""",
+                 WHERE account=? AND state='claimed'
+                   AND claim_lease_expires_at_ms<=? AND claim_attempts>=?""",
             ('alyx', 1, 3),
         ).fetchall(),
         'owner': store.db.execute(

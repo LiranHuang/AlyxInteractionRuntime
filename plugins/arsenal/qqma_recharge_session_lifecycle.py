@@ -52,7 +52,8 @@ _ORDER_TERMINAL_STATUS_MAP = {
     'cancelled': 'order_cancelled_by_operator',
 }
 _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE = 'qq_master_complete_order_command'
-_REUSABLE_STATES = frozenset({'CLEANED', 'COMPLETE'})
+SESSION_BACKEND = 'air_mcp'
+_REUSABLE_STATES = frozenset({'CLEANED', 'COMPLETE', 'ABANDONED'})
 
 
 def _now() -> str:
@@ -72,16 +73,12 @@ def _lock() -> Iterator[None]:
     with _THREAD_LOCK:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with LOCK_PATH.open('a+', encoding='utf-8') as fh:
-            try:
-                import fcntl  # WSL/Linux production owner.
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            except ImportError:  # Windows-only unit tests retain thread safety.
-                fcntl = None  # type: ignore[assignment]
+            import fcntl  # Project shim provides the same advisory lock on Windows.
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
                 yield
             finally:
-                if 'fcntl' in locals() and fcntl is not None:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 @contextlib.contextmanager
@@ -99,19 +96,14 @@ def _execution_lock(*, blocking: bool) -> Iterator[bool]:
             import fcntl
             flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
             fcntl.flock(fh.fileno(), flags)
-        except ImportError:
-            pass
         except BlockingIOError:
             yield False
             return
         yield True
     finally:
         if fh is not None:
-            try:
-                import fcntl
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            except ImportError:
-                pass
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
             fh.close()
         _EXECUTION_THREAD_LOCK.release()
 
@@ -237,7 +229,7 @@ def acquire_submission(dispatch: dict[str, Any], *, operator_user_id: str) -> di
                 return {'acquired': False, 'reason': 'fixed_recharge_session_lane_busy', 'record': dict(record)}
         if not _catalog_lane_available():
             return {'acquired': False, 'reason': 'qqma_desktop_lane_held:catalog'}
-        backend = 'air_mcp'
+        backend = SESSION_BACKEND
         record = {
             **identity,
             'state': 'RESERVED',
@@ -545,18 +537,30 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
         if str(record.get('state') or '') in {
             'RESERVED', 'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE',
         }:
-            record.update(
-                state='TERMINAL_PENDING_DELETE',
-                last_error='',
-                terminal_evidence={
-                    'status': 'order_completed_by_operator',
-                    'source': _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
-                    'order_status': 'completed',
-                    'report_path': '',
-                    'recorded_at': evidence['recorded_at'],
-                    'logout_evidence': evidence,
-                },
-            )
+            terminal_evidence = {
+                'status': 'order_completed_by_operator',
+                'source': _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
+                'order_status': 'completed',
+                'report_path': '',
+                'recorded_at': evidence['recorded_at'],
+                'logout_evidence': evidence,
+            }
+            if _retained_session_backend(record):
+                record.update(
+                    state='COMPLETE',
+                    last_error='',
+                    terminal_evidence=terminal_evidence,
+                    cleanup={
+                        'confirmed_by': 'qq_master_logout_evidence_air_mcp_session_retained',
+                        'at': _now(),
+                    },
+                )
+            else:
+                record.update(
+                    state='TERMINAL_PENDING_DELETE',
+                    last_error='',
+                    terminal_evidence=terminal_evidence,
+                )
         _write(record)
     audit(
         'qqma_recharge_operator_logout_evidence_recorded',
@@ -728,12 +732,15 @@ def sweep_once() -> dict[str, Any]:
                 str(record.get('state') or '') == 'HOLD_SUBMISSION_UNCONFIRMED'
                 and not str(record.get('submission_run_id') or '')
                 and not str(record.get('candidate_run_id') or '')
-                and str(record.get('last_error') or '') == 'submit_exception:arsenal framework bridge is not configured'
+                and str(record.get('last_error') or '') in {
+                    'submit_exception:arsenal framework bridge is not configured',
+                    'submit_exception:runtime_root_required',
+                }
             ):
                 record.update(
                     state='COMPLETE',
                     cleanup={
-                        'confirmed_by': 'pre_submit_framework_bridge_precondition',
+                        'confirmed_by': 'pre_submit_runtime_precondition',
                         'at': _now(),
                     },
                 )

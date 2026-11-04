@@ -66,6 +66,8 @@ def _post_action_capture(paths: dict[str, Path], *, page_type: str = 'shop_page'
 def _run_catalog_action(action: str, payload: dict[str, object]) -> dict[str, object]:
     request = dict(payload)
     request.setdefault('reason', f'test evidence for {action}')
+    if action == 'recording_product':
+        request.setdefault('page_type', 'product_detail_page')
     if action in {'coordinate_click', 'open_product_detail', 'scroll_store', 'waiting'}:
         request.setdefault('page_type', 'shop_page')
     if action == 'logout_account':
@@ -3471,66 +3473,30 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             assert len(sent) == 1
 
 
-def test_catalog_update_runner_uses_main_control_first_capture_before_submit() -> None:
+def test_catalog_update_runner_submits_before_any_windows_desktop_effect() -> None:
     calls: list[str] = []
-
-    def fake_main_control_first_capture(_dispatch, _paths):
-        calls.append('capture_main_control_first_post_login_frame')
-        return {
-            'awaiting_same_session_tool': True,
-            'ready_for_first_qqma_decision': True,
-            'first_capture': {'page_type': 'waiting_for_judgment', 'screenshot_path': '/tmp/post-login.png'},
-        }
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
-            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
-            patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=0, stdout='', stderr='')),
-            patch.object(runner, '_capture_main_control_first_post_login_frame', fake_main_control_first_capture),
-            patch.object(runner, 'submit_catalog_session', lambda _dispatch, _capture: calls.append('submit_catalog_session') or {'submitted': True, 'reason': 'submitted_to_qqma_session'}),
+            patch.object(runner, '_run_windows_login', side_effect=AssertionError('AIR must not login')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', side_effect=AssertionError('AIR must not capture')),
+            patch.object(runner, 'submit_catalog_session', lambda _dispatch, capture: calls.append('submit_catalog_session') or {'submitted': True, 'reason': 'submitted_to_air_mcp'} if capture == {} else (_ for _ in ()).throw(AssertionError('first capture must be empty'))),
         ):
             dispatch = runner.build_dispatch(
-                run_id='run-1',
-                email='test@example.com',
-                password='dummy-password',
+                run_id='run-1', email='test@example.com', password='dummy-password',
             )
             paths = runner.artifact_paths('run-1')
             paths['task_root'].mkdir(parents=True, exist_ok=True)
             result = runner.run_login_and_submit(dispatch, wait_launch_seconds=1)
+            status = json.loads(paths['status'].read_text(encoding='utf-8'))
 
     assert result['submitted'] is True
-    assert calls == [
-        'capture_main_control_first_post_login_frame',
-        'submit_catalog_session',
-    ]
-
-
-def test_catalog_update_runner_stops_immediately_when_login_fails() -> None:
-    calls: list[str] = []
-
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        with (
-            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
-            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
-            patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=1, stdout='', stderr='login failed')),
-            patch.object(runner, '_capture_main_control_first_post_login_frame', lambda *_args: calls.append('capture') or {}),
-            patch.object(runner, 'submit_catalog_session', lambda *_args: calls.append('submit') or {'submitted': True}),
-        ):
-            dispatch = runner.build_dispatch(run_id='run-login-failed', email='', password='')
-            result = runner.run_login_and_submit(dispatch, wait_launch_seconds=1)
-            status = json.loads(runner.artifact_paths('run-login-failed')['status'].read_text(encoding='utf-8'))
-
-    assert result['login_returncode'] == 1
-    assert result['submitted'] is False
-    assert result['reason'] == 'login_failed'
-    assert status['reason'] == 'login_failed'
-    assert calls == []
-    assert not (root / 'active_run.json').exists()
+    assert result['desktop_bootstrap_owner'] == 'windows_native_owner'
+    assert status['first_capture_ready'] is False
+    assert calls == ['submit_catalog_session']
 
 
 def test_catalog_submit_timeout_preserves_binding_for_late_gateway_acceptance() -> None:
@@ -3959,7 +3925,7 @@ def test_catalog_submit_uses_air_mcp_and_retains_backend_session() -> None:
         return {'task_id': 'air-task-catalog-1', 'status': {'state': 'pending'}}
 
     with (
-        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda _run, identity: bound.append(identity)),
+        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda run_id, identity: (bound.append(identity) or {'session_key': runner.arsenal_session_lifecycle.session_key_for_run(run_id)})),
         patch.object(runner.arsenal_session_lifecycle, 'mark_turn_submitted'),
         patch.object(runner, 'dispatch_message', return_value=('scan catalog', [])),
         patch.object(runner, '_terminal_result_from_history', return_value={}),
@@ -3974,7 +3940,8 @@ def test_catalog_submit_uses_air_mcp_and_retains_backend_session() -> None:
     active_account.assert_called_once_with(require_ready=False)
     assert result['submitted'] is True
     assert result['run_id'] == 'air-task-catalog-1'
-    assert submitted[0]['session_id'] == runner.CATALOG_SESSION_KEY_PREFIX
+    assert submitted[0]['session_id'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:run-1'
+    assert result['session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:run-1'
     assert submitted[0]['message_id'] == 'arsenal-catalog:run-1'
     assert 'persistent_session_key' not in submitted[0]['payload']
     assert 'model' not in submitted[0]['payload']
@@ -4017,6 +3984,27 @@ def test_catalog_bootstrap_exception_preserves_existing_abort_without_logout() -
         assert result == terminal
         assert json.loads(paths['status'].read_text()) == terminal
         execute.assert_not_called()
+
+
+def test_bootstrap_failure_never_clicks_logout_from_loading_or_unknown_page() -> None:
+    for page_type in ('loading_page', 'unknown'):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(runner, '_terminal_result_from_history', return_value={}), \
+                patch.object(runner, '_observe_current_page', return_value={'page_type': page_type}), \
+                patch.object(runner, '_save_catalog_capture'), \
+                patch.object(runner, '_run_windows_store_page_action') as execute, \
+                patch.object(runner, '_finish_pre_submit_lifecycle', return_value=True), \
+                patch.object(runner, 'clear_active_run'), \
+                patch.object(runner, 'write_runner_status', side_effect=lambda _path, value: dict(value)) as write_status:
+            root = Path(tmp)
+            paths = {'status': root / 'runner_status.json', 'command': root / 'command.json'}
+            runner._bootstrap_failure(paths, 'run-unsafe-page', stage='session_bootstrap',
+                                      exc=RuntimeError('failed'), login_succeeded=True)
+            status = write_status.call_args.args[1]
+        execute.assert_not_called()
+        assert status['verified_logout']['attempted'] is False
+        assert status['verified_logout']['precondition_page_type'] == page_type
+        assert status['verified_logout']['skipped_reason'] == 'logout_requires_verified_stable_home_page'
 
 
 def test_gateway_reset_lost_ack_is_ambiguous_and_never_retried() -> None:
@@ -4262,51 +4250,39 @@ def test_catalog_forced_start_request_is_single_use() -> None:
 
 
 def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
-    with patch('alyx_interaction_runtime.app.model_backend.generate_reply', side_effect=AssertionError('must not submit')):
-        result = runner.resume_catalog_session('arsenal-catalog-update-resume-test')
+    run_id = 'arsenal-catalog-update-resume-test'
+    persisted_key = f'{runner.CATALOG_SESSION_KEY_PREFIX}:{run_id}'
+    with (
+        patch.object(runner.arsenal_session_lifecycle, 'load_record', return_value={'session_key': persisted_key}),
+        patch('alyx_interaction_runtime.app.model_backend.generate_reply', side_effect=AssertionError('must not submit')),
+    ):
+        result = runner.resume_catalog_session(run_id)
 
     assert result == {
         'submitted': False,
         'run_id': 'arsenal-catalog-update-resume-test',
-        'session_key': runner.CATALOG_SESSION_KEY_PREFIX,
+        'session_key': f'{runner.CATALOG_SESSION_KEY_PREFIX}:arsenal-catalog-update-resume-test',
         'reason': 'catalog_single_turn_only',
     }
 
 
-def test_direct_qqma_flow_sessions_are_stable_distinct_and_agent_owned() -> None:
-    catalog_keys = {runner.CATALOG_SESSION_KEY_PREFIX for _run_id in ('catalog-a', 'catalog-b')}
+def test_direct_qqma_flow_sessions_are_fresh_distinct_and_agent_owned() -> None:
+    catalog_keys = {
+        runner.arsenal_session_lifecycle.session_key_for_run(run_id)
+        for run_id in ('catalog-a', 'catalog-b')
+    }
     recharge_keys = {
         qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)
         for order_id in ('order-a', 'order-b')
     }
-    assert catalog_keys == {runner.CATALOG_SESSION_KEY_PREFIX}
+    assert catalog_keys == {
+        f'{runner.CATALOG_SESSION_KEY_PREFIX}:catalog-a',
+        f'{runner.CATALOG_SESSION_KEY_PREFIX}:catalog-b',
+    }
     assert recharge_keys == {'agent:qqmanageragent:qqma-recharge'}
-    assert catalog_keys != recharge_keys
+    assert catalog_keys.isdisjoint(recharge_keys)
     assert runner.CATALOG_SESSION_KEY_PREFIX == 'agent:qqmanageragent:arsenal-catalog-update-v2'
-    assert openclaw_persistent_backend._conversation_lane_for_payload({
-        'task_type': 'arsenal_catalog_update_dispatch',
-        'run_id': 'catalog-a',
-    }) == 'arsenal_catalog_update'
-    assert openclaw_persistent_backend._conversation_lane_for_payload({
-        'task_type': 'arsenal_catalog_update_dispatch',
-        'run_id': 'catalog-b',
-    }) == 'arsenal_catalog_update'
-    for task_type in ('arsenal_catalog_update_dispatch', 'qqma_recharge_dispatch'):
-        assert openclaw_persistent_backend._agent_id_for_payload({'task_type': task_type}) == 'qqmanageragent'
-    request = openclaw_persistent_backend._build_worker_request(
-        {
-            'task_type': 'arsenal_catalog_update_dispatch',
-            'current_user_message': 'catalog action',
-            'source_facts': [],
-        },
-        timeout_seconds=10,
-        session_key=next(iter(catalog_keys)),
-        system_presence_enabled=False,
-        system_presence_reason='',
-        cfg={},
-    )
-    assert request['agent_id'] == 'qqmanageragent'
-    assert 'tools_allow' not in request
+    assert all(key.startswith('agent:qqmanageragent:') for key in catalog_keys)
 
 
 def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:
@@ -4317,6 +4293,20 @@ def test_catalog_grid_artifact_converts_windows_path_for_wsl_runtime() -> None:
         )
 
     assert str(path) == '/mnt/d/OpenClawWorkspaces/AlyxInteractionRuntime/artifacts/run/current.png'
+
+
+def test_catalog_grid_artifact_remaps_host_path_to_container_artifact_root() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        artifact_root = Path(tmp) / 'artifacts'
+        expected = artifact_root / 'qqma_recharge_runs' / 'task' / 'frame.png'
+        expected.parent.mkdir(parents=True)
+        expected.write_bytes(b'png')
+        with patch.object(qqma_recharge_login_worker, 'get_artifact_root', lambda: artifact_root):
+            path = qqma_recharge_login_worker._local_artifact_path(
+                r'Z:\missing-instance\artifacts\qqma_recharge_runs\task\frame.png'
+            )
+
+    assert path == expected
 
 
 def _synthetic_family_ocr_capture() -> dict:
@@ -4784,6 +4774,8 @@ def test_bootstrap_failure_and_spawn_failure_write_terminal_status_and_clear_onl
             patch.object(runner, '_credentials_for_run', return_value=('a', 'b', 'asia')),
             patch.object(runner, '_run_windows_login', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(runner, '_capture_main_control_first_post_login_frame', side_effect=RuntimeError('capture failed')),
+            patch.object(runner, '_observe_current_page', return_value={'page_type': 'garage_page'}),
+            patch.object(runner, '_save_catalog_capture'),
             patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
             patch.object(runner, '_capture_after_runner_action', return_value={'page_type': 'login_page'}),
         ):
@@ -6464,9 +6456,11 @@ def test_bound_detail_recording_can_refresh_frame_then_record_without_clicking()
             grid_data['source_image'] = grid_data['original_source_image']
             runner._write_json(grid, grid_data)
             runner._save_scan_state(paths, _verified_category_state('discount'))
-            payload = {'product_title': '新商品', 'price_text': '$9.99', 'is_family_product': False,
+            payload = {'page_type': 'product_detail_page', 'product_title': '新商品', 'price_text': '$9.99', 'is_family_product': False,
                        'remaining_delist_time': '', 'reason': 'current detail'}
             capture = runner._load_current_page_fact(paths)
+            capture['page_type'] = 'product_detail_page'
+            capture['page_type_owner'] = 'qqma_current_image'
             capture['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
             runner._write_json(paths['page_fact'], capture)
             candidate = runner._bind_product_detail_candidate(
@@ -6510,7 +6504,7 @@ def test_waiting_and_coordinate_click_cannot_forge_detail_entry_provenance() -> 
             assert waiting['ok'] is True
             assert not paths['last_product_detail_capture'].exists()
             rejected = runner.validate_recording_product_against_current_detail('forged-detail', {
-                'product_title': '未知商品', 'price_text': '$9.99', 'is_family_product': False,
+                'page_type': 'product_detail_page', 'product_title': '未知商品', 'price_text': '$9.99', 'is_family_product': False,
                 'remaining_delist_time': '', 'reason': 'must not record from shop',
             })
             assert rejected['reason'] == 'current_detail_capture_required'
@@ -7202,3 +7196,43 @@ def test_required_next_rail_is_not_cleared_without_matching_central_heading(tmp_
     persisted = runner._load_scan_state(paths)
     assert persisted['required_next_category'] == 'tank'
     assert persisted.get('current_category', '') == ''
+
+
+def test_pending_detail_requires_exact_model_declared_current_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    paths = runner.artifact_paths('pending-owner')
+    first = paths['store_scans'] / 'first.png'
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_bytes(b'first')
+    pending_capture = {
+        'page_type': 'waiting_for_judgment',
+        'screenshot_path': str(first),
+        'image_path': str(first),
+    }
+    runner._write_json(paths['page_fact'], pending_capture)
+    runner._save_pending_product_detail_capture(
+        paths,
+        {'source_category': 'discount', 'product_title': '优选礼包', 'price_text': '$2.99'},
+        pending_capture,
+    )
+
+    assert runner._promote_pending_product_detail_capture(paths, 'shop_page') == {}
+    saved = json.loads(paths['last_product_detail_capture'].read_text(encoding='utf-8'))
+    assert saved['page_type'] == 'waiting_for_judgment'
+    assert saved['page_type_owner'] == 'backend_pending_entry'
+    assert saved['detail_entry_executed'] is True
+
+    other = paths['store_scans'] / 'other.png'
+    other.write_bytes(b'other')
+    runner._write_json(paths['page_fact'], {
+        'page_type': 'waiting_for_judgment',
+        'screenshot_path': str(other),
+        'image_path': str(other),
+    })
+    assert runner._promote_pending_product_detail_capture(paths, 'product_detail_page') == {}
+
+    runner._write_json(paths['page_fact'], pending_capture)
+    promoted = runner._promote_pending_product_detail_capture(paths, 'product_detail_page')
+    assert promoted['page_type'] == 'product_detail_page'
+    assert promoted['page_type_owner'] == 'qqma_current_image'
+    assert runner._current_bound_detail_capture(paths)['screenshot_path'] == str(first)

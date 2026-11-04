@@ -4176,15 +4176,10 @@ def visual_decision(command: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_select_product_decision(decision: dict[str, Any]) -> dict[str, Any]:
-    decision = _normalize_page_type_owner(decision, default="")
-    if _page_type_value(decision, default="").strip() not in {"", "unknown"}:
-        return decision
-    if str(decision.get("product_name") or "").strip() and str(decision.get("price_text") or "").strip():
-        normalized = dict(decision)
-        normalized["page_type"] = "shop_page"
-        normalized["screen_inference_reason"] = "agent provided product name and price for a guarded select_product command"
-        return normalized
-    return decision
+    # Product and price fields do not establish page semantics. Post-login page
+    # type is an explicit current-frame model declaration and must be rejected
+    # when omitted rather than synthesized from action contents.
+    return _normalize_page_type_owner(decision, default="")
 def decision_relative_point(decision: dict[str, Any], metadata: dict[str, Any] | None = None) -> list[int] | None:
     value = decision.get("relative_point") or decision.get("center") or decision.get("click_point")
     if isinstance(value, list) and len(value) == 2:

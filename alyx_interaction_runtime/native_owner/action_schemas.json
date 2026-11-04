@@ -1,0 +1,1129 @@
+{
+  "qqma_recharge_dispatch": {
+    "type": "object",
+    "required": [
+      "action",
+      "reason"
+    ],
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "coordinate_click",
+          "scroll_store",
+          "logout_account",
+          "abort_with_report"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Concise current-frame evidence for this action."
+      }
+    },
+    "additionalProperties": true,
+    "allOf": [
+      {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "waiting"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "grid_cell",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "coordinate_click"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "grid_cell": {
+                "type": "string",
+                "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                "description": "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "wheel_delta",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "scroll_store"
+              },
+              "page_type": {
+                "type": "string",
+                "const": "shop_page"
+              },
+              "wheel_delta": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -1800,
+                    "maximum": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1800
+                  }
+                ],
+                "description": "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Do not use tiny negative forward steps to reveal a clipped price; one full forward step prevents no-progress loops. Use a small positive reverse scroll only to recover the current clipped title/card association; the model owns direction from the newest frame."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "wheel_delta",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "scroll_store"
+              },
+              "page_type": {
+                "type": "string",
+                "const": "payment_page"
+              },
+              "wheel_delta": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -480,
+                    "maximum": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 480
+                  }
+                ],
+                "description": "Bounded non-zero payment scroll for controlled authorization-page recovery."
+              },
+              "precise_scroll": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "logout_account"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "report",
+              "terminal_status",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "abort_with_report"
+              },
+              "report": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {}
+                }
+              },
+              "terminal_status": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
+    ],
+    "description": "Canonical QQMA recharge action: each closed action owns only its specified fields; backend binds identity, grid and routing."
+  },
+  "arsenal_catalog_update_dispatch": {
+    "type": "object",
+    "required": [
+      "action",
+      "reason"
+    ],
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "initialize",
+          "waiting",
+          "coordinate_click",
+          "open_product_detail",
+          "scroll_store",
+          "category_complete",
+          "category_unavailable",
+          "recording_product",
+          "logout_account",
+          "abort_scan"
+        ]
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Concise current-frame evidence for this action."
+      }
+    },
+    "additionalProperties": true,
+    "allOf": [
+      {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["action", "reason"],
+            "properties": {
+              "action": {"type": "string", "const": "initialize"},
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "State that Windows must initialize this fresh catalog run and return its first current-frame evidence."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "waiting"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "grid_cell",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "coordinate_click"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "grid_cell": {
+                "type": "string",
+                "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                "description": "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "grid_cell",
+              "product_title",
+              "price_text",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "open_product_detail"
+              },
+              "page_type": {
+                "type": "string",
+                "const": "shop_page"
+              },
+              "grid_cell": {
+                "type": "string",
+                "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                "description": "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination."
+              },
+              "product_title": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Title above the selected card artwork in the newest same-frame grid image."
+              },
+              "price_text": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^\\$[0-9]+\\.[0-9]{2}$"
+                  },
+                  {
+                    "type": "string",
+                    "const": ""
+                  }
+                ],
+                "description": "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Normally submit the exact USD price. Empty is accepted only when the backend ledger has bound a standalone purchase-count marker such as 1/2 to this exact title/card; the backend rejects every other empty price. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped unless the bound purchase-count marker requires detail verification. If the price or currency is clipped, offscreen, or ambiguous without such a backend marker, use scroll_store or reframe; do not open."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Open one physical product card only after price_text has same-frame USD evidence, except when the backend ledger explicitly requires detail verification for a bound standalone purchase-count marker. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label alone does not make a previously inspected gold-only family a new USD offer; only the backend-bound marker obligation authorizes the empty-price exception."
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "wheel_delta",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "scroll_store"
+              },
+              "page_type": {
+                "type": "string",
+                "const": "shop_page"
+              },
+              "wheel_delta": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -1800,
+                    "maximum": -1
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1800
+                  }
+                ],
+                "description": "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Do not use tiny negative forward steps to reveal a clipped price; one full forward step prevents no-progress loops. Use a small positive reverse scroll only to recover the current clipped title/card association; the model owns direction from the newest frame."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "source_category",
+                  "boundary_status",
+                  "boundary_grid_cell",
+                  "reason"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "category_complete"
+                  },
+                  "source_category": {
+                    "type": "string",
+                    "enum": [
+                      "活动优惠",
+                      "当红爆款",
+                      "优惠",
+                      "坦克",
+                      "集装箱",
+                      "activity_offer",
+                      "hot",
+                      "discount",
+                      "tank",
+                      "container"
+                    ]
+                  },
+                  "boundary_status": {
+                    "type": "string",
+                    "const": "next_category_visible",
+                    "description": "next_category_visible requires a DIFFERENT central SECTION heading named in reason and located by boundary_grid_cell. source_category is the section just scanned even if scrolling auto-highlights the next rail; completion comes before next-category navigation."
+                  },
+                  "boundary_grid_cell": {
+                    "type": "string",
+                    "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                    "description": "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Name the actual visible boundary and explain coverage of current-section cards. For next_category_visible, name the heading at boundary_grid_cell and confirm every current-section USD card above it is finished; do not claim completion from a clipped card, blank column, ledger state, waiting/rejection, or reverse scroll."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "source_category",
+                  "boundary_status",
+                  "reason"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "category_complete"
+                  },
+                  "source_category": {
+                    "type": "string",
+                    "enum": [
+                      "活动优惠",
+                      "当红爆款",
+                      "优惠",
+                      "坦克",
+                      "集装箱",
+                      "activity_offer",
+                      "hot",
+                      "discount",
+                      "tank",
+                      "container"
+                    ]
+                  },
+                  "boundary_status": {
+                    "type": "string",
+                    "enum": [
+                      "bottom",
+                      "end_of_results",
+                      "duplicate_page",
+                      "bottom_or_repeated_screen",
+                      "repeated_screen"
+                    ],
+                    "description": "All bottom/end/repeated variants require a successful forward scroll at the current position and a visible end or unchanged content after that EXECUTED forward scroll. A clipped lower card, blank right columns, known/required products complete, an empty ledger, waiting/rejected calls, or a reverse scroll are never boundary evidence."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Name the actual visible boundary and explain coverage of current-section cards. For next_category_visible, name the heading at boundary_grid_cell and confirm every current-section USD card above it is finished; do not claim completion from a clipped card, blank column, ledger state, waiting/rejection, or reverse scroll."
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "source_category",
+              "activity_offer_icon_present",
+              "observed_rail_icon_semantics",
+              "visible_central_title",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "category_unavailable"
+              },
+              "page_type": {
+                "type": "string",
+                "const": "shop_page"
+              },
+              "source_category": {
+                "type": "string",
+                "enum": [
+                  "活动优惠",
+                  "activity_offer"
+                ]
+              },
+              "activity_offer_icon_present": {
+                "type": "boolean",
+                "const": false
+              },
+              "observed_rail_icon_semantics": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Describe the visible left-rail icon shapes and explicitly distinguish them from the parachute-suspended-box activity_offer icon. Never use icon order or position."
+              },
+              "visible_central_title": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Exact non-activity central section title visible in the same newest grid image. It may be a non-target shop section such as 资源; never rename it to a target category."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false,
+            "description": "Refute the dynamic activity_offer candidate only when the newest shop frame shows no parachute-suspended-box rail icon and a different central title. This settles absence without clicking or reclassifying another category. OCR cannot trigger it."
+          },
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "page_type",
+                  "product_title",
+                  "remaining_delist_time",
+                  "reason",
+                  "price_text",
+                  "is_family_product"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "recording_product"
+                  },
+                  "page_type": {
+                    "type": "string",
+                    "const": "product_detail_page",
+                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
+                  },
+                  "product_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact current-detail title; never copy an entry-card title."
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Visible labels/tags on the detail page."
+                  },
+                  "contents": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
+                  },
+                  "remaining_delist_time": {
+                    "type": "string",
+                    "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Concise current-detail evidence for this recording."
+                  },
+                  "price_text": {
+                    "type": "string",
+                    "pattern": "\\$",
+                    "description": "Exact visible USD price."
+                  },
+                  "is_family_product": {
+                    "type": "boolean",
+                    "const": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "page_type",
+                  "product_title",
+                  "remaining_delist_time",
+                  "reason",
+                  "is_family_product",
+                  "family_display_mode",
+                  "family_members"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "recording_product"
+                  },
+                  "page_type": {
+                    "type": "string",
+                    "const": "product_detail_page",
+                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
+                  },
+                  "product_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "系列\\s*$",
+                    "description": "Family label derived from the visible shared product name plus 系列, without the selected quantity suffix. The screen need not literally show 系列; member titles and USD prices must remain visible facts."
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Visible labels/tags on the detail page."
+                  },
+                  "contents": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
+                  },
+                  "remaining_delist_time": {
+                    "type": "string",
+                    "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Concise current-detail evidence for this recording."
+                  },
+                  "is_family_product": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "family_display_mode": {
+                    "type": "string",
+                    "const": "all_visible"
+                  },
+                  "family_members": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "title",
+                        "price_text",
+                        "remaining_delist_time"
+                      ],
+                      "properties": {
+                        "title": {
+                          "type": "string",
+                          "description": "Visible member title. For quantity selectors, combine the detail's shared product name with that selector's exact quantity (for example, Brennos集装箱 x3); never reuse the selected x1 title for every member."
+                        },
+                        "price_text": {
+                          "type": "string",
+                          "pattern": "\\$",
+                          "description": "Exact visible child-product USD price."
+                        },
+                        "contents": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
+                        },
+                        "labels": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "Visible labels for this child product only."
+                        },
+                        "remaining_delist_time": {
+                          "type": "string",
+                          "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "description": "Every currently visible family member, each with an exact title and USD price."
+                  },
+                  "price_text": {
+                    "type": "string",
+                    "const": "",
+                    "description": "Omit this parent price, or use empty string; member prices belong in family_members."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "page_type",
+                  "product_title",
+                  "remaining_delist_time",
+                  "reason",
+                  "price_text",
+                  "is_family_product",
+                  "family_display_mode"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "recording_product"
+                  },
+                  "page_type": {
+                    "type": "string",
+                    "const": "product_detail_page",
+                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
+                  },
+                  "product_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact current-detail title; never copy an entry-card title."
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Visible labels/tags on the detail page."
+                  },
+                  "contents": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
+                  },
+                  "remaining_delist_time": {
+                    "type": "string",
+                    "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Concise current-detail evidence for this recording."
+                  },
+                  "price_text": {
+                    "type": "string",
+                    "pattern": "\\$",
+                    "description": "Exact visible USD price."
+                  },
+                  "is_family_product": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "family_display_mode": {
+                    "type": "string",
+                    "const": "paged_next",
+                    "description": "详情页底部出现中文分页控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或继续点击“下个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。"
+                  },
+                  "family_collection_complete": {
+                    "type": "boolean",
+                    "description": "Set true when this call records or reaffirms the final visible member and every visible family member has been inspected. Page dots showing the last page, or a next action that would return to any seen member, mean the current member is final. This hard-stops traversal; never click previous/next to revisit a seen member for proof."
+                  }
+                },
+                "additionalProperties": false
+              }
+            ],
+            "description": "Choose from the whole current detail image. Visible USD options together use all_visible and include every option once. Paged controls, grouped arrows, or page dots use paged_next: record each USD page and skip gold/free pages. Page dots showing the last page, or a next action that would revisit any seen member, make the current page final: set family_collection_complete=true now so the backend commits and the detail closes immediately. Never click previous or next to revisit a seen page as completion proof. Only one USD offer with no uncollected variants is ordinary. If layout is unclear, refresh and inspect rather than bypassing family collection."
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "page_type",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "logout_account"
+              },
+              "page_type": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "action",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "const": "abort_scan"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Concise current-frame evidence for this action."
+              }
+            },
+            "additionalProperties": false
+          }
+        ],
+        "description": "Closed catalog actions. The backend owns identity, routing, page ledger, and traversal state."
+      }
+    ],
+    "description": "Closed catalog action request. The allOf branch enforces each action's exact fields; backend identity, routing, page ledger, and traversal state remain private."
+  }
+}

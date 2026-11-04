@@ -56,6 +56,7 @@ export type ArsenalCatalogSourceCategory = "活动优惠" | "当红爆款" | "�
 export type ArsenalCatalogBoundaryStatus = "bottom" | "end_of_results" | "duplicate_page" | "next_category_visible" | "bottom_or_repeated_screen" | "repeated_screen";
 export type ArsenalCatalogNonNextBoundaryStatus = Exclude<ArsenalCatalogBoundaryStatus, "next_category_visible">;
 type ArsenalCatalogDetailFacts = {
+    page_type: "product_detail_page";
     product_title: string;
     labels?: string[];
     contents?: string[];
@@ -92,6 +93,7 @@ export type ArsenalCatalogToolParams = ArsenalCommonWaiting | ArsenalCommonCoord
     price_text: string;
 } & ArsenalCatalogDetailFacts) | ({
     action: "recording_product";
+    page_type: "product_detail_page";
     is_family_product: true;
     family_display_mode: "all_visible";
     product_title: string;

@@ -44,8 +44,6 @@ ARSENAL_RECORD_CATALOG_PRODUCT_OPERATION = 'arsenal.record_catalog_product.v1'
 ARSENAL_CATALOG_ACTION_OPERATION = 'arsenal.catalog_action.v1'
 ARSENAL_QQMA_RECHARGE_ACTION_OPERATION = 'arsenal.qqma_recharge_action.v1'
 ARSENAL_TELEGRAM_RECHARGE_UPDATE_OPERATION = 'arsenal.telegram_recharge_update.v1'
-ARSENAL_CATALOG_START_OPERATION = 'arsenal.catalog_start.v1'
-ARSENAL_CATALOG_RESUME_OPERATION = 'arsenal.catalog_resume.v1'
 ARSENAL_LAUNCH_NOTICE_GATE_OPERATION = 'arsenal.launch_notice_gate.v1'
 ARSENAL_LIFECYCLE_START_OPERATION = 'arsenal.lifecycle_start.v1'
 ARSENAL_LIFECYCLE_STOP_OPERATION = 'arsenal.lifecycle_stop.v1'
@@ -386,19 +384,6 @@ class ArsenalRouteService:
 
     def handle_telegram_recharge_update(self, update: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
         return telegram_recharge_bot.handle_telegram_update(update, dry_run=dry_run)
-
-    def start_catalog_update(self, body: dict[str, Any]) -> dict[str, Any]:
-        return arsenal_catalog_update_runner.start_catalog_update_from_forced_request(
-            nonce=str(body.get('nonce') or ''),
-            run_id=str(body.get('run_id') or ''),
-            wait_launch_seconds=int(body.get('wait_launch_seconds') or 90),
-        )
-
-    def resume_catalog_session(self, body: dict[str, Any]) -> dict[str, Any]:
-        return arsenal_catalog_update_runner.resume_catalog_session(
-            str(body.get('run_id') or ''),
-            timeout_seconds=int(body.get('timeout_seconds') or 12),
-        )
 
     async def _run_expiry_sweep(self) -> None:
         try:
@@ -852,64 +837,6 @@ class ArsenalPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'arsenal_operation': operation,
                 'decision': {'outcome': 'success', 'result': dict(result)},
-            })
-        if operation == ARSENAL_CATALOG_START_OPERATION:
-            request = payload.get('request')
-            try:
-                result = self.service.start_catalog_update(dict(request) if isinstance(request, dict) else {})
-            except ValueError as exc:
-                detail = str(exc).strip() or 'invalid_catalog_start'
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': detail},
-                })
-            except Exception as exc:
-                detail = str(exc).strip() or exc.__class__.__name__
-                self.services.audit('internal_arsenal_catalog_start_failed', exception_type=exc.__class__.__name__, error_preview=detail[:300])
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': detail},
-                })
-            if not isinstance(result, dict):
-                self.services.audit('internal_arsenal_catalog_start_failed', exception_type='plugin_decision_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_start_failed'},
-                })
-            result = dict(result)
-            self.services.audit('internal_arsenal_catalog_start_finished', started=bool(result.get('started')), run_id=str(result.get('run_id') or ''), reason=str(result.get('reason') or ''))
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': bool(result.get('started')), 'result': result}},
-            })
-        if operation == ARSENAL_CATALOG_RESUME_OPERATION:
-            request = payload.get('request')
-            try:
-                result = self.service.resume_catalog_session(dict(request) if isinstance(request, dict) else {})
-            except ValueError as exc:
-                detail = str(exc).strip() or 'invalid_catalog_resume'
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_rejected', 'status': 400, 'detail': detail},
-                })
-            except Exception as exc:
-                detail = str(exc).strip() or exc.__class__.__name__
-                self.services.audit('internal_arsenal_catalog_resume_failed', exception_type=exc.__class__.__name__, error_preview=detail[:300])
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': detail},
-                })
-            if not isinstance(result, dict):
-                self.services.audit('internal_arsenal_catalog_resume_failed', exception_type='plugin_decision_invalid')
-                return PluginResult.reply_('', plugin=self.name, payload={
-                    'arsenal_operation': operation,
-                    'decision': {'outcome': 'http_failed', 'status': 500, 'detail': 'arsenal_catalog_resume_failed'},
-                })
-            result = dict(result)
-            self.services.audit('internal_arsenal_catalog_resume_finished', submitted=bool(result.get('submitted')), run_id=str(result.get('run_id') or ''), reason=str(result.get('reason') or ''))
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'arsenal_operation': operation,
-                'decision': {'outcome': 'http_success', 'status': 200, 'body': {'ok': bool(result.get('submitted')), 'result': result}},
             })
         if operation == ARSENAL_LAUNCH_NOTICE_GATE_OPERATION:
             event = payload.get('event')

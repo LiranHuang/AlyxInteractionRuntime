@@ -43,8 +43,8 @@ def _probe(root: Path, openclaw: Path, binary: Path, extra: dict[str, str] | Non
     env.update(extra or {})
     code = '''
 import json
-from alyx_interaction_runtime.app.config_service import (get_audit_root, get_artifact_root, get_hot_state_root, get_runner_request_root, get_service_log_root, get_snowluma_adapter_config_path, get_state_root, get_windows_runtime_root, load_runtime_config, resolve_bridge_config_path, resolve_plugin_config_path, resolve_runtime_config_path)
-print(json.dumps({'runtime': str(resolve_runtime_config_path()), 'bridge': str(resolve_bridge_config_path()), 'snowluma': str(get_snowluma_adapter_config_path()), 'plugins': str(resolve_plugin_config_path()), 'marker': load_runtime_config()['release_test_marker'], 'roots': {'state': str(get_state_root()), 'hot': str(get_hot_state_root()), 'service_log': str(get_service_log_root()), 'audit': str(get_audit_root()), 'artifact': str(get_artifact_root()), 'windows_runtime': str(get_windows_runtime_root()), 'runner_requests': str(get_runner_request_root())}}))
+from alyx_interaction_runtime.app.config_service import (get_audit_root, get_artifact_root, get_hot_state_root, get_service_log_root, get_snowluma_adapter_config_path, get_state_root, load_runtime_config, resolve_bridge_config_path, resolve_plugin_config_path, resolve_runtime_config_path)
+print(json.dumps({'runtime': str(resolve_runtime_config_path()), 'bridge': str(resolve_bridge_config_path()), 'snowluma': str(get_snowluma_adapter_config_path()), 'plugins': str(resolve_plugin_config_path()), 'marker': load_runtime_config()['release_test_marker'], 'roots': {'state': str(get_state_root()), 'hot': str(get_hot_state_root()), 'service_log': str(get_service_log_root()), 'audit': str(get_audit_root()), 'artifact': str(get_artifact_root())}}))
 '''
     return subprocess.run([sys.executable, '-c', code], cwd=ROOT, env=env, text=True, capture_output=True)
 
@@ -64,8 +64,6 @@ def main() -> None:
             'ALYX_SERVICE_LOG_ROOT': str(temporary / 'service-log'),
             'ALYX_AUDIT_ROOT': str(temporary / 'audit'),
             'ALYX_ARTIFACT_ROOT': str(temporary / 'artifacts'),
-            'ALYX_WINDOWS_RUNTIME_ROOT': str(temporary / 'host-runtime'),
-            'ALYX_RUNNER_REQUEST_ROOT': str(temporary / 'runner-requests'),
         }
         observed = _probe(root, openclaw, binary, storage)
         assert observed.returncode == 0, observed.stderr
@@ -79,8 +77,6 @@ def main() -> None:
                 'service_log': str((temporary / 'service-log').resolve()),
                 'audit': str((temporary / 'audit').resolve()),
                 'artifact': str((temporary / 'artifacts').resolve()),
-                'windows_runtime': str((temporary / 'host-runtime').resolve()),
-                'runner_requests': str((temporary / 'runner-requests').resolve()),
             },
         }
 

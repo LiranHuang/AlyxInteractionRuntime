@@ -43,6 +43,7 @@ export type ArsenalCatalogSourceCategory = "活动优惠" | "当红爆款" | "�
 export type ArsenalCatalogBoundaryStatus = "bottom" | "end_of_results" | "duplicate_page" | "next_category_visible" | "bottom_or_repeated_screen" | "repeated_screen";
 export type ArsenalCatalogNonNextBoundaryStatus = Exclude<ArsenalCatalogBoundaryStatus, "next_category_visible">;
 type ArsenalCatalogDetailFacts = {
+  page_type: "product_detail_page";
   product_title: string;
   labels?: string[];
   contents?: string[];
@@ -60,7 +61,7 @@ export type ArsenalCatalogToolParams =
   | ({ action: "category_unavailable"; page_type: "shop_page"; source_category: "活动优惠" | "activity_offer"; activity_offer_icon_present: false; observed_rail_icon_semantics: string; visible_central_title: string } & ArsenalCommonActionReason)
   | ({ action: "abort_scan" } & ArsenalCommonActionReason)
   | ({ action: "recording_product"; is_family_product: false; price_text: string } & ArsenalCatalogDetailFacts)
-  | ({ action: "recording_product"; is_family_product: true; family_display_mode: "all_visible"; product_title: string; family_members: ArsenalCatalogFamilyMember[]; price_text?: ""; labels?: string[]; contents?: string[]; remaining_delist_time: string; reason: string })
+  | ({ action: "recording_product"; page_type: "product_detail_page"; is_family_product: true; family_display_mode: "all_visible"; product_title: string; family_members: ArsenalCatalogFamilyMember[]; price_text?: ""; labels?: string[]; contents?: string[]; remaining_delist_time: string; reason: string })
   | ({ action: "recording_product"; is_family_product: true; family_display_mode: "paged_next"; price_text: string } & ArsenalCatalogDetailFacts);
 export type ArsenalCatalogToolPayload = ArsenalCatalogToolParams extends infer Param
   ? Param extends { action: ArsenalCatalogAction } ? Omit<Param, "action"> : never

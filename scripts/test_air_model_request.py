@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -72,6 +73,7 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
 
     assert request["contract"] == MODEL_REQUEST_CONTRACT
     assert request["task_type"] == "chat"
+    assert request["task_id"] == ""
     assert request["extra_system_prompt"].startswith("只输出最终回复\n\n【AIR 模型回复契约】")
     assert request["business_instructions"] == "只输出最终回复"
     assert request["response_instructions"].startswith("【AIR 模型回复契约】")
@@ -87,6 +89,15 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert [block["block_id"] for block in request["prompt_plan"]["blocks"]] == [
         "plugin:memory", "quoted_context", "plugin:speaker_identity", "current_message",
     ]
+
+
+def test_model_request_exposes_business_task_identity() -> None:
+    request = build_model_request({
+        "task_type": "arsenal_catalog_update_dispatch",
+        "run_id": "catalog-run-1",
+        "content": "scan",
+    })
+    assert request["task_id"] == "catalog-run-1"
 
 
 def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
@@ -205,6 +216,33 @@ def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Pa
     assert attachment["mediaType"] == "image/png"
     assert attachment["name"] == "probe.png"
     assert base64.b64decode(attachment["data"]) == raw
+
+
+def test_model_request_resolves_windows_artifact_path_inside_air_container(tmp_path: Path) -> None:
+    artifact = tmp_path / "artifacts"
+    image = artifact / "run" / "probe.png"
+    image.parent.mkdir(parents=True)
+    raw = b"\x89PNG\r\n\x1a\nAIR-artifact-probe"
+    image.write_bytes(raw)
+    payload = {
+        "task_type": "arsenal_catalog_update_dispatch",
+        "content": "read grid",
+        "source_facts": [{
+            "type": "qq_chat_image_path",
+            "path": r"D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\probe.png",
+        }],
+        "_air_execution_profile": {},
+    }
+
+    with patch("alyx_interaction_runtime.app.air_model_request.artifact_root", return_value=artifact):
+        request = build_model_request(payload)
+
+    assert base64.b64decode(request["content"][1]["data"]) == raw
+
+    payload["source_facts"][0]["path"] = r"D:\AIRInstances\alyx\artifacts\run\probe.png"
+    with patch("alyx_interaction_runtime.app.air_model_request.artifact_root", return_value=artifact):
+        request = build_model_request(payload)
+    assert base64.b64decode(request["content"][1]["data"]) == raw
 
 
 def test_model_request_fails_closed_when_declared_image_is_unreadable(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ Linux imports the built-in ``fcntl`` module before this file. Windows has no
 
 from __future__ import annotations
 
+import errno
 import os
 
 LOCK_SH = 1
@@ -30,6 +31,11 @@ def flock(fd: int, operation: int) -> None:
     current = os.lseek(fd, 0, os.SEEK_CUR)
     try:
         os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, lock_mode, 1)
+        try:
+            msvcrt.locking(fd, lock_mode, 1)
+        except OSError as exc:
+            if operation & LOCK_NB and exc.errno in {errno.EACCES, errno.EDEADLK}:
+                raise BlockingIOError(errno.EWOULDBLOCK, 'lock unavailable') from exc
+            raise
     finally:
         os.lseek(fd, current, os.SEEK_SET)

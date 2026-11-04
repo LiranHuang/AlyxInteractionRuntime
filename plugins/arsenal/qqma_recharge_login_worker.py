@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fcntl
 import importlib.util
 import json
@@ -19,7 +20,7 @@ from plugins.arsenal import arsenal_orders, qqma_recharge_queue
 from alyx_interaction_runtime.app.acl import role_members
 from alyx_interaction_runtime.app.audit_logger import audit
 from alyx_interaction_runtime.app.qqma_desktop_action_runtime import persist_current_capture
-from alyx_interaction_runtime.app.config_service import get_artifact_root, get_runner_request_root, get_state_root, get_windows_runtime_root
+from alyx_interaction_runtime.app.config_service import get_artifact_root, get_state_root
 from plugins.arsenal.qqma_recharge_post_action import (
     POST_ACTION_STABILIZE_SECONDS,
     wait_post_action_stabilize,
@@ -44,19 +45,17 @@ GRID_OVERLAY_PATH = ALYX_ROOT / 'scripts/steam_wotb_grid_overlay.py'
 QQMA_GRID_DEFAULT_ROWS = 16
 QQMA_GRID_DEFAULT_COLS = 24
 HUMAN_VERIFICATION_RUNNER_PATH = ALYX_ROOT / 'scripts/steam_wotb_human_verification.py'
-WINDOWS_RUNTIME_ROOT = get_windows_runtime_root()
+SAFE_ACTION_PATH = ALYX_ROOT / 'scripts/steam_wotb_safe_action_plan.py'
+WINDOWS_RUNTIME_ROOT = Path(os.environ.get('ALYX_WINDOWS_RUNTIME_ROOT') or ALYX_ROOT).resolve()
 WINDOWS_RUNTIME_SCRIPTS_ROOT = WINDOWS_RUNTIME_ROOT / 'scripts'
-WINDOWS_RUNNER_HOST_PATH = WINDOWS_RUNTIME_SCRIPTS_ROOT / 'steam_wotb_windows_runner_host.py'
 WINDOWS_LOGIN_SCRIPT_PATH = WINDOWS_RUNTIME_SCRIPTS_ROOT / 'steam_wotb_login_once.py'
+WINDOWS_CAPTURE_SCRIPT_PATH = WINDOWS_RUNTIME_SCRIPTS_ROOT / 'steam_wotb_capture_sample.py'
 STEAM_WOTB_APP_ID = '444200'
 RUNTIME_LOCK_PATH = get_state_root() / 'qqma_recharge_runtime.lock'
-WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS = 900.0
-WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS = 12.0
-WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS = 5.0
-WINDOWS_RUNNER_PYTHON_LAUNCHER = "py"
-WINDOWS_RUNNER_PYTHON_VERSION = "-3.13"
-RUNNER_REQUEST_ROOT_ENV = 'ALYX_RUNNER_REQUEST_ROOT'
-WINDOWS_RUNNER_BOOTSTRAP_POLL_SECONDS = 0.1
+WINDOWS_RUNNER_PYTHON = Path(
+    os.getenv('ALYX_WINDOWS_PYTHON')
+    or (ALYX_ROOT / '.venv-native' / 'Scripts' / 'python.exe')
+).resolve()
 
 
 def send_private_reply(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -163,7 +162,26 @@ def _load_task_schema():
     return module
 
 
+def _enable_native_windows_dpi_awareness() -> None:
+    if os.name != 'nt':
+        raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+    user32 = ctypes.windll.user32
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext.restype = ctypes.c_bool
+    user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.GetAwarenessFromDpiAwarenessContext.restype = ctypes.c_int
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except OSError:
+        pass
+    context = user32.GetThreadDpiAwarenessContext()
+    if int(user32.GetAwarenessFromDpiAwarenessContext(context)) != 2:
+        raise RuntimeError('native Windows runtime requires per-monitor DPI awareness')
+
+
 def _load_store_page_runner():
+    _enable_native_windows_dpi_awareness()
     spec = importlib.util.spec_from_file_location('steam_wotb_store_page_runner_for_qqma_login_worker', STORE_PAGE_RUNNER_PATH)
     if spec is None or spec.loader is None:
         raise RuntimeError('store page runner script not found')
@@ -176,16 +194,14 @@ def _load_store_page_runner():
     return module
 
 
-def _infer_store_runner_page_type(runner: Any, metadata: dict[str, Any], *, target_product_name: str = '') -> dict[str, Any]:
+def _prepare_store_runner_observation(runner: Any, metadata: dict[str, Any], *, target_product_name: str = '') -> dict[str, Any]:
+    """Expose OCR facts while leaving ordinary page semantics to QQMA."""
     metadata = _normalize_page_type_owner(metadata)
     try:
         enriched = runner.enrich_metadata_with_ocr(metadata, target_product_name=target_product_name)
     except TypeError:
         enriched = runner.enrich_metadata_with_ocr(metadata)
-    infer = getattr(runner, 'infer_page_type', None)
-    if not callable(infer):
-        raise AttributeError('store page runner missing infer_page_type')
-    return _normalize_page_type_owner(infer(enriched))
+    return _main_control_capture_for_qqma(enriched)
 
 
 def _load_purchase_planner():
@@ -253,239 +269,9 @@ class _QQMARechargeRuntimeLock:
             self._fh.close()
 
 
-def _powershell_bin() -> str:
-    for candidate in (
-        '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
-        'powershell.exe',
-        'powershell',
-    ):
-        if Path(candidate).exists() or shutil.which(candidate):
-            return candidate
-    raise RuntimeError('PowerShell not found for Windows WOTB automation')
-
-
-def _windows_runner_host_disabled() -> bool:
-    return str(os.environ.get('QQMA_WINDOWS_RUNNER_HOST_DISABLE') or '').strip().lower() in {'1', 'true', 'yes', 'on'}
-
-
-def _runner_host_session_dir(paths: dict[str, Path]) -> Path:
-    path = paths.get('runner_host_dir')
-    if isinstance(path, Path):
-        return path
-    task_root = paths.get('task_root')
-    if isinstance(task_root, Path):
-        return task_root / 'windows_runner_host'
-    flow_state = paths.get('flow_state') or Path('.')
-    return flow_state.parent / 'windows_runner_host'
-
-
-def _runner_host_paths(paths: dict[str, Path]) -> dict[str, Path]:
-    root = _runner_host_session_dir(paths)
-    return {
-        'dir': root,
-        'request': paths.get('runner_host_request') or root / 'request.json',
-        'response': paths.get('runner_host_response') or root / 'response.json',
-        'status': paths.get('runner_host_status') or root / 'status.json',
-        'stdout': paths.get('runner_host_stdout') or root / 'stdout.log',
-        'stderr': paths.get('runner_host_stderr') or root / 'stderr.log',
-    }
-
-
-def _host_status_payload(host_paths: dict[str, Path]) -> dict[str, Any]:
-    path = host_paths['status']
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding='utf-8'))
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        return {}
-
-
-def _runner_host_is_ready(host_paths: dict[str, Path], *, max_age_seconds: float = 10.0) -> bool:
-    status = _host_status_payload(host_paths)
-    if str(status.get('state') or '').strip() != 'ready':
-        return False
-    try:
-        age_seconds = max(0.0, time.time() - host_paths['status'].stat().st_mtime)
-    except FileNotFoundError:
-        return False
-    return age_seconds <= max_age_seconds
-
-
-def _runtime_token(path: Path) -> str:
-    resolved = path.resolve()
-    root = WINDOWS_RUNTIME_ROOT.resolve()
-    try:
-        relative = resolved.relative_to(root)
-    except ValueError as exc:
-        raise RuntimeError(f'windows_runtime_path_outside_bundle:{resolved}') from exc
-    return '@runtime:' + relative.as_posix()
-
-
-def _artifact_token(path: Path) -> str:
-    resolved = path.resolve()
-    root = get_artifact_root().resolve()
-    try:
-        relative = resolved.relative_to(root)
-    except ValueError as exc:
-        raise RuntimeError(f'windows_artifact_path_outside_instance:{resolved}') from exc
-    return '@artifact:' + relative.as_posix()
-
-
-def _wire_path(path: Path) -> str:
-    resolved = path.resolve()
-    for encoder in (_runtime_token, _artifact_token):
-        try:
-            return encoder(resolved)
-        except RuntimeError:
-            continue
-    raise RuntimeError(f'windows_path_not_instance_scoped:{resolved}')
-
-
-def _request_windows_process_start(
-    *, kind: str, arguments: list[str], working_directory: str, stdout_path: Path, stderr_path: Path,
-    stdin_text: str = '', timeout_seconds: float,
-) -> dict[str, Any]:
-    request_root = get_runner_request_root()
-    request_root.mkdir(parents=True, exist_ok=True)
-    request_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    request_path = request_root / f'{request_id}.request.json'
-    response_path = request_root / f'{request_id}.response.json'
-    request_payload = {
-        'schema_version': 1,
-        'request_id': request_id,
-        'kind': str(kind),
-        'executable': WINDOWS_RUNNER_PYTHON_LAUNCHER,
-        'arguments': [str(item) for item in arguments],
-        'working_directory': str(working_directory),
-        'stdout_path': _artifact_token(stdout_path),
-        'stderr_path': _artifact_token(stderr_path),
-        'stdin_text': str(stdin_text),
-        'created_at': datetime.now(timezone.utc).isoformat(),
-    }
-    temporary = request_path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(request_payload, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    temporary.replace(request_path)
-    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
-    while time.monotonic() < deadline:
-        if response_path.exists():
-            response = json.loads(response_path.read_text(encoding='utf-8'))
-            if isinstance(response, dict) and str(response.get('request_id') or '') == request_id:
-                return response
-        time.sleep(WINDOWS_RUNNER_BOOTSTRAP_POLL_SECONDS)
-    raise TimeoutError(f'windows runner broker timed out for {kind}: {request_id}')
-
-
-def _start_windows_runner_host(paths: dict[str, Path]) -> None:
-    if _windows_runner_host_disabled():
-        raise RuntimeError('windows runner host disabled')
-    host_paths = _runner_host_paths(paths)
-    if _runner_host_is_ready(host_paths):
-        return
-    host_paths['dir'].mkdir(parents=True, exist_ok=True)
-    for key in ('request', 'response'):
-        try:
-            host_paths[key].unlink()
-        except FileNotFoundError:
-            pass
-    cwd = _windows_path(WINDOWS_RUNTIME_ROOT)
-    host_script = _windows_path(WINDOWS_RUNNER_HOST_PATH)
-    session_root = _windows_path(host_paths['dir'])
-    response = _request_windows_process_start(
-        kind='runner_host',
-        arguments=[WINDOWS_RUNNER_PYTHON_VERSION, host_script, '--session-root', session_root,
-                   '--runtime-root', _windows_path(WINDOWS_RUNTIME_ROOT),
-                   '--artifact-root', _windows_path(get_artifact_root()),
-                   '--idle-timeout-seconds', str(WINDOWS_RUNNER_HOST_IDLE_TIMEOUT_SECONDS)],
-        working_directory=cwd,
-        stdout_path=host_paths['stdout'], stderr_path=host_paths['stderr'],
-        timeout_seconds=WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS,
-    )
-    if not response.get('ok'):
-        raise RuntimeError(f'failed to start windows runner host: {response.get("error") or "broker_rejected"}')
-    deadline = time.monotonic() + WINDOWS_RUNNER_HOST_START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        if _runner_host_is_ready(host_paths, max_age_seconds=30.0):
-            return
-        time.sleep(0.2)
-    raise RuntimeError(f'windows runner host did not become ready: {_host_status_payload(host_paths) or "no_status"}')
-
-
-def _call_windows_runner_host(paths: dict[str, Path], op: str, payload: dict[str, Any], *, timeout_seconds: float) -> dict[str, Any]:
-    _start_windows_runner_host(paths)
-    host_paths = _runner_host_paths(paths)
-    request_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    request = {
-        'request_id': request_id,
-        'op': op,
-        'payload': payload,
-        'requested_at': datetime.now(timezone.utc).isoformat(),
-    }
-    try:
-        host_paths['response'].unlink()
-    except FileNotFoundError:
-        pass
-    host_paths['request'].write_text(json.dumps(request, ensure_ascii=False, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
-        if host_paths['response'].exists():
-            try:
-                response = json.loads(host_paths['response'].read_text(encoding='utf-8'))
-            except Exception:
-                response = {}
-            if isinstance(response, dict) and str(response.get('request_id') or '').strip() == request_id:
-                return response
-        if not _runner_host_is_ready(host_paths, max_age_seconds=max(30.0, timeout_seconds + WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS)):
-            raise RuntimeError(f'windows runner host became unavailable during {op}: {_host_status_payload(host_paths) or "no_status"}')
-        time.sleep(0.1)
-    raise TimeoutError(f'windows runner host timed out during {op}: {_host_status_payload(host_paths) or "no_status"}')
-
-
-def _taskkill_bin() -> str | None:
-    for candidate in ('/mnt/c/Windows/System32/taskkill.exe', 'taskkill.exe'):
-        if Path(candidate).exists() or shutil.which(candidate):
-            return candidate
-    return None
-
-
-def _stop_existing_wotb() -> list[dict[str, Any]]:
-    taskkill = _taskkill_bin()
-    if not taskkill:
-        return []
-    warnings: list[dict[str, Any]] = []
-    for image_name in ('wotblitz.exe', 'WorldOfTanksBlitz.exe'):
-        try:
-            subprocess.run(
-                [taskkill, '/IM', image_name, '/F'],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            warnings.append({
-                'phase': 'prelaunch_taskkill_timeout',
-                'image_name': image_name,
-                'error_type': exc.__class__.__name__,
-                'error': str(exc),
-            })
-        except OSError as exc:
-            warnings.append({
-                'phase': 'prelaunch_taskkill_exec_error',
-                'taskkill': taskkill,
-                'image_name': image_name,
-                'error_type': exc.__class__.__name__,
-                'errno': getattr(exc, 'errno', None),
-                'error': str(exc),
-            })
-            break
-    return warnings
-
-
 def _windows_path(path: Path) -> str:
-    """Encode an instance-scoped path for broker-side root resolution."""
-    return _wire_path(Path(path))
+    """Return a native absolute path for legacy argument builders."""
+    return str(Path(path).resolve())
 
 
 def _local_artifact_path(value: str) -> Path | None:
@@ -497,20 +283,8 @@ def _local_artifact_path(value: str) -> Path | None:
         if relative.is_absolute() or '..' in relative.parts:
             return None
         return (get_artifact_root() / relative).resolve()
-    drive_match = re.match(r'^([A-Za-z]):/(.+)$', text)
-    if drive_match and os.name != 'nt':
-        text = f'/mnt/{drive_match.group(1).lower()}/{drive_match.group(2)}'
-    stripped = text.lstrip('/')
-    if stripped.startswith('wsl.localhost/') or stripped.startswith('wsl$/'):
-        while '//' in stripped:
-            stripped = stripped.replace('//', '/')
-        text = '//' + stripped
-    for prefix in ('//wsl.localhost/ReflexSAM-Ubuntu-24.04/', '//wsl$/ReflexSAM-Ubuntu-24.04/'):
-        if text.startswith(prefix):
-            text = '/' + text[len(prefix):]
-            break
     path = Path(text)
-    return path if path.is_absolute() else None
+    return path.resolve() if path.is_absolute() else None
 
 
 def _normalize_local_artifact_paths(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1100,34 +874,30 @@ def _run_windows_login(
     agent_review_path: Path | None = None,
     launch_game: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    cwd = _windows_path(WINDOWS_RUNTIME_ROOT)
-    timing = _windows_path(timing_path)
+    if os.name != 'nt':
+        raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
     prelaunch_warnings: list[dict[str, Any]] = []
     if launch_game:
-        launch = _request_windows_process_start(
-            kind='steam_launch', arguments=[f'steam://rungameid/{STEAM_WOTB_APP_ID}'],
-            working_directory=cwd, stdout_path=timing_path.with_suffix('.launch.stdout.log'),
-            stderr_path=timing_path.with_suffix('.launch.stderr.log'), timeout_seconds=15,
-        )
-        if not launch.get('ok'):
-            raise RuntimeError(f'windows runner broker failed to launch WOTB: {launch.get("error") or "broker_rejected"}')
+        os.startfile(f'steam://rungameid/{STEAM_WOTB_APP_ID}')  # type: ignore[attr-defined]
+    if not WINDOWS_RUNNER_PYTHON.is_file():
+        raise RuntimeError('qqma_recharge_native_windows_python_missing')
     arguments = [
-        WINDOWS_RUNNER_PYTHON_VERSION, _windows_path(WINDOWS_LOGIN_SCRIPT_PATH),
-        '--window-title-keyword', 'Blitz', '--timing-output', timing,
+        str(WINDOWS_RUNNER_PYTHON), str(WINDOWS_LOGIN_SCRIPT_PATH),
+        '--window-title-keyword', 'Blitz', '--timing-output', str(timing_path),
         '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))), '--wait-login-exit-timeout', '45',
     ]
     if str(target_server or '').strip():
         arguments.extend(['--target-server', str(target_server).strip().lower()])
     if agent_review_path:
-        arguments.extend(['--agent-review-output', _windows_path(agent_review_path)])
-    response = _request_windows_process_start(
-        kind='login', arguments=arguments, working_directory=cwd,
-        stdout_path=timing_path.with_suffix('.stdout.log'), stderr_path=timing_path.with_suffix('.stderr.log'),
-        stdin_text=f'{username}\n{password}\n', timeout_seconds=max(90, int(wait_launch_seconds) + 75),
-    )
-    result = subprocess.CompletedProcess(
-        args=[WINDOWS_RUNNER_PYTHON_LAUNCHER, *arguments], returncode=int(response.get('returncode') or 0),
-        stdout=str(response.get('stdout') or ''), stderr=str(response.get('stderr') or ''),
+        arguments.extend(['--agent-review-output', str(agent_review_path)])
+    result = subprocess.run(
+        arguments,
+        cwd=str(WINDOWS_RUNTIME_ROOT),
+        input=f'{username}\n{password}\n',
+        text=True,
+        capture_output=True,
+        timeout=max(90, int(wait_launch_seconds) + 75),
+        check=False,
     )
     setattr(result, 'prelaunch_warnings', prelaunch_warnings)
     return result
@@ -1185,7 +955,33 @@ def _write_runner_history_command(paths: dict[str, Path], command: dict[str, Any
 
 
 def _run_windows_safe_action(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-    raise RuntimeError('direct_windows_runner_execution_retired')
+    if os.name != 'nt':
+        raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+    safe_action = command.get('safe_action') if isinstance(command.get('safe_action'), dict) else {}
+    args = _safe_action_args(safe_action)
+    spec = importlib.util.spec_from_file_location('steam_wotb_safe_action_for_qqma', SAFE_ACTION_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError('safe action script not found')
+    planner = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = planner
+    spec.loader.exec_module(planner)
+    grid = json.loads(Path(str(safe_action['grid_json'])).read_text(encoding='utf-8'))
+    metadata = json.loads(Path(str(safe_action['metadata_json'])).read_text(encoding='utf-8'))
+    relative_point = planner.parse_relative_point(str(safe_action.get('relative_point') or ''))
+    plan = planner.build_plan(
+        str(safe_action['action']), str(safe_action.get('cell') or '') or None,
+        grid, metadata, False, relative_point=relative_point,
+    )
+    if not plan.ok:
+        return subprocess.CompletedProcess(['native_windows', *args], 2, json.dumps(asdict(plan)), '')
+    try:
+        _enable_native_windows_dpi_awareness()
+        planner.focus_window(str(metadata.get('window_title') or ''))
+        planner.execute_click(plan.absolute_point or [])
+        return subprocess.CompletedProcess(['native_windows', *args], 0, json.dumps(asdict(plan)), '')
+    except Exception as exc:
+        audit('qqma_native_windows_safe_action_unconfirmed', action=plan.action, reason=str(exc)[:500])
+        return subprocess.CompletedProcess(['native_windows', *args], 1, json.dumps(asdict(plan)), str(exc))
 
 
 def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -> subprocess.CompletedProcess[str]:
@@ -1196,33 +992,33 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
             action = str(payload.get('action') or '').strip()
     except Exception:
         action = ''
-    host_timeout = float(120 if action == 'logout_account' else 45)
     try:
+        if os.name != 'nt':
+            raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+        runner = _load_store_page_runner()
         metadata_path = _current_store_page_runner_metadata_path(paths)
-        response = _call_windows_runner_host(
-            paths,
-            'store_page_action',
-            {
-                'dispatch_path': _windows_path(paths['dispatch']),
-                'command_path': _windows_path(command_path),
-                'output_path': _windows_path(paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')),
-                'capture_dir': _windows_path(paths.get('store_scans') or ((paths.get('flow_state') or Path('.')).parent / 'store_scans')),
-                'metadata_path': _windows_path(metadata_path) if metadata_path else '',
-                'execute': True,
-            },
-            timeout_seconds=host_timeout + WINDOWS_RUNNER_HOST_REQUEST_TIMEOUT_PADDING_SECONDS,
+        capture_dir = paths.get('store_scans') or ((paths.get('flow_state') or Path('.')).parent / 'store_scans')
+        capture_dir.mkdir(parents=True, exist_ok=True)
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8')) if metadata_path else runner.capture_current_page(capture_dir)
+        command = json.loads(command_path.read_text(encoding='utf-8'))
+        report = runner.build_store_page_action(
+            json.loads(paths['dispatch'].read_text(encoding='utf-8')),
+            command,
+            metadata,
+            execute=True,
         )
-        stdout = str(response.get('stdout') or '')
-        stderr = str(response.get('stderr') or '')
+        report_payload = asdict(report)
+        output_path = paths.get('store_action_result') or paths.get('flow_state') or Path('store_action_result.json')
+        runner.write_json(output_path, report_payload)
         return subprocess.CompletedProcess(
-            args=['windows_runner_host', 'store_page_action', action],
-            returncode=int(response.get('returncode') or 0),
-            stdout=stdout,
-            stderr=stderr,
+            args=['native_windows', 'store_page_action', action],
+            returncode=0 if report.ok else 2,
+            stdout=json.dumps(report_payload, ensure_ascii=False, indent=2),
+            stderr='',
         )
     except Exception as exc:
         audit(
-            'qqma_windows_runner_host_store_action_unconfirmed',
+            'qqma_native_windows_store_action_unconfirmed',
             action=action,
             command_path=str(command_path),
             flow_state_path=str(paths.get('flow_state') or ''),
@@ -1243,7 +1039,7 @@ def _run_windows_store_page_action(paths: dict[str, Path], command_path: Path) -
             }},
         }
         return subprocess.CompletedProcess(
-            args=['windows_runner_host', 'store_page_action', action],
+            args=['native_windows', 'store_page_action', action],
             returncode=1, stdout=json.dumps(uncertain, ensure_ascii=False), stderr='',
         )
 
@@ -1274,44 +1070,37 @@ def _current_store_page_runner_metadata_path(paths: dict[str, Path]) -> Path | N
     return None
 
 
-def _run_windows_human_verification(command: dict[str, Any]) -> subprocess.CompletedProcess[str]:
-    raise RuntimeError('direct_windows_runner_execution_retired')
-
-
-def _run_windows_capture_current_page_legacy(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
-    raise RuntimeError('direct_windows_runner_execution_retired')
-
-
 def _run_windows_capture_current_page(paths: dict[str, Path]) -> subprocess.CompletedProcess[str]:
     flow_state_path = paths.get('flow_state') or Path('.')
     store_scans_dir = paths.get('store_scans') or (flow_state_path.parent / 'store_scans')
     try:
-        response = _call_windows_runner_host(
-            paths,
-            'capture_current_page',
-            {
-                'output_dir': _windows_path(store_scans_dir),
-            },
-            timeout_seconds=35.0,
+        if os.name != 'nt':
+            raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+        spec = importlib.util.spec_from_file_location('steam_wotb_capture_sample_for_qqma', WINDOWS_CAPTURE_SCRIPT_PATH)
+        if spec is None or spec.loader is None:
+            raise RuntimeError('capture sample script not found')
+        capture_sample = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = capture_sample
+        spec.loader.exec_module(capture_sample)
+        store_scans_dir.mkdir(parents=True, exist_ok=True)
+        metadata = capture_sample.capture_page_sample(
+            page_type='unknown', output_dir=store_scans_dir,
+            window_title_keyword='Blitz', note='qqma_runner_post_action_observation',
         )
         return subprocess.CompletedProcess(
-            args=['windows_runner_host', 'capture_current_page'],
-            returncode=int(response.get('returncode') or 0),
-            stdout=str(response.get('stdout') or ''),
-            stderr=str(response.get('stderr') or ''),
+            args=['native_windows', 'capture_current_page'],
+            returncode=0 if bool(metadata.get('ok')) else 2,
+            stdout=json.dumps(metadata, ensure_ascii=False), stderr='',
         )
     except Exception as exc:
         audit(
-            'qqma_windows_runner_host_capture_fallback',
-            flow_state_path=str(flow_state_path),
-            store_scans_dir=str(store_scans_dir),
+            'qqma_native_windows_capture_failed',
+            flow_state_path=str(flow_state_path), store_scans_dir=str(store_scans_dir),
             reason=f'{exc.__class__.__name__}: {exc}',
         )
         return subprocess.CompletedProcess(
-            args=['windows_runner_host', 'capture_current_page'],
-            returncode=1,
-            stdout='',
-            stderr=f'windows_runner_host_capture_unavailable:{exc.__class__.__name__}',
+            args=['native_windows', 'capture_current_page'], returncode=1, stdout='',
+            stderr=f'native_windows_capture_unavailable:{exc.__class__.__name__}',
         )
 
 
@@ -1402,7 +1191,27 @@ def _run_windows_click_capture_point(
     *,
     action_label: str = 'dismiss_popup',
 ) -> subprocess.CompletedProcess[str]:
-    raise RuntimeError('direct_windows_runner_execution_retired')
+    if os.name != 'nt':
+        raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+    if len(relative_point) != 2:
+        raise ValueError('relative_point must contain x and y')
+    rect = capture.get('window_rect')
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        raise ValueError('capture.window_rect is required')
+    width, height = int(rect[2]), int(rect[3])
+    x, y = int(relative_point[0]), int(relative_point[1])
+    if x < 0 or y < 0 or x >= width or y >= height:
+        raise ValueError('relative_point is outside capture.window_rect')
+    runner = _load_store_page_runner()
+    absolute_point = [int(rect[0]) + x, int(rect[1]) + y]
+    try:
+        runner.click_point(absolute_point)
+        payload = {'ok': True, 'action': action_label, 'relative_point': [x, y], 'absolute_point': absolute_point}
+        return subprocess.CompletedProcess(['native_windows', action_label], 0, json.dumps(payload), '')
+    except Exception as exc:
+        payload = {'ok': False, 'action': action_label, 'executed': False, 'completion': 'unconfirmed_may_be_partial'}
+        audit('qqma_native_windows_click_unconfirmed', action=action_label, reason=str(exc)[:500])
+        return subprocess.CompletedProcess(['native_windows', action_label], 1, json.dumps(payload), str(exc))
 
 
 def _write_fast_flow_state(
@@ -2097,7 +1906,7 @@ def _run_post_login_target_category_bootstrap(
     if not metadata:
         return {'status': 'post_login_target_category_bootstrap_skipped', 'executed': False, 'reason': 'no_post_shop_metadata', 'target_category': category}
     runner = _load_store_page_runner()
-    metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+    metadata = _prepare_store_runner_observation(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
     if _page_type_value(metadata, default='') != 'shop_page':
         return {
             'status': 'post_login_target_category_bootstrap_skipped',
@@ -2644,7 +2453,7 @@ def _execute_command(
             metadata = _load_observation_metadata(post_action_capture)
             if metadata:
                 runner = _load_store_page_runner()
-                metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+                metadata = _prepare_store_runner_observation(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
                 post_action_capture['page_type'] = str(
                     metadata.get('page_type')
                     or post_action_capture.get('page_type')
@@ -3019,21 +2828,13 @@ def _canonicalize_product_surface_page_type(
     metadata: dict[str, Any],
     paths: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
-    normalized = _normalize_page_type_owner(metadata, default='')
-    page_type = _page_type_value(normalized, default='').strip()
-    if page_type not in {'product_detail_page', 'product_popup', 'push_product_page'}:
-        return normalized
-    if _command_history_mentions_page_type(paths, 'shop_page'):
-        normalized['page_type'] = 'product_detail_page'
-        normalized['screen_surface_contract'] = 'post_shop_detail_page'
-        return normalized
-    if _detail_surface_treated_as_push_detail(dispatch) and _product_surface_has_next_switch(normalized):
-        normalized['page_type'] = 'push_product_page'
-        normalized['screen_surface_contract'] = 'pre_shop_push_product_page'
-        return normalized
-    normalized['page_type'] = 'product_popup'
-    normalized['screen_surface_contract'] = 'pre_shop_product_popup'
-    return normalized
+    """Preserve the current-frame model declaration without subtype rewriting.
+
+    History, OCR text, pager dots, and workflow phase may validate an action but
+    cannot decide whether the image is a detail, push page, or popup.
+    """
+    del dispatch, paths
+    return _normalize_page_type_owner(metadata, default='')
 
 
 def _current_selection_state(dispatch: dict[str, Any], metadata: dict[str, Any], paths: dict[str, Path] | None = None) -> dict[str, Any]:
@@ -4103,7 +3904,7 @@ def _build_autonomous_next_command(
     if not metadata:
         return None
     runner = _load_store_page_runner()
-    metadata = _infer_store_runner_page_type(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
+    metadata = _prepare_store_runner_observation(runner, metadata, target_product_name=dispatch.get('target_product_name') or '')
     page_type = _page_type_value(metadata)
     if int(state.get('generated_actions') or 0) >= _autonomous_action_budget(state):
         # The bounded search budget should stop store scanning, not truncate a

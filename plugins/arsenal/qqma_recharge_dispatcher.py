@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -56,8 +56,12 @@ def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, A
 
 
 def _recharge_session_key_for_order(source_order_id: str) -> str:
-    """Return the one direct recharge lane; order identity stays in dispatch."""
-    return RECHARGE_SESSION_KEY_PREFIX
+    """Return a deterministic DSH conversation identity for one recharge order."""
+    raw = str(source_order_id or '').strip()
+    if not raw:
+        raise ValueError('missing_source_order_id')
+    digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+    return f'{RECHARGE_SESSION_KEY_PREFIX}:{digest}'
 
 
 def _submit_to_recharge_session(
@@ -65,15 +69,21 @@ def _submit_to_recharge_session(
     *,
     operator_user_id: str,
     source_order_id: str,
+    dispatch_task_id: str = '',
     recharge_prompt_mode: str = AUTONOMOUS_PROMPT_MODE,
     timeout_seconds: int = 8,
     source_facts: list[dict[str, Any]] | None = None,
     task_type: str = 'qqma_recharge_dispatch',
 ) -> dict[str, Any]:
     session_key = _recharge_session_key_for_order(source_order_id)
-    idempotency_key = f'arsenal-recharge:{uuid.uuid4().hex}'
+    task_id = str(dispatch_task_id or source_order_id or '').strip()
+    order_id = str(source_order_id or '').strip()
+    idempotency_key = f'arsenal-recharge:{task_id}'
     payload = {
         'task_type': str(task_type or 'qqma_recharge_dispatch'),
+        'task_id': task_id,
+        'source_order_id': order_id,
+        'operator_user_id': str(operator_user_id or ''),
         'idempotency_key': idempotency_key,
         'recharge_prompt_mode': str(recharge_prompt_mode or AUTONOMOUS_PROMPT_MODE),
         'content': content,
@@ -84,8 +94,6 @@ def _submit_to_recharge_session(
     }
     if source_facts:
         payload['source_facts'] = source_facts
-    # timeout_seconds remains part of the plugin contract; AIR owns backend
-    # timing after the durable task has been accepted.
     _ = timeout_seconds
     result = _framework_bridge().submit_air_model_task(
         payload,
@@ -94,13 +102,13 @@ def _submit_to_recharge_session(
         message_id=idempotency_key,
         session_id=session_key,
     )
-    task_id = str(result.get('task_id') or '').strip()
+    air_task_id = str(result.get('task_id') or '').strip()
     return {
-        'submitted': bool(task_id),
+        'submitted': bool(air_task_id),
         'session_key': session_key,
-        'run_id': task_id,
-        'candidate_run_id': task_id,
-        'reason': 'submitted_to_air_mcp' if task_id else 'air_task_submission_unconfirmed',
+        'run_id': air_task_id,
+        'candidate_run_id': air_task_id,
+        'reason': 'submitted_to_air_mcp' if air_task_id else 'air_task_submission_unconfirmed',
     }
 
 
@@ -311,6 +319,7 @@ def submit_recharge_dispatch(
     submit_kwargs: dict[str, Any] = {
         'operator_user_id': str(operator_user_id or ''),
         'source_order_id': source_order_id,
+        'dispatch_task_id': task_id,
         'recharge_prompt_mode': recharge_prompt_mode,
     }
     if main_control and initial_screenshot_fact:

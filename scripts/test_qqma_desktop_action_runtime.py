@@ -10,7 +10,6 @@ import pytest
 from alyx_interaction_runtime.app import qqma_desktop_action_runtime as runtime
 from plugins.arsenal import arsenal_catalog_update_runner as arsenal_runner
 from plugins.arsenal import qqma_recharge_login_worker as login_worker
-from scripts import windows_runner_broker
 
 
 def _paths(root: Path) -> dict[str, Path]:
@@ -44,124 +43,40 @@ def test_load_persist_and_current_grid_are_capture_bound(tmp_path: Path) -> None
     assert runtime.current_capture_grid_path(paths) is None
 
 
-def test_windows_runner_paths_use_instance_tokens(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    artifact_root = tmp_path / 'artifacts'
-    runtime_root = tmp_path / 'host-runtime' / 'release'
-    artifact_root.mkdir(parents=True)
-    runtime_root.mkdir(parents=True)
-    monkeypatch.setenv('ALYX_ARTIFACT_ROOT', str(artifact_root))
-    monkeypatch.setenv('ALYX_WINDOWS_RUNTIME_ROOT', str(runtime_root))
-    monkeypatch.setattr(login_worker, 'WINDOWS_RUNTIME_ROOT', runtime_root)
+def test_native_windows_paths_are_absolute_without_broker_tokens(tmp_path: Path) -> None:
+    grid = tmp_path / 'artifacts' / 'arsenal_catalog_update_runs' / 'run' / 'store_scans' / 'frame_qqma_grid.json'
 
-    grid = artifact_root / 'arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json'
-    assert login_worker._windows_path(grid) == '@artifact:arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json'
-    assert login_worker._local_artifact_path('@artifact:arsenal_catalog_update_runs/run/store_scans/frame_qqma_grid.json') == grid.resolve()
+    assert login_worker._windows_path(grid) == str(grid.resolve())
+    assert not login_worker._windows_path(grid).startswith('@artifact:')
+    assert login_worker._local_artifact_path(str(grid.resolve())) == grid.resolve()
 
 
-def test_windows_broker_rejects_absolute_and_escaping_paths(tmp_path: Path) -> None:
-    runtime_root = tmp_path / 'host-runtime'
-    artifact_root = tmp_path / 'artifacts'
-    runtime_root.mkdir()
-    artifact_root.mkdir()
+def test_native_windows_login_executes_configured_python_directly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    native_python = tmp_path / '.venv-native' / 'Scripts' / 'python.exe'
+    native_python.parent.mkdir(parents=True)
+    native_python.write_bytes(b'python')
+    login_script = tmp_path / 'scripts' / 'steam_wotb_login_once.py'
+    login_script.parent.mkdir(parents=True)
+    login_script.write_text('', encoding='utf-8')
+    timing = tmp_path / 'timing.json'
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout='', stderr=''))
+    monkeypatch.setattr(login_worker.os, 'name', 'nt')
+    monkeypatch.setattr(login_worker, 'WINDOWS_RUNNER_PYTHON', native_python)
+    monkeypatch.setattr(login_worker, 'WINDOWS_LOGIN_SCRIPT_PATH', login_script)
+    monkeypatch.setattr(login_worker, 'WINDOWS_RUNTIME_ROOT', tmp_path)
+    monkeypatch.setattr(login_worker.subprocess, 'run', run)
 
-    with pytest.raises(ValueError, match='instance-scoped path token required'):
-        windows_runner_broker.resolve_instance_token(
-            str(tmp_path / 'outside'), runtime_root=runtime_root, artifact_root=artifact_root,
-        )
-    with pytest.raises(ValueError, match='escapes instance root'):
-        windows_runner_broker.resolve_instance_token(
-            '@artifact:../outside', runtime_root=runtime_root, artifact_root=artifact_root,
-        )
+    result = login_worker._run_windows_login(
+        username='user', password='secret', timing_path=timing,
+        wait_launch_seconds=10, launch_game=False,
+    )
 
-
-def test_windows_broker_json_write_retries_transient_replace_denial(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    path = tmp_path / 'broker.status.json'
-    original_replace = Path.replace
-    replace_attempts = 0
-
-    def replace_with_transient_denial(source: Path, target: Path) -> Path:
-        nonlocal replace_attempts
-        replace_attempts += 1
-        if replace_attempts == 1:
-            raise PermissionError('temporarily locked by a reader')
-        return original_replace(source, target)
-
-    monkeypatch.setattr(Path, 'replace', replace_with_transient_denial)
-    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
-
-    windows_runner_broker.write_json(path, {'state': 'ready'})
-
-    assert json.loads(path.read_text(encoding='utf-8')) == {'state': 'ready'}
-    assert replace_attempts == 2
-    assert not list(tmp_path.glob('*.tmp'))
-
-
-def test_windows_broker_waits_for_visible_wotb_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    observations = [
-        SimpleNamespace(returncode=0, stdout='wotblitz.exe 123 Console 1 100,000 K N/A', stderr=''),
-        SimpleNamespace(returncode=0, stdout='wotblitz.exe 123 Console 1 100,000 K Running WoT Blitz', stderr=''),
-    ]
-    run = Mock(side_effect=observations)
-    monkeypatch.setattr(windows_runner_broker.subprocess, 'run', run)
-    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
-
-    assert windows_runner_broker._wait_for_wotb_process(timeout_seconds=10) is True
-    assert run.call_count == 2
-    assert run.call_args_list[0].args[0] == ['tasklist.exe', '/FI', 'IMAGENAME eq wotblitz.exe', '/V', '/NH']
-
-
-def test_windows_broker_stops_existing_wotb_before_steam_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    started: list[str] = []
-    stopped = SimpleNamespace(returncode=0, stdout='SUCCESS', stderr='')
-    run = Mock(return_value=stopped)
-    monkeypatch.setattr(windows_runner_broker.subprocess, 'run', run)
-    monkeypatch.setattr(windows_runner_broker.os, 'startfile', started.append)
-    monkeypatch.setattr(windows_runner_broker, '_wait_for_wotb_process', lambda: True)
-    monkeypatch.setattr(windows_runner_broker.time, 'sleep', lambda _seconds: None)
-
-    result = windows_runner_broker.handle({
-        'request_id': 'launch-1',
-        'kind': 'steam_launch',
-        'arguments': ['steam://rungameid/444200'],
-        'working_directory': '@runtime:.',
-        'stdout_path': '@artifact:stdout.log',
-        'stderr_path': '@artifact:stderr.log',
-    }, runtime_root=tmp_path.resolve(), artifact_root=tmp_path.resolve())
-
-    assert result['ok'] is True
-    assert result['prelaunch_wotb_stop_returncode'] == 0
-    assert result['wotb_process_observed'] is True
-    assert run.call_args.args[0] == ['taskkill.exe', '/IM', 'wotblitz.exe', '/T', '/F']
-    assert started == ['steam://rungameid/444200']
-
-
-def test_windows_host_start_uses_the_configured_broker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    paths = _paths(tmp_path)
-    paths.update({
-        'runner_host_dir': paths['task_root'] / 'windows_runner_host',
-        'runner_host_request': paths['task_root'] / 'windows_runner_host' / 'request.json',
-        'runner_host_response': paths['task_root'] / 'windows_runner_host' / 'response.json',
-        'runner_host_status': paths['task_root'] / 'windows_runner_host' / 'status.json',
-        'runner_host_stdout': paths['task_root'] / 'windows_runner_host' / 'stdout.log',
-        'runner_host_stderr': paths['task_root'] / 'windows_runner_host' / 'stderr.log',
-    })
-    calls: list[dict[str, object]] = []
-    runtime_root = tmp_path / 'host-runtime'
-    (runtime_root / 'scripts').mkdir(parents=True)
-    monkeypatch.setenv('ALYX_ARTIFACT_ROOT', str(tmp_path))
-    monkeypatch.setenv('ALYX_WINDOWS_RUNTIME_ROOT', str(runtime_root))
-    monkeypatch.setattr(login_worker, 'WINDOWS_RUNTIME_ROOT', runtime_root)
-    monkeypatch.setattr(login_worker, 'WINDOWS_RUNNER_HOST_PATH', runtime_root / 'scripts' / 'steam_wotb_windows_runner_host.py')
-    monkeypatch.setenv(login_worker.RUNNER_REQUEST_ROOT_ENV, str(tmp_path / 'requests'))
-    monkeypatch.setattr(login_worker, '_request_windows_process_start', lambda **kwargs: calls.append(kwargs) or {'ok': True})
-    checks = iter([False, True])
-    monkeypatch.setattr(login_worker, '_runner_host_is_ready', lambda *_args, **_kwargs: next(checks, True))
-
-    login_worker._start_windows_runner_host(paths)
-
-    assert len(calls) == 1
-    assert calls[0]['kind'] == 'runner_host'
-    assert '--session-root' in calls[0]['arguments']
+    assert result.returncode == 0
+    arguments = run.call_args.args[0]
+    assert arguments[:2] == [str(native_python), str(login_script)]
+    assert run.call_args.kwargs['cwd'] == str(tmp_path)
+    assert run.call_args.kwargs['input'] == 'user\nsecret\n'
+    assert 'windows_runner_host' not in ' '.join(arguments)
 
 
 def test_prepare_command_binds_only_current_grid_and_backend_routing(tmp_path: Path) -> None:

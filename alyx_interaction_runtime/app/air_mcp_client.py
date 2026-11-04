@@ -71,9 +71,15 @@ def submit_model_task(
     group_id: str = '',
     timeout_seconds: int = 12,
 ) -> dict[str, Any]:
-    """Submit one model task through AIR MCP using a deterministic identity."""
+    """Submit one model task through AIR MCP using its active account identity."""
+    normalized_account_id = str(account_id or '').strip()
+    if not normalized_account_id:
+        status = call_tool('air.runtime_status', {}, timeout_seconds=timeout_seconds)
+        normalized_account_id = str(status.get('account_id') or '').strip()
+        if not normalized_account_id or status.get('account_ready') is not True:
+            raise RuntimeError('AIR MCP account identity is not ready')
     arguments = {
-        'account_id': str(account_id),
+        'account_id': normalized_account_id,
         'session_id': str(session_id),
         'scene': str(scene),
         'user_id': str(user_id),

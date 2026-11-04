@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from plugins.arsenal import arsenal_orders
+from plugins.arsenal import qqma_recharge_session_lifecycle as lifecycle
+
+
+def _dispatch(task_id: str = "native-task-1", order_id: str = "order-1") -> dict[str, str]:
+    return {"task_id": task_id, "source_order_id": order_id}
+
+
+@pytest.fixture(autouse=True)
+def isolated_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state = tmp_path / "state"
+    monkeypatch.setattr(lifecycle, "STATE_DIR", state)
+    monkeypatch.setattr(lifecycle, "STATE_PATH", state / "fixed_lane.json")
+    monkeypatch.setattr(lifecycle, "RUNS_DIR", state / "runs")
+    monkeypatch.setattr(lifecycle, "LOCK_PATH", state / "fixed_lane.lock")
+    monkeypatch.setattr(lifecycle, "EXECUTION_LOCK_PATH", state / "fixed_lane.execution.lock")
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, "LOCK_PATH", state / "desktop_lane.lock")
+    monkeypatch.setattr(lifecycle, "_catalog_lane_available", lambda: True)
+    monkeypatch.setattr(lifecycle, "_terminal_report_path", lambda dispatch: str(tmp_path / f"{dispatch['task_id']}.json"))
+    monkeypatch.setattr(lifecycle, "SESSION_BACKEND", "air_mcp")
+    lifecycle.stop_coordinator()
+    yield
+    lifecycle.stop_coordinator()
+
+
+def _bind(dispatch: dict[str, str]) -> None:
+    assert lifecycle.acquire_submission(dispatch, operator_user_id="operator")["acquired"] is True
+    with lifecycle.submission_execution(dispatch) as claim:
+        assert claim["ok"] is True
+        result = lifecycle.bind_submission(
+            dispatch,
+            {"submitted": True, "run_id": f"dsh:{dispatch['task_id']}"},
+            execution_owned=True,
+        )
+    assert result["ok"] is True
+    assert lifecycle.state()["state"] == "RUNNING"
+
+
+def test_retained_dsh_session_never_calls_openclaw_session_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    for name in ("reset_session", "describe_session_identity", "delete_session"):
+        monkeypatch.setattr(lifecycle.session_cli, name, lambda *_args, _name=name, **_kwargs: calls.append(_name))
+    dispatch = _dispatch()
+    _bind(dispatch)
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({
+        "status": "authorization_test_completed_no_purchase",
+        "task_id": dispatch["task_id"],
+        "source_order_id": dispatch["source_order_id"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(lifecycle, "_verified_logout_and_payment", lambda _paths, _status: True)
+
+    result = lifecycle.mark_terminal(
+        dispatch,
+        {"intervention_report": report},
+        {"status": "authorization_test_completed_no_purchase", "terminal": True},
+    )
+
+    assert result["ok"] is True
+    assert lifecycle.state()["state"] == "COMPLETE"
+    assert lifecycle.lane_available() is True
+    assert lifecycle.sweep_once() == {"state": "COMPLETE", "deleted": False, "session_retained": True}
+    assert calls == []
+    history = lifecycle.RUNS_DIR / f"{dispatch['task_id']}.json"
+    assert json.loads(history.read_text(encoding="utf-8"))["submission_run_id"] == f"dsh:{dispatch['task_id']}"
+
+
+def test_unconfirmed_submit_is_held_without_replay_or_session_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    for name in ("reset_session", "describe_session_identity", "delete_session"):
+        monkeypatch.setattr(lifecycle.session_cli, name, lambda *_args, _name=name, **_kwargs: calls.append(_name))
+    dispatch = _dispatch()
+    assert lifecycle.acquire_submission(dispatch, operator_user_id="operator")["acquired"] is True
+    with lifecycle.submission_execution(dispatch) as claim:
+        assert claim["ok"] is True
+        result = lifecycle.bind_submission(
+            dispatch,
+            {"submitted": False, "reason": "transport_timeout"},
+            execution_owned=True,
+        )
+
+    assert result["ok"] is False
+    assert result["reason"] == "submission_not_confirmed"
+    assert lifecycle.state()["state"] == "HOLD_SUBMISSION_UNCONFIRMED"
+    assert lifecycle.lane_available() is False
+    assert calls == []
+
+
+def test_master_completion_releases_retained_session_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    _bind(dispatch)
+    monkeypatch.setattr(arsenal_orders, "get_order", lambda _order_id: {
+        "status": "completed",
+        "order_type": "qqma_recharge",
+    })
+    delete_calls: list[object] = []
+    monkeypatch.setattr(lifecycle.session_cli, "delete_session", lambda *_args, **_kwargs: delete_calls.append(True))
+
+    result = lifecycle.record_operator_logout_evidence(dispatch["source_order_id"], "master")
+
+    assert result["ok"] is True and result["recorded"] is True
+    assert result["state"] == "COMPLETE"
+    assert lifecycle.lane_available() is True
+    assert delete_calls == []

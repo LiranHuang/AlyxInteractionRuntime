@@ -68,16 +68,11 @@ def main() -> None:
         assert (target / 'openclaw').is_dir()
         for directory in (
             'state', 'hot', 'artifacts', 'logs/service', 'logs/audit', 'media',
-            'host-runner/requests', 'migration-backups',
+            'migration-backups',
         ):
             assert (target / directory).is_dir()
-        image_tag = release.adopted_image_tag()
-        host_runtime = target / 'host-runtime' / image_tag
-        assert host_runtime.is_dir()
-        host_manifest = json.loads((host_runtime / 'manifest.json').read_text(encoding='utf-8'))
-        assert host_manifest['revision'] == image_tag
-        assert {entry['path'] for entry in host_manifest['files']} == set(release.HOST_RUNTIME_FILES)
-        assert all((host_runtime / relative).is_file() for relative in release.HOST_RUNTIME_FILES)
+        assert not (target / 'host-runtime').exists()
+        assert not (target / 'host-runner').exists()
         for name in ('alyx-runtime.runtime-config.yaml', 'alyx-runtime.bridge.yaml', 'snowluma.yaml', 'plugins.yaml'):
             assert (target / 'runtime' / name).is_file()
         runtime_config = yaml.safe_load((target / 'runtime' / 'alyx-runtime.runtime-config.yaml').read_text(encoding='utf-8'))
@@ -265,7 +260,6 @@ def main() -> None:
             'ALYX_STATE_ROOT_HOST', 'ALYX_HOT_STATE_ROOT_HOST',
             'ALYX_SERVICE_LOG_ROOT_HOST', 'ALYX_AUDIT_ROOT_HOST',
             'ALYX_MEDIA_ROOT_HOST', 'ALYX_ARTIFACT_ROOT_HOST',
-            'ALYX_WINDOWS_RUNTIME_ROOT_HOST', 'ALYX_RUNNER_REQUEST_ROOT_HOST',
         ):
             assert alpha_values[key] != beta_values[key]
     for wrapper in ('provision-air-instance.ps1', 'provision-air-instance.sh'):

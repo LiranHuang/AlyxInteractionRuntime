@@ -73,8 +73,8 @@ CATALOG_LEDGER_CATEGORY_LABELS = frozenset((*TARGET_CATEGORY_LABELS,
 DEFAULT_OPERATOR_USER_ID = '534612161'
 DEFAULT_SERVER = 'asia'
 LAUNCH_NOTICE_TARGET_GROUP_IDS = ('111840729', '1051881741', '572532390')
-# Stable business lane. DSH retains its session and owns context compaction.
-CATALOG_SESSION_KEY_PREFIX = 'agent:qqmanageragent:arsenal-catalog-update-v2'
+# Prefix for per-run business lanes. Every catalog scan gets a fresh DSH session.
+CATALOG_SESSION_KEY_PREFIX = arsenal_session_lifecycle.SESSION_KEY
 GRID_JSON_VISIBILITY_RETRY_COUNT = 4
 GRID_JSON_VISIBILITY_RETRY_DELAY_SECONDS = 0.15
 # The canonical shop layout is a 16x24 QQMA grid.  The fixed left rail occupies
@@ -98,12 +98,6 @@ def artifact_paths(run_id: str) -> dict[str, Path]:
         # the same-frame grid overlay. OCR never enriches that control frame.
         '_catalog_model_only_evidence': True,
         'task_root': task_root,
-        'runner_host_dir': task_root / 'windows_runner_host',
-        'runner_host_request': task_root / 'windows_runner_host' / 'request.json',
-        'runner_host_response': task_root / 'windows_runner_host' / 'response.json',
-        'runner_host_status': task_root / 'windows_runner_host' / 'status.json',
-        'runner_host_stdout': task_root / 'windows_runner_host' / 'stdout.log',
-        'runner_host_stderr': task_root / 'windows_runner_host' / 'stderr.log',
         'dispatch': task_root / 'dispatch.json',
         'timing': task_root / 'login_timing.json',
         'status': task_root / 'runner_status.json',
@@ -112,6 +106,7 @@ def artifact_paths(run_id: str) -> dict[str, Path]:
         'store_action_result': task_root / 'store_action_result.json',
         'command_history': task_root / 'command_history',
         'login_agent_review': task_root / 'login_agent_review.json',
+        'native_bootstrap_state': task_root / 'native_bootstrap_state.json',
         'page_fact': task_root / 'page_fact.json',
         'last_product_detail_capture': task_root / 'last_product_detail_capture.json',
         'flow_state': task_root / 'flow_state.json',
@@ -203,33 +198,40 @@ def _write_runtime_credentials(run_id: str, *, email: str, password: str, server
 
 
 def _pop_runtime_credentials(run_id: str) -> tuple[str, str, str]:
+    """Read run-scoped credentials without consuming them.
+
+    Windows initialization removes this artifact only after the first frame is
+    durably committed.  An invalid run artifact fails closed instead of falling
+    back to a potentially different stored account.
+    """
     path = _runtime_credential_path(run_id)
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return '', '', ''
-    except Exception:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        return '', '', ''
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    except Exception as exc:
+        raise RuntimeError('runtime_credentials_invalid') from exc
     if not isinstance(payload, dict) or str(payload.get('run_id') or '').strip() != str(run_id or '').strip():
-        return '', '', ''
-    email = arsenal_orders.decrypt_secret(str(payload.get('email_ciphertext') or '')).strip()
-    password = arsenal_orders.decrypt_secret(str(payload.get('password_ciphertext') or '')).strip()
+        raise RuntimeError('runtime_credentials_identity_mismatch')
+    try:
+        email = arsenal_orders.decrypt_secret(str(payload.get('email_ciphertext') or '')).strip()
+        password = arsenal_orders.decrypt_secret(str(payload.get('password_ciphertext') or '')).strip()
+    except Exception as exc:
+        raise RuntimeError('runtime_credentials_decrypt_failed') from exc
+    if not email or not password:
+        raise RuntimeError('runtime_credentials_incomplete')
     server = str(payload.get('server') or DEFAULT_SERVER).strip().lower() or DEFAULT_SERVER
     return email, password, server
 
 
+def _clear_runtime_credentials(run_id: str) -> None:
+    _runtime_credential_path(run_id).unlink(missing_ok=True)
+
+
 def _credentials_for_run(run_id: str, *, server: str = DEFAULT_SERVER) -> tuple[str, str, str]:
-    runtime_email, runtime_password, runtime_server = _pop_runtime_credentials(run_id) if run_id else ('', '', '')
-    if runtime_email and runtime_password:
-        return runtime_email, runtime_password, runtime_server
+    runtime_path = _runtime_credential_path(run_id) if run_id else None
+    if runtime_path is not None and runtime_path.exists():
+        return _pop_runtime_credentials(run_id)
     stored_email, stored_password = load_catalog_update_credentials()
     server_value = str(server or DEFAULT_SERVER).strip().lower() or DEFAULT_SERVER
     return stored_email, stored_password, server_value
@@ -537,7 +539,10 @@ def successful_catalog_run_for_beijing_date(
 
 
 def _source_fact(path: str, *, source: str, role: str) -> dict[str, Any]:
-    path = openclaw_readable_path(path)
+    # AIR now reads model attachments in the same native Windows process. Keep
+    # the owning artifact path native; WSL-readable translation makes the file
+    # nonexistent to the canonical Windows task runtime.
+    path = windows_native_path(path)
     name = Path(path).name
     return {
         'type': 'qq_chat_image_path',
@@ -801,8 +806,8 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
     lines = [
         '【QQMA arsenal catalog update task v2】',
-        '1) One QQMA turn: call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
-        '2) Read all UI evidence only from the newest same-frame grid image. Never reuse an older frame. Waiting observes transitions or refreshes a rejected frame.',
+        '1) One QQMA turn: first call arsenal_catalog_action with action=initialize and a non-empty reason; Windows will login and return the first current frame. Then call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
+        '2) Before initialize there is no UI evidence. Afterwards read all UI evidence only from the newest same-frame grid image. Never reuse an older frame. Waiting observes transitions or refreshes a rejected frame.',
         '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
         '5) Inspect visible USD cards: known/recorded => skip; unknown => open_product_detail. A 1/2-style purchase-count card must be opened even if known; use empty price_text only when it has no USD. Other missing/incomplete prices require scroll_store. Follow the open_product_detail schema for same-card title, price and coordinate binding. Skip other gold/free offers. Backend owns the ledger; QQMA never submits inventory. Hot: 优选礼包/独家特供/必备礼包即使精确匹配也须打开并记录。',
@@ -828,26 +833,29 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
 def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *, timeout_seconds: int = 12) -> dict[str, Any]:
     run_id = str(dispatch.get('run_id') or '').strip()
     content, facts = dispatch_message(dispatch, capture)
-    session_key = CATALOG_SESSION_KEY_PREFIX
     paths = artifact_paths(run_id)
     def require_unterminated_run() -> None:
         if _terminal_result_from_history(paths):
             raise RuntimeError('catalog_session_bootstrap_cancelled')
 
     require_unterminated_run()
+    session_key = arsenal_session_lifecycle.session_key_for_run(run_id)
     arsenal_session_lifecycle.bind_session_identity(run_id, {'backend': 'air_mcp'})
     require_unterminated_run()
     idempotency_key = f'arsenal-catalog:{run_id}'
     operator_user_id = str(dispatch.get('operator_user_id') or DEFAULT_OPERATOR_USER_ID)
     payload = {
+        **dispatch,
         'task_type': TASK_TYPE,
         'run_id': run_id,
+        'operator_user_id': operator_user_id,
         'idempotency_key': idempotency_key,
         'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
         'content': content,
         'raw_content': content,
         'current_user_message': content,
         'source_facts': facts,
+        'first_capture': capture,
         'user': {'user_id': operator_user_id},
         'current_speaker': {'user_id': operator_user_id},
     }
@@ -879,10 +887,14 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     requested_run_id = str(run_id or '').strip()
     if not requested_run_id:
         raise ValueError('missing_run_id')
+    lifecycle_record = arsenal_session_lifecycle.load_record(requested_run_id)
+    session_key = str(lifecycle_record.get('session_key') or '').strip()
+    if not session_key:
+        raise RuntimeError('catalog_session_key_missing')
     return {
         'submitted': False,
         'run_id': requested_run_id,
-        'session_key': CATALOG_SESSION_KEY_PREFIX,
+        'session_key': session_key,
         'reason': 'catalog_single_turn_only',
     }
 
@@ -895,14 +907,21 @@ def _bootstrap_failure(paths: dict[str, Path], run_id: str, *, stage: str, exc: 
         return terminal
     logout: dict[str, Any] = {'attempted': False, 'verified': False}
     if login_succeeded:
-        logout['attempted'] = True
         try:
-            command = _command_for_action('logout_account', {'reason': 'bootstrap_failure_cleanup'})
-            _write_json(paths['command'], command)
-            proc = _run_windows_store_page_action(paths, paths['command'])
-            capture = _capture_after_runner_action(paths, action='logout_account')
-            _save_catalog_capture(paths, capture)
-            logout.update(returncode=int(proc.returncode), verified=bool(proc.returncode == 0 and _logout_capture_verified(capture)))
+            current = _observe_current_page(paths)
+            _save_catalog_capture(paths, current)
+            page_type = str(current.get('page_type') or '').strip()
+            logout['precondition_page_type'] = page_type or 'unknown'
+            if page_type not in {'garage_page', 'lobby_page'}:
+                logout['skipped_reason'] = 'logout_requires_verified_stable_home_page'
+            else:
+                logout['attempted'] = True
+                command = _command_for_action('logout_account', {'reason': 'bootstrap_failure_cleanup'})
+                _write_json(paths['command'], command)
+                proc = _run_windows_store_page_action(paths, paths['command'])
+                capture = _capture_after_runner_action(paths, action='logout_account')
+                _save_catalog_capture(paths, capture)
+                logout.update(returncode=int(proc.returncode), verified=bool(proc.returncode == 0 and _logout_capture_verified(capture)))
         except Exception as logout_exc:
             logout['error'] = f'{logout_exc.__class__.__name__}: {str(logout_exc)[:240]}'
     status = {
@@ -921,6 +940,7 @@ def _bootstrap_failure(paths: dict[str, Path], run_id: str, *, stage: str, exc: 
 
 
 def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
+    """Bind the fresh DSH turn; Windows login starts on its first scoped action."""
     run_id = str(dispatch.get('run_id') or '').strip()
     paths = artifact_paths(run_id)
     paths['task_root'].mkdir(parents=True, exist_ok=True)
@@ -930,89 +950,40 @@ def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int =
             artifact_root=paths['task_root'],
             operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID),
         )
-        account = dispatch.get('wotb_account') if isinstance(dispatch.get('wotb_account'), dict) else {}
-        server_hint = str(account.get('server') or DEFAULT_SERVER).strip().lower() or DEFAULT_SERVER
-        username, password, server = _credentials_for_run(run_id, server=server_hint)
-        safe_dispatch = build_dispatch(run_id=run_id, email=username, password=password,
-            operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID), server=server)
-        _write_json(paths['dispatch'], safe_dispatch)
+        _write_json(paths['dispatch'], dispatch)
         set_active_run(run_id, paths)
         if (
             lifecycle_record.get('state') == 'LEASED'
             and not lifecycle_record.get('expected_session_id')
             and not lifecycle_record.get('openclaw_run_id')
+            and not lifecycle_record.get('bootstrap_process')
         ):
             arsenal_session_lifecycle.register_bootstrap_process(run_id, pid=os.getpid())
-    except Exception as exc:
-        return _bootstrap_failure(paths, run_id, stage='bootstrap', exc=exc, login_succeeded=False)
-    if not username or not password:
-        return _bootstrap_failure(paths, run_id, stage='credentials', exc=RuntimeError('missing_arsenal_catalog_update_credentials'), login_succeeded=False)
-    try:
-        login = _run_windows_login(username=username, password=password, target_server=server,
-            timing_path=paths['timing'], wait_launch_seconds=wait_launch_seconds,
-            agent_review_path=paths['login_agent_review'], launch_game=True)
-    except Exception as exc:
-        return _bootstrap_failure(paths, run_id, stage='login', exc=exc, login_succeeded=False)
-    if login.returncode != 0:
-        status = {'run_id': run_id, 'task_type': TASK_TYPE, 'login_returncode': int(login.returncode),
-            'login_stdout_tail': login.stdout[-1000:], 'login_stderr_tail': login.stderr[-1000:],
-            'first_capture_ready': False, 'submitted': False, 'reason': 'login_failed',
-            'updated_at': datetime.now(timezone.utc).isoformat()}
-        write_runner_status(paths['status'], status)
-        if _finish_pre_submit_lifecycle(run_id, reason='login_failed'):
-            clear_active_run(run_id)
-        audit('arsenal_catalog_update_runner_login_failed', run_id=run_id, login_returncode=int(login.returncode))
-        return {'started': True, 'run_id': run_id, 'task_id': run_id, 'login_returncode': int(login.returncode), 'submitted': False, 'reason': 'login_failed'}
-    try:
-        post_login = _capture_main_control_first_post_login_frame(safe_dispatch, paths)
-        capture = _post_login_observation_capture(post_login) or _observe_current_page(paths)
-        _save_catalog_capture(paths, capture)
-        status = {'run_id': run_id, 'task_type': TASK_TYPE, 'login_returncode': int(login.returncode),
-            'login_stdout_tail': login.stdout[-1000:], 'login_stderr_tail': login.stderr[-1000:],
-            'first_capture_ready': bool(capture.get('screenshot_path') or capture.get('metadata_path')),
-            'main_control_first_capture': post_login, 'updated_at': datetime.now(timezone.utc).isoformat()}
-        if not status['first_capture_ready']:
-            status.update(submitted=False, reason='first_capture_not_ready', terminal=True)
-            write_runner_status(paths['status'], status)
-            if _finish_pre_submit_lifecycle(run_id, reason='first_capture_not_ready'):
-                clear_active_run(run_id)
-            audit('arsenal_catalog_update_runner_capture_missing', run_id=run_id)
-            return {'started': True, 'run_id': run_id, 'task_id': run_id,
-                    'login_returncode': int(login.returncode), 'submitted': False,
-                    'reason': 'first_capture_not_ready'}
-        submit = submit_catalog_session(safe_dispatch, capture)
+        submit = submit_catalog_session(dispatch, {})
         terminal = _terminal_result_from_history(paths)
         if terminal:
             write_runner_status(paths['status'], terminal)
             return terminal
-        status['session'] = submit
-        status['submitted'] = bool(submit.get('submitted'))
+        status = {
+            'run_id': run_id, 'task_type': TASK_TYPE, 'desktop_bootstrap_owner': 'windows_native_owner',
+            'first_capture_ready': False, 'session': submit, 'submitted': bool(submit.get('submitted')),
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
         write_runner_status(paths['status'], status)
         audit('arsenal_catalog_update_runner_submitted', run_id=run_id, submitted=status['submitted'], reason=str(submit.get('reason') or ''))
         if not status['submitted']:
             candidate_run_id = str(submit.get('candidate_run_id') or '').strip()
             if candidate_run_id:
-                # The deterministic idempotency handle can become the accepted
-                # Gateway turn after the local response deadline. Keep the one
-                # lifecycle lane running so its real tools and terminal facts
-                # can close normally; a later confirmed callback upgrades the
-                # acknowledgement on this same run identity.
-                arsenal_session_lifecycle.mark_turn_submitted(
-                    run_id,
-                    candidate_run_id,
-                    submission_confirmed=False,
-                )
+                arsenal_session_lifecycle.mark_turn_submitted(run_id, candidate_run_id, submission_confirmed=False)
             else:
                 arsenal_session_lifecycle.hold_run(
-                    run_id,
-                    reason=f'submission_unconfirmed:{str(submit.get("reason") or "unknown")}',
+                    run_id, reason=f'submission_unconfirmed:{str(submit.get("reason") or "unknown")}',
                 )
-        # A submit timeout can precede a late successful Gateway acceptance.
-        # Keep the run binding until an explicit terminal action clears it;
-        # otherwise the live turn's first tool call loses its run_id.
-        return {'started': True, 'run_id': run_id, 'task_id': run_id, 'login_returncode': int(login.returncode), 'submitted': status['submitted'], 'session': submit}
+        return {'started': True, 'run_id': run_id, 'task_id': run_id,
+                'submitted': status['submitted'], 'session': submit,
+                'desktop_bootstrap_owner': 'windows_native_owner'}
     except Exception as exc:
-        return _bootstrap_failure(paths, run_id, stage='session_bootstrap', exc=exc, login_succeeded=True)
+        return _bootstrap_failure(paths, run_id, stage='session_bootstrap', exc=exc, login_succeeded=False)
 
 def _start_catalog_update_unclaimed(
     *,
@@ -1171,8 +1142,16 @@ def _bind_product_detail_candidate(
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     if not screenshot:
         return {}
+    # A successful click proves only that input was delivered. It does not prove
+    # what the returned frame is. The current-frame page class must come from the
+    # model's explicit declaration; OCR, pixels, and action intent cannot promote
+    # a shop capture into a product detail.
+    declared_page_type = str(payload.get('page_type') or '').strip()
+    if declared_page_type != 'product_detail_page':
+        return {}
     candidate = dict(capture)
-    candidate['page_type'] = 'product_detail_page'
+    candidate['page_type'] = declared_page_type
+    candidate['page_type_owner'] = 'qqma_current_image'
     candidate['source_category'] = _category_key(str(payload.get('source_category') or ''))
     # Reuse the post-action grid when available. Building a second overlay for
     # the same screenshot adds latency and creates two owners for frame identity.
@@ -1183,8 +1162,54 @@ def _bind_product_detail_candidate(
     if not grid_json:
         return {}
     candidate['grid_json'] = grid_json
-    candidate['page_type'] = 'product_detail_page'
     return candidate
+
+
+def _save_pending_product_detail_capture(paths: dict[str, Path], payload: dict[str, Any], capture: dict[str, Any]) -> None:
+    """Persist executed entry provenance without classifying the returned frame."""
+    screenshot_path = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
+    if not screenshot_path:
+        return
+    pending = dict(capture)
+    pending.update({
+        'captured_at': datetime.now(timezone.utc).isoformat(),
+        'product_title': str(payload.get('product_title') or payload.get('visible_product_title') or '').strip(),
+        'price_text': str(payload.get('price_text') or '').strip(),
+        'source_category': _category_key(str(payload.get('source_category') or '')),
+        'screenshot_path': screenshot_path,
+        'metadata_path': str(capture.get('metadata_path') or '').strip(),
+        'page_type': 'waiting_for_judgment',
+        'page_type_owner': 'backend_pending_entry',
+        'detail_entry_executed': True,
+    })
+    _write_json(paths['last_product_detail_capture'], pending)
+
+
+def _promote_pending_product_detail_capture(
+    paths: dict[str, Path], declared_page_type: str,
+) -> dict[str, Any]:
+    """Apply the model's current-frame declaration to executed entry provenance."""
+    if str(declared_page_type or '').strip() != 'product_detail_page':
+        return {}
+    try:
+        pending = json.loads(paths['last_product_detail_capture'].read_text(encoding='utf-8'))
+        current = json.loads(paths['page_fact'].read_text(encoding='utf-8'))
+    except Exception:
+        return {}
+    if not isinstance(pending, dict) or not isinstance(current, dict):
+        return {}
+    if str(current.get('page_type') or '').strip() == 'login_page':
+        return {}
+    pending_path = str(pending.get('screenshot_path') or pending.get('image_path') or '').strip()
+    current_path = str(current.get('screenshot_path') or current.get('image_path') or '').strip()
+    if not pending.get('detail_entry_executed') or not pending_path or pending_path != current_path:
+        return {}
+    promoted = dict(pending)
+    promoted['page_type'] = 'product_detail_page'
+    promoted['page_type_owner'] = 'qqma_current_image'
+    promoted.pop('detail_entry_executed', None)
+    _write_json(paths['last_product_detail_capture'], promoted)
+    return promoted
 
 
 def _save_last_product_detail_capture(paths: dict[str, Path], payload: dict[str, Any], capture: dict[str, Any]) -> None:
@@ -1199,7 +1224,8 @@ def _save_last_product_detail_capture(paths: dict[str, Path], payload: dict[str,
         'source_category': _category_key(str(capture.get('source_category') or payload.get('source_category') or '')),
         'screenshot_path': screenshot_path,
         'metadata_path': str(capture.get('metadata_path') or '').strip(),
-        'page_type': str(capture.get('page_type') or 'product_detail_page').strip(),
+        'page_type': str(capture.get('page_type') or '').strip(),
+        'page_type_owner': str(capture.get('page_type_owner') or '').strip(),
     })
     _write_json(paths['last_product_detail_capture'], bound)
 
@@ -2276,6 +2302,7 @@ def _current_bound_detail_capture(paths: dict[str, Path]) -> dict[str, Any]:
     if (
         isinstance(candidate, dict)
         and str(candidate.get('page_type') or '').strip() == 'product_detail_page'
+        and str(candidate.get('page_type_owner') or '').strip() == 'qqma_current_image'
         and candidate_path == current_path
     ):
         return candidate
@@ -2323,23 +2350,22 @@ def _detail_source_category(state: dict[str, Any]) -> str:
 
 
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate schema and bind recording to the current backend-owned frame."""
+    """Validate schema and bind recording to the current model-declared frame."""
+    if str(payload.get('page_type') or '').strip() != 'product_detail_page':
+        return {'ok': False, 'reason': 'recording_product_requires_model_declared_product_detail_page'}
     if {'grid_cell', 'wheel_delta', 'family_navigation_direction', 'waiting', 'visible_product_title'}.intersection(payload):
         return {'ok': False, 'reason': 'recording_product_accepts_detail_facts_only'}
     paths = artifact_paths(str(run_id or '').strip())
+    _promote_pending_product_detail_capture(paths, 'product_detail_page')
     state = _load_scan_state(paths)
     detail_source = _detail_source_category(state)
     capture = _current_bound_detail_capture(paths)
     if not capture and detail_source == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
-        # A pre-shop push offer has no preceding product-card click, but phase
-        # alone must not turn an arbitrary garage/login frame into a detail.
-        # QQMA must first make a same-frame, non-payment view/details click on
-        # the popup; that executed coordinate_click is the provenance owner.
-        current = _load_current_page_fact(paths)
-        source_action = str(current.get('source_action') or '').strip()
-        if source_action == 'coordinate_click':
-            capture = _bind_product_detail_candidate(
-                paths, current, {'source_category': detail_source})
+        # A pre-shop push offer still needs both executed-entry provenance and
+        # an explicit current-frame model declaration. Source action alone must
+        # never manufacture product_detail_page.
+        capture = _promote_pending_product_detail_capture(
+            paths, str(payload.get('page_type') or '').strip())
     if not capture:
         return {'ok': False, 'reason': 'current_detail_capture_required',
                 'recovery_hint': 'A waiting refresh or ordinary coordinate_click cannot enter a detail. If the prior open was known/already recorded and skipped_click=true, the current frame remains the shop: continue scanning or category_complete; do not record or close it. For an unknown visible USD card, use open_product_detail and record only after its executed result binds the returned detail frame. Do not abort.'}
@@ -3049,9 +3075,10 @@ def _resolve_catalog_semantics(
     current_category = _category_key(str(state.get('current_category') or ''))
     if current_category not in TARGET_CATEGORIES:
         current_category = ''
-    # QQMA's page_type is the caller-owned semantic fact for movement. Only
-    # fall back to generic capture.page_type when the caller omitted it.
-    page_type = str(payload.get('page_type') or '').strip() or str(capture.get('page_type') or '').strip()
+    # Post-login page semantics have exactly one owner: the model declaration
+    # in this action. Capture/OCR metadata is evidence only and must never fill
+    # or override an omitted declaration.
+    page_type = str(payload.get('page_type') or '').strip() or 'waiting_for_judgment'
     if action == 'open_product_detail':
         resolved['target_type'] = 'product_card'
         resolved['source_category'] = current_category
@@ -3546,6 +3573,10 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload['_bound_grid_json'] = latest_grid
         payload['grid_json'] = latest_grid
     state = _load_scan_state(paths)
+    # Promote only the exact current frame named by this model declaration. An
+    # earlier executed open supplies provenance; the declaration supplies page
+    # semantics. Neither fact is sufficient alone.
+    _promote_pending_product_detail_capture(paths, page_type)
     # Capture the existing detail binding before any action replaces page_fact.
     # A refresh may carry this proven provenance forward; it must never invent
     # an entry merely because QQMA labels a returned frame as a detail.
@@ -4216,12 +4247,10 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         state.pop('shop_entry_cell_attempts', None)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'open_product_detail' and _action_result_executed(action_result):
-        # A new shop detail candidate has one provenance source: the executor
-        # confirms that open_product_detail actually ran. A zero process return
-        # alone is insufficient because known-card skips do not click.
-        candidate = _bind_product_detail_candidate(paths, capture, payload)
-        if candidate:
-            _save_last_product_detail_capture(paths, payload, candidate)
+        # Execution proves the entry click only. The returned frame remains
+        # unclassified until a later action explicitly declares this exact
+        # current image to be product_detail_page.
+        _save_pending_product_detail_capture(paths, payload, capture)
         binding = dict(payload.get('_backend_ledger_binding') or {})
         if binding.get('requires_detail_reason') == 'purchase_count_marker':
             # The marker contract requires an actual detail open, not a new

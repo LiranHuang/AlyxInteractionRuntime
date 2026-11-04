@@ -25,6 +25,26 @@ SCHEMA_VERSION = 'qqma_arsenal_session_lifecycle_v1'
 AGENT_ID = 'qqmanageragent'
 SESSION_KEY = 'agent:qqmanageragent:arsenal-catalog-update-v2'
 LEASE_RESOURCE = 'qqma-arsenal-fixed-session-v2'
+
+
+def session_key_for_run(run_id: str) -> str:
+    """Return one bounded, collision-resistant QQMA lane for a catalog run."""
+    raw = str(run_id or '').strip()
+    if not raw:
+        raise LifecycleInvariantError('missing_arsenal_run_id')
+    component = re.sub(r'[^A-Za-z0-9._-]+', '-', raw).strip('-') or 'run'
+    if component != raw or len(component) > 80:
+        digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:10]
+        component = f'{component[:68]}-{digest}'.strip('-')
+    return f'{SESSION_KEY}:{component}'
+
+
+def _record_session_key(record: dict[str, Any]) -> str:
+    """Use the persisted target so legacy stable-key records remain cleanable."""
+    key = str(record.get('session_key') or '').strip()
+    if not key:
+        raise LifecycleInvariantError('session_key_missing')
+    return key
 LIFECYCLE_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'session_lifecycle'
 LEASE_PATH = LIFECYCLE_ROOT / 'fixed_session_lease.json'
 LOCK_PATH = LIFECYCLE_ROOT / 'coordinator.lock'
@@ -64,10 +84,10 @@ def now_iso() -> str:
 
 
 def _retained_session_backend(record: dict[str, Any]) -> bool:
-    """Return whether AIR delegates durable session history to its MCP client."""
-    # ``dsh`` is read-only compatibility for records admitted before the AIR
-    # MCP cutover. New records are always backend-neutral ``air_mcp`` records.
-    return str(record.get('session_backend') or '') in {'air_mcp', 'dsh'}
+    """Return whether the execution owner has no transcript-delete phase."""
+    # ``dsh`` and ``air_mcp`` are compatibility for admitted legacy records.
+    # New business runs are owned end-to-end by the Windows native owner.
+    return str(record.get('session_backend') or '') in {'windows_native_owner', 'air_mcp', 'dsh'}
 
 
 def _record_path(run_id: str) -> Path:
@@ -120,10 +140,41 @@ def _linux_process_start_ticks(pid: int) -> str:
         return ''
 
 
+def _windows_process_start_ticks(pid: int) -> str:
+    """Return the Windows process creation FILETIME as a PID-reuse fence."""
+    if os.name != 'nt':
+        return ''
+    try:
+        import ctypes
+        from ctypes import wintypes
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return ''
+        try:
+            creation = wintypes.FILETIME()
+            exit_time = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            if not ctypes.windll.kernel32.GetProcessTimes(
+                handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                ctypes.byref(kernel), ctypes.byref(user),
+            ):
+                return ''
+            return str((int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime))
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    except (OSError, TypeError, ValueError):
+        return ''
+
+
 def bootstrap_process_identity(pid: int | None = None) -> dict[str, Any]:
     process_id = int(pid if pid is not None else os.getpid())
-    start_ticks = _linux_process_start_ticks(process_id)
-    boot_id = _linux_boot_id()
+    if os.name == 'nt':
+        start_ticks = _windows_process_start_ticks(process_id)
+        boot_id = 'windows-process-filetime-v1'
+    else:
+        start_ticks = _linux_process_start_ticks(process_id)
+        boot_id = _linux_boot_id()
     if process_id <= 0 or not start_ticks or not boot_id:
         raise LifecycleInvariantError('bootstrap_process_identity_unavailable')
     return {'pid': process_id, 'start_ticks': start_ticks, 'boot_id': boot_id}
@@ -138,6 +189,13 @@ def _bootstrap_process_alive(identity: dict[str, Any]) -> bool:
         return False
     expected_ticks = str(identity.get('start_ticks') or '').strip()
     expected_boot = str(identity.get('boot_id') or '').strip()
+    if os.name == 'nt':
+        return bool(
+            pid > 0
+            and expected_ticks
+            and expected_boot == 'windows-process-filetime-v1'
+            and _windows_process_start_ticks(pid) == expected_ticks
+        )
     if not (
         pid > 0
         and expected_ticks
@@ -213,8 +271,8 @@ def _notice_state_from_payload(payload: dict[str, Any]) -> str:
     return 'none'
 
 
-def _operation_id(run_id: str, session_id: str, revision: str) -> str:
-    fields = ('qqma-arsenal-session-delete-v1', run_id, SESSION_KEY, session_id, revision)
+def _operation_id(run_id: str, session_key: str, session_id: str, revision: str) -> str:
+    fields = ('qqma-arsenal-session-delete-v1', run_id, session_key, session_id, revision)
     return hashlib.sha256('\0'.join(fields).encode('utf-8')).hexdigest()
 
 
@@ -255,7 +313,7 @@ def acquire_run(
             'arsenal_run_id': requested,
             'openclaw_run_id': '',
             'agent_id': AGENT_ID,
-            'session_key': SESSION_KEY,
+            'session_key': session_key_for_run(requested),
             'session_backend': 'air_mcp',
             'expected_session_id': '',
             'expected_lifecycle_revision': '',
@@ -391,7 +449,7 @@ def bind_session_identity(run_id: str, snapshot: dict[str, Any]) -> dict[str, An
             return record
         if not bool(snapshot.get('exists')):
             raise LifecycleInvariantError('session_identity_missing_after_reset')
-        if str(snapshot.get('key') or '') != SESSION_KEY or str(snapshot.get('agentId') or '') != AGENT_ID:
+        if str(snapshot.get('key') or '') != _record_session_key(record) or str(snapshot.get('agentId') or '') != AGENT_ID:
             raise LifecycleInvariantError('session_identity_wrong_target')
         session_id = str(snapshot.get('sessionId') or '').strip()
         revision = str(snapshot.get('lifecycleRevision') or '').strip()
@@ -399,6 +457,68 @@ def bind_session_identity(run_id: str, snapshot: dict[str, Any]) -> dict[str, An
             raise LifecycleInvariantError('session_identity_incomplete')
         record['expected_session_id'] = session_id
         record['expected_lifecycle_revision'] = revision
+        record['updated_at'] = now_iso()
+        _write_json(_record_path(requested), record)
+        return record
+
+
+def mark_native_submission_pending(run_id: str, session_id: str) -> dict[str, Any]:
+    """Fence an outbound DSH submission before the request may leave Windows."""
+    requested, session = str(run_id or '').strip(), str(session_id or '').strip()
+    if not requested or not session:
+        raise LifecycleInvariantError('native_submission_identity_missing')
+    with _locked():
+        record = _owned_record(requested)
+        if record.get('state') != 'LEASED' or record.get('openclaw_run_id'):
+            raise LifecycleInvariantError('native_submission_requires_fresh_lease')
+        record['session_backend'] = 'windows_native_owner'
+        record['openclaw_run_id'] = requested
+        record['expected_session_id'] = session
+        record['turn'] = {'submission_state': 'unconfirmed', 'owner': 'windows_native_owner', 'dsh_session_id': session}
+        record['state'] = 'TURN_RUNNING'
+        record['updated_at'] = now_iso()
+        _write_json(_record_path(requested), record)
+        return record
+
+
+def mark_native_owner_started(run_id: str, task_id: str) -> dict[str, Any]:
+    """Bind a leased catalog run directly to its Windows-native task owner."""
+    requested = str(run_id or '').strip()
+    native_task_id = str(task_id or '').strip()
+    if not native_task_id:
+        raise LifecycleInvariantError('missing_native_task_id')
+    with _locked():
+        record = _owned_record(requested)
+        existing = str(record.get('openclaw_run_id') or '').strip()
+        if (
+            record.get('session_backend') == 'windows_native_owner'
+            and existing == native_task_id
+            and record.get('state') in {'TURN_RUNNING', 'BUSINESS_DURABLE', 'TURN_EXIT_WAIT'}
+            and (record.get('turn') or {}).get('submission_state') != 'unconfirmed'
+        ):
+            return record
+        turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
+        pending_native = (record.get('session_backend') == 'windows_native_owner'
+                          and record.get('state') == 'TURN_RUNNING'
+                          and existing == native_task_id
+                          and turn.get('submission_state') == 'unconfirmed')
+        if record.get('state') != 'LEASED' and not pending_native:
+            raise LifecycleInvariantError('native_owner_start_requires_leased_run')
+        if existing and existing != native_task_id:
+            raise LifecycleConflict('native_task_id_changed')
+        record['session_backend'] = 'windows_native_owner'
+        record['session_key'] = ''
+        if not pending_native:
+            record['expected_session_id'] = ''
+        record['expected_lifecycle_revision'] = ''
+        record['openclaw_run_id'] = native_task_id
+        record['turn'] = {
+            **turn,
+            'submission_state': 'confirmed',
+            'submission_acknowledged_at': now_iso(),
+            'owner': 'windows_native_owner',
+        }
+        record['state'] = 'TURN_RUNNING'
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
         return record
@@ -427,7 +547,11 @@ def mark_turn_submitted(
                     record['updated_at'] = now_iso()
                     _write_json(_record_path(requested), record)
             return record
-        if record.get('state') != 'LEASED' or not record.get('expected_session_id') or not record.get('expected_lifecycle_revision'):
+        if record.get('state') != 'LEASED':
+            raise LifecycleInvariantError('turn_submit_requires_leased_run')
+        if not _retained_session_backend(record) and (
+            not record.get('expected_session_id') or not record.get('expected_lifecycle_revision')
+        ):
             raise LifecycleInvariantError('turn_submit_requires_bound_identity')
         if existing and existing != turn_id:
             raise LifecycleConflict('openclaw_run_id_changed')
@@ -625,7 +749,7 @@ def reconcile_gateway_terminal_receipt(run_id: str, snapshot: dict[str, Any]) ->
         turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
         if turn.get('final_delivery_status') == 'final_delivered':
             return record
-        if not bool(snapshot.get('exists')) or str(snapshot.get('key') or '') != SESSION_KEY or str(snapshot.get('agentId') or '') != AGENT_ID:
+        if not bool(snapshot.get('exists')) or str(snapshot.get('key') or '') != _record_session_key(record) or str(snapshot.get('agentId') or '') != AGENT_ID:
             raise LifecycleConflict('gateway_terminal_receipt_identity_mismatch')
         if (str(snapshot.get('sessionId') or '').strip() != str(record.get('expected_session_id') or '').strip()
                 or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()):
@@ -687,7 +811,7 @@ def reconcile_gateway_nonterminal_turn_end(run_id: str, snapshot: dict[str, Any]
             return record
         if (
             not bool(snapshot.get('exists'))
-            or str(snapshot.get('key') or '') != SESSION_KEY
+            or str(snapshot.get('key') or '') != _record_session_key(record)
             or str(snapshot.get('agentId') or '') != AGENT_ID
             or str(snapshot.get('sessionId') or '').strip() != str(record.get('expected_session_id') or '').strip()
             or str(snapshot.get('lifecycleRevision') or '').strip() != str(record.get('expected_lifecycle_revision') or '').strip()
@@ -767,11 +891,16 @@ def release_unsubmitted(run_id: str, *, reason: str) -> dict[str, Any]:
             record.get('state') not in {'LEASED', 'BUSINESS_FAILED', 'CLEANUP_FAILED_HELD'}
             or (
                 record.get('state') == 'CLEANUP_FAILED_HELD'
-                and not str(record.get('failure_reason') or '').startswith('bootstrap_reconciliation_describe_failed:')
+                and not (
+                    str(record.get('failure_reason') or '').startswith('bootstrap_reconciliation_describe_failed:')
+                    or _retained_session_backend(record)
+                )
             )
             or record.get('openclaw_run_id')
-            or record.get('expected_session_id')
-            or record.get('expected_lifecycle_revision')
+            or (
+                not _retained_session_backend(record)
+                and (record.get('expected_session_id') or record.get('expected_lifecycle_revision'))
+            )
             or str(turn.get('submission_state') or 'not_started') != 'not_started'
         ):
             raise LifecycleInvariantError('cannot_release_submitted_lifecycle')
@@ -854,7 +983,7 @@ def reconcile_unbound_bootstrap_once(run_id: str) -> dict[str, Any]:
         from alyx_interaction_runtime.app.alyx_session_cli import describe_session_identity
 
         try:
-            snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+            snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         except Exception as exc:
             return hold_run(
                 requested,
@@ -1016,7 +1145,7 @@ def _refresh_delete_request_after_cas_rejection(
             or int(delete.get('fence_refresh_attempts') or 0) >= 1
             or not isinstance(old_updated_at, int)
             or isinstance(old_updated_at, bool)
-            or old_request.get('key') != SESSION_KEY
+            or old_request.get('key') != _record_session_key(record)
             or old_request.get('agentId') != AGENT_ID
             or old_request.get('expectedSessionId') != record.get('expected_session_id')
             or old_request.get('expectedLifecycleRevision') != record.get('expected_lifecycle_revision')
@@ -1030,7 +1159,7 @@ def _refresh_delete_request_after_cas_rejection(
             or current_updated_at < 0
             or current_updated_at <= old_updated_at
             or not bool(snapshot.get('exists'))
-            or str(snapshot.get('key') or '') != SESSION_KEY
+            or str(snapshot.get('key') or '') != _record_session_key(record)
             or str(snapshot.get('agentId') or '') != AGENT_ID
             or str(snapshot.get('sessionId') or '') != str(record.get('expected_session_id') or '')
             or str(snapshot.get('lifecycleRevision') or '') != str(record.get('expected_lifecycle_revision') or '')
@@ -1115,7 +1244,7 @@ def reverify_changed_cas_rejection(
         )
         if not successful_business_unchanged and not failed_business_unchanged:
             raise LifecycleInvariantError('cas_refresh_business_evidence_changed')
-        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         preservation_baseline = _capture_cleanup_preservation_baseline(
             record, list_session_identities(limit=5000))
         refreshed = _refresh_delete_request_after_cas_rejection(
@@ -1163,7 +1292,7 @@ def build_delete_request(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any
             raise LifecycleInvariantError('delete_ready_barrier_incomplete')
         if not bool(snapshot.get('exists')):
             raise LifecycleInvariantError('delete_ready_target_missing')
-        if str(snapshot.get('key') or '') != SESSION_KEY or str(snapshot.get('agentId') or '') != AGENT_ID:
+        if str(snapshot.get('key') or '') != _record_session_key(record) or str(snapshot.get('agentId') or '') != AGENT_ID:
             record['state'] = 'IDENTITY_MISMATCH_HELD'
             record['updated_at'] = now_iso()
             _write_json(_record_path(requested), record)
@@ -1179,9 +1308,10 @@ def build_delete_request(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any
         updated_at = snapshot.get('updatedAt')
         if not isinstance(updated_at, int) or updated_at < 0:
             raise LifecycleInvariantError('delete_ready_updated_at_missing')
-        operation_id = _operation_id(requested, record['expected_session_id'], record['expected_lifecycle_revision'])
+        target_key = _record_session_key(record)
+        operation_id = _operation_id(requested, target_key, record['expected_session_id'], record['expected_lifecycle_revision'])
         request = {
-            'key': SESSION_KEY,
+            'key': target_key,
             'agentId': AGENT_ID,
             'deleteTranscript': True,
             'expectedSessionId': record['expected_session_id'],
@@ -1209,21 +1339,21 @@ def build_delete_request(run_id: str, snapshot: dict[str, Any]) -> dict[str, Any
         return request
 
 
-def _identity_digest(rows: list[dict[str, Any]]) -> str:
+def _identity_digest(rows: list[dict[str, Any]], target_session_key: str) -> str:
     stable = sorted(
         (str(row.get('agentId') or ''), str(row.get('key') or ''), str(row.get('sessionId') or ''))
         for row in rows
-        if str(row.get('key') or '') != SESSION_KEY
+        if str(row.get('key') or '') != target_session_key
     )
     return hashlib.sha256(json.dumps(stable, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def _identity_fingerprints(rows: list[dict[str, Any]]) -> list[str]:
+def _identity_fingerprints(rows: list[dict[str, Any]], target_session_key: str) -> list[str]:
     """Hash non-target identities so concurrent additions do not look destructive."""
     identities = {
         (str(row.get('agentId') or ''), str(row.get('key') or ''), str(row.get('sessionId') or ''))
         for row in rows
-        if str(row.get('key') or '') != SESSION_KEY
+        if str(row.get('key') or '') != target_session_key
     }
     return sorted(
         hashlib.sha256(json.dumps(identity, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -1233,13 +1363,14 @@ def _identity_fingerprints(rows: list[dict[str, Any]]) -> list[str]:
 
 def capture_predelete_digest(run_id: str, rows: list[dict[str, Any]]) -> str:
     requested = str(run_id or '').strip()
-    digest = _identity_digest(rows)
     with _locked():
         record = _owned_record(requested)
+        target_key = _record_session_key(record)
+        digest = _identity_digest(rows, target_key)
         if record.get('state') not in {'TURN_EXIT_WAIT', 'BUSINESS_FAILED', 'DELETE_READY'}:
             raise LifecycleInvariantError(f'predelete_digest_wrong_state:{record.get("state")}')
         record['verification']['other_session_identity_digest_before'] = digest
-        record['verification']['other_session_identity_fingerprints_before'] = _identity_fingerprints(rows)
+        record['verification']['other_session_identity_fingerprints_before'] = _identity_fingerprints(rows, target_key)
         record['updated_at'] = now_iso()
         _write_json(_record_path(requested), record)
     return digest
@@ -1265,11 +1396,12 @@ def begin_delete(run_id: str) -> dict[str, Any]:
 
 def record_delete_success(run_id: str, response: dict[str, Any]) -> dict[str, Any]:
     requested = str(run_id or '').strip()
-    if response.get('ok') is not True or response.get('deleted') is not True or str(response.get('key') or '') != SESSION_KEY:
-        raise LifecycleInvariantError('delete_success_receipt_invalid')
     archives = response.get('archived') if isinstance(response.get('archived'), list) else []
     with _locked():
         record = _owned_record(requested)
+        if (response.get('ok') is not True or response.get('deleted') is not True
+                or str(response.get('key') or '') != _record_session_key(record)):
+            raise LifecycleInvariantError('delete_success_receipt_invalid')
         if record.get('state') != 'DELETE_IN_FLIGHT':
             raise LifecycleInvariantError(f'delete_success_wrong_state:{record.get("state")}')
         record['delete'].update({'response': response, 'outcome': 'succeeded', 'last_error_class': None})
@@ -1351,12 +1483,21 @@ def reconcile_retained_nonterminal_turn_end(
             raise LifecycleInvariantError('retained_turn_end_operator_mismatch')
         task_id = str(record.get('openclaw_run_id') or '').strip()
         task_state = str(status.get('state') or '').strip()
+        native_backend = str(record.get('session_backend') or '').strip() == 'windows_native_owner'
+        if native_backend:
+            terminal_state_ok = task_state in {'FAILED', 'SUCCEEDED', 'HELD_AMBIGUOUS'}
+            owner_ok = str(status.get('owner') or '').strip() == 'windows_native_owner'
+            lease_released = not str(status.get('claim_owner') or '').strip() and status.get('lease_expires_at_ms') is None
+        else:
+            terminal_state_ok = task_state in {'failed', 'completed', 'cancelled'}
+            owner_ok = str(status.get('owner') or '').strip() in {'', 'dsh:alyx'}
+            lease_released = task_state == 'cancelled' or int(status.get('claim_lease_expires_at_ms') or 0) == 0
         if (
             not task_id
             or str(status.get('task_id') or '').strip() != task_id
-            or task_state not in {'failed', 'completed', 'cancelled'}
-            or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
-            or (task_state != 'cancelled' and int(status.get('claim_lease_expires_at_ms') or 0) != 0)
+            or not terminal_state_ok
+            or not owner_ok
+            or not lease_released
         ):
             raise LifecycleInvariantError('retained_turn_end_air_task_not_terminal')
         identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
@@ -1366,7 +1507,7 @@ def reconcile_retained_nonterminal_turn_end(
         if not failure_reason:
             failure_reason = 'air_retained_turn_stopped_without_business_terminal'
         receipt = {
-            'source': 'air_task_terminal',
+            'source': 'windows_native_task_terminal' if native_backend else 'air_task_terminal',
             'task_id': task_id,
             'task_state': task_state,
             'failure_reason': failure_reason,
@@ -1407,6 +1548,98 @@ def reconcile_retained_nonterminal_turn_end(
         return record
 
 
+def reconcile_native_operator_release(
+    run_id: str, *, operator_user_id: str, expected_lifecycle_epoch: int,
+    expected_claim_epoch: int, reason: str,
+) -> dict[str, Any]:
+    """Release the lifecycle lease only after a durable native operator release.
+
+    The native receipt is read from the configured owner database, not supplied
+    by the caller. Both independent generations are explicit fences. No native
+    task, runner artifact, credential, or business success is modified here.
+    """
+    from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    explanation = str(reason or '').strip()
+    if (not requested or not operator or not explanation
+            or type(expected_lifecycle_epoch) is not int or expected_lifecycle_epoch < 1
+            or type(expected_claim_epoch) is not int or expected_claim_epoch < 0):
+        raise LifecycleInvariantError('native_operator_reconciliation_identity_required')
+    with _locked():
+        record = _read_json(_record_path(requested))
+        lease = _read_json(LEASE_PATH)
+        audit = record.get('native_operator_reconciliation')
+        if (isinstance(audit, dict) and audit.get('operator_user_id') == operator
+                and audit.get('reason') == explanation
+                and audit.get('lifecycle_epoch') == expected_lifecycle_epoch
+                and (audit.get('native_release_receipt') or {}).get('claim_epoch') == expected_claim_epoch
+                and record.get('arsenal_run_id') == requested
+                and record.get('lifecycle_epoch') == expected_lifecycle_epoch
+                and lease.get('owner_run_id') == requested
+                and lease.get('epoch') == expected_lifecycle_epoch
+                and lease.get('released_at') is not None):
+            record['lease']['released_at'] = lease['released_at']
+            record['updated_at'] = now_iso()
+            _write_json(_record_path(requested), record)
+            if str(_read_json(ACTIVE_RUN_PATH).get('run_id') or '').strip() == requested:
+                ACTIVE_RUN_PATH.unlink(missing_ok=True)
+            return record
+        if isinstance(audit, dict) and (audit.get('operator_user_id') != operator
+                or audit.get('reason') != explanation
+                or audit.get('lifecycle_epoch') != expected_lifecycle_epoch
+                or (audit.get('native_release_receipt') or {}).get('claim_epoch') != expected_claim_epoch):
+            raise LifecycleConflict('native_operator_reconciliation_retry_mismatch')
+        record = _owned_record(requested)
+        if record.get('session_backend') != 'windows_native_owner' or record.get('state') not in {'TURN_RUNNING', 'BUSINESS_FAILED'}:
+            raise LifecycleInvariantError('native_operator_reconciliation_invalid_state')
+        if operator != str(record.get('operator_user_id') or '').strip():
+            raise LifecycleInvariantError('native_operator_reconciliation_operator_mismatch')
+        if record.get('lifecycle_epoch') != expected_lifecycle_epoch:
+            raise LifecycleConflict('native_operator_reconciliation_lifecycle_epoch_mismatch')
+        task_id = str(record.get('openclaw_run_id') or '').strip()
+        if not task_id:
+            raise LifecycleInvariantError('native_operator_reconciliation_task_missing')
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if identity and _bootstrap_process_alive(identity):
+            raise LifecycleInvariantError('native_operator_reconciliation_bootstrap_alive')
+        store = NativeTaskStore.open_readonly(str(native_owner_db_path()))
+        try:
+            receipt = store.get_operator_release(task_id, expected_claim_epoch)
+            current = dict(store._get(task_id))
+        finally:
+            store.db.close()
+        prior = receipt.get('prior_task') if isinstance(receipt, dict) else None
+        if (not isinstance(prior, dict) or receipt.get('task_id') != task_id
+                or receipt.get('claim_epoch') != expected_claim_epoch
+                or receipt.get('operator') != operator or not str(receipt.get('reason') or '').strip()
+                or prior.get('task_id') != task_id or prior.get('claim_epoch') != expected_claim_epoch
+                or prior.get('task_type') != 'arsenal_catalog_update_dispatch'
+                or prior.get('business_id') != requested
+                or current != prior
+                or prior.get('state') not in {'CANCELLED', 'HELD_AMBIGUOUS'}
+                or not isinstance(receipt.get('released_at_ms'), int)
+                or not isinstance(receipt.get('prior_invocations'), list)):
+            raise LifecycleInvariantError('native_operator_reconciliation_receipt_mismatch')
+        record['native_operator_reconciliation'] = {
+            'operator_user_id': operator, 'reason': explanation,
+            'lifecycle_epoch': expected_lifecycle_epoch,
+            'native_release_receipt': receipt, 'reconciled_at': now_iso(),
+        }
+        record['state'] = 'BUSINESS_FAILED'
+        record['failure_reason'] = str(record.get('failure_reason') or 'native_operator_released_ambiguous_task')
+        turn = dict(record.get('turn') or {})
+        turn['final_delivery_status'] = 'operator_reconciled_ambiguous'
+        record['turn'] = turn
+        # Persist the full decision before the lease can be released. A retry
+        # can complete either side of the subsequent multi-file transition.
+        _write_json(_record_path(requested), record)
+        _release_verified_lease(record)
+        return record
+
+
 def release_failed_retained_run(
     run_id: str,
     *,
@@ -1414,13 +1647,13 @@ def release_failed_retained_run(
     reason: str,
     air_task_status: dict[str, Any],
 ) -> dict[str, Any]:
-    """Release one failed retained AIR task after exact durable terminal proof.
+    """Release one failed retained task after exact durable terminal proof.
 
-    AIR MCP/DSH sessions are deliberately retained and therefore have no
-    Gateway session object to delete.  Their authoritative cleanup receipt is
-    the durable AIR task status, fenced to this lifecycle record and a dead
-    bootstrap process.  This path never marks business success and never
-    accepts a running or foreign task.
+    Retained AIR MCP, DSH, and Windows-native tasks have no Gateway session
+    object to delete. Their authoritative cleanup receipt is the durable owner
+    task status, fenced to this lifecycle record and a dead bootstrap process.
+    This path never marks business success and never accepts a running or
+    foreign task.
     """
     requested = str(run_id or '').strip()
     operator = str(operator_user_id or '').strip()
@@ -1438,24 +1671,27 @@ def release_failed_retained_run(
         if artifact_status.get('terminal') is not True or str(artifact_status.get('run_id') or '').strip() != requested:
             raise LifecycleInvariantError('retained_failure_release_requires_terminal_runner')
         task_id = str(record.get('openclaw_run_id') or '').strip()
-        if (
-            str(status.get('task_id') or '').strip() != task_id
-            or str(status.get('state') or '').strip() not in {'failed', 'completed', 'cancelled'}
-            or str(status.get('owner') or '').strip() not in {'', 'dsh:alyx'}
-            or (
-                str(status.get('state') or '').strip() != 'cancelled'
-                and int(status.get('claim_lease_expires_at_ms') or 0) != 0
-            )
-        ):
+        task_state = str(status.get('state') or '').strip()
+        status_owner = str(status.get('owner') or '').strip()
+        native_backend = str(record.get('session_backend') or '').strip() == 'windows_native_owner'
+        if native_backend:
+            terminal_state_ok = task_state in {'FAILED', 'SUCCEEDED', 'HELD_AMBIGUOUS'}
+            owner_ok = status_owner == 'windows_native_owner'
+            lease_released = not str(status.get('claim_owner') or '').strip() and status.get('lease_expires_at_ms') is None
+        else:
+            terminal_state_ok = task_state in {'failed', 'completed', 'cancelled'}
+            owner_ok = status_owner in {'', 'dsh:alyx'}
+            lease_released = task_state == 'cancelled' or int(status.get('claim_lease_expires_at_ms') or 0) == 0
+        if str(status.get('task_id') or '').strip() != task_id or not terminal_state_ok or not owner_ok or not lease_released:
             raise LifecycleInvariantError('retained_failure_release_air_task_not_terminal')
         identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
         if identity and _bootstrap_process_alive(identity):
             raise LifecycleInvariantError('retained_failure_release_bootstrap_alive')
         receipt = {
-            'source': 'air_task_terminal',
+            'source': 'windows_native_task_terminal' if native_backend else 'air_task_terminal',
             'task_id': task_id,
-            'task_state': str(status.get('state') or '').strip(),
-            'failure_reason': str(status.get('failure_reason') or '').strip(),
+            'task_state': task_state,
+            'failure_reason': str(status.get('failure_reason') or status.get('error') or '').strip(),
             'claim_epoch': int(status.get('claim_epoch') or 0),
             'observed_at': now_iso(),
         }
@@ -1502,29 +1738,29 @@ def _verify_failed_cleanup_receipt(
     request = cleanup.get('request') or {}
     before_snapshot = cleanup.get('snapshot_before') or {}
     expected_request = {
-        'key': SESSION_KEY, 'agentId': AGENT_ID, 'deleteTranscript': True,
+        'key': _record_session_key(record), 'agentId': AGENT_ID, 'deleteTranscript': True,
         'expectedSessionId': record.get('expected_session_id'),
         'expectedLifecycleRevision': record.get('expected_lifecycle_revision'),
         'expectedSessionUpdatedAt': before_snapshot.get('updatedAt'),
     }
     if (request != expected_request or not isinstance(request.get('expectedSessionUpdatedAt'), int)
             or response.get('ok') is not True or response.get('deleted') is not True
-            or response.get('key') != SESSION_KEY):
+            or response.get('key') != _record_session_key(record)):
         raise LifecycleInvariantError('manual_cleanup_confirmed_receipt_required')
     cleanup['verification_attempts'] = int(cleanup.get('verification_attempts') or 0) + 1
     try:
-        target = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         archives = response.get('archived') or []
         archive_readable = bool(archives)
         for archive in archives:
             with Path(str(archive)).open('rb') as handle:
                 archive_readable = bool(handle.read(1)) and archive_readable
         after = {str(path): _file_sha256(path) if path.is_file() else None for path in paths}
-        other_digest_after = _identity_digest(list_session_identities(limit=5000))
+        other_digest_after = _identity_digest(list_session_identities(limit=5000), _record_session_key(record))
         cleanup['other_session_identity_digest_after'] = other_digest_after
         checks = {
             'official_delete_confirmed': True,
-            'target_absent': target.get('exists') is False and target.get('key') == SESSION_KEY and target.get('agentId') == AGENT_ID,
+            'target_absent': target.get('exists') is False and target.get('key') == _record_session_key(record) and target.get('agentId') == AGENT_ID,
             'archive_readable': archive_readable,
             'business_files_unchanged': cleanup.get('business_files_before') == after,
             'other_sessions_unchanged': cleanup.get('other_session_identity_digest_before') == other_digest_after,
@@ -1624,8 +1860,8 @@ def cleanup_failed_session(
             )
             if not retry_after_repair or not confirmed_rejection:
                 raise LifecycleInvariantError('manual_cleanup_already_attempted_requires_reconciliation')
-        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
-        if (not snapshot.get('exists') or snapshot.get('key') != SESSION_KEY
+        snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
+        if (not snapshot.get('exists') or snapshot.get('key') != _record_session_key(record)
                 or snapshot.get('agentId') != AGENT_ID
                 or snapshot.get('sessionId') != record.get('expected_session_id')
                 or snapshot.get('lifecycleRevision') != record.get('expected_lifecycle_revision')):
@@ -1639,9 +1875,9 @@ def cleanup_failed_session(
             return {str(path): _file_sha256(path) if path.is_file() else None for path in paths}
 
         before = fingerprints()
-        others = _identity_digest(list_session_identities(limit=5000))
+        others = _identity_digest(list_session_identities(limit=5000), _record_session_key(record))
         request = {
-            'key': SESSION_KEY, 'agentId': AGENT_ID, 'deleteTranscript': True,
+            'key': _record_session_key(record), 'agentId': AGENT_ID, 'deleteTranscript': True,
             'expectedSessionId': snapshot['sessionId'],
             'expectedLifecycleRevision': snapshot['lifecycleRevision'],
             'expectedSessionUpdatedAt': snapshot['updatedAt'],
@@ -1700,7 +1936,7 @@ def cleanup_failed_session(
         _write_json(_record_path(requested), record)
         try:
             response = delete_session(
-                SESSION_KEY, agent_id=AGENT_ID,
+                _record_session_key(record), agent_id=AGENT_ID,
                 expected_session_id=request['expectedSessionId'],
                 expected_lifecycle_revision=request['expectedLifecycleRevision'],
                 expected_session_updated_at=request['expectedSessionUpdatedAt'],
@@ -1871,8 +2107,8 @@ def _capture_cleanup_preservation_baseline(record: dict[str, Any], rows: list[di
     notice_payload = _read_json(notice_path) if notice_path.is_file() else {}
     return {
         'captured_at': now_iso(),
-        'other_session_identity_digest_before': _identity_digest(rows),
-        'other_session_identity_fingerprints_before': _identity_fingerprints(rows),
+        'other_session_identity_digest_before': _identity_digest(rows, _record_session_key(record)),
+        'other_session_identity_fingerprints_before': _identity_fingerprints(rows, _record_session_key(record)),
         'files': {
             'catalog': _preservation_file_fingerprint(arsenal_catalog.SHOP_FRONT_PATH),
             'final_apply': _preservation_file_fingerprint(Path(str(business.get('final_apply_path') or ''))),
@@ -2012,6 +2248,7 @@ def _rotation_config_binding(
 def _read_archived_rotation_identity(
     archive: Path,
     *,
+    expected_session_key: str,
     expected_session_id: str,
     expected_lifecycle_revision: str,
     expected_run_id: str,
@@ -2023,7 +2260,7 @@ def _read_archived_rotation_identity(
             database.execute('PRAGMA query_only = ON')
             node = database.execute(
                 'SELECT current_session_id, entry_json FROM session_nodes WHERE session_key = ? LIMIT 1',
-                (SESSION_KEY,),
+                (expected_session_key,),
             ).fetchone()
             window = database.execute(
                 'SELECT session_key FROM session_windows WHERE session_id = ? LIMIT 1',
@@ -2032,7 +2269,7 @@ def _read_archived_rotation_identity(
             completion = database.execute(
                 'SELECT 1 FROM session_input_completions '
                 'WHERE session_key = ? AND session_id = ? AND run_id = ? LIMIT 1',
-                (SESSION_KEY, expected_session_id, expected_run_id),
+                (expected_session_key, expected_session_id, expected_run_id),
             ).fetchone()
         finally:
             database.close()
@@ -2051,7 +2288,7 @@ def _read_archived_rotation_identity(
     entry_revision = str(entry.get('lifecycleRevision') or '').strip()
     if (
         archived_session_id != expected_session_id
-        or str(window[0] or '').strip() != SESSION_KEY
+        or str(window[0] or '').strip() != expected_session_key
         or entry_session_id != expected_session_id
         or entry_revision != expected_lifecycle_revision
     ):
@@ -2115,15 +2352,16 @@ def reconcile_database_rotation(
             raise LifecycleInvariantError('rotation_reconciliation_terminal_evidence_missing')
         archive_identity = _read_archived_rotation_identity(
             archive,
+            expected_session_key=_record_session_key(record),
             expected_session_id=session_id,
             expected_lifecycle_revision=revision,
             expected_run_id=openclaw_run_id,
         )
-        target = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         if (
             not isinstance(target, dict)
             or target.get('exists') is not False
-            or str(target.get('key') or '').strip() != SESSION_KEY
+            or str(target.get('key') or '').strip() != _record_session_key(record)
             or str(target.get('agentId') or '').strip() != AGENT_ID
         ):
             raise LifecycleConflict('rotation_reconciliation_official_target_not_absent')
@@ -2184,14 +2422,14 @@ def validate_and_clean(
             raise LifecycleInvariantError('verification_hold_requires_explicit_revalidation')
         record['state'] = 'VERIFYING'
         target_absent = not bool(target_snapshot.get('exists'))
-        other_after = _identity_digest(rows)
+        other_after = _identity_digest(rows, _record_session_key(record))
         other_before = str(record.get('verification', {}).get('other_session_identity_digest_before') or '')
         historical_other_before = other_before
         verification = record.get('verification', {}) if isinstance(record.get('verification'), dict) else {}
         captured_identity_fingerprints = verification.get('other_session_identity_fingerprints_before')
         fingerprint_capture_available = isinstance(captured_identity_fingerprints, list)
         identity_fingerprints_before = set(captured_identity_fingerprints or [])
-        identity_fingerprints_after = set(_identity_fingerprints(rows))
+        identity_fingerprints_after = set(_identity_fingerprints(rows, _record_session_key(record)))
         legacy_identity_capture = not fingerprint_capture_available
         other_sessions_preserved = (
             identity_fingerprints_before.issubset(identity_fingerprints_after)
@@ -2337,7 +2575,7 @@ def revalidate_successful_cleanup_hold(
                 or record.get('delete', {}).get('outcome') != 'succeeded'
                 or response.get('ok') is not True
                 or response.get('deleted') is not True
-                or response.get('key') != SESSION_KEY
+                or response.get('key') != _record_session_key(record)
             ):
                 raise LifecycleInvariantError('cleanup_revalidation_success_receipt_required')
             record['cleanup_revalidation'] = {
@@ -2347,9 +2585,9 @@ def revalidate_successful_cleanup_hold(
                 'delete_reissued': False,
             }
             _write_json(_record_path(requested), record)
-        target_before = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target_before = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         rows_before = list_session_identities(limit=5000)
-        if not _official_target_absent(target_before):
+        if not _official_target_absent(target_before, _record_session_key(record)):
             raise LifecycleConflict('cleanup_revalidation_target_not_absent')
         with _locked():
             record = _owned_record(requested)
@@ -2358,7 +2596,7 @@ def revalidate_successful_cleanup_hold(
             record['cleanup_revalidation']['preservation_baseline_captured_at'] = (
                 preservation_baseline['captured_at'])
             _write_json(_record_path(requested), record)
-        target = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         rows = list_session_identities(limit=5000)
         result = validate_and_clean(
             requested,
@@ -2404,11 +2642,11 @@ def _manual_official_log_evidence(
     }
 
 
-def _official_target_absent(snapshot: dict[str, Any]) -> bool:
+def _official_target_absent(snapshot: dict[str, Any], expected_session_key: str) -> bool:
     return (
         isinstance(snapshot, dict)
         and snapshot.get('exists') is False
-        and str(snapshot.get('key') or '').strip() == SESSION_KEY
+        and str(snapshot.get('key') or '').strip() == expected_session_key
         and str(snapshot.get('agentId') or '').strip() == AGENT_ID
     )
 
@@ -2508,15 +2746,15 @@ def reconcile_authorized_manual_archive_release(
             if not original_other_digest:
                 raise LifecycleInvariantError('manual_archive_reconciliation_original_other_digest_missing')
 
-        target_before = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target_before = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         rows_before = list_session_identities(limit=5000)
-        target_after = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target_after = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         rows_after = list_session_identities(limit=5000)
-        current_other_before = _identity_digest(rows_before)
-        current_other_after = _identity_digest(rows_after)
+        current_other_before = _identity_digest(rows_before, _record_session_key(record))
+        current_other_after = _identity_digest(rows_after, _record_session_key(record))
         historical_other_unchanged = original_other_digest == current_other_before
         current_other_unchanged = current_other_before == current_other_after
-        if not _official_target_absent(target_before) or not _official_target_absent(target_after):
+        if not _official_target_absent(target_before, _record_session_key(record)) or not _official_target_absent(target_after, _record_session_key(record)):
             raise LifecycleConflict('manual_archive_reconciliation_official_target_not_absent')
         if not current_other_unchanged:
             raise LifecycleConflict('manual_archive_reconciliation_current_other_sessions_changed')
@@ -2608,7 +2846,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
             if isinstance(delete.get('preservation_baseline'), dict)
             else _capture_cleanup_preservation_baseline(
                 record, list_session_identities(limit=5000)))
-        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         refreshed = _refresh_delete_request_after_cas_rejection(
             requested, snapshot, preservation_baseline=preservation_baseline)
         if refreshed is None:
@@ -2655,7 +2893,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
         record = load_record(requested)
         state = 'DELETE_RETRYABLE'
     if state == 'TURN_RUNNING':
-        snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         record = reconcile_gateway_nonterminal_turn_end(requested, snapshot)
         state = str(record.get('state') or '')
         if state == 'TURN_RUNNING':
@@ -2673,7 +2911,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
         elif not all((business.get('catalog_applied'), business.get('logout_verified'))):
             return record
         if snapshot is None:
-            snapshot = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+            snapshot = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         if not _has_completion_receipt(record):
             record = reconcile_gateway_terminal_receipt(requested, snapshot)
         if not _has_completion_receipt(record):
@@ -2732,7 +2970,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
             if not _is_official_cas_changed_error(exc):
                 return failed
             try:
-                read_back = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+                read_back = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
             except Exception:
                 # The explicit rejection is audited and remains held. A failed
                 # read-back is never grounds to rebuild its CAS fence.
@@ -2745,7 +2983,7 @@ def _process_run_once_owned(run_id: str) -> dict[str, Any]:
         record_delete_success(requested, response)
         state = 'DELETE_SUCCEEDED'
     if state in {'DELETE_SUCCEEDED', 'VERIFYING'}:
-        target = describe_session_identity(SESSION_KEY, agent_id=AGENT_ID)
+        target = describe_session_identity(_record_session_key(record), agent_id=AGENT_ID)
         rows = list_session_identities(limit=5000)
         return validate_and_clean(requested, target_snapshot=target, rows=rows)
     return load_record(requested)
@@ -2877,7 +3115,7 @@ def restore_lifecycle_watches() -> int:
             scene='private',
             group_id=None,
             user_id=user_id,
-            session_id=SESSION_KEY,
+            session_id=_record_session_key(record),
             lane='arsenal_catalog_update',
             run_id=run_id,
             timeout_ms=24 * 60 * 60 * 1000,

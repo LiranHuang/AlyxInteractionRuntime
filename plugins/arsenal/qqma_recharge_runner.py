@@ -164,12 +164,6 @@ def artifact_paths(task_id: str) -> dict[str, Path]:
     task_root = RUN_ARTIFACT_ROOT / safe
     return {
         'task_root': task_root,
-        'runner_host_dir': task_root / 'windows_runner_host',
-        'runner_host_request': task_root / 'windows_runner_host' / 'request.json',
-        'runner_host_response': task_root / 'windows_runner_host' / 'response.json',
-        'runner_host_status': task_root / 'windows_runner_host' / 'status.json',
-        'runner_host_stdout': task_root / 'windows_runner_host' / 'stdout.log',
-        'runner_host_stderr': task_root / 'windows_runner_host' / 'stderr.log',
         'dispatch': RUN_ARTIFACT_ROOT / f'{safe}_dispatch.json',
         'dispatch_override': RUN_ARTIFACT_ROOT / f'{safe}_dispatch_override.json',
         'schema': RUN_ARTIFACT_ROOT / f'{safe}_schema.json',

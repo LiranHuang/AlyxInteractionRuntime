@@ -21,12 +21,13 @@ _OPENCLAW_BIN = _RUNTIME / 'openclaw'
 _OPENCLAW_BIN.write_text('', encoding='utf-8')
 os.environ.update({
     'ALYX_RUNTIME_ROOT': str(_RUNTIME),
+    'ALYX_NATIVE_OWNER_DB': str(_RUNTIME / 'native_owner.sqlite3'),
     'OPENCLAW_CONFIG_PATH': str(_OPENCLAW),
     'OPENCLAW_BIN': str(_OPENCLAW_BIN),
 })
 
 from plugins.arsenal import arsenal_catalog_update_runner, qqma_recharge_dispatcher
-from alyx_interaction_runtime.app import air_mcp, framework_bridge
+from alyx_interaction_runtime.app import air_mcp, air_mcp_client, framework_bridge
 
 
 class _RecordingBridge:
@@ -44,12 +45,14 @@ def test_recharge_submission_uses_injected_air_task_owner() -> None:
     try:
         result = qqma_recharge_dispatcher._submit_to_recharge_session(
             'recharge task', operator_user_id='20002', source_order_id='order-1',
+            source_facts=[{'path': str(_OPENCLAW)}],
         )
     finally:
         qqma_recharge_dispatcher.configure_framework_bridge(None)
+    expected_session_key = qqma_recharge_dispatcher._recharge_session_key_for_order('order-1')
     assert result == {
         'submitted': True,
-        'session_key': qqma_recharge_dispatcher.RECHARGE_SESSION_KEY_PREFIX,
+        'session_key': expected_session_key,
         'run_id': 'air-task-recharge-1',
         'candidate_run_id': 'air-task-recharge-1',
         'reason': 'submitted_to_air_mcp',
@@ -58,8 +61,11 @@ def test_recharge_submission_uses_injected_air_task_owner() -> None:
     assert payload['task_type'] == 'qqma_recharge_dispatch'
     assert 'persistent_submit_only' not in payload
     assert route['scene'] == 'private'
-    assert route['session_id'] == qqma_recharge_dispatcher.RECHARGE_SESSION_KEY_PREFIX
+    assert route['session_id'] == expected_session_key
     assert route['message_id'] == payload['idempotency_key']
+    assert payload['source_order_id'] == 'order-1'
+    assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-1') == expected_session_key
+    assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-2') != expected_session_key
 
 
 def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
@@ -70,11 +76,17 @@ def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
         submitted.append({'payload': dict(payload), **kwargs})
         return {'task_id': 'air-task-catalog-1', 'status': {'state': 'pending'}}
 
-    with patch.object(arsenal_catalog_update_runner, 'dispatch_message', lambda *_: ('scan catalog', [])), \
+    def bind(run_id: str, identity: dict) -> dict:
+        lifecycle.append(('bind', run_id, identity))
+        return {
+            'session_key': arsenal_catalog_update_runner.arsenal_session_lifecycle.session_key_for_run(run_id),
+        }
+
+    with patch.object(arsenal_catalog_update_runner, 'dispatch_message', lambda *_: ('scan catalog', [{'path': str(_OPENCLAW)}])), \
          patch.object(arsenal_catalog_update_runner, '_terminal_result_from_history', lambda *_: {}), \
-         patch.object(arsenal_catalog_update_runner, 'active_snowluma_account_id', lambda: '10001'), \
+         patch.object(arsenal_catalog_update_runner, 'active_snowluma_account_id', lambda **_kwargs: ''), \
          patch.object(arsenal_catalog_update_runner, 'submit_air_model_task_via_mcp', submit), \
-         patch.object(arsenal_catalog_update_runner.arsenal_session_lifecycle, 'bind_session_identity', lambda *args: lifecycle.append(('bind', *args))), \
+         patch.object(arsenal_catalog_update_runner.arsenal_session_lifecycle, 'bind_session_identity', bind), \
          patch.object(arsenal_catalog_update_runner.arsenal_session_lifecycle, 'mark_turn_submitted', lambda *args: lifecycle.append(('turn', *args))):
         result = arsenal_catalog_update_runner.submit_catalog_session(
             {'run_id': 'catalog-run-1', 'operator_user_id': '20002'}, {},
@@ -87,12 +99,35 @@ def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
         ('turn', 'catalog-run-1', 'air-task-catalog-1'),
     ]
     request = submitted[0]
-    assert request['account_id'] == '10001'
-    assert request['session_id'] == arsenal_catalog_update_runner.CATALOG_SESSION_KEY_PREFIX
+    expected_session_key = arsenal_catalog_update_runner.arsenal_session_lifecycle.session_key_for_run('catalog-run-1')
+    assert result['session_key'] == expected_session_key
+    assert request['account_id'] == ''
+    assert request['session_id'] == expected_session_key
     assert request['message_id'] == 'arsenal-catalog:catalog-run-1'
     assert request['payload']['task_type'] == 'arsenal_catalog_update_dispatch'
     assert 'persistent_session_key' not in request['payload']
     assert 'model' not in request['payload']
+
+
+def test_mcp_client_resolves_active_account_when_host_state_is_absent() -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def call(tool_name: str, arguments: dict, **_kwargs) -> dict:
+        calls.append((tool_name, dict(arguments)))
+        if tool_name == 'air.runtime_status':
+            return {'account_id': '10001', 'account_ready': True}
+        return {'task_id': 'air-task-1'}
+
+    with patch.object(air_mcp_client, 'call_tool', call):
+        result = air_mcp_client.submit_model_task(
+            {'task_type': 'chat'}, account_id='', session_id='business:test',
+            scene='private', user_id='20002', message_id='message-1',
+        )
+
+    assert result['task_id'] == 'air-task-1'
+    assert calls[0] == ('air.runtime_status', {})
+    assert calls[1][0] == 'air.task.submit'
+    assert calls[1][1]['account_id'] == '10001'
 
 
 def test_mcp_submit_tool_delegates_to_the_same_task_owner() -> None:
@@ -125,3 +160,4 @@ def test_arsenal_submitters_have_no_direct_model_transport() -> None:
         source = (root / relative).read_text(encoding='utf-8')
         assert 'model_backend.generate_reply' not in source
         assert 'persistent_submit_only' not in source
+        assert 'enqueue_business_dispatch' not in source

@@ -93,6 +93,9 @@ const FAMILY_MEMBER_PARAMETERS = Type.Object({
 const USD_PRICE = Type.String({ pattern: "\\$", description: "Exact visible USD price." });
 const ALL_VISIBLE_PARENT_PRICE = Type.Literal("", { description: "Omit this parent price, or use empty string; member prices belong in family_members." });
 const DETAIL_FACTS = {
+  page_type: Type.Literal("product_detail_page", {
+    description: "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value.",
+  }),
   product_title: Type.String({
     minLength: 1,
     description: "Exact current-detail title; never copy an entry-card title.",
@@ -117,12 +120,12 @@ const RECORDING_ORDINARY_PARAMETERS = Type.Object({
 const RECORDING_ALL_VISIBLE_PARAMETERS = Type.Object({
   action: Type.Literal("recording_product"),
   ...DETAIL_FACTS,
-  product_title: Type.String({ minLength: 1, pattern: "系列\\s*$", description: "Family label derived from the visible shared product name plus 系列, without the selected quantity suffix. The screen need not literally show 系列; member titles and USD prices must remain visible facts." }),
+  product_title: Type.String({ minLength: 1, pattern: "系列\\s*$", description: "根据画面中可见的共用商品名生成系列名称：去掉当前数量后缀，再加上“系列”。画面不必真的出现“系列”二字，但每个子商品标题和 USD 价格都必须来自可见证据。" }),
   is_family_product: Type.Literal(true),
   family_display_mode: Type.Literal("all_visible"),
   family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
     minItems: 1,
-    description: "Every currently visible family member, each with an exact title and USD price.",
+    description: "提交当前画面里同时可见的全部家族子商品；每个子商品都必须有准确标题和可见 USD 价格。",
   }),
   price_text: Type.Optional(ALL_VISIBLE_PARENT_PRICE),
 }, { additionalProperties: false });
@@ -133,10 +136,10 @@ const RECORDING_PAGED_NEXT_PARAMETERS = Type.Object({
   price_text: USD_PRICE,
   is_family_product: Type.Literal(true),
   family_display_mode: Type.Literal("paged_next", {
-    description: "详情页底部出现中文分页控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或继续点击“下个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。",
+    description: "详情页底部出现中文“上个”“上一个”“下个”“下一个”控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或“上一个”，也禁止继续点击“下个”或“下一个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。",
   }),
   family_collection_complete: Type.Optional(Type.Boolean({
-    description: "Set true when this call records or reaffirms the final visible member and every visible family member has been inspected. Page dots showing the last page, or a next action that would return to any seen member, mean the current member is final. This hard-stops traversal; never click previous/next to revisit a seen member for proof.",
+    description: "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。",
   })),
 }, { additionalProperties: false });
 
@@ -147,7 +150,7 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
   RECORDING_ALL_VISIBLE_PARAMETERS,
   RECORDING_PAGED_NEXT_PARAMETERS,
 ], {
-  description: "Choose from the whole current detail image. Visible USD options together use all_visible and include every option once. Paged controls, grouped arrows, or page dots use paged_next: record each USD page and skip gold/free pages. Page dots showing the last page, or a next action that would revisit any seen member, make the current page final: set family_collection_complete=true now so the backend commits and the detail closes immediately. Never click previous or next to revisit a seen page as completion proof. Only one USD offer with no uncollected variants is ordinary. If layout is unclear, refresh and inspect rather than bypassing family collection.",
+  description: "根据当前整张详情页选择录入分支。同屏可见多个 USD 选项时使用 all_visible，并把每个选项恰好提交一次。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时使用 paged_next：逐页记录 USD 成员，跳过金币或免费页。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员时，当前页就是最后页：立刻设置 family_collection_complete=true，让后端提交并关闭详情。禁止用“上个”“上一个”“下个”或“下一个”回访已见页面来证明闭环。只有一个 USD 商品且没有未收集变体时才属于普通商品。布局不清楚时刷新后继续核对，不能绕过家族录入。",
 });
 
 const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });

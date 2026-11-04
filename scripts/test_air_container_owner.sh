@@ -16,7 +16,9 @@ done
 
 for retired in \
   "$ROOT/deploy/systemd/alyx-worker.service" \
-  "$ROOT/deploy/wsl/start_alyx_worker.sh"; do
+  "$ROOT/deploy/wsl/start_alyx_worker.sh" \
+  "$ROOT/scripts/windows_runner_broker.py" \
+  "$ROOT/scripts/steam_wotb_windows_runner_host.py"; do
   [[ ! -e "$retired" ]] || { echo "retired Worker deployment remains: $retired" >&2; exit 1; }
 done
 
@@ -27,6 +29,7 @@ grep -Fq 'ALYX_INGRESS_PORT: 18910' "$ROOT/compose.yaml"
 grep -Fq 'ALYX_MCP_PORT: 18911' "$ROOT/compose.yaml"
 [[ "$(awk '/^services:/{inside=1;next} inside && /^[^ ]/{inside=0} inside && /^  [a-zA-Z0-9_-]+:$/{count++} END{print count+0}' "$ROOT/compose.yaml")" -eq 1 ]]
 ! grep -Eq "worker:|${retired_reconciler}|${retired_port}" "$ROOT/compose.yaml"
+! grep -Eq 'ALYX_WINDOWS_RUNTIME_ROOT|ALYX_RUNNER_REQUEST_ROOT|host-runtime|host-runner' "$ROOT/compose.yaml"
 
 for script in "$ROOT/scripts/restart.sh" "$ROOT/scripts/status.sh"; do
   grep -Fq 'docker compose' "$script"

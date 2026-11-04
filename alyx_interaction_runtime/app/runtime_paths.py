@@ -40,14 +40,6 @@ def artifact_root() -> Path:
     return storage_root('ALYX_ARTIFACT_ROOT', 'artifacts')
 
 
-def windows_runtime_root() -> Path:
-    return storage_root('ALYX_WINDOWS_RUNTIME_ROOT', 'host-runtime')
-
-
-def runner_request_root() -> Path:
-    return storage_root('ALYX_RUNNER_REQUEST_ROOT', 'host-runner/requests')
-
-
 def qqbot_config_path() -> Path | None:
     """Resolve the sole explicit QQBot configuration override."""
     configured = str(os.getenv('ALYX_QQBOT_CONFIG_PATH') or '').strip()

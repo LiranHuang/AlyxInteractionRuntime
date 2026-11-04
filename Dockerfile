@@ -22,7 +22,7 @@ COPY . ./
 RUN sed -i 's/\r$//' /opt/alyx/deploy/docker/entrypoint.sh \
     && chmod 0755 /opt/alyx/deploy/docker/entrypoint.sh \
     && useradd --create-home --uid 10001 air \
-    && mkdir -p /opt/alyx/runtime /opt/alyx/openclaw /opt/alyx/host-runtime /var/lib/alyx/state /var/lib/alyx/hot /var/lib/alyx/media /var/lib/alyx/artifacts /var/lib/alyx/host-runner/requests /var/log/alyx/service /var/log/alyx/audit \
+    && mkdir -p /opt/alyx/runtime /opt/alyx/openclaw /var/lib/alyx/state /var/lib/alyx/hot /var/lib/alyx/media /var/lib/alyx/artifacts /var/log/alyx/service /var/log/alyx/audit \
     && chown -R air:air /opt/alyx /var/lib/alyx /var/log/alyx
 
 USER air

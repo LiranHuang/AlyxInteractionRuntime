@@ -390,12 +390,19 @@ def ocr_text(image, *, psm: int = 6) -> str:
     except Exception:
         pass
 
+    # RapidOCR is the repository's declared, Windows-native OCR dependency.
+    # Keep this inside the canonical OCR owner so server verification and all
+    # callers share one strict text source without a WSL executable fallback.
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        rows, _elapsed = RapidOCR()(image)
+        text = "\n".join(str(row[1]).strip() for row in (rows or []) if len(row) > 1 and str(row[1]).strip())
+        if text:
+            return text
+    except Exception:
+        pass
+
     commands: list[list[str]] = []
-    if platform.system().lower() == "windows":
-        for candidate in ("wsl.exe", "wsl"):
-            if shutil.which(candidate):
-                commands.append([candidate, "tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", str(psm)])
-                break
     if shutil.which("tesseract"):
         commands.append(["tesseract", "stdin", "stdout", "-l", "chi_sim+eng", "--psm", str(psm)])
     if not commands:
@@ -513,14 +520,53 @@ def detect_login_selected_server(image) -> dict[str, object]:
         for text in attempt_text.splitlines():
             compact = "".join(text.split())
             label = next((item for item in ("服务器", "服務器") if item in compact), "")
-            if not label:
+            if label:
+                suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
+                anchored.append((text.strip(), suffix))
                 continue
-            suffix = compact.split(label, 1)[1].lstrip(":：﹕;；")
-            anchored.append((text.strip(), suffix))
+            # RapidOCR may split the native small-window status into an
+            # anchored label line followed by the selected region line.
+            if anchored and not anchored[-1][1] and compact:
+                label_text, _empty = anchored[-1]
+                anchored[-1] = (f"{label_text} {text.strip()}", compact)
+            elif compact in ("服务器", "服務器"):
+                anchored.append((text.strip(), ""))
         if anchored:
             break
     raw_text = "\n".join(text for text in raw_texts if text)
     if not anchored:
+        # The current native Windows client build does not render a server
+        # status line on the credential form. Its keyed device state is the
+        # authoritative UI selection persisted by that same client. Parse the
+        # exact length-prefixed Region record and accept only one known value;
+        # never infer a region from locale, cache filenames, or defaults.
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            device_state_path = Path(local_app_data) / "wotblitz" / "DAVAProject" / "cache" / "device_data.dat"
+            try:
+                device_state = device_state_path.read_bytes()
+                marker = b"Region\x04"
+                marker_index = device_state.find(marker)
+                if marker_index >= 0 and device_state.find(marker, marker_index + len(marker)) < 0:
+                    length_offset = marker_index + len(marker)
+                    value_length = int.from_bytes(device_state[length_offset:length_offset + 4], "little")
+                    value_offset = length_offset + 4
+                    value = device_state[value_offset:value_offset + value_length].decode("ascii", errors="strict")
+                    native_aliases = {"Asia": "asia", "Europe": "eu", "NorthAmerica": "na"}
+                    native_server = native_aliases.get(value, "")
+                    if native_server and value_offset + value_length <= len(device_state):
+                        width, height = image.size
+                        return {
+                            "server": native_server,
+                            "status": "ready",
+                            "server_click_point": [round(width * 0.535), round(height * 0.926)],
+                            "method": "native_client_region_state",
+                            "ocr_text": raw_text,
+                            "native_region": value,
+                            "native_state_path": str(device_state_path),
+                        }
+            except (OSError, UnicodeError, ValueError):
+                pass
         return {
             "server": "",
             "status": "line_missing",
@@ -1086,7 +1132,7 @@ def detect_red_input_boxes(image) -> list[Rect]:
 
 def detect_dark_input_boxes(image) -> list[Rect]:
     width, height = image.size
-    roi = (int(width * 0.20), int(height * 0.35), int(width * 0.82), int(height * 0.68))
+    roi = (int(width * 0.20), int(height * 0.35), int(width * 0.99), int(height * 0.68))
     min_box_width = max(180, int(width * 0.12))
 
     def is_input_dark(rgb: tuple[int, int, int]) -> bool:
@@ -1122,7 +1168,7 @@ def detect_dark_input_boxes(image) -> list[Rect]:
 
 def detect_login_button(image) -> Rect | None:
     width, height = image.size
-    roi = (int(width * 0.20), int(height * 0.45), int(width * 0.82), int(height * 0.78))
+    roi = (int(width * 0.20), int(height * 0.45), int(width * 0.99), int(height * 0.78))
     min_button_width = max(180, int(width * 0.12))
 
     def is_login_green(rgb: tuple[int, int, int]) -> bool:
@@ -1289,11 +1335,10 @@ def has_top_left_back_arrow(image) -> bool:
 
 def looks_like_login_form_shell(image) -> bool:
     try:
-        button = detect_login_button(image)
-        fields = detect_dark_input_boxes(image)
+        detect_login_controls(image)
     except Exception:
         return False
-    return button is not None and len(fields) >= 2
+    return True
 
 
 def press_ctrl_a() -> None:
@@ -1652,10 +1697,12 @@ def wait_for_login_controls(
         try:
             hwnd = focus_window(title_keyword)
             image = capture_window_image(hwnd)
-            if has_top_right_green_shop_cart(image):
+            if has_top_right_green_shop_cart(image) and top_left_glyph(image) != "back_arrow":
                 return hwnd, image, None, None
             try:
                 controls = detect_login_controls(image)
+                if not looks_like_login_form_shell(image):
+                    return hwnd, image, None, None
                 if not target:
                     return hwnd, image, controls, None
                 attempts += 1

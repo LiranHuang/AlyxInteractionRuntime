@@ -27,7 +27,6 @@ def _write_instance(root: Path, *, self_id: str, mock_host: str) -> Path:
     for directory in (
         runtime, openclaw, root / 'state', root / 'hot', root / 'artifacts',
         root / 'logs' / 'service', root / 'logs' / 'audit', root / 'media',
-        root / 'host-runtime' / 'smoke', root / 'host-runner' / 'requests',
     ):
         directory.mkdir(parents=True)
     (runtime / 'alyx-runtime.runtime-config.yaml').write_text(
@@ -98,8 +97,6 @@ def _launch(name: str, root: Path, *, network: str) -> None:
         '--mount', _mount(root / 'logs' / 'audit', '/var/log/alyx/audit'),
         '--mount', _mount(root / 'media', '/var/lib/alyx/media'),
         '--mount', _mount(root / 'artifacts', '/var/lib/alyx/artifacts'),
-        '--mount', _mount(root / 'host-runtime' / 'smoke', '/opt/alyx/host-runtime', readonly=True),
-        '--mount', _mount(root / 'host-runner' / 'requests', '/var/lib/alyx/host-runner/requests'),
         '-e', 'ALYX_RUNTIME_ROOT=/opt/alyx/runtime',
         '-e', 'ALYX_INBOUND_ADAPTER=snowluma',
         '-e', f'ALYX_INSTANCE={name}',
@@ -113,8 +110,6 @@ def _launch(name: str, root: Path, *, network: str) -> None:
         '-e', 'ALYX_AUDIT_ROOT=/var/log/alyx/audit',
         '-e', 'ALYX_AUDIT_PATH=/var/log/alyx/audit/audit.jsonl',
         '-e', 'ALYX_ARTIFACT_ROOT=/var/lib/alyx/artifacts',
-        '-e', 'ALYX_WINDOWS_RUNTIME_ROOT=/opt/alyx/host-runtime',
-        '-e', 'ALYX_RUNNER_REQUEST_ROOT=/var/lib/alyx/host-runner/requests',
         '-e', 'OPENCLAW_CONFIG_PATH=/opt/alyx/openclaw/openclaw.json',
         '-e', 'OPENCLAW_BIN=/usr/local/bin/openclaw',
         '-p', '127.0.0.1::18910',
@@ -546,8 +541,7 @@ def main() -> None:
             for destination in (
                 '/opt/alyx/runtime', '/opt/alyx/openclaw', '/var/lib/alyx/state',
                 '/var/lib/alyx/hot', '/var/log/alyx/service', '/var/log/alyx/audit',
-                '/var/lib/alyx/media', '/var/lib/alyx/artifacts', '/opt/alyx/host-runtime',
-                '/var/lib/alyx/host-runner/requests',
+                '/var/lib/alyx/media', '/var/lib/alyx/artifacts',
             ):
                 assert alpha_mounts[destination] != beta_mounts[destination]
     except Exception as exc:
