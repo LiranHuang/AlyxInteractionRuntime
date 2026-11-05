@@ -326,11 +326,67 @@ def write_agent_review_packet(
 
 
 def capture_window_image(hwnd: int):
+    """Capture the window surface even when this worker cannot own foreground.
+
+    A DSH child process is not always permitted to take Windows foreground.
+    Desktop ImageGrab would then capture whichever window overlaps the game and
+    make an authenticated shop page look like an unknown login frame.  Use the
+    window-owned PrintWindow surface first; screen capture is only a compatibility
+    fallback when that API is unavailable.
+    """
+    import ctypes
     import win32gui
-    from PIL import ImageGrab
+    import win32ui
+    from PIL import Image, ImageGrab
 
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    return ImageGrab.grab(bbox=(left, top, right, bottom)).convert("RGB")
+    width, height = right - left, bottom - top
+    window_dc_handle = 0
+    source_dc = memory_dc = bitmap = None
+    try:
+        window_dc_handle = win32gui.GetWindowDC(hwnd)
+        source_dc = win32ui.CreateDCFromHandle(window_dc_handle)
+        memory_dc = source_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(source_dc, width, height)
+        memory_dc.SelectObject(bitmap)
+        rendered = ctypes.windll.user32.PrintWindow(hwnd, memory_dc.GetSafeHdc(), 0x00000002)
+        if rendered != 1:
+            raise RuntimeError("print_window_failed")
+        info = bitmap.GetInfo()
+        bits = bitmap.GetBitmapBits(True)
+        return Image.frombuffer(
+            "RGB",
+            (info["bmWidth"], info["bmHeight"]),
+            bits,
+            "raw",
+            "BGRX",
+            0,
+            1,
+        ).copy()
+    except Exception:
+        return ImageGrab.grab(bbox=(left, top, right, bottom)).convert("RGB")
+    finally:
+        if bitmap is not None:
+            try:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            except Exception:
+                pass
+        if memory_dc is not None:
+            try:
+                memory_dc.DeleteDC()
+            except Exception:
+                pass
+        if source_dc is not None:
+            try:
+                source_dc.DeleteDC()
+            except Exception:
+                pass
+        if window_dc_handle:
+            try:
+                win32gui.ReleaseDC(hwnd, window_dc_handle)
+            except Exception:
+                pass
 
 
 def normalize_server(value: str | None) -> str:
@@ -1333,12 +1389,95 @@ def has_top_left_back_arrow(image) -> bool:
     return top_left_glyph(image) == "back_arrow"
 
 
+def has_authenticated_left_navigation_rail(image) -> bool:
+    """Detect the persistent in-game category rail without OCR.
+
+    The credential and server-selection shells may also expose a top-left back
+    arrow, so the arrow alone is not authentication evidence.  In the native
+    client the authenticated shop/garage shell also has a full-height neutral
+    navigation rail separated from the darker content pane.  Requiring that
+    structure keeps the login boundary fail-closed while allowing a scan to
+    start from a nested shop category.
+    """
+    width, height = image.size
+    if width < 400 or height < 300:
+        return False
+
+    rgb = image.convert("RGB")
+    rail_x1 = max(1, round(width * 0.10))
+    content_x0 = min(width - 2, round(width * 0.14))
+    content_x1 = min(width - 1, round(width * 0.26))
+    pale_rail_bands = 0
+    icon_rail_bands = 0
+    band_count = 8
+    y_start = 0.10
+    band_height = 0.105
+
+    for index in range(band_count):
+        y0 = round(height * (y_start + index * band_height))
+        y1 = min(height, round(height * (y_start + (index + 1) * band_height)))
+        if y1 <= y0:
+            continue
+        rail_pixels = list(rgb.crop((0, y0, rail_x1, y1)).getdata())
+        content_pixels = list(rgb.crop((content_x0, y0, content_x1, y1)).getdata())
+        if not rail_pixels or not content_pixels:
+            continue
+
+        def neutral_bright_ratio(pixels) -> float:
+            count = sum(
+                1
+                for red, green, blue in pixels
+                if min(red, green, blue) >= 150
+                and max(red, green, blue) - min(red, green, blue) <= 50
+            )
+            return count / len(pixels)
+
+        rail_ratio = neutral_bright_ratio(rail_pixels)
+        content_ratio = neutral_bright_ratio(content_pixels)
+        rail_luma = sum((red + green + blue) / 3 for red, green, blue in rail_pixels) / len(rail_pixels)
+        content_luma = sum((red + green + blue) / 3 for red, green, blue in content_pixels) / len(content_pixels)
+        if rail_ratio >= 0.78 and content_ratio <= 0.45 and rail_luma >= content_luma + 45:
+            pale_rail_bands += 1
+
+        icon_pixels = list(rgb.crop((round(width * 0.02), y0, round(width * 0.08), y1)).getdata())
+        icon_ratio = sum(
+            1
+            for red, green, blue in icon_pixels
+            if min(red, green, blue) >= 190
+            and max(red, green, blue) - min(red, green, blue) <= 50
+        ) / len(icon_pixels)
+        content_icon_ratio = sum(
+            1
+            for red, green, blue in content_pixels
+            if min(red, green, blue) >= 190
+            and max(red, green, blue) - min(red, green, blue) <= 50
+        ) / len(content_pixels)
+        if icon_ratio >= 0.055 and icon_ratio >= content_icon_ratio + 0.04:
+            icon_rail_bands += 1
+
+    return pale_rail_bands >= 6 or icon_rail_bands >= 6
+
+
 def looks_like_login_form_shell(image) -> bool:
     try:
         detect_login_controls(image)
     except Exception:
         return False
     return True
+
+
+def looks_like_authenticated_game_shell(image) -> bool:
+    """Return true only for visual structures that exist after authentication."""
+    if looks_like_login_form_shell(image):
+        return False
+    if has_top_right_green_shop_cart(image):
+        return True
+    if has_authenticated_left_navigation_rail(image):
+        return True
+    glyph = top_left_glyph(image)
+    if glyph == "close_x":
+        return True
+    return False
 
 
 def press_ctrl_a() -> None:
@@ -1697,7 +1836,7 @@ def wait_for_login_controls(
         try:
             hwnd = focus_window(title_keyword)
             image = capture_window_image(hwnd)
-            if has_top_right_green_shop_cart(image) and top_left_glyph(image) != "back_arrow":
+            if looks_like_authenticated_game_shell(image):
                 return hwnd, image, None, None
             try:
                 controls = detect_login_controls(image)
@@ -1744,9 +1883,7 @@ def wait_for_login_controls(
             if isinstance(exc, LoginServerReadyError):
                 raise
             try:
-                if "image" in locals() and has_top_right_green_shop_cart(image):
-                    return hwnd, image, None, None
-                if "image" in locals() and top_left_glyph(image) == "close_x" and not looks_like_login_form_shell(image):
+                if "image" in locals() and looks_like_authenticated_game_shell(image):
                     return hwnd, image, None, None
             except Exception:
                 pass

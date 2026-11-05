@@ -1001,6 +1001,87 @@ def test_login_once_waits_past_back_arrow_until_login_controls_appear() -> None:
     assert server_detection is None
 
 
+def test_login_once_accepts_authenticated_shop_back_arrow_with_left_navigation_rail() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f'PIL is required for this test: {exc}') from exc
+
+    image = Image.new("RGB", (1200, 900), (45, 45, 45))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 90, 120, 880], fill=(210, 215, 212))
+    draw.line([48, 74, 92, 74], fill=(245, 245, 245), width=5)
+    draw.line([48, 74, 68, 54], fill=(245, 245, 245), width=5)
+    draw.line([48, 74, 68, 94], fill=(245, 245, 245), width=5)
+
+    original_focus = login.focus_window
+    original_capture = login.capture_window_image
+    original_glyph = login.top_left_glyph
+    original_server = login.detect_login_selected_server
+    try:
+        login.focus_window = lambda _title: 123
+        login.capture_window_image = lambda _hwnd: image
+        login.top_left_glyph = lambda _image: "back_arrow"
+        login.detect_login_selected_server = lambda _image: (_ for _ in ()).throw(
+            AssertionError("an authenticated shop shell must not enter login server detection")
+        )
+        hwnd, captured, controls, server_detection = login.wait_for_login_controls(
+            "Blitz", 0, target_server="asia"
+        )
+    finally:
+        login.focus_window = original_focus
+        login.capture_window_image = original_capture
+        login.top_left_glyph = original_glyph
+        login.detect_login_selected_server = original_server
+
+    assert login.has_authenticated_left_navigation_rail(image) is True
+    assert hwnd == 123
+    assert captured is image
+    assert controls is None
+    assert server_detection is None
+
+
+def test_login_once_rejects_navigation_rail_as_authentication_when_login_form_exists() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f'PIL is required for this test: {exc}') from exc
+
+    image = Image.new("RGB", (1200, 900), (45, 45, 45))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 90, 120, 880], fill=(210, 215, 212))
+    draw.line([48, 74, 92, 74], fill=(245, 245, 245), width=5)
+    draw.line([48, 74, 68, 54], fill=(245, 245, 245), width=5)
+    draw.line([48, 74, 68, 94], fill=(245, 245, 245), width=5)
+    draw.rectangle([350, 360, 850, 430], fill=(35, 35, 35))
+    draw.rectangle([350, 460, 850, 530], fill=(35, 35, 35))
+    draw.rectangle([350, 590, 850, 660], fill=(20, 160, 20))
+
+    assert login.has_authenticated_left_navigation_rail(image) is True
+    assert login.looks_like_login_form_shell(image) is True
+    assert login.looks_like_authenticated_game_shell(image) is False
+
+
+def test_login_once_accepts_dark_repeated_authenticated_navigation_rail() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    try:
+        from PIL import Image, ImageDraw
+    except Exception as exc:
+        raise AssertionError(f'PIL is required for this test: {exc}') from exc
+
+    image = Image.new("RGB", (1200, 900), (45, 45, 45))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 70, 120, 890], fill=(65, 65, 65))
+    for index in range(8):
+        center_y = round(900 * (0.10 + index * 0.105 + 0.0525))
+        draw.rectangle([25, center_y - 18, 90, center_y + 18], fill=(235, 235, 235))
+
+    assert login.has_authenticated_left_navigation_rail(image) is True
+    assert login.looks_like_authenticated_game_shell(image) is True
+
+
 def test_login_once_click_relative_keeps_postmessage_when_setcursorpos_fails() -> None:
     login = load_script("steam_wotb_login_once.py")
     calls: list[tuple] = []
@@ -6223,6 +6304,27 @@ def test_strict_sku_validation_no_longer_owns_screen_step_candidates() -> None:
     candidates = runner.strict_step_screen_candidates()
 
     assert candidates == {}
+
+
+def test_strict_sku_validation_preflights_the_air_mcp_queue_owner(monkeypatch) -> None:
+    runner = load_script("qqma_recharge_strict_sku_validation.py")
+    calls: list[tuple[str, dict, int]] = []
+
+    def ready(tool: str, arguments: dict, *, timeout_seconds: int) -> dict:
+        calls.append((tool, dict(arguments), timeout_seconds))
+        return {"account_id": "2267236706", "account_ready": True}
+
+    monkeypatch.setattr(runner.air_mcp_client, "call_tool", ready)
+    assert runner.require_live_air_mcp()["account_id"] == "2267236706"
+    assert calls == [("air.runtime_status", {}, 12)]
+
+    monkeypatch.setattr(
+        runner.air_mcp_client,
+        "call_tool",
+        lambda *_args, **_kwargs: {"account_id": "", "account_ready": False},
+    )
+    with pytest.raises(RuntimeError, match="AIR MCP account identity is not ready"):
+        runner.require_live_air_mcp()
 
 
 def test_strict_sku_validation_runner_wait_loop_does_not_emit_watchdog_runs() -> None:

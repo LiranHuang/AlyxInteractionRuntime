@@ -30,25 +30,18 @@ from plugins.arsenal import arsenal_catalog_update_runner, qqma_recharge_dispatc
 from alyx_interaction_runtime.app import air_mcp, air_mcp_client, framework_bridge
 
 
-class _RecordingBridge:
-    def __init__(self) -> None:
-        self.calls: list[tuple[dict, dict]] = []
+def test_recharge_submission_uses_air_mcp_queue_owner() -> None:
+    calls: list[tuple[dict, dict]] = []
 
-    def submit_air_model_task(self, payload: dict, **kwargs) -> dict:
-        self.calls.append((dict(payload), dict(kwargs)))
+    def submit(payload: dict, **kwargs) -> dict:
+        calls.append((dict(payload), dict(kwargs)))
         return {'task_id': 'air-task-recharge-1', 'status': {'state': 'pending'}}
 
-
-def test_recharge_submission_uses_injected_air_task_owner() -> None:
-    bridge = _RecordingBridge()
-    qqma_recharge_dispatcher.configure_framework_bridge(bridge)  # type: ignore[arg-type]
-    try:
+    with patch.object(qqma_recharge_dispatcher, 'submit_air_model_task_via_mcp', submit):
         result = qqma_recharge_dispatcher._submit_to_recharge_session(
             'recharge task', operator_user_id='20002', source_order_id='order-1',
             source_facts=[{'path': str(_OPENCLAW)}],
         )
-    finally:
-        qqma_recharge_dispatcher.configure_framework_bridge(None)
     expected_session_key = qqma_recharge_dispatcher._recharge_session_key_for_order('order-1')
     assert result == {
         'submitted': True,
@@ -57,12 +50,14 @@ def test_recharge_submission_uses_injected_air_task_owner() -> None:
         'candidate_run_id': 'air-task-recharge-1',
         'reason': 'submitted_to_air_mcp',
     }
-    payload, route = bridge.calls[0]
+    payload, route = calls[0]
     assert payload['task_type'] == 'qqma_recharge_dispatch'
     assert 'persistent_submit_only' not in payload
     assert route['scene'] == 'private'
+    assert route['account_id'] == ''
     assert route['session_id'] == expected_session_key
     assert route['message_id'] == payload['idempotency_key']
+    assert route['timeout_seconds'] == 8
     assert payload['source_order_id'] == 'order-1'
     assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-1') == expected_session_key
     assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-2') != expected_session_key

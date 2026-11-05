@@ -370,7 +370,6 @@
           "initialize",
           "waiting",
           "coordinate_click",
-          "open_product_detail",
           "scroll_store",
           "category_complete",
           "category_unavailable",
@@ -391,16 +390,23 @@
         "anyOf": [
           {
             "type": "object",
-            "required": ["action", "reason"],
+            "required": [
+              "action",
+              "reason"
+            ],
             "properties": {
-              "action": {"type": "string", "const": "initialize"},
+              "action": {
+                "type": "string",
+                "const": "initialize"
+              },
               "reason": {
                 "type": "string",
                 "minLength": 1,
-                "description": "State that Windows must initialize this fresh catalog run and return its first current-frame evidence."
+                "description": "首个且仅首个军火库动作。此时还没有可供判断的游戏截图；调用后由 Windows 登录并返回第一张当前帧。waiting 不能代替 initialize。"
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "军火库扫描的强制首动作。不得携带 page_type、grid_cell 或任何截图判断字段。"
           },
           {
             "type": "object",
@@ -552,14 +558,13 @@
               "action",
               "page_type",
               "grid_cell",
-              "product_title",
-              "price_text",
+              "click_subject",
               "reason"
             ],
             "properties": {
               "action": {
                 "type": "string",
-                "const": "open_product_detail"
+                "const": "coordinate_click"
               },
               "page_type": {
                 "type": "string",
@@ -570,23 +575,39 @@
                 "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
                 "description": "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination."
               },
-              "product_title": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Title above the selected card artwork in the newest same-frame grid image."
-              },
-              "price_text": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^\\$[0-9]+\\.[0-9]{2}$"
-                  },
-                  {
-                    "type": "string",
-                    "const": ""
-                  }
+              "click_subject": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "product_title",
+                  "price_text"
                 ],
-                "description": "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Normally submit the exact USD price. Empty is accepted only when the backend ledger has bound a standalone purchase-count marker such as 1/2 to this exact title/card; the backend rejects every other empty price. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped unless the bound purchase-count marker requires detail verification. If the price or currency is clipped, offscreen, or ambiguous without such a backend marker, use scroll_store or reframe; do not open."
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "product_card"
+                  },
+                  "product_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Title above the selected card artwork in the newest same-frame grid image."
+                  },
+                  "price_text": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\$[0-9]+\\.[0-9]{2}$"
+                      },
+                      {
+                        "type": "string",
+                        "const": ""
+                      }
+                    ],
+                    "description": "Exact same-card visible USD price. Empty is accepted only for a backend-bound standalone purchase-count marker."
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Attach only for a physical shop product card. Ordinary controls and family navigation must omit click_subject."
               },
               "reason": {
                 "type": "string",
@@ -595,7 +616,7 @@
               }
             },
             "additionalProperties": false,
-            "description": "Open one physical product card only after price_text has same-frame USD evidence, except when the backend ledger explicitly requires detail verification for a bound standalone purchase-count marker. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label alone does not make a previously inspected gold-only family a new USD offer; only the backend-bound marker obligation authorizes the empty-price exception."
+            "description": "Click one physical product card through coordinate_click. click_subject is model-authored product provenance, not a second executor action. Bind its title, price and grid_cell to the same card."
           },
           {
             "type": "object",
@@ -793,10 +814,13 @@
                   "action",
                   "page_type",
                   "product_title",
-                  "remaining_delist_time",
                   "reason",
-                  "price_text",
-                  "is_family_product"
+                  "recording_structure",
+                  "layout_evidence",
+                  "family_title",
+                  "family_base_title",
+                  "family_members",
+                  "price_text"
                 ],
                 "properties": {
                   "action": {
@@ -804,14 +828,22 @@
                     "const": "recording_product"
                   },
                   "page_type": {
-                    "type": "string",
-                    "const": "product_detail_page",
-                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "product_detail_page"
+                      },
+                      {
+                        "type": "string",
+                        "const": "push_product_page"
+                      }
+                    ],
+                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
                   },
                   "product_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Exact current-detail title; never copy an entry-card title."
+                    "description": "当前详情页标题中的精确已选子商品名，例如“黑箱子 x2”。禁止用派生的“系列”名称替代。"
                   },
                   "labels": {
                     "type": "array",
@@ -836,76 +868,64 @@
                     "minLength": 1,
                     "description": "Concise current-detail evidence for this recording."
                   },
-                  "price_text": {
+                  "recording_structure": {
                     "type": "string",
-                    "pattern": "\\$",
-                    "description": "Exact visible USD price."
+                    "const": "all_visible_family",
+                    "description": "同屏可见两个及以上 USD 数量/组选项时必须使用。详情标题只代表当前选中的子商品，不能因此降级为普通商品。该字段是唯一的商品结构判决。"
                   },
-                  "is_family_product": {
-                    "type": "boolean",
-                    "const": false
-                  }
-                },
-                "additionalProperties": false
-              },
-              {
-                "type": "object",
-                "required": [
-                  "action",
-                  "page_type",
-                  "product_title",
-                  "remaining_delist_time",
-                  "reason",
-                  "is_family_product",
-                  "family_display_mode",
-                  "family_members"
-                ],
-                "properties": {
-                  "action": {
-                    "type": "string",
-                    "const": "recording_product"
+                  "layout_evidence": {
+                    "type": "object",
+                    "required": [
+                      "visible_usd_options",
+                      "visible_family_controls"
+                    ],
+                    "properties": {
+                      "visible_usd_options": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "title",
+                            "price_text"
+                          ],
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "price_text": {
+                              "type": "string",
+                              "pattern": "\\$",
+                              "description": "Exact visible USD price."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "minItems": 2,
+                        "description": "当前详情页同屏可见的全部 USD 选项。X2/X5/X10 等数量按钮各自配有 USD 价格时，它们就是同一家族的子商品；用共享基础名称加每个可见数量生成子商品标题。该集合必须与 family_members 完全一致。"
+                      },
+                      "visible_family_controls": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "maxItems": 0,
+                        "description": "必须为空。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family。"
+                      }
+                    },
+                    "additionalProperties": false
                   },
-                  "page_type": {
-                    "type": "string",
-                    "const": "product_detail_page",
-                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
-                  },
-                  "product_title": {
+                  "family_title": {
                     "type": "string",
                     "minLength": 1,
                     "pattern": "系列\\s*$",
-                    "description": "Family label derived from the visible shared product name plus 系列, without the selected quantity suffix. The screen need not literally show 系列; member titles and USD prices must remain visible facts."
+                    "description": "目录家族名：family_base_title 加“系列”，例如“黑箱子系列”。它不是当前画面的已选子商品标题。"
                   },
-                  "labels": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "Visible labels/tags on the detail page."
-                  },
-                  "contents": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
-                  },
-                  "remaining_delist_time": {
-                    "type": "string",
-                    "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
-                  },
-                  "reason": {
+                  "family_base_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Concise current-detail evidence for this recording."
-                  },
-                  "is_family_product": {
-                    "type": "boolean",
-                    "const": true
-                  },
-                  "family_display_mode": {
-                    "type": "string",
-                    "const": "all_visible"
+                    "pattern": "^(?!.*系列\\s*$).+$",
+                    "description": "全部可见子商品去掉数量/组选项后缀后共有的基础名称，例如“黑箱子”。这里禁止附加“系列”；每个 family_members.title 都必须以该名称开头并带非空子项后缀。"
                   },
                   "family_members": {
                     "type": "array",
@@ -947,8 +967,8 @@
                       },
                       "additionalProperties": false
                     },
-                    "minItems": 1,
-                    "description": "Every currently visible family member, each with an exact title and USD price."
+                    "minItems": 2,
+                    "description": "提交当前画面里同时可见的全部同一家族子商品；每个子商品都必须用共享基础名称加各自可见数量/组选项形成准确标题，并记录各自 USD 价格。"
                   },
                   "price_text": {
                     "type": "string",
@@ -966,9 +986,9 @@
                   "product_title",
                   "remaining_delist_time",
                   "reason",
-                  "price_text",
-                  "is_family_product",
-                  "family_display_mode"
+                  "recording_structure",
+                  "layout_evidence",
+                  "price_text"
                 ],
                 "properties": {
                   "action": {
@@ -976,9 +996,17 @@
                     "const": "recording_product"
                   },
                   "page_type": {
-                    "type": "string",
-                    "const": "product_detail_page",
-                    "description": "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value."
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "product_detail_page"
+                      },
+                      {
+                        "type": "string",
+                        "const": "push_product_page"
+                      }
+                    ],
+                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
                   },
                   "product_title": {
                     "type": "string",
@@ -1008,29 +1036,207 @@
                     "minLength": 1,
                     "description": "Concise current-detail evidence for this recording."
                   },
+                  "recording_structure": {
+                    "type": "string",
+                    "const": "paged_family",
+                    "description": "出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须使用。逐页记录同一家族成员；该字段是唯一的商品结构判决。"
+                  },
+                  "layout_evidence": {
+                    "type": "object",
+                    "required": [
+                      "visible_usd_options",
+                      "visible_family_controls"
+                    ],
+                    "properties": {
+                      "visible_usd_options": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "title",
+                            "price_text"
+                          ],
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "price_text": {
+                              "type": "string",
+                              "pattern": "\\$",
+                              "description": "Exact visible USD price."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "minItems": 1,
+                        "description": "当前家族页可见的全部 USD 选项，必须包含本次 product_title 与 price_text。"
+                      },
+                      "visible_family_controls": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "const": "上个"
+                            },
+                            {
+                              "type": "string",
+                              "const": "上一个"
+                            },
+                            {
+                              "type": "string",
+                              "const": "下个"
+                            },
+                            {
+                              "type": "string",
+                              "const": "下一个"
+                            },
+                            {
+                              "type": "string",
+                              "const": "同组箭头"
+                            },
+                            {
+                              "type": "string",
+                              "const": "页码圆点"
+                            }
+                          ]
+                        },
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "description": "逐项抄录当前详情页可见的家族导航语义。这些控件使 paged_family 成为唯一合法结构。"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "price_text": {
                     "type": "string",
                     "pattern": "\\$",
                     "description": "Exact visible USD price."
                   },
-                  "is_family_product": {
-                    "type": "boolean",
-                    "const": true
-                  },
-                  "family_display_mode": {
-                    "type": "string",
-                    "const": "paged_next",
-                    "description": "详情页底部出现中文分页控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或继续点击“下个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。"
-                  },
                   "family_collection_complete": {
                     "type": "boolean",
-                    "description": "Set true when this call records or reaffirms the final visible member and every visible family member has been inspected. Page dots showing the last page, or a next action that would return to any seen member, mean the current member is final. This hard-stops traversal; never click previous/next to revisit a seen member for proof."
+                    "description": "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "page_type",
+                  "product_title",
+                  "remaining_delist_time",
+                  "reason",
+                  "recording_structure",
+                  "layout_evidence",
+                  "price_text"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "recording_product"
+                  },
+                  "page_type": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "product_detail_page"
+                      },
+                      {
+                        "type": "string",
+                        "const": "push_product_page"
+                      }
+                    ],
+                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
+                  },
+                  "product_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact current-detail title; never copy an entry-card title."
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Visible labels/tags on the detail page."
+                  },
+                  "contents": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers."
+                  },
+                  "remaining_delist_time": {
+                    "type": "string",
+                    "description": "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Concise current-detail evidence for this recording."
+                  },
+                  "recording_structure": {
+                    "type": "string",
+                    "const": "single_product",
+                    "description": "仅当整张详情页恰好只有一个 USD 选项，且没有家族分页控件时使用。该字段是唯一的商品结构判决；不要再提交 is_family_product 或 family_display_mode。"
+                  },
+                  "layout_evidence": {
+                    "type": "object",
+                    "required": [
+                      "visible_usd_options",
+                      "visible_family_controls"
+                    ],
+                    "properties": {
+                      "visible_usd_options": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "title",
+                            "price_text"
+                          ],
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "price_text": {
+                              "type": "string",
+                              "pattern": "\\$",
+                              "description": "Exact visible USD price."
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "minItems": 1,
+                        "maxItems": 1,
+                        "description": "当前整张详情页唯一可见的 USD 选项，标题和价格必须分别等于 product_title、price_text。若同屏可见两个及以上 USD 选项，禁止选择 single_product。"
+                      },
+                      "visible_family_controls": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "maxItems": 0,
+                        "description": "必须为空。只要出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点，就禁止选择 single_product。"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "price_text": {
+                    "type": "string",
+                    "pattern": "\\$",
+                    "description": "Exact visible USD price."
                   }
                 },
                 "additionalProperties": false
               }
             ],
-            "description": "Choose from the whole current detail image. Visible USD options together use all_visible and include every option once. Paged controls, grouped arrows, or page dots use paged_next: record each USD page and skip gold/free pages. Page dots showing the last page, or a next action that would revisit any seen member, make the current page final: set family_collection_complete=true now so the backend commits and the detail closes immediately. Never click previous or next to revisit a seen page as completion proof. Only one USD offer with no uncollected variants is ordinary. If layout is unclear, refresh and inspect rather than bypassing family collection."
+            "description": "先根据当前整张详情页确定唯一 recording_structure，再填写该分支。不要单独判断或提交 is_family_product/family_display_mode：后端只从 recording_structure 派生它们。同屏可见多个 USD 价格或 X2/X5/X10 等数量按钮时必须选择 all_visible_family，并把同一共享基础名称下的每个选项恰好提交一次；详情标题只代表当前选中的子商品。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family，逐页记录 USD 成员并跳过金币或免费页。只有一个 USD 商品且没有任何家族控件时才选择 single_product。布局不清楚时刷新后继续核对，不能绕过家族录入。"
           },
           {
             "type": "object",

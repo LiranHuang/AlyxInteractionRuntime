@@ -4,7 +4,7 @@ export declare const RECHARGE_PAGE_TYPES: readonly ["garage_page", "lobby_page",
 export type RechargePageType = ArsenalPageType;
 export declare const RECHARGE_ACTIONS: readonly ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"];
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
-export declare const ARSENAL_CATALOG_ACTIONS: readonly ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"];
+export declare const ARSENAL_CATALOG_ACTIONS: readonly ["initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"];
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
 export type ArsenalCommonActionReason = {
     reason: string;
@@ -52,23 +52,36 @@ export type ArsenalCatalogFamilyMember = {
     labels?: string[];
     remaining_delist_time: string;
 };
+export type ArsenalCatalogLayoutEvidence = {
+    visible_usd_options: Array<{
+        title: string;
+        price_text: string;
+    }>;
+    visible_family_controls: Array<"上个" | "上一个" | "下个" | "下一个" | "同组箭头" | "页码圆点">;
+};
 export type ArsenalCatalogSourceCategory = "活动优惠" | "当红爆款" | "优惠" | "坦克" | "集装箱" | "activity_offer" | "hot" | "discount" | "tank" | "container";
 export type ArsenalCatalogBoundaryStatus = "bottom" | "end_of_results" | "duplicate_page" | "next_category_visible" | "bottom_or_repeated_screen" | "repeated_screen";
 export type ArsenalCatalogNonNextBoundaryStatus = Exclude<ArsenalCatalogBoundaryStatus, "next_category_visible">;
 type ArsenalCatalogDetailFacts = {
-    page_type: "product_detail_page";
+    page_type: "product_detail_page" | "push_product_page";
     product_title: string;
     labels?: string[];
     contents?: string[];
     remaining_delist_time: string;
     reason: string;
+    layout_evidence: ArsenalCatalogLayoutEvidence;
 };
-export type ArsenalCatalogToolParams = ArsenalCommonWaiting | ArsenalCommonCoordinateClick | ArsenalCommonShopScroll | ArsenalCommonLogout | ({
-    action: "open_product_detail";
+export type ArsenalCatalogToolParams = ({
+    action: "initialize";
+} & ArsenalCommonActionReason) | ArsenalCommonWaiting | ArsenalCommonCoordinateClick | ArsenalCommonShopScroll | ArsenalCommonLogout | ({
+    action: "coordinate_click";
     page_type: "shop_page";
     grid_cell: string;
-    product_title: string;
-    price_text: string;
+    click_subject: {
+        kind: "product_card";
+        product_title: string;
+        price_text: string;
+    };
 } & ArsenalCommonActionReason) | ({
     action: "category_complete";
     source_category: ArsenalCatalogSourceCategory;
@@ -89,25 +102,27 @@ export type ArsenalCatalogToolParams = ArsenalCommonWaiting | ArsenalCommonCoord
     action: "abort_scan";
 } & ArsenalCommonActionReason) | ({
     action: "recording_product";
-    is_family_product: false;
+    recording_structure: "single_product";
     price_text: string;
 } & ArsenalCatalogDetailFacts) | ({
     action: "recording_product";
-    page_type: "product_detail_page";
-    is_family_product: true;
-    family_display_mode: "all_visible";
+    recording_structure: "all_visible_family";
+    page_type: "product_detail_page" | "push_product_page";
     product_title: string;
+    family_title: string;
+    family_base_title: string;
     family_members: ArsenalCatalogFamilyMember[];
-    price_text?: "";
+    price_text: "";
     labels?: string[];
     contents?: string[];
-    remaining_delist_time: string;
+    remaining_delist_time?: string;
     reason: string;
+    layout_evidence: ArsenalCatalogLayoutEvidence;
 }) | ({
     action: "recording_product";
-    is_family_product: true;
-    family_display_mode: "paged_next";
+    recording_structure: "paged_family";
     price_text: string;
+    family_collection_complete?: boolean;
 } & ArsenalCatalogDetailFacts);
 export type ArsenalCatalogToolPayload = ArsenalCatalogToolParams extends infer Param ? Param extends {
     action: ArsenalCatalogAction;

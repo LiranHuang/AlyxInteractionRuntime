@@ -40,6 +40,16 @@ const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
     description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
 });
 const ARSENAL_ACTION_REASON = Type.String({ minLength: 1, description: "Concise current-frame evidence for this action." });
+const ARSENAL_CATALOG_INITIALIZE_PARAMETERS = Type.Object({
+    action: Type.Literal("initialize"),
+    reason: Type.String({
+        minLength: 1,
+        description: "首个且仅首个军火库动作。此时还没有可供判断的游戏截图；调用后由 Windows 登录并返回第一张当前帧。waiting 不能代替 initialize。",
+    }),
+}, {
+    additionalProperties: false,
+    description: "军火库扫描的强制首动作。不得携带 page_type、grid_cell 或任何截图判断字段。",
+});
 const ARSENAL_GRID_CELL_DESCRIPTION = "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination.";
 const ARSENAL_GRID_CELL = Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: ARSENAL_GRID_CELL_DESCRIPTION });
 export const ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS = Type.Object({ action: Type.Literal("coordinate_click"), page_type: ARSENAL_PAGE_TYPE_PARAMETER, grid_cell: ARSENAL_GRID_CELL, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
@@ -84,10 +94,34 @@ const FAMILY_MEMBER_PARAMETERS = Type.Object({
 }, { additionalProperties: false });
 const USD_PRICE = Type.String({ pattern: "\\$", description: "Exact visible USD price." });
 const ALL_VISIBLE_PARENT_PRICE = Type.Literal("", { description: "Omit this parent price, or use empty string; member prices belong in family_members." });
+const VISIBLE_USD_OPTION = Type.Object({
+    title: Type.String({ minLength: 1 }),
+    price_text: USD_PRICE,
+}, { additionalProperties: false });
+const FAMILY_CONTROL = Type.Union([
+    Type.Literal("上个"), Type.Literal("上一个"), Type.Literal("下个"),
+    Type.Literal("下一个"), Type.Literal("同组箭头"), Type.Literal("页码圆点"),
+]);
+const ORDINARY_LAYOUT_EVIDENCE = Type.Object({
+    visible_usd_options: Type.Array(VISIBLE_USD_OPTION, { minItems: 1, maxItems: 1, description: "当前整张详情页唯一可见的 USD 选项，标题和价格必须分别等于 product_title、price_text。若同屏可见两个及以上 USD 选项，禁止选择 single_product。" }),
+    visible_family_controls: Type.Array(Type.String(), { maxItems: 0, description: "必须为空。只要出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点，就禁止选择 single_product。" }),
+}, { additionalProperties: false });
+const ALL_VISIBLE_LAYOUT_EVIDENCE = Type.Object({
+    visible_usd_options: Type.Array(VISIBLE_USD_OPTION, { minItems: 2, description: "当前详情页同屏可见的全部 USD 选项。X2/X5/X10 等数量按钮各自配有 USD 价格时，它们就是同一家族的子商品；用共享基础名称加每个可见数量生成子商品标题。该集合必须与 family_members 完全一致。" }),
+    visible_family_controls: Type.Array(Type.String(), { maxItems: 0, description: "必须为空。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family。" }),
+}, { additionalProperties: false });
+const PAGED_LAYOUT_EVIDENCE = Type.Object({
+    visible_usd_options: Type.Array(VISIBLE_USD_OPTION, { minItems: 1, description: "当前家族页可见的全部 USD 选项，必须包含本次 product_title 与 price_text。" }),
+    visible_family_controls: Type.Array(FAMILY_CONTROL, { minItems: 1, uniqueItems: true, description: "逐项抄录当前详情页可见的家族导航语义。这些控件使 paged_family 成为唯一合法结构。" }),
+}, { additionalProperties: false });
+const RECORDING_PAGE_TYPE = Type.Union([
+    Type.Literal("product_detail_page"),
+    Type.Literal("push_product_page"),
+], {
+    description: "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value.",
+});
 const DETAIL_FACTS = {
-    page_type: Type.Literal("product_detail_page", {
-        description: "Explicit model classification of the newest current detail image. Backend OCR and action intent cannot supply this value.",
-    }),
+    page_type: RECORDING_PAGE_TYPE,
     product_title: Type.String({
         minLength: 1,
         description: "Exact current-detail title; never copy an entry-card title.",
@@ -102,31 +136,41 @@ const DETAIL_FACTS = {
 const RECORDING_ORDINARY_PARAMETERS = Type.Object({
     action: Type.Literal("recording_product"),
     ...DETAIL_FACTS,
+    recording_structure: Type.Literal("single_product", {
+        description: "仅当整张详情页恰好只有一个 USD 选项，且没有家族分页控件时使用。该字段是唯一的商品结构判决；不要再提交 is_family_product 或 family_display_mode。",
+    }),
+    layout_evidence: ORDINARY_LAYOUT_EVIDENCE,
     price_text: USD_PRICE,
-    is_family_product: Type.Literal(false),
 }, {
     additionalProperties: false,
 });
 const RECORDING_ALL_VISIBLE_PARAMETERS = Type.Object({
     action: Type.Literal("recording_product"),
     ...DETAIL_FACTS,
-    product_title: Type.String({ minLength: 1, pattern: "系列\\s*$", description: "根据画面中可见的共用商品名生成系列名称：去掉当前数量后缀，再加上“系列”。画面不必真的出现“系列”二字，但每个子商品标题和 USD 价格都必须来自可见证据。" }),
-    is_family_product: Type.Literal(true),
-    family_display_mode: Type.Literal("all_visible"),
-    family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
-        minItems: 1,
-        description: "提交当前画面里同时可见的全部家族子商品；每个子商品都必须有准确标题和可见 USD 价格。",
+    // The parent is a catalog grouping, not another purchasable product. Every
+    // actual child still requires its own explicit timer/empty placeholder.
+    remaining_delist_time: Type.Optional(REMAINING_DELIST_TIME),
+    recording_structure: Type.Literal("all_visible_family", {
+        description: "同屏可见两个及以上 USD 数量/组选项时必须使用。详情标题只代表当前选中的子商品，不能因此降级为普通商品。该字段是唯一的商品结构判决。",
     }),
-    price_text: Type.Optional(ALL_VISIBLE_PARENT_PRICE),
+    layout_evidence: ALL_VISIBLE_LAYOUT_EVIDENCE,
+    product_title: Type.String({ minLength: 1, description: "当前详情页标题中的精确已选子商品名，例如“黑箱子 x2”。禁止用派生的“系列”名称替代。" }),
+    family_title: Type.String({ minLength: 1, pattern: "系列\\s*$", description: "目录家族名：family_base_title 加“系列”，例如“黑箱子系列”。它不是当前画面的已选子商品标题。" }),
+    family_base_title: Type.String({ minLength: 1, pattern: "^(?!.*系列\\s*$).+$", description: "全部可见子商品去掉数量/组选项后缀后共有的基础名称，例如“黑箱子”。这里禁止附加“系列”；每个 family_members.title 都必须以该名称开头并带非空子项后缀。" }),
+    family_members: Type.Array(FAMILY_MEMBER_PARAMETERS, {
+        minItems: 2,
+        description: "提交当前画面里同时可见的全部同一家族子商品；每个子商品都必须用共享基础名称加各自可见数量/组选项形成准确标题，并记录各自 USD 价格。",
+    }),
+    price_text: ALL_VISIBLE_PARENT_PRICE,
 }, { additionalProperties: false });
 const RECORDING_PAGED_NEXT_PARAMETERS = Type.Object({
     action: Type.Literal("recording_product"),
     ...DETAIL_FACTS,
-    price_text: USD_PRICE,
-    is_family_product: Type.Literal(true),
-    family_display_mode: Type.Literal("paged_next", {
-        description: "详情页底部出现中文“上个”“上一个”“下个”“下一个”控件、同组箭头或页码圆点时使用 paged_next。逐页记录每个可见 USD 成员，跳过金币或免费成员。页码圆点已表明当前处于最后一页，或继续前进只会回到已见成员时，当前成员就是最后成员：本次必须设置 family_collection_complete=true。后端随后原子提交全部已见成员，返回 recorded=true 后直接关闭详情。禁止点击“上个”或“上一个”，也禁止继续点击“下个”或“下一个”绕回已见成员来证明闭环。若最后成员此前已在当前同一帧记录，可在该帧重提它并设置完成标记。paged_next 禁止提交 family_members 或截图路径。",
+    recording_structure: Type.Literal("paged_family", {
+        description: "出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须使用。逐页记录同一家族成员；该字段是唯一的商品结构判决。",
     }),
+    layout_evidence: PAGED_LAYOUT_EVIDENCE,
+    price_text: USD_PRICE,
     family_collection_complete: Type.Optional(Type.Boolean({
         description: "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。",
     })),
@@ -134,26 +178,29 @@ const RECORDING_PAGED_NEXT_PARAMETERS = Type.Object({
 // This is the public recording_product schema and the exact branch embedded in
 // arsenal_catalog_action. No parallel fact-only schema can drift from it.
 export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
-    RECORDING_ORDINARY_PARAMETERS,
     RECORDING_ALL_VISIBLE_PARAMETERS,
     RECORDING_PAGED_NEXT_PARAMETERS,
+    RECORDING_ORDINARY_PARAMETERS,
 ], {
-    description: "根据当前整张详情页选择录入分支。同屏可见多个 USD 选项时使用 all_visible，并把每个选项恰好提交一次。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时使用 paged_next：逐页记录 USD 成员，跳过金币或免费页。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员时，当前页就是最后页：立刻设置 family_collection_complete=true，让后端提交并关闭详情。禁止用“上个”“上一个”“下个”或“下一个”回访已见页面来证明闭环。只有一个 USD 商品且没有未收集变体时才属于普通商品。布局不清楚时刷新后继续核对，不能绕过家族录入。",
+    description: "先根据当前整张详情页确定唯一 recording_structure，再填写该分支。不要单独判断或提交 is_family_product/family_display_mode：后端只从 recording_structure 派生它们。同屏可见多个 USD 价格或 X2/X5/X10 等数量按钮时必须选择 all_visible_family，并把同一共享基础名称下的每个选项恰好提交一次；详情标题只代表当前选中的子商品。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family，逐页记录 USD 成员并跳过金币或免费页。只有一个 USD 商品且没有任何家族控件时才选择 single_product。布局不清楚时刷新后继续核对，不能绕过家族录入。",
 });
 const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });
-const CATALOG_OPEN_PRODUCT_DETAIL = Type.Object({
-    action: Type.Literal("open_product_detail"),
+const CATALOG_PRODUCT_COORDINATE_CLICK = Type.Object({
+    action: Type.Literal("coordinate_click"),
     page_type: Type.Literal("shop_page"),
     grid_cell: ARSENAL_GRID_CELL,
-    product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
-    price_text: Type.Union([
-        Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$" }),
-        Type.Literal(""),
-    ], { description: "From this selected card's newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount: USD requires a visible $ or USD on that same card price line. Digits alone, a gold icon, a discount percentage, or a quantity never establish USD. Normally submit the exact USD price. Empty is accepted only when the backend ledger has bound a standalone purchase-count marker such as 1/2 to this exact title/card; the backend rejects every other empty price. Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess. Explicit gold/free/non-USD cards must be skipped unless the bound purchase-count marker requires detail verification. If the price or currency is clipped, offscreen, or ambiguous without such a backend marker, use scroll_store or reframe; do not open." }),
+    click_subject: Type.Object({
+        kind: Type.Literal("product_card"),
+        product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
+        price_text: Type.Union([
+            Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$" }),
+            Type.Literal(""),
+        ], { description: "Exact same-card visible USD price. Empty is accepted only for a backend-bound standalone purchase-count marker." }),
+    }, { additionalProperties: false, description: "Attach only for a physical shop product card. Ordinary controls and family navigation must omit click_subject." }),
     reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: false,
-    description: "Open one physical product card only after price_text has same-frame USD evidence, except when the backend ledger explicitly requires detail verification for a bound standalone purchase-count marker. Bind product_title, price_text and grid_cell to that SAME card: read its title, then the artwork immediately BELOW that title, then that artwork's own price BEFORE the next card title. A price ABOVE a title belongs to the previous card. Transfer the selected artwork location to the same-frame grid and choose a cell INSIDE that artwork; check that the title directly above this selected artwork is product_title. Never combine a lower-row title with an upper-row price or coordinate. If the card-to-coordinate association is uncertain, scroll to reveal it instead of guessing. A rotating quantity label alone does not make a previously inspected gold-only family a new USD offer; only the backend-bound marker obligation authorizes the empty-price exception.",
+    description: "Click one physical product card through coordinate_click. click_subject is model-authored product provenance, not a second executor action. Bind its title, price and grid_cell to the same card.",
 });
 const CATALOG_BOUNDARY_GRID_CELL = Type.String({
     pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
@@ -185,9 +232,10 @@ const CATALOG_CATEGORY_UNAVAILABLE = Type.Object({
 });
 const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
+    ARSENAL_CATALOG_INITIALIZE_PARAMETERS,
     ARSENAL_COMMON_WAITING_PARAMETERS,
     ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS,
-    CATALOG_OPEN_PRODUCT_DETAIL,
+    CATALOG_PRODUCT_COORDINATE_CLICK,
     ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
     CATALOG_CATEGORY_COMPLETE,
     CATALOG_CATEGORY_UNAVAILABLE,
@@ -199,7 +247,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
 // Keep the closed union as the single validator in allOf, while the root object
 // makes the action menu and reason visible to model-facing OpenAI projections.
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
-    action: Type.String({ enum: ["waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"] }),
+    action: Type.String({ enum: ["initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"] }),
     reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: true,

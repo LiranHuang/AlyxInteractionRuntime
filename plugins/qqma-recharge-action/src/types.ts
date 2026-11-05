@@ -11,7 +11,7 @@ export const RECHARGE_ACTIONS = ["waiting", "coordinate_click", "scroll_store", 
 export type RechargeAction = (typeof RECHARGE_ACTIONS)[number];
 
 export const ARSENAL_CATALOG_ACTIONS = [
-  "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete",
+  "initialize", "waiting", "coordinate_click", "scroll_store", "category_complete",
   "category_unavailable", "recording_product", "logout_account", "abort_scan",
 ] as const;
 export type ArsenalCatalogAction = (typeof ARSENAL_CATALOG_ACTIONS)[number];
@@ -39,30 +39,50 @@ export type ArsenalCatalogFamilyMember = {
   labels?: string[];
   remaining_delist_time: string;
 };
+export type ArsenalCatalogLayoutEvidence = {
+  visible_usd_options: Array<{ title: string; price_text: string }>;
+  visible_family_controls: Array<"上个" | "上一个" | "下个" | "下一个" | "同组箭头" | "页码圆点">;
+};
 export type ArsenalCatalogSourceCategory = "活动优惠" | "当红爆款" | "优惠" | "坦克" | "集装箱" | "activity_offer" | "hot" | "discount" | "tank" | "container";
 export type ArsenalCatalogBoundaryStatus = "bottom" | "end_of_results" | "duplicate_page" | "next_category_visible" | "bottom_or_repeated_screen" | "repeated_screen";
 export type ArsenalCatalogNonNextBoundaryStatus = Exclude<ArsenalCatalogBoundaryStatus, "next_category_visible">;
 type ArsenalCatalogDetailFacts = {
-  page_type: "product_detail_page";
+  page_type: "product_detail_page" | "push_product_page";
   product_title: string;
   labels?: string[];
   contents?: string[];
   remaining_delist_time: string;
   reason: string;
+  layout_evidence: ArsenalCatalogLayoutEvidence;
 };
 export type ArsenalCatalogToolParams =
+  | ({ action: "initialize" } & ArsenalCommonActionReason)
   | ArsenalCommonWaiting
   | ArsenalCommonCoordinateClick
   | ArsenalCommonShopScroll
   | ArsenalCommonLogout
-  | ({ action: "open_product_detail"; page_type: "shop_page"; grid_cell: string; product_title: string; price_text: string } & ArsenalCommonActionReason)
+  | ({ action: "coordinate_click"; page_type: "shop_page"; grid_cell: string; click_subject: { kind: "product_card"; product_title: string; price_text: string } } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: "next_category_visible"; boundary_grid_cell: string } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: ArsenalCatalogNonNextBoundaryStatus } & ArsenalCommonActionReason)
   | ({ action: "category_unavailable"; page_type: "shop_page"; source_category: "活动优惠" | "activity_offer"; activity_offer_icon_present: false; observed_rail_icon_semantics: string; visible_central_title: string } & ArsenalCommonActionReason)
   | ({ action: "abort_scan" } & ArsenalCommonActionReason)
-  | ({ action: "recording_product"; is_family_product: false; price_text: string } & ArsenalCatalogDetailFacts)
-  | ({ action: "recording_product"; page_type: "product_detail_page"; is_family_product: true; family_display_mode: "all_visible"; product_title: string; family_members: ArsenalCatalogFamilyMember[]; price_text?: ""; labels?: string[]; contents?: string[]; remaining_delist_time: string; reason: string })
-  | ({ action: "recording_product"; is_family_product: true; family_display_mode: "paged_next"; price_text: string } & ArsenalCatalogDetailFacts);
+  | ({ action: "recording_product"; recording_structure: "single_product"; price_text: string } & ArsenalCatalogDetailFacts)
+  | ({
+      action: "recording_product";
+      recording_structure: "all_visible_family";
+      page_type: "product_detail_page" | "push_product_page";
+      product_title: string;
+      family_title: string;
+      family_base_title: string;
+      family_members: ArsenalCatalogFamilyMember[];
+      price_text: "";
+      labels?: string[];
+      contents?: string[];
+      remaining_delist_time?: string;
+      reason: string;
+      layout_evidence: ArsenalCatalogLayoutEvidence;
+    })
+  | ({ action: "recording_product"; recording_structure: "paged_family"; price_text: string; family_collection_complete?: boolean } & ArsenalCatalogDetailFacts);
 export type ArsenalCatalogToolPayload = ArsenalCatalogToolParams extends infer Param
   ? Param extends { action: ArsenalCatalogAction } ? Omit<Param, "action"> : never
   : never;

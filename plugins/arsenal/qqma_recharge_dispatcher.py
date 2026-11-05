@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alyx_plugin_sdk import FrameworkBridge
+from alyx_interaction_runtime.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
 from plugins.arsenal import qqma_recharge_session_lifecycle
 
 from plugins.arsenal.qqma_recharge_main_control_rules import (
@@ -27,20 +27,6 @@ RECHARGE_TOOL_COMMAND_TEMPLATE = (
     '&& PYTHONPATH=/home/leon/OpenClawWorkspaces/AlyxInteractionRuntime '
     'python3 scripts/qqma_recharge_tool.py --tool <tool_name>'
 )
-_FRAMEWORK_BRIDGE: FrameworkBridge | None = None
-
-
-def configure_framework_bridge(bridge: FrameworkBridge | None) -> None:
-    global _FRAMEWORK_BRIDGE
-    _FRAMEWORK_BRIDGE = bridge
-
-
-def _framework_bridge() -> FrameworkBridge:
-    if _FRAMEWORK_BRIDGE is None:
-        raise RuntimeError('arsenal framework bridge is not configured')
-    return _FRAMEWORK_BRIDGE
-
-
 def _image_source_for_path(path: Path, *, source: str, role: str) -> dict[str, Any]:
     mime_type = 'image/png' if path.suffix.lower() == '.png' else 'image/jpeg'
     return {
@@ -94,13 +80,14 @@ def _submit_to_recharge_session(
     }
     if source_facts:
         payload['source_facts'] = source_facts
-    _ = timeout_seconds
-    result = _framework_bridge().submit_air_model_task(
+    result = submit_air_model_task_via_mcp(
         payload,
+        account_id='',
         scene='private',
         user_id=str(operator_user_id or ''),
         message_id=idempotency_key,
         session_id=session_key,
+        timeout_seconds=timeout_seconds,
     )
     air_task_id = str(result.get('task_id') or '').strip()
     return {

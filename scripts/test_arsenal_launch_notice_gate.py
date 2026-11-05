@@ -43,9 +43,13 @@ def test_runs_are_independent_and_duplicate_prepare_does_not_repeat_preview() ->
         repeated = gate.prepare_preview(paths=_paths(root, 'one'), run_id='one', notice='N1', added_skus=['a'])
         assert first['pending_approval'] and second['pending_approval']
         assert repeated['reason'] == 'already_prepared'
+        assert repeated['status'] == 'pending'
         assert calls == [gate.PREVIEW_GROUP_ID, gate.PREVIEW_GROUP_ID]
         store = json.loads((root / 'pending.json').read_text(encoding='utf-8'))
         assert set(store['gates']) == {'one', 'two'}
+        mirror = json.loads(_paths(root, 'one')['launch_notice_delivery'].read_text(encoding='utf-8'))
+        assert mirror['status'] == 'pending'
+        assert mirror['pending_approval'] is True
 
 
 def test_legacy_singleton_migrates_manual_only_and_does_not_block_new_preview() -> None:
@@ -349,9 +353,8 @@ def test_historical_master_confirmation_authorizes_existing_dispatcher_once() ->
         assert sent == [target]
 
 
-def test_sent_gate_finalizes_retained_lifecycle_through_existing_owner() -> None:
+def test_sent_gate_updates_only_its_delivery_mirror() -> None:
     sent: list[str] = []
-    finalized: list[dict] = []
     def send(group_id, *_args, **_kwargs):
         sent.append(group_id)
         return {'success': True, 'message_id': f'target-{group_id}'}
@@ -365,22 +368,12 @@ def test_sent_gate_finalizes_retained_lifecycle_through_existing_owner() -> None
                       'remaining_deliveries': {target: {'group_id': target, 'status': 'pending'}}})
         state['delivery_path'] = str(root / 'delivery.json')
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
-        business = {'final_apply_path': str(root / 'final.json'), 'product_ledger_path': str(root / 'ledger.json'),
-                    'logout_evidence_path': str(root / 'status.json'), 'notice_state': 'pending'}
-        def finalize(run_id, **kwargs):
-            finalized.append({'run_id': run_id, **kwargs})
-            return {'state': 'COMPLETE'}
-        with patch('plugins.arsenal.arsenal_session_lifecycle.load_record', return_value={'business': business}), \
-             patch('plugins.arsenal.arsenal_session_lifecycle.mark_business_durable', side_effect=finalize), \
-             patch('plugins.arsenal.arsenal_session_lifecycle.notify_coordinator') as notify:
-            result = gate.sweep_due_gates(now_epoch=99999)
+        result = gate.sweep_due_gates(now_epoch=99999)
         assert result['dispatched_run_ids'] == ['receipt-run']
         assert sent == [target]
-        assert finalized == [{'run_id': 'receipt-run', 'final_apply_path': business['final_apply_path'],
-                              'product_ledger_path': business['product_ledger_path'],
-                              'notice_path': Path(state['delivery_path']), 'notice_state': 'sent',
-                              'logout_evidence_path': business['logout_evidence_path']}]
-        notify.assert_called_once_with()
+        delivery = json.loads(Path(state['delivery_path']).read_text(encoding='utf-8'))
+        assert delivery['status'] == 'sent'
+        assert delivery['sent'] is True
 
 
 def test_later_historical_pause_overrides_earlier_confirmation() -> None:

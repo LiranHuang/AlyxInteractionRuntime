@@ -15,6 +15,8 @@ it("projects DSH model schemas while retaining exact canonical action validation
   expect(DSH_RECHARGE_PARAMETERS).toHaveProperty("oneOf");
   expect(DSH_ARSENAL_CATALOG_PARAMETERS).toHaveProperty("oneOf");
   expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "R03C02", reason: "visible control" })).toBe(true);
+  expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "initialize", reason: "start this fresh catalog run" })).toBe(true);
+  expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "initialize", page_type: "loading_page", reason: "no frame exists yet" })).toBe(false);
   expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "bad", reason: "visible control" })).toBe(false);
   expect(validateArsenalActionArguments("arsenal_catalog_action", { action: "coordinate_click", page_type: "shop_page", grid_cell: "R03C02", reason: "visible control", rogue: 1 })).toBe(false);
   expect(validateArsenalActionArguments("unknown", {})).toBe(false);
@@ -27,6 +29,19 @@ function response(status: number, body: unknown): Response {
     json: async () => body,
   } as Response;
 }
+
+const ordinaryLayout = (title: string, price_text: string) => ({
+  visible_usd_options: [{ title, price_text }],
+  visible_family_controls: [],
+});
+const allVisibleLayout = (members: Array<{ title: string; price_text: string }>) => ({
+  visible_usd_options: members.map(({ title, price_text }) => ({ title, price_text })),
+  visible_family_controls: [],
+});
+const pagedLayout = (title: string, price_text: string) => ({
+  visible_usd_options: [{ title, price_text }],
+  visible_family_controls: ["下一个"],
+});
 
 type OpenAIToolSchemaNormalizer = {
   normalizeToolParameterSchema: (value: unknown, options: { modelProvider: string; modelId: string }) => Record<string, unknown>;
@@ -114,7 +129,7 @@ describe("qqma recharge plugin metadata", () => {
     const click = { action: "coordinate_click", page_type: "shop_page", grid_cell: "R01C01", reason: "same-frame shop control" };
     expect(Check(ACTION_PARAMETERS, { ...click, product_title: "foreign" })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, product_title: "foreign" })).toBe(false);
-    expect(Check(ACTION_PARAMETERS, { action: "open_product_detail", page_type: "shop_page", grid_cell: "R01C01", product_title: "catalog only", price_text: "$1.00", reason: "must not enter recharge" })).toBe(false);
+    expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R01C01", click_subject: { kind: "product_card", product_title: "catalog only", price_text: "$1.00" }, reason: "must not enter recharge" })).toBe(false);
   });
 
   it("accepts only canonical movement/abort shapes and rejects legacy public fields", () => {
@@ -162,26 +177,49 @@ describe("qqma recharge plugin metadata", () => {
   });
 
   it("uses the same closed recording_product union in the public arsenal schema", () => {
-    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "US$5.99", is_family_product: false, remaining_delist_time: "", reason: "current detail confirms USD price" };
+    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "US$5.99", recording_structure: "single_product", remaining_delist_time: "", layout_evidence: ordinaryLayout("测试礼包", "US$5.99"), reason: "current detail confirms USD price" };
+    const allVisibleMembers = [
+      { title: "车长 x1", price_text: "$9.99", remaining_delist_time: "", contents: ["100金币"] },
+      { title: "车长 x2", price_text: "$19.99", remaining_delist_time: "", contents: ["200金币"] },
+    ];
     const allVisible = {
-      action: "recording_product", page_type: "product_detail_page", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible",
-      remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "", contents: ["100金币"] }], reason: "all members visible on current detail",
+      action: "recording_product", page_type: "product_detail_page", product_title: "车长 x1", family_title: "车长系列", family_base_title: "车长", recording_structure: "all_visible_family", price_text: "",
+      remaining_delist_time: "", family_members: allVisibleMembers, layout_evidence: allVisibleLayout(allVisibleMembers), reason: "all members visible on current detail",
     };
-    const pagedNext = { action: "recording_product", page_type: "product_detail_page", product_title: "成员一", price_text: "$9.99", is_family_product: true, family_display_mode: "paged_next", remaining_delist_time: "", reason: "current member after visible next control" };
+    const pagedNext = { action: "recording_product", page_type: "product_detail_page", product_title: "成员一", price_text: "$9.99", recording_structure: "paged_family", remaining_delist_time: "", layout_evidence: pagedLayout("成员一", "$9.99"), reason: "current member after visible next control" };
     for (const request of [ordinary, allVisible, pagedNext]) {
       expect(Check(RECORDING_PRODUCT_PARAMETERS, request)).toBe(true);
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, request)).toBe(true);
     }
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, page_type: undefined })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, page_type: "push_product_page" })).toBe(true);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, page_type: "shop_page" })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, family_members: [] })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...pagedNext, family_members: [{ title: "wrong", price_text: "$1" }] })).toBe(false);
-    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, product_title: "not a series" })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_title: "not a series" })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_title: "车长系列系列", family_base_title: "车长系列" })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_members: [] })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, price_text: "" })).toBe(true);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, price_text: "$9.99" })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...allVisible, family_members: [{ title: "成员一", price_text: "gold" }] })).toBe(false);
     expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, reason: "" })).toBe(false);
+    const { layout_evidence: _omittedLayout, ...withoutLayout } = ordinary;
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, withoutLayout)).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, {
+      ...ordinary,
+      product_title: "黑箱子 x2",
+      price_text: "$1.99",
+      layout_evidence: {
+        visible_usd_options: [
+          { title: "黑箱子 x2", price_text: "$1.99" },
+          { title: "黑箱子 x6", price_text: "$5.99" },
+        ],
+        visible_family_controls: [],
+      },
+      reason: "multiple visible USD tiers belong to one family",
+    })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, is_family_product: false })).toBe(false);
+    expect(Check(RECORDING_PRODUCT_PARAMETERS, { ...ordinary, recording_structure: "all_visible_family" })).toBe(false);
     for (const foreign of ["run_id", "source_category", "screenshot_path", "grid_cell", "family_navigation_direction", "visible_product_title"]) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...ordinary, [foreign]: "backend-only" })).toBe(false);
     }
@@ -203,13 +241,14 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
-  it("exposes nine closed arsenal_catalog_action variants", () => {
+  it("exposes nine action names with initialize first and ordinary/product-card coordinate branches", () => {
     expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
     expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
     const valid = [
+      { action: "initialize", reason: "start this fresh catalog run" },
       { action: "waiting", page_type: "loading_page", reason: "still loading" },
       { action: "coordinate_click", page_type: "shop_page", grid_cell: "R04C10", reason: "close popup" },
-      { action: "open_product_detail", page_type: "shop_page", grid_cell: "R06C15:2", product_title: "测试商品", price_text: "$9.99", reason: "open product" },
+      { action: "coordinate_click", page_type: "shop_page", grid_cell: "R06C15:2", click_subject: { kind: "product_card", product_title: "测试商品", price_text: "$9.99" }, reason: "open product" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "continue" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: -240, reason: "advance a partial viewport" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: 240, reason: "reveal the clipped current-card title" },
@@ -223,7 +262,7 @@ describe("qqma recharge plugin metadata", () => {
     for (const boundary_status of ["bottom", "end_of_results", "duplicate_page", "bottom_or_repeated_screen", "repeated_screen"]) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status, reason: "verified visible category boundary after forward scan" })).toBe(true);
     }
-    const nextBoundary = valid[7]!;
+    const nextBoundary = valid[8]!;
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "活动优惠", boundary_status: "next_category_visible", reason: "hot heading visible and every activity-offer USD card above it is finished" })).toBe(false);
     for (const boundary_grid_cell of ["R10C12:0", "R10C12:5", "not-a-cell"]) {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...nextBoundary, boundary_grid_cell })).toBe(false);
@@ -235,7 +274,7 @@ describe("qqma recharge plugin metadata", () => {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category, boundary_status: "bottom", reason: "not a scan target" })).toBe(false);
     }
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { action: "category_complete", source_category: "优惠", boundary_status: "no_new_products", reason: "empty ledger" })).toBe(false);
-    const unavailable = valid[8]!;
+    const unavailable = valid[9]!;
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, activity_offer_icon_present: true })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, source_category: "当红爆款" })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...unavailable, observed_rail_icon_semantics: "" })).toBe(false);
@@ -245,11 +284,11 @@ describe("qqma recharge plugin metadata", () => {
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, run_id: "private" })).toBe(false);
       expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...request, source_category: "foreign" })).toBe(false);
     }
-    const click = valid[1]!;
-    const product = valid[2]!;
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, price_text: "" })).toBe(true);
+    const click = valid[2]!;
+    const product = valid[3]!;
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, click_subject: { ...product.click_subject, price_text: "" } })).toBe(true);
     for (const price_text of [undefined, "$4.", "$4.9", "$4499", "1500金币"]) {
-      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, price_text })).toBe(false);
+      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, click_subject: { ...product.click_subject, price_text } })).toBe(false);
     }
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, page_type: "product_detail_page" })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, grid_cell: "R04C10:4" })).toBe(true);
@@ -264,33 +303,40 @@ describe("qqma recharge plugin metadata", () => {
   });
 
   it("requires explicit timer placeholders in every recording branch and family member", async () => {
-    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "$9.99", is_family_product: false, remaining_delist_time: "", reason: "no delist countdown is visible" };
-    const paged = { ...ordinary, is_family_product: true, family_display_mode: "paged_next" };
-    const allVisible = { action: "recording_product", page_type: "product_detail_page", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible", remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "2天5时" }], reason: "member countdown is visible" };
+    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "$9.99", recording_structure: "single_product", remaining_delist_time: "", layout_evidence: ordinaryLayout("测试礼包", "$9.99"), reason: "no delist countdown is visible" };
+    const paged = { ...ordinary, recording_structure: "paged_family", layout_evidence: pagedLayout("测试礼包", "$9.99") };
+    const allVisibleMembers = [{ title: "车长 x1", price_text: "$9.99", remaining_delist_time: "2天5时" }, { title: "车长 x2", price_text: "$19.99", remaining_delist_time: "2天5时" }];
+    const allVisible = { action: "recording_product", page_type: "product_detail_page", product_title: "车长 x1", family_title: "车长系列", family_base_title: "车长", recording_structure: "all_visible_family", price_text: "", remaining_delist_time: "", family_members: allVisibleMembers, layout_evidence: allVisibleLayout(allVisibleMembers), reason: "member countdown is visible" };
     const normalizer = await loadOpenAIToolSchemaNormalizer();
     const normalized = normalizer.normalizeOpenAIStrictToolParameters(normalizer.normalizeToolParameterSchema(ARSENAL_CATALOG_ACTION_PARAMETERS, { modelProvider: "openai", modelId: "gpt-5.6-terra" }), false);
     for (const schema of [RECORDING_PRODUCT_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS, normalized]) {
-      for (const request of [ordinary, paged, allVisible]) {
+      for (const request of [ordinary, paged]) {
         expect(Check(schema as never, request)).toBe(true);
         const missing = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "remaining_delist_time"));
         expect(Check(schema as never, missing)).toBe(false);
         for (const value of [null, 2, false]) expect(Check(schema as never, { ...request, remaining_delist_time: value })).toBe(false);
       }
-      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "成员一", price_text: "$9.99" }] })).toBe(false);
-      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "" }] })).toBe(true);
+      expect(Check(schema as never, allVisible)).toBe(true);
+      const familyWithoutParentTimer = Object.fromEntries(Object.entries(allVisible).filter(([key]) => key !== "remaining_delist_time"));
+      expect(Check(schema as never, familyWithoutParentTimer)).toBe(true);
+      for (const value of [null, 2, false]) expect(Check(schema as never, { ...allVisible, remaining_delist_time: value })).toBe(false);
+      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "车长 x1", price_text: "$9.99" }] })).toBe(false);
+      expect(Check(schema as never, { ...allVisible, family_members: [{ title: "车长 x1", price_text: "$9.99", remaining_delist_time: "" }] })).toBe(false);
     }
-    const timer = (RECORDING_PRODUCT_PARAMETERS as any).anyOf[0].properties.remaining_delist_time;
+    const branches = (RECORDING_PRODUCT_PARAMETERS as any).anyOf;
+    const timer = branches.find((branch: any) => branch.properties.recording_structure.const === "single_product").properties.remaining_delist_time;
     expect(timer.description).toContain("empty string as an unknown placeholder");
     expect(timer.description).toContain("without rounding to whole days");
     expect(timer.description).toContain("observation time");
-    expect((RECORDING_PRODUCT_PARAMETERS as any).anyOf[1].properties.family_members.items.properties.remaining_delist_time).toEqual(timer);
+    expect(branches.find((branch: any) => branch.properties.recording_structure.const === "all_visible_family").properties.family_members.items.properties.remaining_delist_time).toEqual(timer);
   });
 
   it("shares one evidence-bound contents contract across ordinary and family recordings", async () => {
     const branches = RECORDING_PRODUCT_PARAMETERS.anyOf;
     const contents = branches[0].properties.contents;
     for (const branch of branches) expect(branch.properties.contents).toEqual(contents);
-    expect(branches[1].properties.family_members.items.properties.contents).toEqual(contents);
+    const allVisibleBranch = branches.find((branch: any) => branch.properties.recording_structure.const === "all_visible_family") as any;
+    expect(allVisibleBranch.properties.family_members.items.properties.contents).toEqual(contents);
     expect(contents.description).toContain("An unlabeled icon and its count do not establish an item name");
     expect(contents.description).toContain("Use an empty array only when no reward names are readable");
     expect(contents.description).toContain("include every readable reward name");
@@ -309,8 +355,8 @@ describe("qqma recharge plugin metadata", () => {
     expect(text).not.toContain("surrounding benefit prose");
     expect(text).not.toContain("pair them with their visible quantities");
     const request = {
-      action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "$9.99", is_family_product: false,
-      contents: [], remaining_delist_time: "", reason: "detail shows only unlabeled reward icons and counts",
+      action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "$9.99", recording_structure: "single_product",
+      contents: [], remaining_delist_time: "", layout_evidence: ordinaryLayout("测试礼包", "$9.99"), reason: "detail shows only unlabeled reward icons and counts",
     };
     expect(Check(normalized as never, request)).toBe(true);
     expect(Check(normalized as never, { ...request, contents: ["金币 500"] })).toBe(true);
@@ -327,7 +373,7 @@ describe("qqma recharge plugin metadata", () => {
     const transportNormalized = normalizer.normalizeOpenAIStrictToolParameters(normalized, false);
     expect(transportNormalized).toMatchObject({ type: "object", additionalProperties: true });
     expect((transportNormalized.properties as Record<string, { enum?: string[] }>).action.enum).toEqual([
-      "waiting", "coordinate_click", "open_product_detail", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan",
+      "initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan",
     ]);
     expect(transportNormalized.anyOf).toBeUndefined();
     expect(transportNormalized.oneOf).toBeUndefined();
@@ -339,30 +385,26 @@ describe("qqma recharge plugin metadata", () => {
     expect(normalizedText).toContain("successful forward scroll at the current position");
     expect(normalizedText).toContain("clipped lower card, blank right columns, known/required products complete, an empty ledger, waiting/rejected calls, or a reverse scroll are never boundary evidence");
     expect(normalizedText).not.toContain("no_new_products");
-    expect(normalizedText).toContain("Bind product_title, price_text and grid_cell to that SAME card");
-    expect(normalizedText).toContain("newest same-frame grid price area BELOW its artwork, classify currency BEFORE copying the amount");
-    expect(normalizedText).toContain("USD requires a visible $ or USD on that same card price line");
-    expect(normalizedText).toContain("Digits alone, a gold icon, a discount percentage, or a quantity never establish USD");
-    expect(normalizedText).toContain("Never synthesize a dollar price from known catalog data, an earlier frame, exchange conversion, or a guess");
-    expect(normalizedText).toContain("use scroll_store or reframe; do not open");
+    expect(normalizedText).toContain("click_subject is model-authored product provenance");
+    expect(normalizedText).toContain("Bind its title, price and grid_cell to the same card");
     expect(normalizedText).not.toContain("newest clean image");
-    expect(normalizedText).toContain("choose a cell INSIDE that artwork");
-    expect(normalizedText).toContain("A price ABOVE a title belongs to the previous card");
     expect(normalizedText).not.toContain("omit price_text");
     expect(normalizedText).toContain("refresh with waiting or try another visible safe route");
     expect(normalizedText).toContain("do not guess or treat uncertainty or a nonterminal rejection as task termination");
     expect(normalizedText).not.toContain("cannot be located confidently, abort_scan");
-    expect(normalizedText).toContain("根据当前整张详情页选择录入分支");
+    expect(normalizedText).toContain("先根据当前整张详情页确定唯一 recording_structure");
     expect(normalizedText).toContain("每个选项恰好提交一次");
     expect(normalizedText).toContain("再点“下个”“下一个”会回到已见成员");
-    expect(normalizedText).toContain("画面不必真的出现“系列”二字");
+    expect(normalizedText).toContain("详情标题只代表当前选中的子商品");
+    expect(normalizedText).not.toContain("is_family_product\":false");
     expect(normalizedText).not.toContain("Exact current-detail series title ending in 系列");
     for (const field of ["grid_cell", "product_title", "family_members", "wheel_delta", "boundary_status"]) {
       expect(normalizedText).toContain(field);
     }
-    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "US$5.99", is_family_product: false, remaining_delist_time: "", reason: "current detail confirms USD price" };
-    const allVisible = { action: "recording_product", page_type: "product_detail_page", product_title: "车长系列", is_family_product: true, family_display_mode: "all_visible", remaining_delist_time: "", family_members: [{ title: "成员一", price_text: "$9.99", remaining_delist_time: "" }], reason: "all members visible" };
-    const pagedNext = { action: "recording_product", page_type: "product_detail_page", product_title: "成员一", price_text: "$9.99", is_family_product: true, family_display_mode: "paged_next", remaining_delist_time: "", reason: "current member" };
+    const ordinary = { action: "recording_product", page_type: "product_detail_page", product_title: "测试礼包", price_text: "US$5.99", recording_structure: "single_product", remaining_delist_time: "", layout_evidence: ordinaryLayout("测试礼包", "US$5.99"), reason: "current detail confirms USD price" };
+    const visibleMembers = [{ title: "车长 x1", price_text: "$9.99", remaining_delist_time: "" }, { title: "车长 x2", price_text: "$19.99", remaining_delist_time: "" }];
+    const allVisible = { action: "recording_product", page_type: "product_detail_page", product_title: "车长 x1", family_title: "车长系列", family_base_title: "车长", recording_structure: "all_visible_family", price_text: "", remaining_delist_time: "", family_members: visibleMembers, layout_evidence: allVisibleLayout(visibleMembers), reason: "all members visible" };
+    const pagedNext = { action: "recording_product", page_type: "product_detail_page", product_title: "成员一", price_text: "$9.99", recording_structure: "paged_family", remaining_delist_time: "", layout_evidence: pagedLayout("成员一", "$9.99"), reason: "current member" };
     for (const request of [ordinary, allVisible, pagedNext]) expect(Check(transportNormalized as never, request)).toBe(true);
     const click = { action: "coordinate_click", page_type: "product_detail_page", grid_cell: "R04C10", reason: "close detail" };
     expect(Check(transportNormalized as never, click)).toBe(true);
@@ -400,8 +442,8 @@ describe("qqma recharge plugin metadata", () => {
       const tool = registered.find((candidate) => candidate.name === ARSENAL_CATALOG_TOOL_NAME)!;
       for (const outcome of [
         { ok: true, status: "observed", unresolved_backend_usd_ledger: evidence },
-        { ok: true, status: "existing_product_observed", action: "open_product_detail", terminal: false, executed: false, skipped_click: true, recovery_hint: "Known product; no click occurred. Continue shop scanning, not recording or closing a detail." },
-        { ok: true, status: "existing_product_already_recorded", action: "open_product_detail", terminal: false, executed: false, skipped_click: true, recovery_hint: "Already recorded; same shop frame. Continue scanning or category_complete." },
+        { ok: true, status: "existing_product_observed", action: "coordinate_click", terminal: false, executed: false, skipped_click: true, recovery_hint: "Known product; no click occurred. Continue shop scanning, not recording or closing a detail." },
+        { ok: true, status: "existing_product_already_recorded", action: "coordinate_click", terminal: false, executed: false, skipped_click: true, recovery_hint: "Already recorded; same shop frame. Continue scanning or category_complete." },
         { ok: false, status: "backend_ledger_unresolved", terminal: false, executed: false, reason: "unrecorded USD card", recovery_hint: "Inspect the current card and finish its detail before scrolling" },
         { ok: true, status: "product_recorded_declaration_mismatch", recorded: true, terminal: false, reason: "Declared 钢铁捕食者 $6.99; saved model detail 进阶战令 $6.99", recovery_hint: "Recording succeeded; close the detail, re-read the shop, and continue this turn without reopening the same recorded card" },
       ]) {
@@ -410,7 +452,7 @@ describe("qqma recharge plugin metadata", () => {
           _openclaw_tool_result_bridge: { text_payload: { ok: true, scan_progress: { current_category: "discount" } }, images: [{ path: imagePath }] },
         } })) as typeof fetch;
         const request = outcome.status.startsWith("existing_product")
-          ? { action: "open_product_detail", page_type: "shop_page", grid_cell: "R05C10", product_title: "T26E4 SuperPershing", price_text: "$8.99", reason: "same-frame USD card" }
+          ? { action: "coordinate_click", page_type: "shop_page", grid_cell: "R05C10", click_subject: { kind: "product_card", product_title: "T26E4 SuperPershing", price_text: "$8.99" }, reason: "same-frame USD card" }
           : { action: "waiting", page_type: "shop_page", reason: "test" };
         const result = await tool.execute("evidence-test", request);
         const text = JSON.parse(result.content[0].text!);
@@ -474,7 +516,8 @@ describe("qqma recharge plugin metadata", () => {
       labels: ["限时"],
       contents: ["500金币", "1天高级账号"],
       price_text: "US$5.99",
-      is_family_product: false,
+      recording_structure: "single_product",
+      layout_evidence: ordinaryLayout("测试礼包", "US$5.99"),
       remaining_delist_time: "23h",
       reason: "current detail confirms USD price",
     }, {}, { fetchImpl });
@@ -529,7 +572,8 @@ describe("qqma recharge plugin metadata", () => {
         labels: ["限时"],
         contents: ["500金币"],
         price_text: "US$5.99",
-        is_family_product: false,
+        recording_structure: "single_product",
+        layout_evidence: ordinaryLayout("测试礼包", "US$5.99"),
         remaining_delist_time: "23h",
         reason: "current detail confirms USD price",
       });

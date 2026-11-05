@@ -208,28 +208,10 @@ def _sync_delivery(state: dict[str, Any]) -> None:
                      'auto_dispatch_at_epoch': state.get('auto_dispatch_at_epoch', 0),
                      'delivery_path': path, 'updated_at': _now()})
     _atomic_json(target, existing)
-    if state.get('status') == 'sent':
-        # The retained AIR backend has no later transcript-cleanup callback.
-        # Re-enter the canonical lifecycle mutation owner only after this
-        # delivery mirror durably proves every required target was sent.
-        try:
-            from plugins.arsenal import arsenal_session_lifecycle
-            run_id = str(state.get('run_id') or '').strip()
-            record = arsenal_session_lifecycle.load_record(run_id)
-            business = record.get('business') if isinstance(record.get('business'), dict) else {}
-            if record and str(business.get('notice_state') or '') != 'sent':
-                arsenal_session_lifecycle.mark_business_durable(
-                    run_id,
-                    final_apply_path=str(business.get('final_apply_path') or ''),
-                    product_ledger_path=str(business.get('product_ledger_path') or ''),
-                    notice_path=target,
-                    notice_state='sent',
-                    logout_evidence_path=str(business.get('logout_evidence_path') or ''),
-                )
-                arsenal_session_lifecycle.notify_coordinator()
-        except Exception as exc:
-            audit('arsenal_launch_notice_lifecycle_finalize_failed',
-                  run_id=state.get('run_id'), error=f'{type(exc).__name__}: {str(exc)[:240]}')
+    # Approval, retry and timed delivery remain entirely notice-gate owned.
+    # Scan lifecycle completion only requires this durable handoff and must not
+    # be re-entered after delivery; otherwise one notification has two state
+    # writers and holds the already-logged-out desktop lane for up to 30 min.
 
 
 def _remaining_groups(state: dict[str, Any]) -> tuple[str, ...]:
@@ -466,9 +448,14 @@ def prepare_preview(*, paths: dict[str, Path], run_id: str, notice: str, added_s
                 # Cancellation and target delivery history are terminal run
                 # facts. Only a preview that definitely did not deliver can be
                 # retried with the same run id.
+                _sync_delivery(existing)
                 return {'ok': existing.get('status') != 'failed', 'sent': False,
                         'pending_approval': existing.get('status') == 'pending', 'run_id': run_id,
-                        'reason': 'already_prepared'}
+                        'reason': 'already_prepared', 'status': existing.get('status'),
+                        'preview_message_id': existing.get('preview_message_id', ''),
+                        'preview_delivery': dict(existing.get('preview_delivery') or {}),
+                        'auto_dispatch_at_epoch': existing.get('auto_dispatch_at_epoch', 0),
+                        'delivery_path': existing.get('delivery_path', '')}
         request_started = _epoch()
         state: dict[str, Any] = {
             'run_id': str(run_id), 'notice_path': str(notice_path), 'notice_sha256': digest, 'notice_content': str(notice),

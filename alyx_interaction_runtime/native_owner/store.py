@@ -135,6 +135,14 @@ class NativeTaskStore:
         ).fetchone()
         return None if row is None else json.loads(row["receipt_json"])
 
+    def tool_invocations(self, task_id: str, claim_epoch: int) -> list[dict[str, Any]]:
+        """Return the durable invocation rows for one exact task generation."""
+        rows = self.db.execute(
+            "SELECT * FROM native_tool_invocations WHERE task_id=? AND claim_epoch=? ORDER BY rowid",
+            (str(task_id), int(claim_epoch)),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def operator_release(
         self, task_id: str, expected_claim_epoch: int, *, operator: str, reason: str,
         now_ms: int | None = None,
@@ -347,6 +355,77 @@ class NativeTaskStore:
                 """UPDATE native_tasks SET state=?,claim_owner='',lease_expires_at_ms=NULL,
                    terminal_receipt_json=?,updated_at_ms=? WHERE task_id=?""",
                 (terminal_state, receipt_json, now, task_id),
+            )
+            self.db.commit()
+            return receipt
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def cancel_queued(
+        self,
+        task_id: str,
+        *,
+        expected_task_type: str,
+        expected_business_id: str,
+        expected_dispatch_id: str,
+        expected_payload_sha256: str,
+        result: Mapping[str, Any],
+        evidence: Mapping[str, Any],
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Cancel one exact task before claim without inventing execution.
+
+        This is intentionally narrower than ``terminal``: only a pristine
+        QUEUED row at claim epoch zero, with no invocation history, is eligible.
+        The complete persisted identity is required so a stale DSH receipt
+        cannot cancel a different queued task.
+        """
+        requested = str(task_id or '').strip()
+        expected = {
+            'task_type': str(expected_task_type or '').strip(),
+            'business_id': str(expected_business_id or '').strip(),
+            'dispatch_id': str(expected_dispatch_id or '').strip(),
+            'payload_sha256': str(expected_payload_sha256 or '').strip(),
+        }
+        if not requested or any(not value for value in expected.values()):
+            raise ValueError('queued_cancel_identity_required')
+        if not isinstance(result, Mapping) or not isinstance(evidence, Mapping):
+            raise ValueError('queued_cancel_receipt_object_required')
+        now = self._now_ms() if now_ms is None else int(now_ms)
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self._get(requested)
+            if any(str(row[key]) != value for key, value in expected.items()):
+                raise NativeTaskConflict('queued_cancel_identity_conflict')
+            receipt = NativeTerminalReceipt(
+                task_id=row['task_id'], task_type=row['task_type'], business_id=row['business_id'],
+                dispatch_id=row['dispatch_id'], claim_epoch=0, payload_sha256=row['payload_sha256'],
+                terminal_state='CANCELLED', result=result, evidence=evidence,
+            ).as_dict()
+            receipt_json = canonical_json(receipt)
+            existing = row['terminal_receipt_json']
+            if existing is not None:
+                if row['state'] != 'CANCELLED' or existing != receipt_json:
+                    raise NativeTaskConflict('terminal_receipt_conflict')
+                self.db.commit()
+                return json.loads(existing)
+            if (
+                row['state'] != 'QUEUED'
+                or row['claim_owner'] != ''
+                or int(row['claim_epoch']) != 0
+                or row['lease_expires_at_ms'] is not None
+            ):
+                raise NativeTaskConflict('queued_cancel_not_pristine')
+            invocation = self.db.execute(
+                'SELECT 1 FROM native_tool_invocations WHERE task_id=? LIMIT 1', (requested,),
+            ).fetchone()
+            if invocation is not None:
+                raise NativeTaskConflict('queued_cancel_has_tool_invocation')
+            self.db.execute(
+                """UPDATE native_tasks SET state='CANCELLED',claim_owner='',lease_expires_at_ms=NULL,
+                   terminal_receipt_json=?,updated_at_ms=? WHERE task_id=?""",
+                (receipt_json, now, requested),
             )
             self.db.commit()
             return receipt

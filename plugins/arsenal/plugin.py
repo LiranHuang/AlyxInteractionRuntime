@@ -231,7 +231,7 @@ class ArsenalRouteService:
             }
         if task_type != 'arsenal_catalog_update_dispatch':
             return None
-        shop_category_contract = 'Arsenal action contract: every arsenal_catalog_action variant requires a non-empty reason explaining current screenshot evidence. Follow each tool variant schema for its fields; coordinate_click is for non-product controls including the model-selected rail, open_product_detail is the only shop product-card action, and neither declares an inventory. scroll_store preserves the model-selected nonzero integer wheel_delta within [-1800,1800]. page_type is the actual QQMA page class classified from the newest image; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid, maintains its private ledger and owns canonical scan order.'
+        shop_category_contract = 'Arsenal action contract: every arsenal_catalog_action variant requires a non-empty reason explaining current screenshot evidence. coordinate_click is the only click primitive: ordinary controls omit click_subject, while a shop product card adds click_subject.kind=product_card with its same-card visible title and price. Neither click form declares an inventory. scroll_store preserves the model-selected nonzero integer wheel_delta within [-1800,1800]. page_type is the actual QQMA page class classified from the newest image; waiting_for_judgment is backend-only and must not be sent. Backend binds the latest capture/grid, maintains its private ledger and owns canonical scan order.'
         return {
             'session_lane': 'arsenal_catalog_update',
             'agent_id': 'qqmanageragent',
@@ -248,8 +248,8 @@ class ArsenalRouteService:
                 'Arsenal catalog update loop only. The single attached newest same-frame grid image is the only visual input: read visible product text, quantities, page state, and coordinates from it. Call tools directly. '
                 'Allowed tool: arsenal_catalog_action. recording_product is an action inside that tool, never a top-level tool. '
                 'Follow the task/tool-result Click recovery contract: a missed click or nonterminal backend rejection does not end the task; try a different safe strategy in this same turn. '
-                'Use arsenal_catalog_action for coordinate_click, open_product_detail, scroll_store, category_complete, category_unavailable, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
-                'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; open unknown products with open_product_detail and record their details. Its schema owns same-card title, price and coordinate binding, including clipped cards. The backend independently maintains and audits its private OCR ledger from screenshots. QQMA never submits an inventory or waits for ledger registration before scrolling. coordinate_click cannot open products. Family facts remain inside recording_product; follow its recording schema for family collection. On the last visible paged member set family_collection_complete=true, then after recorded=true close X directly; never navigate back to the first member as proof. Closing X and clicking family controls use the same ordinary coordinate_click fields, never product facts or family direction. '
+                'Use arsenal_catalog_action for coordinate_click, scroll_store, category_complete, category_unavailable, recording_product, waiting, logout_account, and abort_scan; movement actions expose no routing or frame fields, and all calls remain inside this one continuous turn. Tool-result text intentionally omits page_type: classify only the attached newest image; waiting observes loading/blank transitions or refreshes a frame required by rejection recovery, without clicking. '
+                'On each shop frame inspect every USD card. Skip catalog-known or already recorded products; click an unknown product with coordinate_click plus click_subject.kind=product_card and record its detail. Bind click_subject title, price and grid cell to the same visible card. Ordinary controls, close X, category rail icons and family navigation controls use coordinate_click without click_subject. The backend independently maintains and audits its private OCR ledger from screenshots; OCR never decides product or family facts. recording_product must first classify the whole current detail with the single recording_structure field: one USD option and no family controls => single_product; X2/X5/X10-style quantity selectors with separate USD prices => all_visible_family; 上个/上一个/下个/下一个, grouped arrows or page dots => paged_family. Never submit is_family_product or family_display_mode; backend derives them from recording_structure. For all_visible_family the heading names only the selected child: keep it in product_title, put the shared name without quantity in family_base_title, put family_base_title plus 系列 in family_title, and record every selector as a sibling child. Never replace product_title with a derived 系列 title. On the last visible paged member set family_collection_complete=true, then after recorded=true close X directly; never navigate back to the first member as proof. '
                 'For catalog-listed products already represented in canonical scan state, the backend skips opening detail, except 当红爆款的优选礼包、独家特供、必备礼包：these three require an actual detail open and recording on every run. '
                 'Every action reason must state the visible evidence and intended outcome. Follow the tool schema grid_cell grounding contract for each current-frame control; it is the sole coordinate-reading rule. A reason is not a substitute for recording_product. '
                 f'{shop_category_contract} '
@@ -586,21 +586,12 @@ class ArsenalPlugin:
         self.services = services or PluginServices()
         maintenance = self.config.get('maintenance') if isinstance(self.config.get('maintenance'), dict) else {}
         self.service = ArsenalRouteService(self.services, maintenance)
-        self._configure_framework_bridge()
         self._configure_optional_wotb_service()
 
     def setup(self, services: PluginServices) -> None:
         self.services = services
         self.service.setup(services)
-        self._configure_framework_bridge()
         self._configure_optional_wotb_service()
-
-    def _configure_framework_bridge(self) -> None:
-        try:
-            framework = self.services.framework_bridge()
-        except Exception:
-            framework = None
-        qqma_recharge_dispatcher.configure_framework_bridge(framework)
 
     def _configure_optional_wotb_service(self) -> None:
         try:

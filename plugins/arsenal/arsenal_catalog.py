@@ -484,8 +484,28 @@ def product_category(product: dict[str, Any]) -> str:
     return str(product.get('category') or '').strip()
 
 
+def _canonicalize_product_family_metadata(product: dict[str, Any]) -> dict[str, Any]:
+    """Repair the legacy key/display double-suffix shape at the catalog owner.
+
+    ``series_key`` is identity while ``family_label`` is display text.  One old
+    recorder used an already suffixed label as the key and then suffixed it a
+    second time for display.  Only that mechanically provable pair is changed;
+    intentional legacy keys that merely end in ``系列`` remain untouched.
+    """
+    row = dict(product)
+    series_key = str(row.get('series_key') or '').strip()
+    family_label = str(row.get('family_label') or '').strip()
+    if series_key.endswith('系列') and family_label == f'{series_key}系列':
+        base = re.sub(r'(?:\s*系列)+\s*$', '', series_key).strip()
+        if base:
+            row['series_key'] = base
+            row['family_label'] = f'{base}系列'
+    return row
+
+
 def catalog_product_view(product: dict[str, Any]) -> dict[str, Any]:
-    row = _apply_product_routing_overrides(product)
+    row = _canonicalize_product_family_metadata(product)
+    row = _apply_product_routing_overrides(row)
     row = _apply_product_manual_overrides(row)
     row = apply_fixed_usd_pricing(row)
     if is_account_scoped_stock_marker(row.get('observed_remaining')):
@@ -554,6 +574,31 @@ def _shop_front_payload() -> dict[str, Any]:
             [dict(row) for row in raw_products if isinstance(row, dict)],
             include_unavailable=True,
         )
+        raw_by_sku = {
+            str(row.get('sku') or '').strip(): row
+            for row in raw_products if isinstance(row, dict) and str(row.get('sku') or '').strip()
+        }
+        series_rewrites: dict[str, set[str]] = {}
+        for product in normalized_products:
+            raw_product = raw_by_sku.get(str(product.get('sku') or '').strip()) or {}
+            old_key = str(raw_product.get('series_key') or '').strip()
+            new_key = str(product.get('series_key') or '').strip()
+            if old_key and new_key and old_key != new_key:
+                series_rewrites.setdefault(old_key, set()).add(new_key)
+        if series_rewrites:
+            rewritten_entries: list[dict[str, Any]] = []
+            for entry in cleaned_entries:
+                row = dict(entry)
+                old_key = str(row.get('series_key') or '').strip()
+                replacements = series_rewrites.get(old_key) or set()
+                if len(replacements) == 1:
+                    new_key = next(iter(replacements))
+                    row['series_key'] = new_key
+                    if str(row.get('title') or '').strip() == f'{old_key}系列':
+                        row['title'] = f'{new_key}系列'
+                rewritten_entries.append(row)
+            cleaned_entries = rewritten_entries
+            payload['entries'] = cleaned_entries
         if normalized_products != raw_products or cleaned_entries != raw_entries:
             payload['products'] = normalized_products
             payload['updated_at'] = beijing_iso()

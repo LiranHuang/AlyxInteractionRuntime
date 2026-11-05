@@ -12,6 +12,8 @@ from typing import Any, Mapping
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
+from plugins.arsenal import arsenal_session_lifecycle
+
 from .contracts import TERMINAL_STATES, NativeTaskSpec, canonical_json
 from .desktop import run_catalog_native_action, run_recharge_native_action
 from .enqueue import native_owner_db_path, validate_payload_identity
@@ -27,6 +29,53 @@ _HANDLERS = {
     "arsenal_catalog_update_dispatch": run_catalog_native_action,
     "qqma_recharge_dispatch": run_recharge_native_action,
 }
+DEFAULT_NATIVE_BRIDGE_LEASE_MS = 3_600_000
+
+
+def _configure_utf8_stdio() -> None:
+    """Keep the command bridge JSON-safe on Windows regardless of ACP/console."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="strict")
+
+
+def _schema_validation_detail(task_type: str, arguments: Mapping[str, Any], error: ValidationError) -> str:
+    """Return the selected action branch error without echoing the full payload."""
+    schema = _ACTION_SCHEMAS.get(task_type) or {}
+
+    def iter_object_branches(node: Any):
+        if isinstance(node, dict):
+            properties = node.get("properties")
+            action_rule = properties.get("action") if isinstance(properties, dict) else None
+            if isinstance(action_rule, dict) and "const" in action_rule:
+                yield node
+            for key in ("allOf", "anyOf", "oneOf"):
+                children = node.get(key)
+                if isinstance(children, list):
+                    for child in children:
+                        yield from iter_object_branches(child)
+
+    candidates: list[dict[str, Any]] = []
+    for branch in iter_object_branches(schema):
+        properties = branch.get("properties")
+        matched = True
+        for key in ("action", "recording_structure"):
+            rule = properties.get(key)
+            if isinstance(rule, dict) and "const" in rule and arguments.get(key) != rule["const"]:
+                matched = False
+                break
+        if matched:
+            candidates.append(branch)
+    messages: list[str] = []
+    for branch in candidates:
+        for item in Draft202012Validator(branch).iter_errors(dict(arguments)):
+            message = str(item.message)
+            if message not in messages:
+                messages.append(message)
+    if not messages:
+        return "arguments do not match the selected action branch"
+    return "; ".join(messages[:4])
 
 
 class NativeBridge:
@@ -36,7 +85,7 @@ class NativeBridge:
     row binds it to the exact task, generated internal owner, and claim epoch.
     """
 
-    def __init__(self, store: NativeTaskStore, *, lease_ms: int = 120_000) -> None:
+    def __init__(self, store: NativeTaskStore, *, lease_ms: int = DEFAULT_NATIVE_BRIDGE_LEASE_MS) -> None:
         if lease_ms < 1:
             raise ValueError("valid_lease_required")
         self.store = store
@@ -145,7 +194,8 @@ class NativeBridge:
         try:
             validator.validate(dict(arguments))
         except ValidationError as exc:
-            raise ValueError(f"native_action_schema_invalid:{exc.message}") from exc
+            detail = _schema_validation_detail(task_type, arguments, exc)
+            raise ValueError(f"native_action_schema_invalid:{detail}") from exc
         action_lease_ms = self.lease_ms
         if task_type == "arsenal_catalog_update_dispatch" and str(arguments.get("action") or "") == "initialize":
             action_lease_ms = max(action_lease_ms, 600_000)
@@ -204,6 +254,209 @@ class NativeBridge:
             expected_terminal_invocation_id=terminal_invocation_id,
         )
 
+    def operator_finalize_success(
+        self,
+        task_id: str,
+        *,
+        expected_claim_owner: str,
+        expected_claim_epoch: int,
+        operator: str,
+        reason: str,
+        quiescence_evidence: str,
+    ) -> dict[str, Any]:
+        """Finalize an exact successful task after its bridge token was lost.
+
+        This never invokes a desktop handler.  It accepts only the latest
+        durable SUCCEEDED invocation, rejects unresolved effects, re-runs the
+        canonical business-release evidence gate, and lets the store enforce
+        the live owner/epoch/lease fence atomically.
+        """
+        normalized_task_id = str(task_id or "").strip()
+        owner = str(expected_claim_owner or "").strip()
+        actor = str(operator or "").strip()
+        explanation = str(reason or "").strip()
+        quiescence = str(quiescence_evidence or "").strip()
+        if not normalized_task_id or not owner or not actor or not explanation or not quiescence:
+            raise ValueError("operator_success_identity_and_evidence_required")
+        if isinstance(expected_claim_epoch, bool) or not isinstance(expected_claim_epoch, int) or expected_claim_epoch < 1:
+            raise ValueError("operator_success_valid_claim_epoch_required")
+        task = self.store.status(normalized_task_id)
+        if not isinstance(task, dict):
+            raise NativeTaskConflict("native_task_not_found")
+        unresolved = self.store.unresolved_tool_invocations(normalized_task_id, expected_claim_epoch)
+        if unresolved:
+            raise NativeTaskConflict("operator_success_has_unresolved_tool_invocation")
+        row = self.store.db.execute(
+            "SELECT invocation_id,state,result_json FROM native_tool_invocations "
+            "WHERE task_id=? AND claim_epoch=? ORDER BY rowid DESC LIMIT 1",
+            (normalized_task_id, expected_claim_epoch),
+        ).fetchone()
+        if row is None or row["state"] != "SUCCEEDED" or row["result_json"] is None:
+            raise NativeTaskConflict("operator_success_terminal_invocation_required")
+        terminal_result = json.loads(row["result_json"])
+        release = terminal_evidence(str(task["task_type"]), normalized_task_id, terminal_result)
+        result = {
+            "ok": True,
+            "status": "operator_finalized_success_after_token_loss",
+            "action": str(terminal_result.get("action") or ""),
+            "terminal": True,
+            "reason": explanation,
+        }
+        evidence = {
+            "source": "native_operator_success_after_token_loss",
+            "operator": actor,
+            "reason": explanation,
+            "quiescence_evidence": quiescence,
+            "expected_claim_owner": owner,
+            "terminal_result": terminal_result,
+            "release": release,
+            "unresolved_tool_invocations": [],
+        }
+        return self.store.terminal(
+            normalized_task_id,
+            owner,
+            expected_claim_epoch,
+            "SUCCEEDED",
+            result,
+            evidence,
+            expected_terminal_invocation_id=str(row["invocation_id"]),
+        )
+
+    def authorize_session_archive(self, task_id: str, session_id: str) -> dict[str, Any]:
+        """Return exact read-only proof for manual DSH session archival."""
+        normalized_task_id = str(task_id or "").strip()
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_task_id or not normalized_session_id:
+            raise ValueError("session_archive_identity_required")
+        task = self.store.status(normalized_task_id)
+        if not isinstance(task, dict) or task.get("state") != "SUCCEEDED":
+            raise NativeTaskConflict("session_archive_requires_succeeded_native_task")
+        receipt = task.get("terminal_receipt") if isinstance(task.get("terminal_receipt"), dict) else {}
+        if (
+            task.get("task_type") != "arsenal_catalog_update_dispatch"
+            or task.get("business_id") != normalized_task_id
+            or receipt.get("task_id") != normalized_task_id
+            or receipt.get("terminal_state") != "SUCCEEDED"
+            or receipt.get("payload_sha256") != task.get("payload_sha256")
+            or task.get("claim_owner")
+            or task.get("lease_expires_at_ms") is not None
+            or self.store.unresolved_tool_invocations(normalized_task_id, int(task.get("claim_epoch") or 0))
+        ):
+            raise NativeTaskConflict("session_archive_native_terminal_evidence_mismatch")
+        record = arsenal_session_lifecycle.load_record(normalized_task_id)
+        turn = record.get("turn") if isinstance(record.get("turn"), dict) else {}
+        lease = arsenal_session_lifecycle.load_lease()
+        lease_released = not str(lease.get("owner_run_id") or "").strip() or bool(lease.get("released_at"))
+        if (
+            record.get("state") != "COMPLETE"
+            or record.get("session_backend") != "windows_native_owner"
+            or str(record.get("expected_session_id") or "") != normalized_session_id
+            or str(turn.get("dsh_session_id") or "") != normalized_session_id
+            or not lease_released
+        ):
+            raise NativeTaskConflict("session_archive_lifecycle_evidence_mismatch")
+        return {
+            "authorized": True,
+            "task_id": normalized_task_id,
+            "session_id": normalized_session_id,
+            "claim_epoch": int(task["claim_epoch"]),
+            "native_terminal_state": "SUCCEEDED",
+            "lifecycle_state": "COMPLETE",
+            "lease_released": True,
+        }
+
+    def operator_hold(
+        self,
+        task_id: str,
+        *,
+        expected_claim_owner: str,
+        expected_claim_epoch: int,
+        operator: str,
+        reason: str,
+        quiescence_evidence: str,
+    ) -> dict[str, Any]:
+        """Manually terminalize one exact live claim after its token holder is gone.
+
+        This is the sole token-loss recovery path.  It never invokes a task
+        handler or desktop action.  ``NativeTaskStore.terminal`` remains the
+        single state writer and enforces the live lease, owner and epoch fence.
+        The operator supplies external evidence that the former model/tool
+        process is quiescent; this method records but does not manufacture that
+        evidence.
+        """
+        normalized_task_id = str(task_id or "").strip()
+        owner = str(expected_claim_owner or "").strip()
+        actor = str(operator or "").strip()
+        explanation = str(reason or "").strip()
+        quiescence = str(quiescence_evidence or "").strip()
+        if not normalized_task_id or not owner or not actor or not explanation or not quiescence:
+            raise ValueError("operator_hold_identity_and_evidence_required")
+        if isinstance(expected_claim_epoch, bool) or not isinstance(expected_claim_epoch, int) or expected_claim_epoch < 1:
+            raise ValueError("operator_hold_valid_claim_epoch_required")
+        unresolved = self.store.unresolved_tool_invocations(normalized_task_id, expected_claim_epoch)
+        result = {
+            "ok": False,
+            "status": "operator_held_after_token_loss",
+            "action": "lifecycle_hold",
+            "terminal": True,
+            "reason": explanation,
+        }
+        evidence = {
+            "source": "native_operator_hold",
+            "operator": actor,
+            "reason": explanation,
+            "quiescence_evidence": quiescence,
+            "expected_claim_owner": owner,
+            "unresolved_tool_invocations": [item["invocation_id"] for item in unresolved],
+        }
+        return self.store.terminal(
+            normalized_task_id,
+            owner,
+            expected_claim_epoch,
+            "HELD_AMBIGUOUS",
+            result,
+            evidence,
+        )
+
+    def operator_hold_prestart(
+        self,
+        task_id: str,
+        *,
+        expected_claim_owner: str,
+        expected_claim_epoch: int,
+        operator: str,
+        reason: str,
+        quiescence_evidence: str,
+    ) -> dict[str, Any]:
+        """Hold an exact bridge-open failure before any desktop action existed."""
+        normalized_task_id = str(task_id or '').strip()
+        owner = str(expected_claim_owner or '').strip()
+        if not normalized_task_id or not owner:
+            raise ValueError('operator_prestart_hold_identity_required')
+        task = self.store.status(normalized_task_id)
+        if (
+            not isinstance(task, dict)
+            or task.get('state') != 'LEASED'
+            or str(task.get('claim_owner') or '') != owner
+            or int(task.get('claim_epoch') or 0) != int(expected_claim_epoch)
+        ):
+            raise NativeTaskConflict('operator_prestart_hold_claim_mismatch')
+        bridge_session = self.store.db.execute(
+            'SELECT 1 FROM native_bridge_sessions WHERE task_id=? AND claim_epoch=? LIMIT 1',
+            (normalized_task_id, int(expected_claim_epoch)),
+        ).fetchone()
+        if bridge_session is not None or self.store.tool_invocations(normalized_task_id, int(expected_claim_epoch)):
+            raise NativeTaskConflict('operator_prestart_hold_requires_no_session_or_invocation')
+        self.store.start(normalized_task_id, owner, int(expected_claim_epoch), lease_ms=self.lease_ms)
+        return self.operator_hold(
+            normalized_task_id,
+            expected_claim_owner=owner,
+            expected_claim_epoch=int(expected_claim_epoch),
+            operator=operator,
+            reason=reason,
+            quiescence_evidence=quiescence_evidence,
+        )
+
     def status(self, *, token: str | None = None, task_id: str | None = None) -> dict[str, Any] | None:
         if token:
             _session, task = self._session(token, require_live=False)
@@ -224,9 +477,10 @@ def _read_json(raw: str, name: str) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="python -m alyx_interaction_runtime.native_owner.bridge")
     parser.add_argument("--db", default=str(native_owner_db_path()))
-    parser.add_argument("--lease-ms", type=int, default=120_000)
+    parser.add_argument("--lease-ms", type=int, default=DEFAULT_NATIVE_BRIDGE_LEASE_MS)
     commands = parser.add_subparsers(dest="command", required=True)
     opened = commands.add_parser("open")
     opened.add_argument("--task-id", required=True)
@@ -239,6 +493,30 @@ def main(argv: list[str] | None = None) -> int:
     finish.add_argument("--token", required=True)
     finish.add_argument("--state", required=True)
     finish.add_argument("--result", default="{}")
+    operator_hold = commands.add_parser("operator-hold")
+    operator_hold.add_argument("--task-id", required=True)
+    operator_hold.add_argument("--expected-claim-owner", required=True)
+    operator_hold.add_argument("--expected-claim-epoch", type=int, required=True)
+    operator_hold.add_argument("--operator", required=True)
+    operator_hold.add_argument("--reason", required=True)
+    operator_hold.add_argument("--quiescence-evidence", required=True)
+    operator_success = commands.add_parser("operator-finalize-success")
+    operator_success.add_argument("--task-id", required=True)
+    operator_success.add_argument("--expected-claim-owner", required=True)
+    operator_success.add_argument("--expected-claim-epoch", type=int, required=True)
+    operator_success.add_argument("--operator", required=True)
+    operator_success.add_argument("--reason", required=True)
+    operator_success.add_argument("--quiescence-evidence", required=True)
+    archive_authorization = commands.add_parser("authorize-session-archive")
+    archive_authorization.add_argument("--task-id", required=True)
+    archive_authorization.add_argument("--session-id", required=True)
+    operator_hold_prestart = commands.add_parser("operator-hold-prestart")
+    operator_hold_prestart.add_argument("--task-id", required=True)
+    operator_hold_prestart.add_argument("--expected-claim-owner", required=True)
+    operator_hold_prestart.add_argument("--expected-claim-epoch", type=int, required=True)
+    operator_hold_prestart.add_argument("--operator", required=True)
+    operator_hold_prestart.add_argument("--reason", required=True)
+    operator_hold_prestart.add_argument("--quiescence-evidence", required=True)
     status = commands.add_parser("status")
     status_group = status.add_mutually_exclusive_group(required=True)
     status_group.add_argument("--token")
@@ -254,6 +532,35 @@ def main(argv: list[str] | None = None) -> int:
             output = bridge.action(args.token, args.action_id, _read_json(args.arguments, "arguments"))
         elif args.command == "finish":
             output = bridge.finish(args.token, args.state, _read_json(args.result, "result"))
+        elif args.command == "operator-hold":
+            output = bridge.operator_hold(
+                args.task_id,
+                expected_claim_owner=args.expected_claim_owner,
+                expected_claim_epoch=args.expected_claim_epoch,
+                operator=args.operator,
+                reason=args.reason,
+                quiescence_evidence=args.quiescence_evidence,
+            )
+        elif args.command == "operator-finalize-success":
+            output = bridge.operator_finalize_success(
+                args.task_id,
+                expected_claim_owner=args.expected_claim_owner,
+                expected_claim_epoch=args.expected_claim_epoch,
+                operator=args.operator,
+                reason=args.reason,
+                quiescence_evidence=args.quiescence_evidence,
+            )
+        elif args.command == "authorize-session-archive":
+            output = bridge.authorize_session_archive(args.task_id, args.session_id)
+        elif args.command == "operator-hold-prestart":
+            output = bridge.operator_hold_prestart(
+                args.task_id,
+                expected_claim_owner=args.expected_claim_owner,
+                expected_claim_epoch=args.expected_claim_epoch,
+                operator=args.operator,
+                reason=args.reason,
+                quiescence_evidence=args.quiescence_evidence,
+            )
         else:
             output = bridge.status(token=args.token, task_id=args.task_id)
         print(canonical_json(output or {}))

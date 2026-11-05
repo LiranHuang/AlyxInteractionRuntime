@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -13,6 +14,27 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TOKEN_FILE = Path(r'D:\AIRInstances\alyx\secrets.env')
+
+
+def _native_root_defaults(token_file: Path = DEFAULT_TOKEN_FILE) -> dict[str, str]:
+    """Return the one filesystem identity shared by launcher and DSH bridge."""
+    instance_root = Path(token_file).expanduser().resolve().parent
+    return {
+        'ALYX_WINDOWS_RUNTIME_ROOT': str(PROJECT_ROOT),
+        'ALYX_RUNTIME_ROOT': str(instance_root / 'runtime'),
+        'ALYX_STATE_ROOT': str(instance_root / 'state'),
+        'ALYX_ARTIFACT_ROOT': str(PROJECT_ROOT / 'artifacts'),
+    }
+
+
+# These roots are read into module constants while the runner/lifecycle modules
+# import. Bind them before those imports so launcher and DSH cannot create two
+# lifecycle authorities for one run.
+for _root_name, _root_value in _native_root_defaults().items():
+    os.environ.setdefault(_root_name, _root_value)
 
 from plugins.arsenal import arsenal_catalog_update_runner as runner
 from plugins.arsenal import arsenal_session_lifecycle
@@ -53,9 +75,6 @@ def _discover_dsh_url() -> str:
             except (OSError, urllib.error.URLError):
                 continue
     return DEFAULT_DSH_URL
-DEFAULT_TOKEN_FILE = Path(r'D:\AIRInstances\alyx\secrets.env')
-
-
 def _env_value(path: Path, key: str) -> str:
     for raw in path.read_text(encoding='utf-8').splitlines():
         line = raw.strip()
@@ -76,8 +95,40 @@ def _post(url: str, token: str, body: dict, timeout: int) -> dict:
         url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), method='POST',
         headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode('utf-8'))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        # DSH returns a bounded JSON error describing the completed model turn.
+        # Surface that fact while the caller still retains the submission lease;
+        # an HTTP response is not proof that no native action ran.
+        raw = exc.read(16 * 1024).decode('utf-8', errors='replace')
+        try:
+            payload = json.loads(raw)
+            detail = str(payload.get('error') or payload.get('detail') or '').strip()
+        except (TypeError, ValueError):
+            detail = raw.strip()
+        detail = re.sub(r'\s+', ' ', detail)[:240] or exc.reason or 'unknown'
+        raise RuntimeError(f'dsh_direct_launch_http_{exc.code}:{detail}') from exc
+
+
+def _is_terminal_without_native_task(result: dict) -> bool:
+    return (
+        isinstance(result, dict)
+        and result.get('accepted') is not True
+        and result.get('terminal') is True
+        and str(result.get('terminal_state') or '').strip() == 'NONE'
+    )
+
+
+def _is_connection_refused_before_acceptance(exc: BaseException) -> bool:
+    """Recognize only a TCP refusal, never timeout/reset/unknown transport loss."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, ConnectionRefusedError) or (
+        isinstance(reason, OSError)
+        and (getattr(reason, 'errno', None) == errno.ECONNREFUSED
+             or getattr(reason, 'winerror', None) == 10061)
+    )
 
 
 def main() -> int:
@@ -89,10 +140,6 @@ def main() -> int:
     parser.add_argument('--token-file', type=Path, default=DEFAULT_TOKEN_FILE)
     parser.add_argument('--timeout-seconds', type=int, default=3600)
     args = parser.parse_args()
-    # This launcher is itself the Windows runtime. Bind every child path to the
-    # exact adopted checkout instead of an AIR container mount or copied broker
-    # snapshot.
-    os.environ.setdefault('ALYX_WINDOWS_RUNTIME_ROOT', str(Path(__file__).resolve().parents[1]))
     run_id = args.run_id or f'{runner.utc_run_id()}-{uuid.uuid4().hex}'
     session_id = f'arsenal-{uuid.uuid4()}'
     email, password = runner.resolve_catalog_update_credentials()
@@ -122,6 +169,13 @@ def main() -> int:
         arsenal_session_lifecycle.mark_native_submission_pending(run_id, session_id)
         post_started = True
         result = _post(args.dsh_url, token, {'contract': 'arsenal-direct-launch.v1', 'task_id': run_id, 'session_id': session_id, 'content': content, 'payload': payload}, args.timeout_seconds)
+        if _is_terminal_without_native_task(result):
+            arsenal_session_lifecycle.release_terminal_native_submission(
+                run_id,
+                operator_user_id=args.operator_user_id,
+                dsh_receipt=result,
+            )
+            runner._clear_runtime_credentials(run_id)
         # Escaped JSON remains valid and printable even under Windows GBK consoles.
         print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
         return 0 if result.get('accepted') else 1
@@ -132,6 +186,14 @@ def main() -> int:
             record = arsenal_session_lifecycle.load_record(run_id)
             if not post_started and record.get('state') == 'LEASED':
                 arsenal_session_lifecycle.release_unsubmitted(run_id, reason=f'dsh_direct_launch_failed:{exc.__class__.__name__}')
+                runner._clear_runtime_credentials(run_id)
+            elif post_started and _is_connection_refused_before_acceptance(exc):
+                arsenal_session_lifecycle.release_refused_native_submission_without_task(
+                    run_id,
+                    operator_user_id=args.operator_user_id,
+                    session_id=session_id,
+                    transport_error=f'{exc.__class__.__name__}: {exc}',
+                )
                 runner._clear_runtime_credentials(run_id)
         except Exception:
             pass

@@ -70,7 +70,11 @@ class NativeTerminalReceipt:
             raise ValueError("unsupported_task_type")
         if self.terminal_state not in TERMINAL_STATES:
             raise ValueError("invalid_terminal_state")
-        if self.claim_epoch < 1:
+        # Epoch zero is reserved for a pre-claim cancellation receipt.  A
+        # queued task may need to be closed after its DSH turn has already
+        # ended, and claiming it merely to manufacture a terminal generation
+        # would falsely imply that model/tool execution began.
+        if self.claim_epoch < 0:
             raise ValueError("invalid_claim_epoch")
         if self.contract != TERMINAL_RECEIPT_CONTRACT:
             raise ValueError("invalid_terminal_receipt_contract")

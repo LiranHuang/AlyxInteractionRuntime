@@ -461,8 +461,6 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     is_family = bool(payload.get('is_family_product'))
     family_display_mode = str(payload.get('family_display_mode') or '').strip()
     all_visible = is_family and family_display_mode == 'all_visible'
-    if all_visible and not re.search(r'系列\s*$', title):
-        return None, 'all_visible_product_title_must_be_series'
     price_text = str(payload.get('price_text') or payload.get('price') or '').strip()
     if all_visible and price_text:
         return None, 'all_visible_top_level_price_must_be_empty'
@@ -497,6 +495,28 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         if normalized_members is None:
             return None, family_reason
         family_members = normalized_members
+        if all_visible:
+            if len(family_members) < 2:
+                return None, 'all_visible_family_members_required'
+            family_base_title = str(payload.get('family_base_title') or '').strip()
+            family_title = str(payload.get('family_title') or '').strip()
+            title_key = re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', title.casefold().replace('×', 'x'))
+            base_key = re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', family_base_title.casefold().replace('×', 'x'))
+            family_key = re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', family_title.casefold().replace('×', 'x'))
+            member_keys = [
+                re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', str(item.get('title') or '').casefold().replace('×', 'x'))
+                for item in family_members
+            ]
+            if not base_key:
+                return None, 'all_visible_family_base_title_required'
+            if re.search(r'系列\s*$', family_base_title):
+                return None, 'all_visible_family_base_title_must_not_end_with_series'
+            if family_key != f'{base_key}系列':
+                return None, 'all_visible_family_title_must_match_base'
+            if any(not key.startswith(base_key) or key == base_key for key in member_keys):
+                return None, 'all_visible_family_members_must_share_base'
+            if title_key not in member_keys:
+                return None, 'all_visible_selected_child_must_be_family_member'
     elif 'family_display_mode' in payload:
         return None, 'family_display_mode_for_non_family'
     elif 'family_members' in payload:
@@ -551,6 +571,8 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
         'is_family_product': is_family,
         'family_display_mode': family_display_mode,
         'family_members': family_members,
+        'family_title': str(payload.get('family_title') or '').strip(),
+        'family_base_title': str(payload.get('family_base_title') or '').strip(),
         'remaining_delist_time': remaining_delist_time,
         'source_category': source_category,
         'recorded_at': recorded_at,
@@ -904,7 +926,10 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     family_members = record.get('family_members') if isinstance(record.get('family_members'), list) else []
     if bool(record.get('is_family_product')) and family_members:
         rows: list[dict[str, Any]] = []
-        family_label = re.sub(r'\s*x\d+\s*$', '', title, flags=re.I).strip() or title
+        family_label = str(record.get('family_base_title') or '').strip()
+        if not family_label:
+            family_label = re.sub(r'(?:\s*[x×]\s*\d+|\s*系列)\s*$', '', title, flags=re.I).strip() or title
+        catalog_family_title = str(record.get('family_title') or '').strip() or f'{family_label}系列'
         series_key = _slugify(family_label)
         for member in family_members:
             if isinstance(member, dict):
@@ -957,7 +982,7 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 remaining_delist_time=member_remaining,
                 expires_at=member_expires_at,
                 series_key=series_key,
-                family_label=f'{family_label}系列',
+                family_label=catalog_family_title,
                 source_price_currency=str(member_price.get('source_currency') or 'USD'),
                 eur_price=float(member_eur) if member_eur is not None else None,
                 ebay_listing_price_eur=float(member_ebay_eur) if member_ebay_eur is not None else None,

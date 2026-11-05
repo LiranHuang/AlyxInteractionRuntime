@@ -23,7 +23,7 @@ from plugins.arsenal.arsenal_catalog_update_runner import (
 from plugins.arsenal.qqma_recharge_tool_runtime import run_recharge_tool_action
 
 CATALOG_ACTIONS = frozenset({
-    "initialize", "waiting", "coordinate_click", "open_product_detail", "scroll_store",
+    "initialize", "waiting", "coordinate_click", "scroll_store",
     "category_complete", "category_unavailable", "recording_product",
     "logout_account", "abort_scan",
 })

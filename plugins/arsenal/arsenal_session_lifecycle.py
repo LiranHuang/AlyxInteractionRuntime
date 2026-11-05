@@ -258,9 +258,12 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _notice_state_from_payload(payload: dict[str, Any]) -> str:
+def notice_state_from_payload(payload: dict[str, Any]) -> str:
     state = str(payload.get('status') or '').strip().lower()
-    if state in {'pending', 'paused', 'approved', 'sent', 'cancelled', 'failed'}:
+    if state in {
+        'preview_sending', 'pending', 'paused', 'approved', 'sent',
+        'cancelled', 'failed',
+    }:
         return state
     if bool(payload.get('pending_approval')):
         return 'pending'
@@ -269,6 +272,12 @@ def _notice_state_from_payload(payload: dict[str, Any]) -> str:
     if payload.get('ok') is False:
         return 'failed'
     return 'none'
+
+
+_DURABLE_NOTICE_HANDOFF_STATES = frozenset({
+    'preview_sending', 'pending', 'paused', 'approved', 'sent',
+    'cancelled', 'failed',
+})
 
 
 def _operation_id(run_id: str, session_key: str, session_id: str, revision: str) -> str:
@@ -481,6 +490,358 @@ def mark_native_submission_pending(run_id: str, session_id: str) -> dict[str, An
         return record
 
 
+def _release_terminal_native_submission(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    dsh_receipt: dict[str, Any],
+    allow_pristine_queued_task: bool,
+) -> dict[str, Any]:
+    """Release a completed DSH turn with no executed native action.
+
+    The exact DSH receipt proves the model turn is closed.  The canonical
+    native-owner database must then prove that the task is absent, pristine
+    QUEUED, or an exact pre-start LEASED claim with no bridge session and no
+    tool invocation.  QUEUED is cancelled without manufacturing a claim.  A
+    pre-start claim is held through NativeBridge and operator-released before
+    the desktop lane is freed.  The failed DSH Session remains for audit.
+    """
+    from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    receipt = dict(dsh_receipt or {})
+    session_id = str(receipt.get('session_id') or '').strip()
+    failure = str(receipt.get('failure') or '').strip()
+    output = str(receipt.get('output') or '')
+    if (
+        not requested or not operator or not session_id or not failure or not output
+        or receipt.get('accepted') is not False or receipt.get('terminal') is not True
+        or str(receipt.get('task_id') or '').strip() != requested
+        or str(receipt.get('terminal_state') or '').strip() != 'NONE'
+    ):
+        raise LifecycleInvariantError('native_no_task_release_receipt_invalid')
+    with _locked():
+        record = _owned_record(requested)
+        turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
+        if (
+            record.get('session_backend') != 'windows_native_owner'
+            or record.get('state') != 'TURN_RUNNING'
+            or str(record.get('openclaw_run_id') or '').strip() != requested
+            or str(record.get('expected_session_id') or '').strip() != session_id
+            or str(turn.get('submission_state') or '').strip() != 'unconfirmed'
+        ):
+            raise LifecycleInvariantError('native_no_task_release_identity_mismatch')
+        if operator != str(record.get('operator_user_id') or '').strip():
+            raise LifecycleInvariantError('native_no_task_release_operator_mismatch')
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if identity and _bootstrap_process_alive(identity):
+            raise LifecycleInvariantError('native_no_task_release_bootstrap_alive')
+        store = (
+            NativeTaskStore.open(str(native_owner_db_path()))
+            if allow_pristine_queued_task else
+            NativeTaskStore.open_readonly(str(native_owner_db_path()))
+        )
+        try:
+            native_status = store.status(requested)
+            native_terminal_receipt = None
+            native_operator_release = None
+            native_disposition = 'absent'
+            if native_status is not None:
+                if not allow_pristine_queued_task:
+                    raise LifecycleConflict('native_no_task_release_task_exists')
+                payload = native_status.get('payload') if isinstance(native_status.get('payload'), dict) else {}
+                expected_dispatch_id = f'arsenal-direct:{requested}'
+                if (
+                    str(native_status.get('task_type') or '') != 'arsenal_catalog_update_dispatch'
+                    or str(native_status.get('business_id') or '') != requested
+                    or str(native_status.get('dispatch_id') or '') != expected_dispatch_id
+                    or str(payload.get('task_id') or '') != requested
+                    or str(payload.get('run_id') or '') != requested
+                    or str(payload.get('task_type') or '') != 'arsenal_catalog_update_dispatch'
+                    or str(payload.get('idempotency_key') or '') != expected_dispatch_id
+                ):
+                    raise LifecycleConflict('native_terminal_release_task_not_pristine_queued')
+                output_bytes = output.encode('utf-8')
+                output_sha256 = hashlib.sha256(output_bytes).hexdigest()
+                task_state = str(native_status.get('state') or '')
+                claim_epoch = int(native_status.get('claim_epoch') or 0)
+                any_invocation = store.db.execute(
+                    'SELECT 1 FROM native_tool_invocations WHERE task_id=? LIMIT 1',
+                    (requested,),
+                ).fetchone()
+                if (
+                    task_state == 'QUEUED'
+                    and not str(native_status.get('claim_owner') or '')
+                    and claim_epoch == 0
+                    and native_status.get('lease_expires_at_ms') is None
+                    and native_status.get('terminal_receipt') is None
+                    and any_invocation is None
+                ):
+                    native_terminal_receipt = store.cancel_queued(
+                        requested,
+                        expected_task_type='arsenal_catalog_update_dispatch',
+                        expected_business_id=requested,
+                        expected_dispatch_id=expected_dispatch_id,
+                        expected_payload_sha256=str(native_status.get('payload_sha256') or ''),
+                        result={
+                            'ok': False,
+                            'status': 'dsh_turn_completed_before_native_claim',
+                            'action': 'lifecycle_cancel',
+                            'terminal': True,
+                            'executed': False,
+                            'reason': failure[:240],
+                        },
+                        evidence={
+                            'source': 'dsh_terminal_none',
+                            'session_id': session_id,
+                            'output_sha256': output_sha256,
+                            'output_bytes': len(output_bytes),
+                        },
+                    )
+                    native_disposition = 'queued_cancelled'
+                elif task_state in {'LEASED', 'HELD_AMBIGUOUS'} and claim_epoch >= 1 and any_invocation is None:
+                    from alyx_interaction_runtime.native_owner.bridge import NativeBridge
+
+                    claim_owner = str(native_status.get('claim_owner') or '')
+                    operator_actor = f'arsenal_session_lifecycle:{operator}'
+                    release_reason = 'dsh_terminal_prestart_claim_closed_without_desktop_action'
+                    if task_state == 'LEASED':
+                        if (
+                            not claim_owner
+                            or native_status.get('lease_expires_at_ms') is None
+                            or native_status.get('terminal_receipt') is not None
+                        ):
+                            raise LifecycleConflict('native_terminal_release_task_not_pristine_queued')
+                        native_terminal_receipt = NativeBridge(store).operator_hold_prestart(
+                            requested,
+                            expected_claim_owner=claim_owner,
+                            expected_claim_epoch=claim_epoch,
+                            operator=operator_actor,
+                            reason=f'dsh_terminal_before_native_action:{failure[:160]}',
+                            quiescence_evidence=(
+                                f'dsh_session={session_id};terminal_state=NONE;'
+                                f'output_sha256={output_sha256};native_invocations=0'
+                            ),
+                        )
+                    else:
+                        native_terminal_receipt = native_status.get('terminal_receipt')
+                        if (
+                            claim_owner
+                            or native_status.get('lease_expires_at_ms') is not None
+                            or not isinstance(native_terminal_receipt, dict)
+                            or native_terminal_receipt.get('terminal_state') != 'HELD_AMBIGUOUS'
+                            or native_terminal_receipt.get('result', {}).get('status') != 'operator_held_after_token_loss'
+                            or native_terminal_receipt.get('evidence', {}).get('operator') != operator_actor
+                        ):
+                            raise LifecycleConflict('native_terminal_release_task_not_pristine_queued')
+                    native_operator_release = store.operator_release(
+                        requested,
+                        claim_epoch,
+                        operator=operator_actor,
+                        reason=release_reason,
+                    )
+                    native_disposition = 'prestart_claim_released'
+                else:
+                    raise LifecycleConflict('native_terminal_release_task_not_pristine_queued')
+        finally:
+            store.db.close()
+        observed_at = now_iso()
+        output_bytes = output.encode('utf-8')
+        native_task_absent = native_status is None
+        terminal_receipt = {
+            'source': (
+                'dsh_terminal_without_native_task'
+                if native_task_absent else
+                'dsh_terminal_with_pristine_queued_task_cancelled'
+                if native_disposition == 'queued_cancelled' else
+                'dsh_terminal_with_prestart_native_claim_released'
+            ),
+            'task_id': requested,
+            'session_id': session_id,
+            'terminal_state': 'NONE',
+            'failure': failure[:240],
+            'output_sha256': hashlib.sha256(output_bytes).hexdigest(),
+            'output_bytes': len(output_bytes),
+            'native_task_absent': native_task_absent,
+            'native_task_cancelled_before_claim': native_disposition == 'queued_cancelled',
+            'native_task_released_before_action': native_disposition == 'prestart_claim_released',
+            'native_terminal_receipt': native_terminal_receipt,
+            'native_operator_release': native_operator_release,
+            'session_retained_for_audit': True,
+            'observed_at': observed_at,
+        }
+        turn.update({
+            'submission_state': (
+                'terminal_without_native_task'
+                if native_task_absent else
+                'terminal_with_pristine_queued_task_cancelled'
+                if native_disposition == 'queued_cancelled' else
+                'terminal_with_prestart_native_claim_released'
+            ),
+            'completion_receipt': terminal_receipt,
+            'final_delivery_status': (
+                'failed_terminal_without_native_task'
+                if native_task_absent else
+                'failed_terminal_with_queued_task_cancelled'
+                if native_disposition == 'queued_cancelled' else
+                'failed_terminal_with_prestart_native_claim_released'
+            ),
+            'active_run_ids': [],
+            'no_inflight_tools_observed_at': observed_at,
+        })
+        record['turn'] = turn
+        record['state'] = 'BUSINESS_FAILED'
+        record['failure_reason'] = failure[:240]
+        record['native_no_task_cleanup'] = {
+            'operator_user_id': operator,
+            'receipt': terminal_receipt,
+            'verified_at': observed_at,
+        }
+        status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+        _write_json(status_path, {
+            'run_id': requested,
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'ok': False,
+            'submitted': True,
+            'terminal': True,
+            'status': (
+                'dsh_turn_completed_without_native_task'
+                if native_task_absent else
+                'dsh_turn_completed_with_queued_native_task_cancelled'
+                if native_disposition == 'queued_cancelled' else
+                'dsh_turn_completed_with_prestart_native_claim_released'
+            ),
+            'reason': failure[:240],
+            'dsh_session_id': session_id,
+            'native_task_absent': native_task_absent,
+            'native_task_cancelled_before_claim': native_disposition == 'queued_cancelled',
+            'native_task_released_before_action': native_disposition == 'prestart_claim_released',
+            'updated_at': observed_at,
+        })
+        _write_json(_record_path(requested), record)
+        _release_verified_lease(record)
+        return record
+
+
+def release_terminal_native_submission(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    dsh_receipt: dict[str, Any],
+) -> dict[str, Any]:
+    """Close an exact terminal DSH turn with zero native desktop actions."""
+    return _release_terminal_native_submission(
+        run_id,
+        operator_user_id=operator_user_id,
+        dsh_receipt=dsh_receipt,
+        allow_pristine_queued_task=True,
+    )
+
+
+def release_terminal_native_submission_without_task(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    dsh_receipt: dict[str, Any],
+) -> dict[str, Any]:
+    """Compatibility entry point that retains the historical absence fence."""
+    return _release_terminal_native_submission(
+        run_id,
+        operator_user_id=operator_user_id,
+        dsh_receipt=dsh_receipt,
+        allow_pristine_queued_task=False,
+    )
+
+
+def release_refused_native_submission_without_task(
+    run_id: str,
+    *,
+    operator_user_id: str,
+    session_id: str,
+    transport_error: str,
+) -> dict[str, Any]:
+    """Release a launch whose TCP connection was refused before acceptance.
+
+    Connection refusal is narrower than a timeout or reset: no listener
+    accepted the request.  The canonical native-owner store must additionally
+    prove that this exact task was never created.  Every other transport error
+    remains ambiguous and retains the lease.
+    """
+    from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    requested = str(run_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    session = str(session_id or '').strip()
+    error = str(transport_error or '').strip()
+    if not requested or not operator or not session or not error:
+        raise LifecycleInvariantError('native_refused_release_identity_required')
+    with _locked():
+        record = _owned_record(requested)
+        turn = record.get('turn') if isinstance(record.get('turn'), dict) else {}
+        if (
+            record.get('session_backend') != 'windows_native_owner'
+            or record.get('state') != 'TURN_RUNNING'
+            or str(record.get('openclaw_run_id') or '').strip() != requested
+            or str(record.get('expected_session_id') or '').strip() != session
+            or str(turn.get('submission_state') or '').strip() != 'unconfirmed'
+        ):
+            raise LifecycleInvariantError('native_refused_release_identity_mismatch')
+        if operator != str(record.get('operator_user_id') or '').strip():
+            raise LifecycleInvariantError('native_refused_release_operator_mismatch')
+        identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
+        if identity and _bootstrap_process_alive(identity):
+            raise LifecycleInvariantError('native_refused_release_bootstrap_alive')
+        store = NativeTaskStore.open_readonly(str(native_owner_db_path()))
+        try:
+            if store.status(requested) is not None:
+                raise LifecycleConflict('native_refused_release_task_exists')
+        finally:
+            store.db.close()
+        observed_at = now_iso()
+        receipt = {
+            'source': 'tcp_connection_refused_before_acceptance',
+            'task_id': requested,
+            'session_id': session,
+            'transport_error': error[:240],
+            'native_task_absent': True,
+            'observed_at': observed_at,
+        }
+        turn.update({
+            'submission_state': 'connection_refused_before_acceptance',
+            'completion_receipt': receipt,
+            'final_delivery_status': 'failed_before_dsh_acceptance',
+            'active_run_ids': [],
+            'no_inflight_tools_observed_at': observed_at,
+        })
+        record['turn'] = turn
+        record['state'] = 'BUSINESS_FAILED'
+        record['failure_reason'] = 'dsh_connection_refused_before_acceptance'
+        record['native_no_task_cleanup'] = {
+            'operator_user_id': operator,
+            'receipt': receipt,
+            'verified_at': observed_at,
+        }
+        status_path = Path(str(record.get('artifact_root') or '')) / 'runner_status.json'
+        _write_json(status_path, {
+            'run_id': requested,
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'ok': False,
+            'submitted': False,
+            'terminal': True,
+            'status': 'dsh_connection_refused_before_acceptance',
+            'reason': error[:240],
+            'dsh_session_id': session,
+            'native_task_absent': True,
+            'updated_at': observed_at,
+        })
+        _write_json(_record_path(requested), record)
+        _release_verified_lease(record)
+        return record
+
+
 def mark_native_owner_started(run_id: str, task_id: str) -> dict[str, Any]:
     """Bind a leased catalog run directly to its Windows-native task owner."""
     requested = str(run_id or '').strip()
@@ -646,12 +1007,21 @@ def mark_business_durable(
             record['late_submission_recovered_at'] = now_iso()
             record.pop('failure_reason', None)
         if _retained_session_backend(record):
-            # Retaining the AIR session removes the transcript-delete phase, but
-            # it does not waive the required launch-notice delivery.  Keep the
-            # run and its lease durable until the notice gate proves every
-            # target delivery; failed/unknown/pending previews must never make
-            # the catalog run appear fully accepted.
-            if not notice_required or normalized_notice_state == 'sent':
+            # The scan owns catalog durability, verified logout and transfer of
+            # any launch notice to the durable notice gate.  The notice gate is
+            # the sole owner of approval, retry and 30-minute delivery after
+            # that transfer; keeping the desktop/session lease until delivery
+            # would couple an already-finished scan to a separate workflow.
+            notice_handoff_durable = (
+                not notice_required
+                or (
+                    notice_persisted
+                    and normalized_notice_state in _DURABLE_NOTICE_HANDOFF_STATES
+                )
+            )
+            business['notice_handoff_durable'] = notice_handoff_durable
+            record['business'] = business
+            if notice_handoff_durable:
                 record['state'] = 'COMPLETE'
                 _release_verified_lease(record)
                 return record
@@ -1612,14 +1982,42 @@ def reconcile_native_operator_release(
         finally:
             store.db.close()
         prior = receipt.get('prior_task') if isinstance(receipt, dict) else None
+        prior_terminal = None
+        if isinstance(prior, dict):
+            raw_terminal = prior.get('terminal_receipt_json')
+            if isinstance(raw_terminal, str) and raw_terminal.strip():
+                try:
+                    parsed_terminal = json.loads(raw_terminal)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    parsed_terminal = None
+                if isinstance(parsed_terminal, dict):
+                    prior_terminal = parsed_terminal
+        terminal_result = prior_terminal.get('result') if isinstance(prior_terminal, dict) else None
+        terminal_evidence = prior_terminal.get('evidence') if isinstance(prior_terminal, dict) else None
         if (not isinstance(prior, dict) or receipt.get('task_id') != task_id
                 or receipt.get('claim_epoch') != expected_claim_epoch
-                or receipt.get('operator') != operator or not str(receipt.get('reason') or '').strip()
+                or receipt.get('operator') != operator or receipt.get('reason') != explanation
                 or prior.get('task_id') != task_id or prior.get('claim_epoch') != expected_claim_epoch
                 or prior.get('task_type') != 'arsenal_catalog_update_dispatch'
                 or prior.get('business_id') != requested
                 or current != prior
-                or prior.get('state') not in {'CANCELLED', 'HELD_AMBIGUOUS'}
+                or prior.get('state') != 'HELD_AMBIGUOUS'
+                or not isinstance(prior_terminal, dict)
+                or prior_terminal.get('task_id') != task_id
+                or prior_terminal.get('task_type') != 'arsenal_catalog_update_dispatch'
+                or prior_terminal.get('business_id') != requested
+                or prior_terminal.get('claim_epoch') != expected_claim_epoch
+                or prior_terminal.get('terminal_state') != 'HELD_AMBIGUOUS'
+                or not isinstance(terminal_result, dict)
+                or terminal_result.get('action') != 'lifecycle_hold'
+                or terminal_result.get('terminal') is not True
+                or terminal_result.get('reason') != explanation
+                or not isinstance(terminal_evidence, dict)
+                or terminal_evidence.get('source') != 'native_operator_hold'
+                or terminal_evidence.get('operator') != operator
+                or terminal_evidence.get('reason') != explanation
+                or not str(terminal_evidence.get('quiescence_evidence') or '').strip()
+                or not str(terminal_evidence.get('expected_claim_owner') or '').strip()
                 or not isinstance(receipt.get('released_at_ms'), int)
                 or not isinstance(receipt.get('prior_invocations'), list)):
             raise LifecycleInvariantError('native_operator_reconciliation_receipt_mismatch')
@@ -1684,6 +2082,22 @@ def release_failed_retained_run(
             lease_released = task_state == 'cancelled' or int(status.get('claim_lease_expires_at_ms') or 0) == 0
         if str(status.get('task_id') or '').strip() != task_id or not terminal_state_ok or not owner_ok or not lease_released:
             raise LifecycleInvariantError('retained_failure_release_air_task_not_terminal')
+        native_operator_release = None
+        if native_backend and task_state == 'HELD_AMBIGUOUS':
+            from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+            from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+            claim_epoch = int(status.get('claim_epoch') or 0)
+            store = NativeTaskStore.open_readonly(str(native_owner_db_path()))
+            try:
+                native_operator_release = store.get_operator_release(task_id, claim_epoch)
+            finally:
+                store.db.close()
+            if (
+                not isinstance(native_operator_release, dict)
+                or str(native_operator_release.get('task_id') or '').strip() != task_id
+                or int(native_operator_release.get('claim_epoch') or -1) != claim_epoch
+            ):
+                raise LifecycleInvariantError('retained_failure_release_requires_native_operator_release')
         identity = record.get('bootstrap_process') if isinstance(record.get('bootstrap_process'), dict) else {}
         if identity and _bootstrap_process_alive(identity):
             raise LifecycleInvariantError('retained_failure_release_bootstrap_alive')
@@ -1695,6 +2109,8 @@ def release_failed_retained_run(
             'claim_epoch': int(status.get('claim_epoch') or 0),
             'observed_at': now_iso(),
         }
+        if native_operator_release is not None:
+            receipt['native_operator_release'] = native_operator_release
         record['retained_failure_cleanup'] = {
             'operator_user_id': operator,
             'reason': explanation[:500],
@@ -2056,7 +2472,7 @@ def _manual_business_facts(record: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             notice_payload = {}
         if isinstance(notice_payload, dict) and str(notice_payload.get('run_id') or requested).strip() == requested:
-            current_notice_state = _notice_state_from_payload(notice_payload)
+            current_notice_state = notice_state_from_payload(notice_payload)
             current_notice_sha256 = _file_sha256(notice_path)
             allowed = {
                 'none': {'none'},
@@ -2124,7 +2540,7 @@ def _capture_cleanup_preservation_baseline(record: dict[str, Any], rows: list[di
                 record.get('verification', {}).get('other_session_identity_digest_before') or ''),
             'business_facts_at_capture': _manual_business_facts(record),
             'notice_state_at_capture': (
-                _notice_state_from_payload(notice_payload)
+                notice_state_from_payload(notice_payload)
                 if notice_payload and str(notice_payload.get('run_id') or requested).strip() == requested
                 else 'none'
             ),

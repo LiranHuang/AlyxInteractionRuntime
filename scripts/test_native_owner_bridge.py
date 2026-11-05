@@ -1,6 +1,10 @@
+import io
 import sqlite3
+import urllib.error
+from pathlib import Path
 
 import pytest
+from jsonschema.exceptions import ValidationError
 
 from alyx_interaction_runtime.native_owner import bridge as bridge_module
 from alyx_interaction_runtime.native_owner import desktop as desktop_module
@@ -45,6 +49,17 @@ def test_windows_launcher_refuses_existing_artifact_root(tmp_path, monkeypatch):
     assert evidence.read_text(encoding='utf-8') == 'preserve'
 
 
+def test_windows_launcher_derives_shared_native_roots_from_instance_token() -> None:
+    from scripts import arsenal_catalog_update_scan as launcher
+
+    roots = launcher._native_root_defaults(Path(r'D:\AIRInstances\test-instance\secrets.env'))
+
+    assert roots['ALYX_WINDOWS_RUNTIME_ROOT'] == str(launcher.PROJECT_ROOT)
+    assert roots['ALYX_RUNTIME_ROOT'] == r'D:\AIRInstances\test-instance\runtime'
+    assert roots['ALYX_STATE_ROOT'] == r'D:\AIRInstances\test-instance\state'
+    assert roots['ALYX_ARTIFACT_ROOT'] == str(launcher.PROJECT_ROOT / 'artifacts')
+
+
 def test_windows_launcher_retains_lease_after_ambiguous_post(tmp_path, monkeypatch):
     from scripts import arsenal_catalog_update_scan as launcher
     root = tmp_path / 'new'
@@ -69,12 +84,259 @@ def test_windows_launcher_retains_lease_after_ambiguous_post(tmp_path, monkeypat
     assert pending[0][0] == 'new' and pending[0][1].startswith('arsenal-')
 
 
+def test_windows_launcher_releases_connection_refused_before_acceptance(tmp_path, monkeypatch):
+    from scripts import arsenal_catalog_update_scan as launcher
+    root = tmp_path / 'new'
+    monkeypatch.setattr(launcher.sys, 'argv', ['launcher', '--run-id', 'new'])
+    monkeypatch.setenv('ALYX_WINDOWS_RUNTIME_ROOT', str(tmp_path))
+    monkeypatch.setattr(launcher.runner, 'resolve_catalog_update_credentials', lambda: ('account', 'password'))
+    monkeypatch.setattr(launcher.runner, 'active_run_id', lambda: '')
+    monkeypatch.setattr(launcher.runner, 'artifact_paths', lambda _run_id: {'task_root': root, 'dispatch': root / 'dispatch.json'})
+    monkeypatch.setattr(launcher.runner, '_write_runtime_credentials', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(launcher.runner, '_clear_runtime_credentials', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(launcher.runner, 'set_active_run', lambda *_args: None)
+    monkeypatch.setattr(launcher.runner, 'dispatch_message', lambda *_args: ('scan', None))
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'acquire_run', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'load_record', lambda *_args: {'state': 'TURN_RUNNING'})
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'mark_native_submission_pending', lambda *_args: None)
+    released = []
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'release_refused_native_submission_without_task', lambda *args, **kwargs: released.append((args, kwargs)))
+    monkeypatch.setattr(launcher, '_token', lambda *_args: 'test-token')
+    refusal = urllib.error.URLError(ConnectionRefusedError(10061, 'connection refused'))
+    monkeypatch.setattr(launcher, '_post', lambda *_args: (_ for _ in ()).throw(refusal))
+    with pytest.raises(urllib.error.URLError):
+        launcher.main()
+    assert released and released[0][0] == ('new',)
+    assert released[0][1]['session_id'].startswith('arsenal-')
+
+
+def test_windows_launcher_does_not_release_timeout_or_connection_reset():
+    from scripts import arsenal_catalog_update_scan as launcher
+
+    assert launcher._is_connection_refused_before_acceptance(
+        urllib.error.URLError(ConnectionRefusedError(10061, 'connection refused')),
+    ) is True
+    assert launcher._is_connection_refused_before_acceptance(TimeoutError('timed out')) is False
+    assert launcher._is_connection_refused_before_acceptance(
+        urllib.error.URLError(ConnectionResetError(10054, 'connection reset')),
+    ) is False
+
+
+def test_windows_launcher_surfaces_bounded_dsh_http_error(monkeypatch):
+    from scripts import arsenal_catalog_update_scan as launcher
+    response = io.BytesIO(b'{"error":"direct_arsenal_non_success_terminal:none"}')
+    failure = urllib.error.HTTPError(
+        'http://127.0.0.1/internal/arsenal-catalog-launch', 500, 'error', {}, response,
+    )
+    monkeypatch.setattr(launcher.urllib.request, 'urlopen', lambda *_args, **_kwargs: (_ for _ in ()).throw(failure))
+    with pytest.raises(RuntimeError, match=r'dsh_direct_launch_http_500:direct_arsenal_non_success_terminal:none'):
+        launcher._post('http://127.0.0.1/internal/arsenal-catalog-launch', 'token', {'task_id': 'run'}, 10)
+
+
+def test_windows_launcher_releases_only_terminal_turn_without_native_task():
+    from scripts import arsenal_catalog_update_scan as launcher
+
+    assert launcher._is_terminal_without_native_task({
+        'accepted': False, 'terminal': True, 'terminal_state': 'NONE',
+    }) is True
+    assert launcher._is_terminal_without_native_task({
+        'accepted': False, 'terminal': True, 'terminal_state': 'HELD_AMBIGUOUS',
+    }) is False
+    assert launcher._is_terminal_without_native_task({
+        'accepted': True, 'terminal': True, 'terminal_state': 'SUCCEEDED',
+    }) is False
+
+
+def test_native_catalog_schema_accepts_explicit_push_recording_page():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    _VALIDATORS['arsenal_catalog_update_dispatch'].validate({
+        'action': 'recording_product',
+        'page_type': 'push_product_page',
+        'product_title': '史无前例的优惠！',
+        'remaining_delist_time': '23时58分',
+        'reason': 'current pre-shop grid shows one USD push offer',
+        'price_text': '$6.99',
+        'recording_structure': 'single_product',
+        'layout_evidence': {
+            'visible_usd_options': [{'title': '史无前例的优惠！', 'price_text': '$6.99'}],
+            'visible_family_controls': [],
+        },
+    })
+
+
+def test_native_catalog_schema_exposes_initialize_as_the_only_pre_frame_action():
+    from jsonschema import ValidationError
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    validator = _VALIDATORS['arsenal_catalog_update_dispatch']
+    validator.validate({'action': 'initialize', 'reason': 'start fresh Windows scan'})
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'initialize',
+            'page_type': 'loading_page',
+            'reason': 'pre-frame action cannot claim a page',
+        })
+
+
+def test_native_catalog_schema_uses_coordinate_click_subject_and_rejects_retired_open_action():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    validator = _VALIDATORS['arsenal_catalog_update_dispatch']
+    validator.validate({
+        'action': 'coordinate_click',
+        'page_type': 'shop_page',
+        'grid_cell': 'R06C15:2',
+        'click_subject': {
+            'kind': 'product_card',
+            'product_title': '黑箱子 x2',
+            'price_text': '$1.99',
+        },
+        'reason': 'same-card title, art and USD price are visible',
+    })
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'open_product_detail',
+            'page_type': 'shop_page',
+            'grid_cell': 'R06C15:2',
+            'product_title': '黑箱子 x2',
+            'price_text': '$1.99',
+            'reason': 'retired action must fail closed',
+        })
+
+
+def test_native_catalog_schema_separates_selected_child_from_all_visible_family_identity():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    validator = _VALIDATORS['arsenal_catalog_update_dispatch']
+    members = [
+        {'title': '黑箱子 x2', 'price_text': '$1.99', 'remaining_delist_time': ''},
+        {'title': '黑箱子 x5', 'price_text': '$5.99', 'remaining_delist_time': ''},
+    ]
+    validator.validate({
+        'action': 'recording_product',
+        'page_type': 'product_detail_page',
+        'product_title': '黑箱子 x2',
+        'family_title': '黑箱子系列',
+        'family_base_title': '黑箱子',
+        'remaining_delist_time': '',
+        'reason': 'selected x2 heading and two sibling quantity selectors are visible',
+        'layout_evidence': {
+            'visible_usd_options': [
+                {'title': item['title'], 'price_text': item['price_text']} for item in members
+            ],
+            'visible_family_controls': [],
+        },
+        'price_text': '',
+        'recording_structure': 'all_visible_family',
+        'family_members': members,
+    })
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'recording_product',
+            'page_type': 'product_detail_page',
+            'product_title': '黑箱子 x2',
+            'remaining_delist_time': '',
+            'reason': 'claims this is a family but selects the ordinary branch',
+            'price_text': '$1.99',
+            'recording_structure': 'single_product',
+            'layout_evidence': {
+                'visible_usd_options': [
+                    {'title': '黑箱子 x2', 'price_text': '$1.99'},
+                    {'title': '黑箱子 x5', 'price_text': '$5.99'},
+                ],
+                'visible_family_controls': [],
+            },
+        })
+
+
+def test_native_catalog_schema_rejects_legacy_self_contradictory_family_payload():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    validator = _VALIDATORS['arsenal_catalog_update_dispatch']
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'recording_product',
+            'page_type': 'product_detail_page',
+            'product_title': '黑箱子 x2',
+            'labels': ['传奇'],
+            'contents': ['黑箱子 x1', '金币 100-500'],
+            'remaining_delist_time': '',
+            'reason': '详情页有多个 USD 数量档，属于数量选项家族',
+            'price_text': '$1.99',
+            'is_family_product': False,
+        })
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'recording_product',
+            'page_type': 'product_detail_page',
+            'product_title': '黑箱子 x2',
+            'remaining_delist_time': '',
+            'reason': 'legacy boolean must not compete with the structure discriminator',
+            'price_text': '$1.99',
+            'recording_structure': 'single_product',
+            'is_family_product': False,
+            'layout_evidence': {
+                'visible_usd_options': [{'title': '黑箱子 x2', 'price_text': '$1.99'}],
+                'visible_family_controls': [],
+            },
+        })
+
+
 def test_claim_task_claims_exact_task_without_consuming_earlier_queue_item():
     store = _store("first", "target")
     claim = store.claim_task("target", "owner", now_ms=100, lease_ms=100)
     assert claim["task_id"] == "target"
     assert store.status("first")["state"] == "QUEUED"
     assert store.claim_task("missing", "owner", now_ms=100, lease_ms=100) is None
+
+
+def test_pristine_queued_task_can_be_cancelled_without_claim_or_invocation():
+    store = _store('queued')
+    queued = store.status('queued')
+    kwargs = dict(
+        expected_task_type=queued['task_type'],
+        expected_business_id=queued['business_id'],
+        expected_dispatch_id=queued['dispatch_id'],
+        expected_payload_sha256=queued['payload_sha256'],
+        result={'ok': False, 'terminal': True, 'executed': False},
+        evidence={'source': 'closed_dsh_turn'},
+        now_ms=200,
+    )
+    receipt = store.cancel_queued('queued', **kwargs)
+    assert receipt['terminal_state'] == 'CANCELLED'
+    assert receipt['claim_epoch'] == 0
+    assert store.cancel_queued('queued', **kwargs) == receipt
+    status = store.status('queued')
+    assert status['state'] == 'CANCELLED'
+    assert status['claim_epoch'] == 0
+    assert status['claim_owner'] == ''
+    assert status['lease_expires_at_ms'] is None
+    assert store.tool_invocations('queued', 0) == []
+    assert store.claim_task('queued', 'owner', now_ms=201, lease_ms=100) is None
+
+
+def test_queued_cancel_rejects_wrong_identity_or_any_invocation_history():
+    store = _store('queued')
+    queued = store.status('queued')
+    kwargs = dict(
+        expected_task_type=queued['task_type'],
+        expected_business_id=queued['business_id'],
+        expected_dispatch_id=queued['dispatch_id'],
+        expected_payload_sha256=queued['payload_sha256'],
+        result={'ok': False}, evidence={'source': 'closed_dsh_turn'}, now_ms=200,
+    )
+    with pytest.raises(NativeTaskConflict, match='identity_conflict'):
+        store.cancel_queued('queued', **(kwargs | {'expected_dispatch_id': 'foreign'}))
+    store.db.execute(
+        """INSERT INTO native_tool_invocations(
+           invocation_id,task_id,claim_epoch,tool_call_id,tool_name,arguments_sha256,arguments_json,
+           state,created_at_ms,updated_at_ms) VALUES (?,?,?,?,?,?,?,'FAILED_NOT_EXECUTED',?,?)""",
+        ('invocation', 'queued', 0, 'call', 'arsenal_catalog_action', 'sha', '{}', 100, 100),
+    )
+    store.db.commit()
+    with pytest.raises(NativeTaskConflict, match='has_tool_invocation'):
+        store.cancel_queued('queued', **kwargs)
 
 
 def test_desktop_lane_blocks_other_task_while_running_or_ambiguous():
@@ -172,6 +434,35 @@ def test_bridge_schema_validation_precedes_handler_and_durable_success_replays(m
     assert calls == [arguments]
 
 
+def test_bridge_schema_error_is_branch_specific_and_does_not_echo_payload(monkeypatch):
+    store = _store("task-1")
+    bridge = NativeBridge(store, lease_ms=100_000)
+    opened = bridge.open("task-1")
+    calls = []
+    monkeypatch.setitem(
+        bridge_module._HANDLERS,
+        "arsenal_catalog_update_dispatch",
+        lambda args: calls.append(dict(args)) or {"ok": True, "terminal": False},
+    )
+    secret_marker = "must-not-be-echoed-from-reason"
+    with pytest.raises(ValueError) as caught:
+        bridge.action(
+            opened["token"],
+            "bad",
+            {
+                "action": "waiting",
+                "page_type": "shop_page",
+                "reason": secret_marker,
+                "unexpected": True,
+            },
+        )
+    message = str(caught.value)
+    assert message.startswith("native_action_schema_invalid:")
+    assert "unexpected" in message
+    assert secret_marker not in message
+    assert calls == []
+
+
 def test_bridge_accepts_fresh_catalog_initialize_without_page_evidence(monkeypatch):
     store = _store("task-1")
     bridge = NativeBridge(store, lease_ms=100_000)
@@ -259,6 +550,210 @@ def test_failure_and_cancellation_hold_desktop_even_without_unresolved_action():
         receipt = bridge.finish(opened['token'], state, {'reason': 'no logout proof'})
         assert receipt['terminal_state'] == 'HELD_AMBIGUOUS'
         assert store.claim('other', lease_ms=100_000) is None
+
+
+def test_operator_hold_terminalizes_exact_live_claim_without_desktop_action(monkeypatch):
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    bridge.open('task-1')
+    live = store.status('task-1')
+    monkeypatch.setitem(
+        bridge_module._HANDLERS,
+        'arsenal_catalog_update_dispatch',
+        lambda _args: pytest.fail('operator hold must not invoke a desktop handler'),
+    )
+    kwargs = {
+        'expected_claim_owner': live['claim_owner'],
+        'expected_claim_epoch': live['claim_epoch'],
+        'operator': 'operator-1',
+        'reason': 'DSH token holder ended and no model or tool process remains',
+        'quiescence_evidence': 'turn/end seq=242; exact task/session process count=0',
+    }
+
+    receipt = bridge.operator_hold('task-1', **kwargs)
+
+    assert receipt['terminal_state'] == 'HELD_AMBIGUOUS'
+    assert receipt['result']['status'] == 'operator_held_after_token_loss'
+    assert receipt['evidence']['source'] == 'native_operator_hold'
+    assert receipt['evidence']['operator'] == 'operator-1'
+    held = store.status('task-1')
+    assert held['state'] == 'HELD_AMBIGUOUS'
+    assert held['claim_owner'] == ''
+    assert held['lease_expires_at_ms'] is None
+    assert bridge.operator_hold('task-1', **kwargs) == receipt
+    with pytest.raises(NativeTaskConflict, match='terminal_receipt_conflict'):
+        bridge.operator_hold('task-1', **(kwargs | {'reason': 'different'}))
+
+
+def test_operator_hold_rejects_wrong_or_expired_claim():
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    bridge.open('task-1')
+    live = store.status('task-1')
+    kwargs = {
+        'expected_claim_owner': live['claim_owner'],
+        'expected_claim_epoch': live['claim_epoch'],
+        'operator': 'operator-1',
+        'reason': 'quiescent token holder',
+        'quiescence_evidence': 'verified no process',
+    }
+    with pytest.raises(NativeTaskConflict, match='stale_or_invalid_native_task_claim'):
+        bridge.operator_hold('task-1', **(kwargs | {'expected_claim_owner': 'wrong-owner'}))
+    store.db.execute(
+        "UPDATE native_tasks SET lease_expires_at_ms=0 WHERE task_id='task-1'",
+    )
+    store.db.commit()
+    with pytest.raises(NativeTaskConflict, match='stale_or_invalid_native_task_claim'):
+        bridge.operator_hold('task-1', **kwargs)
+
+
+def test_operator_finalize_success_uses_latest_durable_terminal_invocation(monkeypatch):
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    opened = bridge.open('task-1')
+    terminal = {'ok': True, 'terminal': True, 'action': 'logout_account'}
+    monkeypatch.setitem(
+        bridge_module._HANDLERS,
+        'arsenal_catalog_update_dispatch',
+        lambda _args: terminal,
+    )
+    monkeypatch.setattr(
+        bridge_module,
+        'terminal_evidence',
+        lambda task_type, task_id, result: {
+            'verified': task_type,
+            'task_id': task_id,
+            'same': result == terminal,
+        },
+    )
+    bridge.action(
+        opened['token'], 'logout',
+        {'action': 'logout_account', 'page_type': 'garage_page', 'reason': 'complete'},
+    )
+    live = store.status('task-1')
+
+    receipt = bridge.operator_finalize_success(
+        'task-1',
+        expected_claim_owner=live['claim_owner'],
+        expected_claim_epoch=live['claim_epoch'],
+        operator='master',
+        reason='finish token lost after canonical business terminal',
+        quiescence_evidence='DSH request ended; exact task/model/tool process count=0',
+    )
+
+    assert receipt['terminal_state'] == 'SUCCEEDED'
+    assert receipt['result']['status'] == 'operator_finalized_success_after_token_loss'
+    assert receipt['evidence']['source'] == 'native_operator_success_after_token_loss'
+    assert receipt['evidence']['terminal_result'] == terminal
+    assert receipt['evidence']['release']['same'] is True
+    assert store.status('task-1')['claim_owner'] == ''
+
+
+def test_operator_finalize_success_rejects_unresolved_or_missing_terminal_invocation(monkeypatch):
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    opened = bridge.open('task-1')
+    live = store.status('task-1')
+    kwargs = {
+        'expected_claim_owner': live['claim_owner'],
+        'expected_claim_epoch': live['claim_epoch'],
+        'operator': 'master',
+        'reason': 'token lost',
+        'quiescence_evidence': 'exact process count=0',
+    }
+    with pytest.raises(NativeTaskConflict, match='terminal_invocation_required'):
+        bridge.operator_finalize_success('task-1', **kwargs)
+
+    monkeypatch.setitem(
+        bridge_module._HANDLERS,
+        'arsenal_catalog_update_dispatch',
+        lambda _args: (_ for _ in ()).throw(TimeoutError('unknown effect')),
+    )
+    with pytest.raises(TimeoutError):
+        bridge.action(
+            opened['token'], 'uncertain',
+            {'action': 'waiting', 'page_type': 'shop_page', 'reason': 'transition'},
+        )
+    with pytest.raises(NativeTaskConflict, match='unresolved_tool_invocation'):
+        bridge.operator_finalize_success('task-1', **kwargs)
+
+
+def test_session_archive_authorization_requires_exact_native_and_lifecycle_terminal(monkeypatch):
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    opened = bridge.open('task-1')
+    terminal = {'ok': True, 'terminal': True, 'action': 'logout_account'}
+    monkeypatch.setitem(
+        bridge_module._HANDLERS,
+        'arsenal_catalog_update_dispatch',
+        lambda _args: terminal,
+    )
+    monkeypatch.setattr(
+        bridge_module,
+        'terminal_evidence',
+        lambda *_args: {'lifecycle_state': 'COMPLETE'},
+    )
+    bridge.action(
+        opened['token'], 'logout',
+        {'action': 'logout_account', 'page_type': 'garage_page', 'reason': 'complete'},
+    )
+    bridge.finish(opened['token'], 'SUCCEEDED', {'content': 'done'})
+    monkeypatch.setattr(
+        bridge_module.arsenal_session_lifecycle,
+        'load_record',
+        lambda _task_id: {
+            'state': 'COMPLETE',
+            'session_backend': 'windows_native_owner',
+            'expected_session_id': 'arsenal-session-1',
+            'turn': {'dsh_session_id': 'arsenal-session-1'},
+        },
+    )
+    monkeypatch.setattr(
+        bridge_module.arsenal_session_lifecycle,
+        'load_lease',
+        lambda: {'owner_run_id': '', 'released_at': 'now'},
+    )
+
+    evidence = bridge.authorize_session_archive('task-1', 'arsenal-session-1')
+
+    assert evidence['authorized'] is True
+    assert evidence['native_terminal_state'] == 'SUCCEEDED'
+    assert evidence['lifecycle_state'] == 'COMPLETE'
+    with pytest.raises(NativeTaskConflict, match='lifecycle_evidence_mismatch'):
+        bridge.authorize_session_archive('task-1', 'different-session')
+
+
+def test_operator_prestart_hold_requires_exact_leased_task_without_session_or_invocation():
+    store = _store('task-1')
+    bridge = NativeBridge(store, lease_ms=100_000)
+    claim = store.claim_task('task-1', 'opening-owner', lease_ms=100_000)
+    receipt = bridge.operator_hold_prestart(
+        'task-1',
+        expected_claim_owner='opening-owner',
+        expected_claim_epoch=claim['claim_epoch'],
+        operator='master',
+        reason='bridge_open_failed_before_session',
+        quiescence_evidence='DSH turn is terminal; no bridge session and no invocation exist',
+    )
+    assert receipt['terminal_state'] == 'HELD_AMBIGUOUS'
+    assert store.status('task-1')['state'] == 'HELD_AMBIGUOUS'
+    assert store.tool_invocations('task-1', claim['claim_epoch']) == []
+
+    other = _store('task-2')
+    other_bridge = NativeBridge(other, lease_ms=100_000)
+    other_claim = other.claim_task('task-2', 'opening-owner', lease_ms=100_000)
+    other.db.execute(
+        'INSERT INTO native_bridge_sessions(token_sha256,session_id,task_id,claim_owner,claim_epoch,created_at_ms) VALUES(?,?,?,?,?,?)',
+        ('digest', 'session', 'task-2', 'opening-owner', other_claim['claim_epoch'], 1),
+    )
+    other.db.commit()
+    status = other.status('task-2')
+    with pytest.raises(NativeTaskConflict, match='requires_no_session_or_invocation'):
+        other_bridge.operator_hold_prestart(
+            'task-2', expected_claim_owner=status['claim_owner'], expected_claim_epoch=status['claim_epoch'],
+            operator='master', reason='must fail', quiescence_evidence='session exists',
+        )
+    assert status['state'] == 'LEASED'
 
 
 def test_distinct_actions_and_terminal_cannot_overtake_inflight_action(tmp_path):

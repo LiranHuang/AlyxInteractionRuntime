@@ -132,6 +132,229 @@ def test_native_catalog_submission_needs_no_air_or_dsh_session_identity(tmp_path
     assert submitted['openclaw_run_id'] == 'run-native'
 
 
+def test_terminal_dsh_submission_without_native_task_releases_exact_lease(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import enqueue
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    native_db = tmp_path / 'native.sqlite3'
+    NativeTaskStore.open(str(native_db)).db.close()
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(enqueue, 'native_owner_db_path', lambda: native_db)
+    artifacts = tmp_path / 'artifacts' / 'run-native'
+    lifecycle.acquire_run('run-native', artifact_root=artifacts, operator_user_id='master')
+    lifecycle._write_json(active, {'run_id': 'run-native', 'lifecycle_epoch': 1})
+    lifecycle.mark_native_submission_pending('run-native', 'arsenal-session-1')
+    receipt = {
+        'accepted': False,
+        'terminal': True,
+        'task_id': 'run-native',
+        'session_id': 'arsenal-session-1',
+        'terminal_state': 'NONE',
+        'failure': 'direct_arsenal_non_success_terminal:none',
+        'output': 'model ended after a local tool admission failure',
+    }
+
+    released = lifecycle.release_terminal_native_submission_without_task(
+        'run-native', operator_user_id='master', dsh_receipt=receipt,
+    )
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert released['turn']['submission_state'] == 'terminal_without_native_task'
+    cleanup = released['native_no_task_cleanup']['receipt']
+    assert cleanup['native_task_absent'] is True
+    assert cleanup['session_retained_for_audit'] is True
+    assert not active.exists()
+    status = json.loads((artifacts / 'runner_status.json').read_text(encoding='utf-8'))
+    assert status['status'] == 'dsh_turn_completed_without_native_task'
+    assert lifecycle.acquire_run('run-next')['lifecycle_epoch'] == 2
+
+
+def test_terminal_dsh_submission_cancels_exact_pristine_queued_task_then_releases(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import enqueue
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    native_db = tmp_path / 'native.sqlite3'
+    store = NativeTaskStore.open(str(native_db))
+    payload = {
+        'task_id': 'run-native', 'run_id': 'run-native',
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'idempotency_key': 'arsenal-direct:run-native',
+    }
+    store.enqueue(NativeTaskSpec(
+        task_id='run-native', task_type='arsenal_catalog_update_dispatch',
+        business_id='run-native', dispatch_id='arsenal-direct:run-native', payload=payload,
+    ))
+    store.db.close()
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(enqueue, 'native_owner_db_path', lambda: native_db)
+    artifacts = tmp_path / 'artifacts' / 'run-native'
+    lifecycle.acquire_run('run-native', artifact_root=artifacts, operator_user_id='master')
+    lifecycle._write_json(active, {'run_id': 'run-native', 'lifecycle_epoch': 1})
+    lifecycle.mark_native_submission_pending('run-native', 'arsenal-session-1')
+    receipt = {
+        'accepted': False, 'terminal': True, 'task_id': 'run-native',
+        'session_id': 'arsenal-session-1', 'terminal_state': 'NONE',
+        'failure': 'direct_arsenal_non_success_terminal:none',
+        'output': 'model ended after native open could not claim the occupied lane',
+    }
+
+    released = lifecycle.release_terminal_native_submission(
+        'run-native', operator_user_id='master', dsh_receipt=receipt,
+    )
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert released['turn']['submission_state'] == 'terminal_with_pristine_queued_task_cancelled'
+    cleanup = released['native_no_task_cleanup']['receipt']
+    assert cleanup['native_task_absent'] is False
+    assert cleanup['native_task_cancelled_before_claim'] is True
+    assert cleanup['native_terminal_receipt']['claim_epoch'] == 0
+    reopened = NativeTaskStore.open_readonly(str(native_db))
+    try:
+        status = reopened.status('run-native')
+        assert status['state'] == 'CANCELLED'
+        assert status['claim_epoch'] == 0
+        assert status['terminal_receipt']['terminal_state'] == 'CANCELLED'
+        assert reopened.tool_invocations('run-native', 0) == []
+    finally:
+        reopened.db.close()
+    runner_status = json.loads((artifacts / 'runner_status.json').read_text(encoding='utf-8'))
+    assert runner_status['status'] == 'dsh_turn_completed_with_queued_native_task_cancelled'
+    assert not active.exists()
+    assert lifecycle.acquire_run('run-next')['lifecycle_epoch'] == 2
+
+
+def test_terminal_dsh_submission_releases_exact_prestart_native_claim(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import enqueue
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    native_db = tmp_path / 'native.sqlite3'
+    store = NativeTaskStore.open(str(native_db))
+    payload = {
+        'task_id': 'run-native', 'run_id': 'run-native',
+        'task_type': 'arsenal_catalog_update_dispatch',
+        'idempotency_key': 'arsenal-direct:run-native',
+    }
+    store.enqueue(NativeTaskSpec(
+        task_id='run-native', task_type='arsenal_catalog_update_dispatch',
+        business_id='run-native', dispatch_id='arsenal-direct:run-native', payload=payload,
+    ))
+    claim = store.claim_task('run-native', 'native-bridge:opening', lease_ms=100_000)
+    store.db.close()
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(enqueue, 'native_owner_db_path', lambda: native_db)
+    artifacts = tmp_path / 'artifacts' / 'run-native'
+    lifecycle.acquire_run('run-native', artifact_root=artifacts, operator_user_id='master')
+    lifecycle._write_json(active, {'run_id': 'run-native', 'lifecycle_epoch': 1})
+    lifecycle.mark_native_submission_pending('run-native', 'arsenal-session-1')
+    receipt = {
+        'accepted': False, 'terminal': True, 'task_id': 'run-native',
+        'session_id': 'arsenal-session-1', 'terminal_state': 'NONE',
+        'failure': 'direct_arsenal_non_success_terminal:none',
+        'output': 'initialize failed before a native bridge session or invocation existed',
+    }
+
+    released = lifecycle.release_terminal_native_submission(
+        'run-native', operator_user_id='master', dsh_receipt=receipt,
+    )
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert released['turn']['submission_state'] == 'terminal_with_prestart_native_claim_released'
+    cleanup = released['native_no_task_cleanup']['receipt']
+    assert cleanup['native_task_absent'] is False
+    assert cleanup['native_task_cancelled_before_claim'] is False
+    assert cleanup['native_task_released_before_action'] is True
+    assert cleanup['native_terminal_receipt']['claim_epoch'] == claim['claim_epoch']
+    assert cleanup['native_operator_release']['claim_epoch'] == claim['claim_epoch']
+    reopened = NativeTaskStore.open_readonly(str(native_db))
+    try:
+        status = reopened.status('run-native')
+        assert status['state'] == 'HELD_AMBIGUOUS'
+        assert status['claim_owner'] == ''
+        assert status['lease_expires_at_ms'] is None
+        assert reopened.tool_invocations('run-native', claim['claim_epoch']) == []
+        assert reopened.get_operator_release('run-native', claim['claim_epoch']) is not None
+    finally:
+        reopened.db.close()
+    runner_status = json.loads((artifacts / 'runner_status.json').read_text(encoding='utf-8'))
+    assert runner_status['status'] == 'dsh_turn_completed_with_prestart_native_claim_released'
+    assert not active.exists()
+    assert lifecycle.acquire_run('run-next')['lifecycle_epoch'] == 2
+
+
+def test_refused_native_submission_without_task_releases_exact_lease(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import enqueue
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    state = tmp_path / 'lifecycle'
+    active = tmp_path / 'active.json'
+    native_db = tmp_path / 'native.sqlite3'
+    NativeTaskStore.open(str(native_db)).db.close()
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    monkeypatch.setattr(lifecycle.qqma_desktop_lane, 'LOCK_PATH', state / 'desktop_lane.lock')
+    monkeypatch.setattr(enqueue, 'native_owner_db_path', lambda: native_db)
+    artifacts = tmp_path / 'artifacts' / 'run-native'
+    lifecycle.acquire_run('run-native', artifact_root=artifacts, operator_user_id='master')
+    lifecycle._write_json(active, {'run_id': 'run-native', 'lifecycle_epoch': 1})
+    lifecycle.mark_native_submission_pending('run-native', 'arsenal-session-1')
+
+    released = lifecycle.release_refused_native_submission_without_task(
+        'run-native',
+        operator_user_id='master',
+        session_id='arsenal-session-1',
+        transport_error='URLError: connection refused',
+    )
+
+    assert released['state'] == 'BUSINESS_FAILED'
+    assert released['lease']['released_at']
+    assert released['turn']['submission_state'] == 'connection_refused_before_acceptance'
+    cleanup = released['native_no_task_cleanup']['receipt']
+    assert cleanup['source'] == 'tcp_connection_refused_before_acceptance'
+    assert cleanup['native_task_absent'] is True
+    assert not active.exists()
+    status = json.loads((artifacts / 'runner_status.json').read_text(encoding='utf-8'))
+    assert status['status'] == 'dsh_connection_refused_before_acceptance'
+    assert status['submitted'] is False
+    assert lifecycle.acquire_run('run-next')['lifecycle_epoch'] == 2
+
+
 def test_catalog_acquire_rejects_active_recharge_lane(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     for name, path in {
@@ -2610,7 +2833,7 @@ def test_native_submission_pending_is_durable_before_owner_adoption(tmp_path, mo
     assert started['turn']['dsh_session_id'] == 'arsenal-session-1'
 
 
-def test_air_mcp_catalog_session_waits_for_required_notice_before_completion(tmp_path, monkeypatch) -> None:
+def test_air_mcp_catalog_session_releases_after_durable_notice_handoff(tmp_path, monkeypatch) -> None:
     state = tmp_path / 'lifecycle'
     artifacts = tmp_path / 'artifacts' / 'run-1'
     final_apply = artifacts / 'final_apply.json'
@@ -2641,22 +2864,83 @@ def test_air_mcp_catalog_session_waits_for_required_notice_before_completion(tmp
     assert lifecycle.load_lease()['released_at'] is None
 
     notice = artifacts / 'launch_notice_delivery.json'
+    _write(notice, {'run_id': 'run-1', 'status': 'pending', 'pending_approval': True})
+    complete = lifecycle.mark_business_durable(
+        'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
+        notice_path=notice, notice_state='pending', logout_evidence_path=status,
+    )
+    assert complete['state'] == 'COMPLETE'
+    assert complete['business']['notice_handoff_durable'] is True
+    assert complete['business']['notice_state'] == 'pending'
+    assert lifecycle.load_lease()['released_at']
+    assert not lifecycle.ACTIVE_RUN_PATH.exists()
+
+
+def test_air_mcp_catalog_session_releases_after_recoverable_notice_failure(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    notice = artifacts / 'launch_notice_delivery.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(final_apply, {'ok': True, 'notification_skus': ['sku-1']})
+    _write(ledger, {'products': []})
+    _write(status, {'terminal': True})
     _write(notice, {'run_id': 'run-1', 'status': 'failed', 'sent': False})
-    failed = lifecycle.mark_business_durable(
+
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
+    complete = lifecycle.mark_business_durable(
         'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
         notice_path=notice, notice_state='failed', logout_evidence_path=status,
     )
-    assert failed['state'] == 'BUSINESS_DURABLE'
-    assert lifecycle.load_lease()['released_at'] is None
 
-    _write(notice, {'run_id': 'run-1', 'status': 'sent', 'sent': True})
+    assert complete['state'] == 'COMPLETE'
+    assert complete['business']['notice_handoff_durable'] is True
+    assert lifecycle.load_lease()['released_at']
+
+
+def test_air_mcp_catalog_session_releases_after_durable_preview_send_intent(tmp_path, monkeypatch) -> None:
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    final_apply = artifacts / 'final_apply.json'
+    ledger = artifacts / 'shop_front.json'
+    status = artifacts / 'runner_status.json'
+    notice = artifacts / 'launch_notice_delivery.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': tmp_path / 'active_run.json',
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    _write(final_apply, {'ok': True, 'notification_skus': ['sku-1']})
+    _write(ledger, {'products': []})
+    _write(status, {'terminal': True})
+    _write(notice, {
+        'run_id': 'run-1', 'status': 'preview_sending',
+        'preview_delivery': {'status': 'sending'},
+    })
+
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.bind_session_identity('run-1', {'backend': 'air_mcp'})
+    lifecycle.mark_turn_submitted('run-1', 'air-task-1')
     complete = lifecycle.mark_business_durable(
         'run-1', final_apply_path=final_apply, product_ledger_path=ledger,
-        notice_path=notice, notice_state='sent', logout_evidence_path=status,
+        notice_path=notice, notice_state='preview_sending', logout_evidence_path=status,
     )
+
     assert complete['state'] == 'COMPLETE'
+    assert complete['business']['notice_handoff_durable'] is True
     assert lifecycle.load_lease()['released_at']
-    assert not lifecycle.ACTIVE_RUN_PATH.exists()
 
 
 def test_air_mcp_catalog_session_without_notification_skus_keeps_legacy_completion(tmp_path, monkeypatch) -> None:
@@ -2711,6 +2995,7 @@ def test_bootstrap_process_zombie_is_not_alive(tmp_path, monkeypatch) -> None:
 
 
 def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner.bridge import NativeBridge
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore
     from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
 
@@ -2723,19 +3008,41 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
     db = tmp_path / 'native.sqlite3'
     monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
     store = NativeTaskStore.open(str(db))
-    store.enqueue(NativeTaskSpec(task_id='native-task-1', task_type='arsenal_catalog_update_dispatch',
-                                 business_id='run-1', dispatch_id='run-1', payload={'x': 1}))
-    store.db.execute("UPDATE native_tasks SET state='CANCELLED', claim_owner='stale', claim_epoch=2 WHERE task_id='native-task-1'")
+    store.enqueue(NativeTaskSpec(
+        task_id='run-1', task_type='arsenal_catalog_update_dispatch',
+        business_id='run-1', dispatch_id='run-1',
+        payload={
+            'task_type': 'arsenal_catalog_update_dispatch',
+            'run_id': 'run-1',
+            'content': 'execute commands only',
+            'source_facts': [{'path': __file__}],
+        },
+    ))
+    bridge = NativeBridge(store, lease_ms=100_000)
+    bridge.open('run-1')
+    live = store.status('run-1')
     lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
-    lifecycle.mark_native_owner_started('run-1', 'native-task-1')
-    kwargs = dict(operator_user_id='operator', expected_lifecycle_epoch=1, expected_claim_epoch=2, reason='reviewed')
+    lifecycle.mark_native_owner_started('run-1', 'run-1')
+    kwargs = dict(operator_user_id='operator', expected_lifecycle_epoch=1,
+                  expected_claim_epoch=live['claim_epoch'], reason='reviewed')
     with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
         lifecycle.reconcile_native_operator_release('run-1', **kwargs)
-    store.operator_release('native-task-1', 2, operator='other', reason='quiescent')
+    bridge.operator_hold(
+        'run-1', expected_claim_owner=live['claim_owner'],
+        expected_claim_epoch=live['claim_epoch'], operator='operator', reason='reviewed',
+        quiescence_evidence='turn ended and exact task process count is zero',
+    )
+    store.operator_release('run-1', live['claim_epoch'], operator='other', reason='reviewed')
     with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
         lifecycle.reconcile_native_operator_release('run-1', **kwargs)
-    store.db.execute('DELETE FROM native_operator_releases WHERE task_id=?', ('native-task-1',))
-    store.operator_release('native-task-1', 2, operator='operator', reason='quiescent')
+    store.db.execute('DELETE FROM native_operator_releases WHERE task_id=?', ('run-1',))
+    store.db.commit()
+    store.operator_release('run-1', live['claim_epoch'], operator='operator', reason='different')
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
+        lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    store.db.execute('DELETE FROM native_operator_releases WHERE task_id=?', ('run-1',))
+    store.db.commit()
+    store.operator_release('run-1', live['claim_epoch'], operator='operator', reason='reviewed')
     for changes, error in [({'operator_user_id': 'other'}, 'operator_mismatch'),
                            ({'expected_lifecycle_epoch': 2}, 'lifecycle_epoch_mismatch'),
                            ({'expected_claim_epoch': 3}, 'receipt_mismatch')]:
@@ -2752,7 +3059,7 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
     with pytest.raises(RuntimeError, match='simulated crash'):
         lifecycle.reconcile_native_operator_release('run-1', **kwargs)
     pending = lifecycle._read_json(lifecycle._record_path('run-1'))
-    assert pending['native_operator_reconciliation']['native_release_receipt']['claim_epoch'] == 2
+    assert pending['native_operator_reconciliation']['native_release_receipt']['claim_epoch'] == live['claim_epoch']
     assert pending['lease']['released_at'] is None
     assert lifecycle.load_lease()['released_at']
     monkeypatch.setattr(lifecycle, '_write_json', original_write)
@@ -2761,9 +3068,43 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
     result = lifecycle.reconcile_native_operator_release('run-1', **kwargs)
     assert lifecycle.reconcile_native_operator_release('run-1', **kwargs)['lease']['released_at'] == result['lease']['released_at']
     assert result['state'] == 'BUSINESS_FAILED'
-    assert result['native_operator_reconciliation']['native_release_receipt']['prior_task']['claim_owner'] == 'stale'
+    assert result['native_operator_reconciliation']['native_release_receipt']['prior_task']['claim_owner'] == ''
     assert result['lease']['released_at']
-    assert store._get('native-task-1')['claim_owner'] == 'stale'
+    assert store._get('run-1')['claim_owner'] == ''
+    store.db.close()
+
+
+def test_native_operator_reconciliation_rejects_generic_held_task(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    for name, path in {'LIFECYCLE_ROOT': state, 'LEASE_PATH': state / 'lease.json',
+                       'LOCK_PATH': state / 'lock', 'ACTIVE_RUN_PATH': tmp_path / 'active_run.json'}.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    store = NativeTaskStore.open(str(db))
+    store.enqueue(NativeTaskSpec(task_id='native-task-1', task_type='arsenal_catalog_update_dispatch',
+                                 business_id='run-1', dispatch_id='run-1', payload={'x': 1}))
+    claimed = store.claim_task('native-task-1', 'generic-owner', lease_ms=100_000)
+    store.start('native-task-1', 'generic-owner', claimed['claim_epoch'], lease_ms=100_000)
+    store.terminal(
+        'native-task-1', 'generic-owner', claimed['claim_epoch'], 'HELD_AMBIGUOUS',
+        {'action': 'lifecycle_hold', 'terminal': True, 'reason': 'reviewed'},
+        {'source': 'generic_failure', 'operator': 'operator', 'reason': 'reviewed'},
+    )
+    store.operator_release('native-task-1', claimed['claim_epoch'], operator='operator', reason='reviewed')
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.mark_native_owner_started('run-1', 'native-task-1')
+
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
+        lifecycle.reconcile_native_operator_release(
+            'run-1', operator_user_id='operator', expected_lifecycle_epoch=1,
+            expected_claim_epoch=claimed['claim_epoch'], reason='reviewed',
+        )
+    assert lifecycle.load_lease()['released_at'] is None
     store.db.close()
 
 
@@ -2825,6 +3166,62 @@ def test_failed_windows_native_run_releases_only_with_exact_terminal_task_receip
     assert released['lease']['released_at']
     assert released['turn']['completion_receipt']['source'] == 'windows_native_task_terminal'
     assert not active.exists()
+
+
+def test_failed_held_native_run_requires_exact_operator_release_receipt(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    state = tmp_path / 'lifecycle'
+    artifacts = tmp_path / 'artifacts' / 'run-1'
+    active = tmp_path / 'active_run.json'
+    for name, path in {
+        'LIFECYCLE_ROOT': state,
+        'LEASE_PATH': state / 'lease.json',
+        'LOCK_PATH': state / 'lock',
+        'ACTIVE_RUN_PATH': active,
+    }.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    store = NativeTaskStore.open(str(db))
+    store.enqueue(NativeTaskSpec(
+        task_id='native-task-1', task_type='arsenal_catalog_update_dispatch',
+        business_id='run-1', dispatch_id='run-1', payload={'run_id': 'run-1'},
+    ))
+    claim = store.claim_task('native-task-1', 'native-owner', now_ms=100, lease_ms=100)
+    store.start('native-task-1', 'native-owner', claim['claim_epoch'], now_ms=101, lease_ms=100)
+    store.terminal(
+        'native-task-1', 'native-owner', claim['claim_epoch'], 'HELD_AMBIGUOUS',
+        {'ok': False, 'terminal': True, 'action': 'abort_scan'},
+        {'source': 'model_terminal_abort'}, now_ms=102,
+    )
+    _write(artifacts / 'runner_status.json', {
+        'run_id': 'run-1', 'terminal': True, 'status': 'aborted_by_qqma',
+    })
+    lifecycle.acquire_run('run-1', artifact_root=artifacts, operator_user_id='operator')
+    lifecycle.mark_native_owner_started('run-1', 'native-task-1')
+    lifecycle.hold_run('run-1', reason='terminal abort retained', state='BUSINESS_FAILED')
+    status = store.status('native-task-1') | {'owner': 'windows_native_owner'}
+    kwargs = dict(
+        operator_user_id='operator', reason='release reviewed terminal hold',
+        air_task_status=status,
+    )
+
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='requires_native_operator_release'):
+        lifecycle.release_failed_retained_run('run-1', **kwargs)
+    assert lifecycle.load_lease()['released_at'] is None
+
+    store.operator_release(
+        'native-task-1', claim['claim_epoch'], operator='operator',
+        reason='terminal abort verified quiescent', now_ms=103,
+    )
+    released = lifecycle.release_failed_retained_run('run-1', **kwargs)
+    assert released['lease']['released_at']
+    receipt = released['turn']['completion_receipt']['native_operator_release']
+    assert receipt['task_id'] == 'native-task-1'
+    assert receipt['claim_epoch'] == claim['claim_epoch']
+    store.db.close()
 
 
 def test_cancelled_air_mcp_run_releases_with_exact_terminal_task_receipt(tmp_path, monkeypatch) -> None:

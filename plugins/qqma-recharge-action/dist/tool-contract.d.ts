@@ -39,19 +39,18 @@ export declare const ACTION_PARAMETERS: Type.TObject<{
     reason: Type.TString;
 }>;
 export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
-    price_text: Type.TString;
-    is_family_product: Type.TLiteral<false>;
-    page_type: Type.TLiteral<"product_detail_page">;
+    remaining_delist_time: Type.TOptional<Type.TString>;
+    recording_structure: Type.TLiteral<"all_visible_family">;
+    layout_evidence: Type.TObject<{
+        visible_usd_options: Type.TArray<Type.TObject<{
+            title: Type.TString;
+            price_text: Type.TString;
+        }>>;
+        visible_family_controls: Type.TArray<Type.TString>;
+    }>;
     product_title: Type.TString;
-    labels: Type.TOptional<Type.TArray<Type.TString>>;
-    contents: Type.TOptional<Type.TArray<Type.TString>>;
-    remaining_delist_time: Type.TString;
-    reason: Type.TString;
-    action: Type.TLiteral<"recording_product">;
-}>, Type.TObject<{
-    product_title: Type.TString;
-    is_family_product: Type.TLiteral<true>;
-    family_display_mode: Type.TLiteral<"all_visible">;
+    family_title: Type.TString;
+    family_base_title: Type.TString;
     family_members: Type.TArray<Type.TObject<{
         title: Type.TString;
         price_text: Type.TString;
@@ -59,19 +58,41 @@ export declare const RECORDING_PRODUCT_PARAMETERS: Type.TUnion<[Type.TObject<{
         labels: Type.TOptional<Type.TArray<Type.TString>>;
         remaining_delist_time: Type.TString;
     }>>;
-    price_text: Type.TOptional<Type.TLiteral<"">>;
-    page_type: Type.TLiteral<"product_detail_page">;
+    price_text: Type.TLiteral<"">;
+    page_type: Type.TUnion<[Type.TLiteral<"product_detail_page">, Type.TLiteral<"push_product_page">]>;
+    labels: Type.TOptional<Type.TArray<Type.TString>>;
+    contents: Type.TOptional<Type.TArray<Type.TString>>;
+    reason: Type.TString;
+    action: Type.TLiteral<"recording_product">;
+}>, Type.TObject<{
+    recording_structure: Type.TLiteral<"paged_family">;
+    layout_evidence: Type.TObject<{
+        visible_usd_options: Type.TArray<Type.TObject<{
+            title: Type.TString;
+            price_text: Type.TString;
+        }>>;
+        visible_family_controls: Type.TArray<Type.TUnion<[Type.TLiteral<"上个">, Type.TLiteral<"上一个">, Type.TLiteral<"下个">, Type.TLiteral<"下一个">, Type.TLiteral<"同组箭头">, Type.TLiteral<"页码圆点">]>>;
+    }>;
+    price_text: Type.TString;
+    family_collection_complete: Type.TOptional<Type.TBoolean>;
+    page_type: Type.TUnion<[Type.TLiteral<"product_detail_page">, Type.TLiteral<"push_product_page">]>;
+    product_title: Type.TString;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;
     remaining_delist_time: Type.TString;
     reason: Type.TString;
     action: Type.TLiteral<"recording_product">;
 }>, Type.TObject<{
+    recording_structure: Type.TLiteral<"single_product">;
+    layout_evidence: Type.TObject<{
+        visible_usd_options: Type.TArray<Type.TObject<{
+            title: Type.TString;
+            price_text: Type.TString;
+        }>>;
+        visible_family_controls: Type.TArray<Type.TString>;
+    }>;
     price_text: Type.TString;
-    is_family_product: Type.TLiteral<true>;
-    family_display_mode: Type.TLiteral<"paged_next">;
-    family_collection_complete: Type.TOptional<Type.TBoolean>;
-    page_type: Type.TLiteral<"product_detail_page">;
+    page_type: Type.TUnion<[Type.TLiteral<"product_detail_page">, Type.TLiteral<"push_product_page">]>;
     product_title: Type.TString;
     labels: Type.TOptional<Type.TArray<Type.TString>>;
     contents: Type.TOptional<Type.TArray<Type.TString>>;

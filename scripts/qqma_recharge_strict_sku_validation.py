@@ -26,9 +26,7 @@ from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
 from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
 from plugins.arsenal import qqma_recharge_runner_launcher  # noqa: E402
 from plugins.arsenal.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
-from alyx_interaction_runtime.app.framework_bridge import build_framework_bridge  # noqa: E402
-
-qqma_recharge_dispatcher.configure_framework_bridge(build_framework_bridge())
+from alyx_interaction_runtime.app import air_mcp_client  # noqa: E402
 
 STORE_RUNNER_PATH = REPO_ROOT / "scripts" / "steam_wotb_store_page_runner.py"
 RUN_ARTIFACT_ROOT = REPO_ROOT / "artifacts"
@@ -53,6 +51,20 @@ TERMINAL_REPORT_STATUSES = {
     "order_cancelled_by_operator",
 }
 RUNNER_ENTRY_COMPLETION_STATUS = "runner_started"
+
+
+def require_live_air_mcp() -> dict[str, Any]:
+    """Fail before login unless the sole AIR queue owner is reachable.
+
+    Desktop validation must never open AIR's active SQLite queue.  The
+    authenticated MCP boundary owns submission and resolves the active account
+    inside the AIR process, matching ordinary ingress and catalog scans.
+    """
+    status = air_mcp_client.call_tool("air.runtime_status", {}, timeout_seconds=12)
+    account_id = str(status.get("account_id") or "").strip()
+    if status.get("account_ready") is not True or not account_id:
+        raise RuntimeError("AIR MCP account identity is not ready")
+    return status
 
 
 def strict_required_step_names() -> tuple[str, ...]:
@@ -431,6 +443,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    require_live_air_mcp()
     email = os.environ.get("QQMA_VALIDATION_EMAIL", "")
     password = os.environ.get("QQMA_VALIDATION_PASSWORD", "")
     if not email and not password:
