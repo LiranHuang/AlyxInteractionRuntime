@@ -64,6 +64,7 @@ def test_container_has_one_runtime_owner() -> None:
 
 def test_tracked_plugin_source_named_state_is_not_removed_from_image() -> None:
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+    assert ".venv-native" in dockerignore.splitlines()
     assert "**/state" in dockerignore
     assert "!plugins/economy/state/" in dockerignore
     assert "!plugins/economy/state/**" in dockerignore
