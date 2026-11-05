@@ -758,7 +758,7 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
+                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",
@@ -786,7 +786,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Concise current-detail evidence for this recording."
+                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题、当前购买区可见的美元价格及家族控件；禁止引用商品卡旧价格或更早画面。"
                   },
                   "recording_structure": {
                     "type": "string",
@@ -816,7 +816,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "Exact visible USD price."
+                              "description": "逐字抄录当前详情中该子商品旁真实可见的 $USD 价格。金币、免费、无价格或商品卡旧价格都不属于这里。"
                             }
                           },
                           "additionalProperties": false
@@ -926,12 +926,12 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
+                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Exact current-detail title; never copy an entry-card title."
+                    "description": "逐字抄录最新当前详情页标题；它必须与刚点击的商品卡属于同一商品或同一数量家族。轮播切换成无关标题时禁止记录，先关闭详情。"
                   },
                   "labels": {
                     "type": "array",
@@ -954,7 +954,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Concise current-detail evidence for this recording."
+                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题、当前购买区可见的美元价格及“上个/上一个/下个/下一个”或页码圆点；禁止引用商品卡旧价格或更早画面。"
                   },
                   "recording_structure": {
                     "type": "string",
@@ -984,7 +984,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "Exact visible USD price."
+                              "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。若这里显示金币、免费或没有美元，禁止 recording_product，关闭详情继续扫描。"
                             }
                           },
                           "additionalProperties": false
@@ -1032,11 +1032,11 @@
                   "price_text": {
                     "type": "string",
                     "pattern": "\\$",
-                    "description": "Exact visible USD price."
+                    "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。绝不能沿用刚点击商品卡的价格；当前详情为金币、免费或无美元时禁止 recording_product。"
                   },
                   "family_collection_complete": {
                     "type": "boolean",
-                    "description": "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
+                    "description": "仅当已遍历页面/卡片显示的全部位置时设为 true；1/x 或 x/x 标记显示的总数是必须达到的最少已遍历位置数。金币/免费位置只计为已遍历，绝不能写进商品目录；每个 USD 位置仍须逐页 recording_product。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，只能说明当前成员可能是最后成员，不能跳过未遍历位置。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
                   }
                 },
                 "additionalProperties": false
@@ -1069,12 +1069,12 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value."
+                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Exact current-detail title; never copy an entry-card title."
+                    "description": "逐字抄录最新当前详情页标题；不得复制商品卡标题。"
                   },
                   "labels": {
                     "type": "array",
@@ -1097,7 +1097,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Concise current-detail evidence for this recording."
+                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题和当前购买区可见的美元价格；禁止引用商品卡旧价格或更早画面。"
                   },
                   "recording_structure": {
                     "type": "string",
@@ -1127,7 +1127,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "Exact visible USD price."
+                              "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。金币、免费、无价格或商品卡旧价格都不属于这里。"
                             }
                           },
                           "additionalProperties": false
@@ -1150,7 +1150,7 @@
                   "price_text": {
                     "type": "string",
                     "pattern": "\\$",
-                    "description": "Exact visible USD price."
+                    "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。绝不能沿用刚点击商品卡的价格；当前详情为金币、免费或无美元时禁止 recording_product。"
                   }
                 },
                 "additionalProperties": false

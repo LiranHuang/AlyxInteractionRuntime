@@ -643,7 +643,8 @@ _LEDGER_RECOVERY_HINT = (
     'Use coordinate_click with click_subject.kind=product_card and the CURRENT visible card title, price and artwork, even for a known card when reconciliation is needed: the backend skips known cards without clicking and reconciles their evidence. '
     'Record unknown cards with a complete visible USD price before scrolling or completing the category. Never copy a disputed OCR price or repeatedly reopen an already recorded card. '
     'Incomplete card evidence needs viewport adjustment, not an invented title or price: unresolved purchase-count evidence without a complete visible price never blocks a model-selected forward scroll; use it to reveal the rest of the same card, then open any 1/2-style card once its title and artwork are bindable. Use a small positive scroll (e.g. +240) to recover a title clipped above. Reverse scrolling remains available while the ledger is unresolved. '
-    'A refreshed shop frame replaces the previous frame for this check; historical OCR observations are audit evidence, not permanent product obligations.'
+    'After the model has verified the category heading, every unresolved USD/1/x card observed in that category remains a scan obligation across scrolling; a later frame cannot erase it. '
+    'Resolve it by an exact known-product match, one successful detail verification, or a model-evidenced category boundary. Do not treat an empty final viewport as proof that earlier cards were handled.'
 )
 
 
@@ -805,7 +806,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
         '5) Inspect visible USD cards: known/recorded => skip; unknown => coordinate_click with click_subject.kind=product_card. A 1/2-style purchase-count card must be opened even if known; use an empty click_subject.price_text only when it has no USD. Other missing/incomplete prices require scroll_store. Bind click_subject product_title, price_text and grid_cell to the same card. Skip every explicitly gold/free/non-USD card. Backend owns the ledger; QQMA never submits inventory. Hot: only a SAME-CARD VISIBLE USD 优选礼包/独家特供/必备礼包 bypasses exact-match skipping and must be opened and recorded; its name alone never overrides a gold/free/non-USD price.',
-        '6) Use recording_product only after a successful product-card coordinate_click returns the matching detail; only a pre-shop push_product_page is exempt. Never copy shop-card, non-USD, or earlier-frame facts. Choose one recording_structure from the whole detail: one USD/no family controls => single_product; same-page X2/X5/X10 USD options => all_visible_family; 上个/上一个/下个/下一个, grouped arrows, or page dots => paged_family. Backend derives is_family_product/family_display_mode. For all_visible_family: product_title=selected child, family_base_title=shared name, family_title=base+系列; record each selector once. Never enter payment.',
+        '6) recording_product 只能抄录最新详情图本身：当前详情标题必须与刚点击的商品卡同一商品/同一数量家族，当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，绝不写入目录。只有登录后商店前已打开的推送弹窗可使用 push_product_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
@@ -1289,17 +1290,29 @@ def _remember_verified_purchase_marker_family(state: dict[str, Any], source_cate
     if not family_key:
         return
     verified = state.setdefault('verified_purchase_marker_families', [])
-    if any(item.get('source_category') == source_category and item.get('family_key') == family_key
-           for item in verified if isinstance(item, dict)):
-        return
-    verified.append({
-        'source_category': source_category,
-        'family_key': family_key,
-        'model_confirmed_title': title,
-        'evidence_id': str(binding.get('evidence_id') or ''),
-        'observation_id': str(binding.get('observation_id') or ''),
-        'verified_at': datetime.now(timezone.utc).isoformat(),
-    })
+    if not any(item.get('source_category') == source_category and item.get('family_key') == family_key
+               for item in verified if isinstance(item, dict)):
+        verified.append({
+            'source_category': source_category,
+            'family_key': family_key,
+            'model_confirmed_title': title,
+            'evidence_id': str(binding.get('evidence_id') or ''),
+            'observation_id': str(binding.get('observation_id') or ''),
+            'verified_at': datetime.now(timezone.utc).isoformat(),
+        })
+    # A confirmed model-directed open settles every earlier OCR observation of
+    # the same rotating card family in this category.  It does not supply any
+    # product fact or currency; it only prevents duplicate historical marker
+    # rows from surviving as separate obligations after the required click.
+    for row in state.get('backend_usd_ledger') or []:
+        if (not isinstance(row, dict)
+                or row.get('source_category') != source_category
+                or row.get('requires_detail_reason') != 'purchase_count_marker'
+                or row.get('disposition') not in {'requires_detail', 'pending'}
+                or not _purchase_marker_family_already_verified(state, source_category, row)):
+            continue
+        row['disposition'] = 'detail_opened'
+        row['resolution_source'] = 'model_confirmed_marker_family_open'
 
 
 def _purchase_marker_family_already_verified(state: dict[str, Any], source_category: str,
@@ -2054,18 +2067,22 @@ def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
                          boundary_y: float | None = None) -> tuple[str, list[dict[str, Any]]]:
     if state.get('ledger_error'):
         return str(state['ledger_error']), []
-    # This is a current-frame completeness check, not a queue of every OCR
-    # reading ever seen. A price fragment without a same-frame title candidate
-    # cannot establish an unhandled product: retain it without blocking viewport
-    # adjustment or inventing a resolution. Refreshing a carousel must allow
-    # re-observation; never transfer identity from a prior frame or by price alone.
+    # Before category-heading verification this remains a current-frame check.
+    # After verification, unresolved USD/marker rows are durable obligations
+    # across viewport changes. A fragment without a title candidate still
+    # cannot establish an unhandled product, and OCR never supplies identity.
     current = state.get('ledger_current_shop_frame') or {}
     screenshot = str(current.get('screenshot_path') or '')
+    category_verified = source_category in {
+        _category_key(str(item)) for item in state.get('verified_categories') or []
+    }
     unresolved = [row for row in state.get('backend_usd_ledger', [])
                   if row.get('source_category') == source_category
-                  and current.get('source_category') == source_category
-                  and screenshot and screenshot in (row.get('screenshots') or [])
-                  and row.get('viewport_generation', 0) == current.get('viewport_generation', 0)
+                  and (category_verified or (
+                      current.get('source_category') == source_category
+                      and screenshot and screenshot in (row.get('screenshots') or [])
+                      and row.get('viewport_generation', 0) == current.get('viewport_generation', 0)
+                  ))
                   and (re.fullmatch(r'\$\d+\.\d{2}', str(row.get('price_text') or ''))
                        or row.get('requires_detail_reason') == 'purchase_count_marker')
                   and (str(row.get('product_title') or '').strip()
@@ -2083,7 +2100,10 @@ def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
                 return float(bbox[1]) < boundary_y
             except (TypeError, ValueError):
                 return True
-        unresolved = [row for row in unresolved if before_boundary(row)]
+        unresolved = [
+            row for row in unresolved
+            if not screenshot or screenshot not in (row.get('screenshots') or []) or before_boundary(row)
+        ]
     return ('backend_ledger_unresolved' if unresolved else ''), unresolved
 
 
@@ -2560,6 +2580,44 @@ def _recording_layout_evidence_error(payload: dict[str, Any]) -> str:
     return 'family_display_mode_required'
 
 
+def _entry_detail_identity_matches(entry_title: Any, detail_title: Any) -> bool:
+    """Require one stable model-declared card/detail identity.
+
+    A trailing quantity may legitimately differ between a family card and its
+    selected child.  Unrelated titles mean the carousel moved between the
+    model's click declaration and the returned detail; recording that frame
+    would attach entry-card facts to another product.
+    """
+    entry_key = _purchase_marker_family_key(entry_title)
+    detail_key = _purchase_marker_family_key(detail_title)
+    return bool(entry_key and detail_key and entry_key == detail_key)
+
+
+def _family_expected_member_count(traversal: dict[str, Any]) -> int:
+    """Return the minimum member count proven by the entry card marker."""
+    entry = traversal.get('entry_product') if isinstance(traversal.get('entry_product'), dict) else {}
+    marker = str(entry.get('purchase_count_text') or '').strip()
+    match = re.fullmatch(r'\s*\d+\s*/\s*(\d+)\s*', marker)
+    if not match:
+        return 2
+    try:
+        return max(2, min(int(match.group(1)), arsenal_catalog_update_recording.MAX_FAMILY_NAVIGATION_COUNT))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _family_visited_position_count(traversal: dict[str, Any], observed: list[dict[str, Any]]) -> int:
+    """Count distinct model-visited pages without turning non-USD pages into products."""
+    digests = {
+        str(item.get('_frame_digest') or '')
+        for item in observed if isinstance(item, dict) and str(item.get('_frame_digest') or '')
+    }
+    digests.update(
+        str(item) for item in traversal.get('navigation_frame_digests') or [] if str(item)
+    )
+    return max(len(digests), len(observed))
+
+
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Validate schema and bind recording to the current model-declared frame."""
     declared_page_type = str(payload.get('page_type') or '').strip()
@@ -2623,6 +2681,24 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
                 'family controls requires recording_structure=single_product; multiple simultaneously visible USD '
                 'options require recording_structure=all_visible_family; 上个/上一个/下个/下一个, grouped arrows, '
                 'or page dots require recording_structure=paged_family. Do not encode family facts only in reason.'
+            ),
+        }
+    active = state.get('active_ledger_product') if isinstance(state.get('active_ledger_product'), dict) else {}
+    if (declared_page_type == 'product_detail_page'
+            and active
+            and str(active.get('declared_product_title') or '').strip()
+            and not state.get('family_traversal')
+            and not _entry_detail_identity_matches(
+                active.get('declared_product_title'), payload.get('product_title'))):
+        return {
+            'ok': False,
+            'reason': 'product_detail_identity_must_match_clicked_card',
+            'required_action': 'coordinate_click',
+            'recovery_hint': (
+                '刚点击的商品卡标题与当前详情标题不是同一商品/同一数量家族，说明轮播在点击前后切换。'
+                '禁止把商品卡的美元价格带入这个详情，也禁止记录当前非美元详情。若当前详情可见“下个/下一个”或页码圆点，'
+                '用普通 coordinate_click 遍历到下一成员；金币/免费成员只算已遍历位置，不写入目录。'
+                '到达同一家族的 USD 详情后，只抄录那个当前页自己的标题和美元价格。没有家族控件时才关闭并返回列表重试。'
             ),
         }
     paged_next = bool(payload.get('is_family_product')) and payload.get('family_display_mode') == 'paged_next'
@@ -3120,14 +3196,23 @@ def _model_declared_categories(reason: Any) -> list[str]:
     if not text:
         return []
     declared: list[str] = []
-    for category in TARGET_CATEGORIES:
-        label = TARGET_CATEGORY_LABEL_BY_KEY.get(category, '')
-        if label and label in text:
+    # Chinese category labels overlap ("优惠" is a suffix of "活动优惠").
+    # Consume longer labels first so one explicit activity_offer declaration
+    # cannot silently become two conflicting category declarations.
+    remaining = text
+    for category, label in sorted(
+        ((key, TARGET_CATEGORY_LABEL_BY_KEY.get(key, '')) for key in TARGET_CATEGORIES),
+        key=lambda item: len(item[1]), reverse=True,
+    ):
+        if label and label in remaining:
             declared.append(category)
+            remaining = remaining.replace(label, ' ' * len(label))
+    for category in TARGET_CATEGORIES:
+        if category in declared:
             continue
         if re.search(rf'(?<![a-z0-9_]){re.escape(category)}(?![a-z0-9_])', text):
             declared.append(category)
-    return declared
+    return [category for category in TARGET_CATEGORIES if category in declared]
 
 
 def _prepare_catalog_desktop_command(paths: dict[str, Path], action: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3218,16 +3303,23 @@ def _screenshot_digest(value: Any) -> str:
 
 def _note_family_navigation_frame(state: dict[str, Any], capture: dict[str, Any]) -> None:
     traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
-    if not traversal:
-        return
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     digest = _screenshot_digest(screenshot)
     if not digest:
         return
-    frames = traversal.setdefault('navigation_frame_digests', [])
+    if traversal:
+        frames = traversal.setdefault('navigation_frame_digests', [])
+        if digest not in frames:
+            frames.append(digest)
+        state['family_traversal'] = traversal
+        return
+    active = state.get('active_ledger_product') if isinstance(state.get('active_ledger_product'), dict) else {}
+    if not active:
+        return
+    frames = active.setdefault('pre_record_family_frame_digests', [])
     if digest not in frames:
         frames.append(digest)
-    state['family_traversal'] = traversal
+    state['active_ledger_product'] = active
 
 
 def _is_family_navigation_control_click(payload: dict[str, Any]) -> bool:
@@ -3240,6 +3332,27 @@ def _complete_paged_family_collection(paths: dict[str, Path], state: dict[str, A
                                       traversal: dict[str, Any], payload: dict[str, Any],
                                       observed: list[dict[str, Any]], completion_key: str) -> dict[str, Any]:
     """Persist an explicitly finished collection until atomic recorder commit."""
+    expected_count = _family_expected_member_count(traversal)
+    visited_count = _family_visited_position_count(traversal, observed)
+    if visited_count < expected_count:
+        return {
+            'ok': False,
+            'run_id': str(payload.get('run_id') or ''),
+            'recorded': False,
+            'recording_pending': True,
+            'terminal': False,
+            'status': 'family_collection_incomplete',
+            'required_action': 'coordinate_click',
+            'observed_member_count': len(observed),
+            'visited_position_count': visited_count,
+            'expected_member_count': expected_count,
+            'reason': 'paged family cannot complete before every model-visible member position has been traversed',
+            'recovery_hint': (
+                f'当前只遍历了 {visited_count}/{expected_count} 个不同位置（已记录 {len(observed)} 个 USD 成员）。'
+                '不要提交 family_collection_complete；点击当前详情中可见的“下个”或“下一个”控件。'
+                '金币/免费成员只计入已遍历位置，不得写入商品目录；USD 成员必须逐页 recording_product。'
+            ),
+        }
     traversal['completion_pending_commit'] = True
     traversal['completion_member_key'] = completion_key
     traversal['completed_member_keys'] = [
@@ -3292,11 +3405,15 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
                 'required_action': 'recording_product_or_coordinate_click',
                 'recovery_hint': 'If every visible family member is already recorded, resubmit this current member with family_collection_complete=true. Otherwise use one visible family navigation control, then inspect and record the returned member.'}
     if not observed:
+        entry_product = dict(state.get('active_ledger_product') or {})
         traversal = {'first_member_key': key, 'current_member_key': key,
                      'observed_members': [member], 'unchanged_count': 0,
                      'first_member_frame_digest': str(member.get('_frame_digest') or ''),
-                     'navigation_frame_digests': [],
-                     'entry_product': dict(state.get('active_ledger_product') or {})}
+                     'navigation_frame_digests': list(dict.fromkeys(
+                         str(item) for item in entry_product.get('pre_record_family_frame_digests') or []
+                         if str(item)
+                     )),
+                     'entry_product': entry_product}
         observed = traversal['observed_members']
     elif key == traversal.get('current_member_key'):
         misses = int(traversal.get('unchanged_count') or 0) + 1
@@ -4832,6 +4949,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         # evidence. Closing X and other generic detail controls must not make a
         # partial family look traversed. Candidate refresh already happened
         # above and is deliberately independent from the click receipt.
+        _note_family_navigation_frame(state, bound_detail_before_action)
         _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
@@ -4841,6 +4959,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         _advance_ledger_viewport_generation(state)
         required_category = _category_key(str(state.get('required_next_category') or ''))
+        expected_category = required_category or source_category
         heading_rows = _ledger_category_headings(_capture_backend_ledger_frame(paths, capture))
         observed_central_titles = sorted({
             str(item.get('label') or '').strip()
@@ -4851,18 +4970,18 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             for item in heading_rows
             if isinstance(item, dict)
         }
-        if required_category and required_category not in observed_headings:
+        if expected_category and expected_category not in observed_headings:
             failed_clicks = [
                 dict(item) for item in state.get('failed_next_category_clicks') or []
                 if isinstance(item, dict)
             ]
             failed_click = {
-                'source_category': required_category,
+                'source_category': expected_category,
                 'grid_cell': entry_cell,
                 'observed_central_titles': observed_central_titles,
             }
             if not any(
-                item.get('source_category') == required_category
+                item.get('source_category') == expected_category
                 and item.get('grid_cell') == entry_cell
                 for item in failed_clicks
             ):
@@ -4877,13 +4996,13 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'terminal': False,
                 'executed': True,
                 'required_action': 'coordinate_click',
-                'required_next_category': required_category,
+                'required_next_category': expected_category,
                 'disproved_grid_cell': entry_cell,
                 'forbidden_base_grid_cells': sorted({
                     *{
                         str(item.get('grid_cell') or '')
                         for item in failed_clicks
-                        if item.get('source_category') == required_category
+                        if item.get('source_category') == expected_category
                         and str(item.get('grid_cell') or '')
                     },
                     entry_cell,
@@ -4891,15 +5010,17 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'observed_central_titles': observed_central_titles,
                 'reason': 'the rail click executed but the returned frame does not verify the required central category heading',
                 'recovery_hint': (
-                    f'The required category remains {TARGET_CATEGORY_LABEL_BY_KEY.get(required_category, required_category)}. '
+                    f'The required category remains {TARGET_CATEGORY_LABEL_BY_KEY.get(expected_category, expected_category)}. '
                     f'The clicked base cell {entry_cell} is now disproved and every quarter of that cell is also invalid. '
                     f'Re-read the returned grid and choose a DIFFERENT base cell. Visual identity: '
-                    f'{TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(required_category, "use the target icon semantics")}. '
-                    'Do not scroll, open products, wait, or treat this nonterminal rejection as permission to abort.'
+                    f'{TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(expected_category, "use the target icon semantics")}. '
+                    + ('If the dynamic 活动优惠 rail is absent and the image proves another central title, use category_unavailable; never bind that other category to 活动优惠. '
+                       if expected_category == 'activity_offer' else '')
+                    + 'Do not scroll, open products, wait, or treat this nonterminal rejection as permission to abort.'
                 ),
                 '_openclaw_tool_result_bridge': bridge_for_capture(
                     capture, state=state, last_action='next_category_acquisition_unverified',
-                    source_category=required_category,
+                    source_category=expected_category,
                 ),
             }
             _append_command_history(paths, command, result, model_declaration=model_declaration)
@@ -4907,6 +5028,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _save_scan_state(paths, state)
             return result
         _mark_category_visited(state, source_category)
+        verified_categories = {
+            _category_key(str(item)) for item in state.get('verified_categories') or []
+            if _category_key(str(item)) in TARGET_CATEGORIES
+        }
+        verified_categories.add(source_category)
+        state['verified_categories'] = sorted(verified_categories)
         if required_category == source_category:
             state.pop('required_next_category', None)
             state.pop('failed_next_category_click', None)
