@@ -34,7 +34,7 @@ DEFAULT_NATIVE_BRIDGE_LEASE_MS = 3_600_000
 
 def _configure_utf8_stdio() -> None:
     """Keep the command bridge JSON-safe on Windows regardless of ACP/console."""
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
             reconfigure(encoding="utf-8", errors="strict")
@@ -470,7 +470,10 @@ def _read_json(raw: str, name: str) -> dict[str, Any]:
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"{name}_invalid_json") from exc
+        # Report only structural diagnostics. Never echo the business payload.
+        raise ValueError(
+            f"{name}_invalid_json_at_{exc.pos}_chars_{len(raw)}"
+        ) from exc
     if not isinstance(value, dict):
         raise ValueError(f"{name}_object_required")
     return value

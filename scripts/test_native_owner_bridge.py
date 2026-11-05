@@ -416,6 +416,20 @@ def test_bridge_cli_reads_large_task_payload_from_stdin(tmp_path, monkeypatch, c
     assert opened["payload"]["content"] == "x" * 40_000
 
 
+def test_bridge_stdin_json_error_reports_structure_without_payload(monkeypatch):
+    monkeypatch.setattr(
+        bridge_module.sys,
+        "stdin",
+        io.StringIO('{"secret":"must-not-leak"'),
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"task_invalid_json_at_\d+_chars_\d+",
+    ) as caught:
+        bridge_module._read_stdin_json("task")
+    assert "must-not-leak" not in str(caught.value)
+
+
 def test_bridge_setup_failure_does_not_enter_running(monkeypatch):
     from plugins.arsenal import arsenal_session_lifecycle
     store = _store('task-1')
