@@ -476,6 +476,10 @@ def _read_json(raw: str, name: str) -> dict[str, Any]:
     return value
 
 
+def _read_stdin_json(name: str) -> dict[str, Any]:
+    return _read_json(sys.stdin.read(), name)
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="python -m alyx_interaction_runtime.native_owner.bridge")
@@ -484,15 +488,21 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     opened = commands.add_parser("open")
     opened.add_argument("--task-id", required=True)
-    opened.add_argument("--task")
+    opened_task = opened.add_mutually_exclusive_group()
+    opened_task.add_argument("--task")
+    opened_task.add_argument("--task-stdin", action="store_true")
     action = commands.add_parser("action")
     action.add_argument("--token", required=True)
     action.add_argument("--action-id", required=True)
-    action.add_argument("--arguments", required=True)
+    action_arguments = action.add_mutually_exclusive_group(required=True)
+    action_arguments.add_argument("--arguments")
+    action_arguments.add_argument("--arguments-stdin", action="store_true")
     finish = commands.add_parser("finish")
     finish.add_argument("--token", required=True)
     finish.add_argument("--state", required=True)
-    finish.add_argument("--result", default="{}")
+    finish_result = finish.add_mutually_exclusive_group()
+    finish_result.add_argument("--result")
+    finish_result.add_argument("--result-stdin", action="store_true")
     operator_hold = commands.add_parser("operator-hold")
     operator_hold.add_argument("--task-id", required=True)
     operator_hold.add_argument("--expected-claim-owner", required=True)
@@ -527,11 +537,14 @@ def main(argv: list[str] | None = None) -> int:
     bridge = NativeBridge(store, lease_ms=args.lease_ms)
     try:
         if args.command == "open":
-            output = bridge.open(args.task_id, _read_json(args.task, "task") if args.task else None)
+            task = _read_stdin_json("task") if args.task_stdin else _read_json(args.task, "task") if args.task else None
+            output = bridge.open(args.task_id, task)
         elif args.command == "action":
-            output = bridge.action(args.token, args.action_id, _read_json(args.arguments, "arguments"))
+            arguments = _read_stdin_json("arguments") if args.arguments_stdin else _read_json(args.arguments, "arguments")
+            output = bridge.action(args.token, args.action_id, arguments)
         elif args.command == "finish":
-            output = bridge.finish(args.token, args.state, _read_json(args.result, "result"))
+            result = _read_stdin_json("result") if args.result_stdin else _read_json(args.result or "{}", "result")
+            output = bridge.finish(args.token, args.state, result)
         elif args.command == "operator-hold":
             output = bridge.operator_hold(
                 args.task_id,

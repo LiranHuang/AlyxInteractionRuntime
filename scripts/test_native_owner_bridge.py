@@ -1,4 +1,5 @@
 import io
+import json
 import sqlite3
 import urllib.error
 from pathlib import Path
@@ -387,6 +388,32 @@ def test_bridge_open_can_atomically_intake_and_claim_exact_task():
     assert opened["task_id"] == "task-1"
     assert opened["payload"] == payload
     assert store.status("task-1")["state"] == "RUNNING"
+
+
+def test_bridge_cli_reads_large_task_payload_from_stdin(tmp_path, monkeypatch, capsys):
+    task_id = "large-stdin-task"
+    task = {
+        "task_id": task_id,
+        "task_type": "arsenal_catalog_update_dispatch",
+        "business_id": task_id,
+        "dispatch_id": "large-stdin-dispatch",
+        "payload": {
+            "task_type": "arsenal_catalog_update_dispatch",
+            "run_id": task_id,
+            "content": "x" * 40_000,
+            "source_facts": [{"path": __file__}],
+        },
+    }
+    monkeypatch.setattr(bridge_module.sys, "stdin", io.StringIO(json.dumps(task)))
+    assert bridge_module.main([
+        "--db", str(tmp_path / "native.sqlite3"),
+        "--lease-ms", "100000",
+        "open", "--task-id", task_id, "--task-stdin",
+    ]) == 0
+    opened = json.loads(capsys.readouterr().out)
+    assert opened["task_id"] == task_id
+    assert opened["state"] == "RUNNING"
+    assert opened["payload"]["content"] == "x" * 40_000
 
 
 def test_bridge_setup_failure_does_not_enter_running(monkeypatch):
