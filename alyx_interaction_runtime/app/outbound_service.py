@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import json
+import os
 import re
 import shutil
 import threading
@@ -181,6 +182,24 @@ def _local_media_candidate_path(raw_path: str) -> Path:
     value = str(raw_path or '').strip().strip('"\'')
     if value.startswith('file://'):
         value = value.removeprefix('file://')
+    normalized = value.replace('\\', '/').rstrip('/')
+    configured_roots = (
+        ('ALYX_STATE_ROOT_HOST', 'ALYX_STATE_ROOT'),
+        ('ALYX_HOT_STATE_ROOT_HOST', 'ALYX_HOT_STATE_ROOT'),
+        ('ALYX_MEDIA_ROOT_HOST', 'ALYX_MEDIA_ROOT'),
+        ('ALYX_ARTIFACT_ROOT_HOST', 'ALYX_ARTIFACT_ROOT'),
+    )
+    for host_name, runtime_name in configured_roots:
+        host_root = str(os.getenv(host_name) or '').strip().replace('\\', '/').rstrip('/')
+        runtime_root = str(os.getenv(runtime_name) or '').strip()
+        if not host_root or not runtime_root:
+            continue
+        if normalized.casefold() == host_root.casefold():
+            return Path(runtime_root).expanduser().resolve()
+        prefix = host_root + '/'
+        if normalized.casefold().startswith(prefix.casefold()):
+            suffix = normalized[len(prefix):]
+            return (Path(runtime_root).expanduser() / Path(suffix)).resolve()
     match = WINDOWS_DRIVE_PATH_RE.match(value)
     if match:
         drive = str(match.group('drive') or '').lower()
@@ -327,6 +346,80 @@ def _dedupe_mark_delivery_unknown(target_id: str, source: str, text: str, key: s
         if isinstance(entry, dict) and str(entry.get('status') or '') in {'pending', 'delivery_unknown'}:
             data[expected] = {'ts': now, 'status': 'delivery_unknown', 'message_id': str(entry.get('message_id') or '')}
             _save_json(OUTBOUND_DEDUPE_PATH, data)
+
+
+def _group_reply_dedupe_value(text: str, source: str, context: dict[str, Any] | None = None) -> str:
+    """Reproduce the persistent dedupe identity used by ``send_group_reply``."""
+    prepared = _prepare_text(str(text or ''), source)
+    if not prepared:
+        return ''
+    text_body, media_paths, audio_paths = _split_media_directives(prepared)
+    ctx = context or {}
+    display_names = [ctx.get('display_name'), ctx.get('sender_card'), ctx.get('nickname')]
+    current_speaker = ctx.get('current_speaker') if isinstance(ctx.get('current_speaker'), dict) else {}
+    display_names.extend([current_speaker.get('display_name'), current_speaker.get('card'), current_speaker.get('nickname')])
+    if media_paths or audio_paths:
+        while text_body:
+            next_text, did_strip = strip_leading_plain_at_prefix(text_body, display_names=display_names)
+            if not did_strip or next_text == text_body:
+                break
+            text_body = next_text
+        return _text_with_media_dedupe_value(text_body, media_paths, audio_paths)
+    if reply_has_sticker_tokens(text_body):
+        return text_body
+    prepared_text = _prepare_text(text_body, source)
+    prepared_text, _stripped = strip_leading_plain_at_prefix(prepared_text, display_names=display_names)
+    return prepared_text
+
+
+def resolve_group_reply_delivery_absent(
+    group_id: str,
+    text: str,
+    *,
+    source: str,
+    context: dict[str, Any] | None = None,
+    dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    evidence: str,
+) -> dict[str, Any]:
+    """Release only an uncertain group-reply claim after its owner proves no receipt exists."""
+    target = str(group_id or '').strip()
+    source_key = str(source or '').strip()
+    proof = str(evidence or '').strip()
+    dedupe_value = _group_reply_dedupe_value(text, source_key, context)
+    if not target or not source_key or not dedupe_value or not proof:
+        raise ValueError('group_reply_absence_resolution_identity_invalid')
+    ttl = max(1, int(dedupe_ttl_seconds or DEFAULT_TTL_SECONDS))
+    key = _dedupe_key(target, source_key, dedupe_value)
+    released = False
+    retry_allowed = False
+    with _OUTBOUND_DEDUPE_LOCK:
+        data, _now_value = _dedupe_state(ttl)
+        entry = data.get(key)
+        previous_status = str(entry.get('status') or '').strip() if isinstance(entry, dict) else 'missing'
+        if entry is None:
+            retry_allowed = True
+        elif previous_status in {'pending', 'delivery_unknown'}:
+            data.pop(key, None)
+            _save_json(OUTBOUND_DEDUPE_PATH, data)
+            released = True
+            retry_allowed = True
+    audit(
+        'outbound_group_reply_absent_receipt_resolved',
+        source=source_key,
+        group_id=safe_group_id(target),
+        dedupe_key=key,
+        previous_status=previous_status,
+        released=released,
+        retry_allowed=retry_allowed,
+        evidence=preview_text(proof, 160),
+    )
+    return {
+        'success': True,
+        'retry_allowed': retry_allowed,
+        'released': released,
+        'previous_status': previous_status,
+        'dedupe_key': key,
+    }
 
 
 def perform_adapter_action_once(

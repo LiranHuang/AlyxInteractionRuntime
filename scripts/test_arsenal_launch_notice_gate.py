@@ -17,6 +17,9 @@ def _sandbox(send):
             patch.object(gate, 'PENDING_PATH', root / 'pending.json'),
             patch.object(gate, 'LOCK_PATH', root / 'gate.lock'),
             patch.object(gate, 'send_group_reply', side_effect=send),
+            patch.object(gate, 'resolve_group_reply_delivery_absent', return_value={
+                'success': True, 'retry_allowed': True, 'released': True, 'previous_status': 'delivery_unknown',
+            }),
         ):
             yield root
 
@@ -269,23 +272,36 @@ def test_unknown_preview_reconciles_real_receipt_without_resend_and_uses_receipt
 
 def test_unknown_preview_rejects_unverified_or_ambiguous_receipts() -> None:
     def no_send(*_args, **_kwargs):
-        raise AssertionError('unverified receipt must not send')
+        raise AssertionError('exhausted recovery budget must not send')
     invalids = [
         lambda text, images: [_receipt('1', text, images, when=900)],
         lambda text, images: [_receipt('1', text, images, group_id='wrong')],
         lambda text, images: [_receipt('1', text, images, sender='other')],
         lambda text, images: [_receipt('1', text + ' altered', images)],
         lambda text, images: [_receipt('1', text, images + 1)],
-        lambda text, images: [_receipt('1', text, images), _receipt('2', text, images)],
     ]
     for rows_for in invalids:
         with _sandbox(no_send) as root:
             state, text, images = _unknown_preview_state()
+            state['preview_attempt_count'] = gate.MAX_AUTOMATIC_PREVIEW_ATTEMPTS
             (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
             with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient(rows_for(text, images))), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
-                assert gate.sweep_due_gates(now_epoch=2000)['reconciled_preview_run_ids'] == []
+                result = gate.sweep_due_gates(now_epoch=2000)
+                assert result['reconciled_preview_run_ids'] == []
+                assert result['failed_absent_preview_run_ids'] == ['receipt-run']
             stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
             assert stored['status'] == 'failed'
+
+    with _sandbox(no_send) as root:
+        state, text, images = _unknown_preview_state()
+        (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
+        client = _ReceiptClient([_receipt('1', text, images), _receipt('2', text, images)])
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
+            result = gate.sweep_due_gates(now_epoch=2000)
+        assert result['reconciled_preview_run_ids'] == []
+        assert result['retried_preview_run_ids'] == []
+        stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
+        assert stored['preview_delivery']['status'] == 'unknown'
 
 
 def test_master_reply_to_unknown_receipt_reconciles_before_confirming() -> None:
@@ -396,17 +412,74 @@ def test_later_historical_pause_overrides_earlier_confirmation() -> None:
         assert stored['status'] == 'paused'
 
 
-def test_crashed_preview_send_intent_is_reconciled_or_left_without_resend() -> None:
-    def no_send(*_args, **_kwargs):
-        raise AssertionError('send intent recovery must not resend')
-    with _sandbox(no_send) as root:
+def test_crashed_preview_send_intent_retries_once_after_complete_history_proves_absence() -> None:
+    sent: list[str] = []
+    def recovered_send(group_id, *_args, **_kwargs):
+        sent.append(group_id)
+        return {'success': True, 'message_id': 'recovered-preview'}
+    with _sandbox(recovered_send) as root:
         state, text, images = _unknown_preview_state('NOTICE')
         state['status'] = 'preview_sending'
         state['preview_delivery'] = {'status': 'sending', 'result': {}}
+        state['preview_attempt_count'] = 1
         (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
         with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient([])), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
-            assert gate.sweep_due_gates(now_epoch=2000)['reconciled_preview_run_ids'] == []
+            result = gate.sweep_due_gates(now_epoch=2000)
+        assert result['retried_preview_run_ids'] == ['receipt-run']
+        stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
+        assert stored['status'] == 'pending'
+        assert stored['preview_message_id'] == 'recovered-preview'
+        assert stored['preview_attempt_count'] == 2
+        assert sent == [gate.PREVIEW_GROUP_ID]
+
+
+def test_crashed_preview_waits_for_full_receipt_window_and_never_retries_after_second_attempt() -> None:
+    def no_send(*_args, **_kwargs):
+        raise AssertionError('recovery boundary must not send')
+    with _sandbox(no_send) as root:
+        state, _text, _images = _unknown_preview_state('NOTICE')
+        state.update({'status': 'preview_sending', 'preview_delivery': {'status': 'sending', 'result': {}},
+                      'preview_attempt_count': gate.MAX_AUTOMATIC_PREVIEW_ATTEMPTS})
+        (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
+        client = _ReceiptClient([])
+        with patch.object(gate, 'get_snowluma_client', return_value=client), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
+            before = gate.sweep_due_gates(now_epoch=1200)
+            after = gate.sweep_due_gates(now_epoch=2000)
+        assert before['failed_absent_preview_run_ids'] == []
+        assert after['failed_absent_preview_run_ids'] == ['receipt-run']
+        stored = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']
+        assert stored['status'] == 'failed'
+        assert stored['preview_delivery']['status'] == 'failed'
+
+
+def test_incomplete_history_page_cannot_prove_preview_absent() -> None:
+    def no_send(*_args, **_kwargs):
+        raise AssertionError('truncated history must not trigger resend')
+    with _sandbox(no_send) as root:
+        state, _text, _images = _unknown_preview_state('NOTICE')
+        state.update({'status': 'preview_sending', 'preview_delivery': {'status': 'sending', 'result': {}},
+                      'preview_attempt_count': 1})
+        recent = [_receipt(str(index), f'other-{index}', 0, when=1500 + index) for index in range(gate.RECEIPT_HISTORY_COUNT)]
+        (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
+        with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient(recent)), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
+            result = gate.sweep_due_gates(now_epoch=2000)
+        assert result['retried_preview_run_ids'] == []
         assert json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['receipt-run']['status'] == 'preview_sending'
+
+
+def test_stale_absent_preview_is_closed_without_replaying_old_launch_notice() -> None:
+    def no_send(*_args, **_kwargs):
+        raise AssertionError('stale launch notice must not be replayed')
+    with _sandbox(no_send) as root:
+        state, _text, _images = _unknown_preview_state('NOTICE')
+        state.update({'status': 'preview_sending', 'preview_delivery': {'status': 'sending', 'result': {}},
+                      'preview_attempt_count': 1})
+        (root / 'pending.json').write_text(json.dumps({'version': 2, 'gates': {'receipt-run': state}}), encoding='utf-8')
+        now = state['preview_request_started_at_epoch'] + gate.PREVIEW_AUTOMATIC_RECOVERY_MAX_AGE_SECONDS + 1
+        with patch.object(gate, 'get_snowluma_client', return_value=_ReceiptClient([])), patch.object(gate, 'read_snowluma_account_state', return_value={'active_self_id': 'bot'}):
+            result = gate.sweep_due_gates(now_epoch=now)
+        assert result['retried_preview_run_ids'] == []
+        assert result['failed_absent_preview_run_ids'] == ['receipt-run']
 
 
 def test_recovered_receipt_replaces_failed_run_delivery_mirror() -> None:

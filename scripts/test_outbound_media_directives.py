@@ -879,6 +879,68 @@ def test_unknown_group_media_send_preserves_claim_and_suppresses_retry():
     assert len(second.group_calls) == 0
 
 
+def test_proved_absent_group_reply_releases_only_uncertain_dedupe_claim():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'preview.jpg'
+        image.write_bytes(b'fake-jpg')
+        message = f'preview\nMEDIA:{image}'
+        source = 'ironblood_arsenal_launch_notice_preview'
+        context = {'run_id': 'run-1', 'group_id': '1072756612'}
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            dedupe_value = outbound._group_reply_dedupe_value(message, source, context)
+            claimed, key = outbound._dedupe_claim_or_suppress('1072756612', source, dedupe_value, ttl_seconds=86400)
+            assert claimed is True
+            outbound._dedupe_mark_delivery_unknown('1072756612', source, dedupe_value, key, ttl_seconds=86400)
+            resolved = outbound.resolve_group_reply_delivery_absent(
+                '1072756612', message, source=source, context=context,
+                dedupe_ttl_seconds=86400, evidence='verified history has no exact receipt',
+            )
+            reclaimed, _ = outbound._dedupe_claim_or_suppress('1072756612', source, dedupe_value, ttl_seconds=86400)
+        finally:
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert resolved['released'] is True and resolved['retry_allowed'] is True
+    assert resolved['previous_status'] == 'delivery_unknown'
+    assert reclaimed is True
+
+
+def test_proved_absent_group_reply_never_releases_sent_dedupe_claim():
+    with tempfile.TemporaryDirectory() as td:
+        image = Path(td) / 'preview.jpg'
+        image.write_bytes(b'fake-jpg')
+        message = f'preview\nMEDIA:{image}'
+        source = 'ironblood_arsenal_launch_notice_preview'
+        old_dedupe = outbound.OUTBOUND_DEDUPE_PATH
+        try:
+            outbound.OUTBOUND_DEDUPE_PATH = Path(td) / 'dedupe.json'
+            dedupe_value = outbound._group_reply_dedupe_value(message, source, {})
+            outbound._dedupe_mark_sent('1072756612', source, dedupe_value, ttl_seconds=86400, message_id='sent-1', is_group=True)
+            resolved = outbound.resolve_group_reply_delivery_absent(
+                '1072756612', message, source=source, context={},
+                dedupe_ttl_seconds=86400, evidence='verified history has no exact receipt',
+            )
+        finally:
+            outbound.OUTBOUND_DEDUPE_PATH = old_dedupe
+    assert resolved['released'] is False
+    assert resolved['retry_allowed'] is False
+    assert resolved['previous_status'] == 'sent'
+
+
+def test_windows_instance_media_path_resolves_through_configured_container_mount(monkeypatch, tmp_path):
+    mounted_state = tmp_path / 'state'
+    image = mounted_state / 'merit' / 'arsenal' / 'images' / 'preview.png'
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b'preview')
+    monkeypatch.setenv('ALYX_STATE_ROOT_HOST', r'D:\AIRInstances\alyx\state')
+    monkeypatch.setenv('ALYX_STATE_ROOT', str(mounted_state))
+    resolved = outbound._local_media_candidate_path(
+        r'D:\AIRInstances\alyx\state\merit\arsenal\images\preview.png'
+    )
+    assert resolved == image.resolve()
+    assert resolved.read_bytes() == b'preview'
+
+
 def test_direct_group_segments_sendmsg_timeout_reports_unknown_success():
     first = SendMsgTimeoutSnowluma()
     old_client = outbound.get_snowluma_client
