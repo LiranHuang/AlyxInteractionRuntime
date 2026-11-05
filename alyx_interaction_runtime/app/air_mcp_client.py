@@ -7,6 +7,10 @@ import urllib.request
 from typing import Any
 
 
+class AirMcpToolRejected(RuntimeError):
+    """The AIR process answered and rejected the tool before task creation."""
+
+
 def _endpoint() -> str:
     configured = os.environ.get('AIR_MCP_URL', '').strip()
     if configured:
@@ -48,7 +52,15 @@ def call_tool(
         raise RuntimeError(f'AIR MCP tool failed: {message[:240]}')
     result = envelope['result']
     if result.get('isError') is True or result.get('is_error') is True:
-        raise RuntimeError('AIR MCP tool returned an error')
+        content = result.get('content') if isinstance(result.get('content'), list) else []
+        detail = next((
+            str(item.get('text') or '').strip()
+            for item in content
+            if isinstance(item, dict) and item.get('type') == 'text'
+        ), '')
+        raise AirMcpToolRejected(
+            f"AIR MCP tool rejected the request{f': {detail[:240]}' if detail else ''}",
+        )
     structured = result.get('structuredContent') or result.get('structured_content')
     if isinstance(structured, dict):
         return structured
@@ -91,6 +103,10 @@ def submit_model_task(
     for _ in range(2):
         try:
             return call_tool('air.task.submit', arguments, timeout_seconds=timeout_seconds)
+        except AirMcpToolRejected:
+            # A structured tool rejection is a completed server response. It is
+            # not an ambiguous transport loss and replay cannot make it safer.
+            raise
         except Exception as exc:
             last_error = exc
     raise RuntimeError(f'AIR MCP task submission failed: {last_error}') from last_error

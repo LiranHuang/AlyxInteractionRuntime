@@ -57,7 +57,7 @@ def test_windows_launcher_derives_shared_native_roots_from_instance_token() -> N
     assert roots['ALYX_WINDOWS_RUNTIME_ROOT'] == str(launcher.PROJECT_ROOT)
     assert roots['ALYX_RUNTIME_ROOT'] == r'D:\AIRInstances\test-instance\runtime'
     assert roots['ALYX_STATE_ROOT'] == r'D:\AIRInstances\test-instance\state'
-    assert roots['ALYX_ARTIFACT_ROOT'] == str(launcher.PROJECT_ROOT / 'artifacts')
+    assert roots['ALYX_ARTIFACT_ROOT'] == r'D:\AIRInstances\test-instance\artifacts'
 
 
 def test_windows_launcher_retains_lease_after_ambiguous_post(tmp_path, monkeypatch):

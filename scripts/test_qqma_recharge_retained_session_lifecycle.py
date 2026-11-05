@@ -95,6 +95,68 @@ def test_unconfirmed_submit_is_held_without_replay_or_session_mutation(monkeypat
     assert calls == []
 
 
+def test_definitive_submit_rejection_releases_only_after_exact_safe_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    assert lifecycle.acquire_submission(dispatch, operator_user_id="operator")["acquired"] is True
+    with lifecycle.submission_execution(dispatch) as claim:
+        assert claim["ok"] is True
+        lifecycle.mark_submission_rejected(dispatch, error="attachment unavailable")
+
+    held = lifecycle.state()
+    assert held["state"] == "HOLD_SUBMISSION_REJECTED"
+    assert held["submission_run_id"] == ""
+    assert lifecycle.lane_available() is False
+
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({
+        "status": "aborted_by_qqma",
+        "task_id": dispatch["task_id"],
+        "source_order_id": dispatch["source_order_id"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(lifecycle, "_verified_logout_and_payment", lambda _paths, _status: True)
+
+    result = lifecycle.mark_terminal(
+        dispatch,
+        {"intervention_report": report},
+        {"status": "aborted_by_qqma", "terminal": True},
+    )
+
+    assert result["ok"] is True
+    assert lifecycle.state()["state"] == "COMPLETE"
+    assert lifecycle.lane_available() is True
+
+
+def test_legacy_unknown_hold_requires_operator_rejection_evidence_before_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dispatch = _dispatch()
+    assert lifecycle.acquire_submission(dispatch, operator_user_id="operator")["acquired"] is True
+    with lifecycle.submission_execution(dispatch) as claim:
+        assert claim["ok"] is True
+        lifecycle.mark_submission_unknown(dispatch, error="legacy generic MCP error")
+
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({
+        "status": "aborted_by_qqma",
+        "task_id": dispatch["task_id"],
+        "source_order_id": dispatch["source_order_id"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(lifecycle, "_verified_logout_and_payment", lambda _paths, _status: True)
+    paths = {"intervention_report": report}
+    result = {"status": "aborted_by_qqma", "terminal": True}
+
+    assert lifecycle.mark_terminal(dispatch, paths, result)["ok"] is False
+    reconciled = lifecycle.record_definitive_submission_rejection(
+        dispatch,
+        operator_evidence="AIR returned image attachment preparation was incomplete before task submit",
+    )
+    assert reconciled["ok"] is True
+    assert lifecycle.mark_terminal(dispatch, paths, result)["ok"] is True
+    assert lifecycle.state()["state"] == "COMPLETE"
+
+
 def test_master_completion_releases_retained_session_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

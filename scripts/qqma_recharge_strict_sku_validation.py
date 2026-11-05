@@ -22,14 +22,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+DEFAULT_INSTANCE_ROOT = Path(r"D:\AIRInstances\alyx")
+os.environ.setdefault("ALYX_RUNTIME_ROOT", str(DEFAULT_INSTANCE_ROOT / "runtime"))
+os.environ.setdefault("ALYX_STATE_ROOT", str(DEFAULT_INSTANCE_ROOT / "state"))
+os.environ.setdefault("ALYX_ARTIFACT_ROOT", str(DEFAULT_INSTANCE_ROOT / "artifacts"))
+
 from plugins.arsenal import arsenal_catalog, arsenal_orders  # noqa: E402
 from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_queue  # noqa: E402
 from plugins.arsenal import qqma_recharge_runner_launcher  # noqa: E402
 from plugins.arsenal.qqma_recharge_runner import artifact_paths, build_runner_control_contract  # noqa: E402
 from alyx_interaction_runtime.app import air_mcp_client  # noqa: E402
+from alyx_interaction_runtime.app.config_service import get_artifact_root  # noqa: E402
 
 STORE_RUNNER_PATH = REPO_ROOT / "scripts" / "steam_wotb_store_page_runner.py"
-RUN_ARTIFACT_ROOT = REPO_ROOT / "artifacts"
+RUN_ARTIFACT_ROOT = get_artifact_root()
 DEFAULT_OPERATOR_USER_ID = "534612161"
 DEFAULT_TARGET_SERVER = "asia"
 STRICT_RUN_ID_PREFIX = "arsenal_validation_strict"
@@ -100,23 +106,23 @@ def task_safe_id(dispatch: dict[str, Any]) -> str:
 
 
 def command_history_dir(dispatch: dict[str, Any]) -> Path:
-    return REPO_ROOT / "artifacts" / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_command_history"
+    return RUN_ARTIFACT_ROOT / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_command_history"
 
 
 def intervention_report_path(dispatch: dict[str, Any]) -> Path:
-    return REPO_ROOT / "artifacts" / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_intervention_report.json"
+    return RUN_ARTIFACT_ROOT / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_intervention_report.json"
 
 
 def payment_authorization_marker_path(dispatch: dict[str, Any]) -> Path:
-    return REPO_ROOT / "artifacts" / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_payment_authorization_marker.json"
+    return RUN_ARTIFACT_ROOT / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_payment_authorization_marker.json"
 
 
 def logout_marker_path(dispatch: dict[str, Any]) -> Path:
-    return REPO_ROOT / "artifacts" / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_logout_marker.json"
+    return RUN_ARTIFACT_ROOT / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_logout_marker.json"
 
 
 def runner_status_path(dispatch: dict[str, Any]) -> Path:
-    return REPO_ROOT / "artifacts" / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_runner_status.json"
+    return RUN_ARTIFACT_ROOT / "qqma_recharge_runs" / f"{task_safe_id(dispatch)}_runner_status.json"
 
 
 def marker_terminal_status(dispatch: dict[str, Any]) -> str:

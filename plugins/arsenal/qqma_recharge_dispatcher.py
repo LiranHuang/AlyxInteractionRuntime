@@ -6,7 +6,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from alyx_interaction_runtime.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
+from alyx_interaction_runtime.app.air_mcp_client import (
+    AirMcpToolRejected,
+    submit_model_task as submit_air_model_task_via_mcp,
+)
 from plugins.arsenal import qqma_recharge_session_lifecycle
 
 from plugins.arsenal.qqma_recharge_main_control_rules import (
@@ -341,6 +344,9 @@ def submit_recharge_dispatch(
                 message,
                 **submit_kwargs,
             )
+        except AirMcpToolRejected as exc:
+            qqma_recharge_session_lifecycle.mark_submission_rejected(dispatch, error=exc)
+            raise
         except Exception as exc:
             qqma_recharge_session_lifecycle.mark_submission_unknown(dispatch, error=exc)
             raise

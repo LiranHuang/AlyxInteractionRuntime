@@ -397,6 +397,61 @@ def mark_submission_unknown(dispatch: dict[str, Any], *, error: Exception | str)
             _write(record)
 
 
+def mark_submission_rejected(dispatch: dict[str, Any], *, error: Exception | str) -> None:
+    """Retain the desktop lane after a definitive pre-task AIR rejection.
+
+    Unlike a timeout or reset, a structured MCP tool error proves that AIR
+    returned before ``air.task.submit`` created a task. The lane still remains
+    held until the exact order supplies verified logout terminal evidence.
+    """
+    with _lock():
+        record = _read()
+        if (
+            str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT'
+            and str(record.get('task_id') or '') == str(dispatch.get('task_id') or '')
+            and str(record.get('order_id') or '') == str(dispatch.get('source_order_id') or '')
+            and not str(record.get('submission_run_id') or '')
+        ):
+            record.update(
+                state='HOLD_SUBMISSION_REJECTED',
+                last_error=f'submit_rejected_before_task:{str(error)[:240]}',
+            )
+            _write(record)
+
+
+def record_definitive_submission_rejection(
+    dispatch: dict[str, Any], *, operator_evidence: str,
+) -> dict[str, Any]:
+    """Upgrade one legacy unknown hold after operator-verified server rejection.
+
+    This never releases the lane by itself. Exact safe terminal evidence is
+    still required by :func:`mark_terminal` before the lane becomes reusable.
+    """
+    evidence = str(operator_evidence or '').strip()
+    if not evidence:
+        return {'ok': False, 'reason': 'submission_rejection_evidence_missing'}
+    with _lock():
+        record = _read()
+        if (
+            str(record.get('state') or '') != 'HOLD_SUBMISSION_UNCONFIRMED'
+            or str(record.get('task_id') or '') != str(dispatch.get('task_id') or '')
+            or str(record.get('order_id') or '') != str(dispatch.get('source_order_id') or '')
+            or str(record.get('submission_run_id') or '')
+        ):
+            return {'ok': False, 'reason': 'submission_rejection_identity_mismatch'}
+        record.update(
+            state='HOLD_SUBMISSION_REJECTED',
+            submission_rejection_evidence={
+                'source': 'operator_verified_air_mcp_tool_rejection',
+                'detail': evidence[:500],
+                'recorded_at': _now(),
+            },
+            last_error='submission_rejection_confirmed_before_task',
+        )
+        _write(record)
+    return {'ok': True, 'record': record}
+
+
 def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
     status = str(result.get('status') or '').strip()
     report_path = paths.get('intervention_report')
@@ -420,11 +475,16 @@ def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict
     evidence = _terminal_evidence(paths, result)
     with _lock():
         record = _read()
+        state = str(record.get('state') or '')
         if (
             not record
-            or str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE'}
+            or state not in {
+                'RUNNING', 'HOLD_SUBMISSION_REJECTED',
+                'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE',
+            }
             or str(record.get('task_id') or '') != str(dispatch.get('task_id') or '')
             or str(record.get('order_id') or '') != str(dispatch.get('source_order_id') or '')
+            or (state == 'HOLD_SUBMISSION_REJECTED' and str(record.get('submission_run_id') or ''))
         ):
             return {'ok': False, 'reason': 'no_bound_recharge_session_lease'}
         status = str(evidence.get('status') or '')

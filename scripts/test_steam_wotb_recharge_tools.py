@@ -6283,8 +6283,8 @@ def test_strict_sku_validation_treats_login_failure_as_terminal() -> None:
     dispatch = {"task_id": "qqma-recharge-ARMVALTERMINAL", "source_order_id": "ARMVALTERMINAL"}
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        original_root = runner.REPO_ROOT
-        runner.REPO_ROOT = root
+        original_root = runner.RUN_ARTIFACT_ROOT
+        runner.RUN_ARTIFACT_ROOT = root / "artifacts"
         run_root = root / "artifacts" / "qqma_recharge_runs"
         run_root.mkdir(parents=True)
         (run_root / "qqma-recharge-ARMVALTERMINAL_runner_status.json").write_text(
@@ -6294,7 +6294,7 @@ def test_strict_sku_validation_treats_login_failure_as_terminal() -> None:
         try:
             status = runner.terminal_report_status(dispatch)
         finally:
-            runner.REPO_ROOT = original_root
+            runner.RUN_ARTIFACT_ROOT = original_root
 
     assert status == "login_failed_credentials_requested"
 
@@ -6342,8 +6342,8 @@ def test_strict_sku_validation_prefers_payment_and_logout_markers_over_late_abor
     dispatch = {"task_id": "qqma-recharge-STRICTMARKER"}
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        original_root = runner.REPO_ROOT
-        runner.REPO_ROOT = root
+        original_root = runner.RUN_ARTIFACT_ROOT
+        runner.RUN_ARTIFACT_ROOT = root / "artifacts"
         run_root = root / "artifacts" / "qqma_recharge_runs"
         run_root.mkdir(parents=True)
         (run_root / "qqma-recharge-STRICTMARKER_payment_authorization_marker.json").write_text(
@@ -6364,7 +6364,7 @@ def test_strict_sku_validation_prefers_payment_and_logout_markers_over_late_abor
         try:
             status = runner.terminal_report_status(dispatch)
         finally:
-            runner.REPO_ROOT = original_root
+            runner.RUN_ARTIFACT_ROOT = original_root
 
     assert status == "authorization_click_skipped_no_purchase"
 

@@ -26,7 +26,7 @@ def _native_root_defaults(token_file: Path = DEFAULT_TOKEN_FILE) -> dict[str, st
         'ALYX_WINDOWS_RUNTIME_ROOT': str(PROJECT_ROOT),
         'ALYX_RUNTIME_ROOT': str(instance_root / 'runtime'),
         'ALYX_STATE_ROOT': str(instance_root / 'state'),
-        'ALYX_ARTIFACT_ROOT': str(PROJECT_ROOT / 'artifacts'),
+        'ALYX_ARTIFACT_ROOT': str(instance_root / 'artifacts'),
     }
 
 

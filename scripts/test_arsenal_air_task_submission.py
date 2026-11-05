@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,6 +62,43 @@ def test_recharge_submission_uses_air_mcp_queue_owner() -> None:
     assert payload['source_order_id'] == 'order-1'
     assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-1') == expected_session_key
     assert qqma_recharge_dispatcher._recharge_session_key_for_order('order-2') != expected_session_key
+
+
+def test_recharge_dispatch_records_definitive_mcp_rejection_separately() -> None:
+    dispatch = {'task_id': 'native-task-1', 'source_order_id': 'order-1'}
+    rejected: list[str] = []
+    unknown: list[str] = []
+
+    with patch.object(
+        qqma_recharge_dispatcher.qqma_recharge_session_lifecycle,
+        'acquire_submission', return_value={'acquired': True},
+    ), patch.object(
+        qqma_recharge_dispatcher.qqma_recharge_session_lifecycle,
+        'submission_execution', return_value=nullcontext({'ok': True}),
+    ), patch.object(
+        qqma_recharge_dispatcher,
+        '_submit_to_recharge_session',
+        side_effect=air_mcp_client.AirMcpToolRejected('attachment unavailable'),
+    ), patch.object(
+        qqma_recharge_dispatcher.qqma_recharge_session_lifecycle,
+        'mark_submission_rejected',
+        side_effect=lambda _dispatch, *, error: rejected.append(str(error)),
+    ), patch.object(
+        qqma_recharge_dispatcher.qqma_recharge_session_lifecycle,
+        'mark_submission_unknown',
+        side_effect=lambda _dispatch, *, error: unknown.append(str(error)),
+    ):
+        try:
+            qqma_recharge_dispatcher.submit_recharge_dispatch(
+                dispatch, operator_user_id='20002', runner_info={'started': True},
+            )
+        except air_mcp_client.AirMcpToolRejected:
+            pass
+        else:
+            raise AssertionError('definitive MCP rejection must be surfaced')
+
+    assert rejected == ['attachment unavailable']
+    assert unknown == []
 
 
 def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
@@ -123,6 +161,27 @@ def test_mcp_client_resolves_active_account_when_host_state_is_absent() -> None:
     assert calls[0] == ('air.runtime_status', {})
     assert calls[1][0] == 'air.task.submit'
     assert calls[1][1]['account_id'] == '10001'
+
+
+def test_mcp_client_does_not_replay_a_definitive_tool_rejection() -> None:
+    calls: list[str] = []
+
+    def reject(tool_name: str, _arguments: dict, **_kwargs) -> dict:
+        calls.append(tool_name)
+        raise air_mcp_client.AirMcpToolRejected('attachment unavailable')
+
+    with patch.object(air_mcp_client, 'call_tool', reject):
+        try:
+            air_mcp_client.submit_model_task(
+                {'task_type': 'chat'}, account_id='10001', session_id='business:test',
+                scene='private', user_id='20002', message_id='message-1',
+            )
+        except air_mcp_client.AirMcpToolRejected as exc:
+            assert 'attachment unavailable' in str(exc)
+        else:
+            raise AssertionError('definitive MCP rejection must be surfaced')
+
+    assert calls == ['air.task.submit']
 
 
 def test_mcp_submit_tool_delegates_to_the_same_task_owner() -> None:
