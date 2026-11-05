@@ -756,6 +756,44 @@ def test_operator_finalize_success_rejects_unresolved_or_missing_terminal_invoca
         bridge.operator_finalize_success('task-1', **kwargs)
 
 
+def test_operator_release_exposes_only_sanitized_terminal_hold_receipt():
+    store = _store('task-1')
+    claimed = store.claim_task('task-1', 'lost-owner', now_ms=100, lease_ms=100_000)
+    store.start('task-1', 'lost-owner', claimed['claim_epoch'], now_ms=101, lease_ms=100_000)
+    store.terminal(
+        'task-1', 'lost-owner', claimed['claim_epoch'], 'HELD_AMBIGUOUS',
+        {'terminal': True, 'reason': 'model turn ended without a usable token'},
+        {'source': 'test'}, now_ms=102,
+    )
+    bridge = NativeBridge(store, lease_ms=100_000)
+    released = bridge.operator_release(
+        'task-1', expected_claim_epoch=claimed['claim_epoch'], operator='master',
+        reason='login page verified after the failed validation',
+        quiescence_evidence='exact validator and runner process count is zero',
+    )
+    assert released == {
+        'released': True,
+        'task_id': 'task-1',
+        'claim_epoch': claimed['claim_epoch'],
+        'operator': 'master',
+        'prior_state': 'HELD_AMBIGUOUS',
+        'released_at_ms': released['released_at_ms'],
+    }
+    assert 'prior_task' not in released and 'prior_invocations' not in released
+    durable = store.get_operator_release('task-1', claimed['claim_epoch'])
+    assert durable['quiescence_evidence'] == 'exact validator and runner process count is zero'
+    assert bridge.operator_release(
+        'task-1', expected_claim_epoch=claimed['claim_epoch'], operator='master',
+        reason='login page verified after the failed validation',
+        quiescence_evidence='exact validator and runner process count is zero',
+    ) == released
+    with pytest.raises(NativeTaskConflict, match='terminal_identity_mismatch'):
+        bridge.operator_release(
+            'task-1', expected_claim_epoch=claimed['claim_epoch'] + 1, operator='master',
+            reason='wrong epoch', quiescence_evidence='process count zero',
+        )
+
+
 def test_session_archive_authorization_requires_exact_native_and_lifecycle_terminal(monkeypatch):
     store = _store('task-1')
     bridge = NativeBridge(store, lease_ms=100_000)

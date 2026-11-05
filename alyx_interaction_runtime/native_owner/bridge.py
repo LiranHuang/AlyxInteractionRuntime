@@ -457,6 +457,57 @@ class NativeBridge:
             quiescence_evidence=quiescence_evidence,
         )
 
+    def operator_release(
+        self,
+        task_id: str,
+        *,
+        expected_claim_epoch: int,
+        operator: str,
+        reason: str,
+        quiescence_evidence: str,
+    ) -> dict[str, Any]:
+        """Release one exact terminal hold after external quiescence is proven.
+
+        ``NativeTaskStore.operator_release`` remains the sole state writer.  The
+        bridge adds the CLI identity fence and returns only a sanitized receipt;
+        business payloads and invocation arguments never reach stdout.
+        """
+        normalized_task_id = str(task_id or "").strip()
+        actor = str(operator or "").strip()
+        explanation = str(reason or "").strip()
+        quiescence = str(quiescence_evidence or "").strip()
+        if (
+            not normalized_task_id or not actor or not explanation or not quiescence
+            or isinstance(expected_claim_epoch, bool) or int(expected_claim_epoch) < 0
+        ):
+            raise ValueError("operator_release_identity_and_evidence_required")
+        task = self.store.status(normalized_task_id)
+        if (
+            not isinstance(task, dict)
+            or task.get("state") not in {"HELD_AMBIGUOUS", "CANCELLED"}
+            or int(task.get("claim_epoch") or 0) != int(expected_claim_epoch)
+            or str(task.get("claim_owner") or "")
+            or task.get("lease_expires_at_ms") is not None
+            or not isinstance(task.get("terminal_receipt"), dict)
+        ):
+            raise NativeTaskConflict("operator_release_terminal_identity_mismatch")
+        receipt = self.store.operator_release(
+            normalized_task_id,
+            int(expected_claim_epoch),
+            operator=actor,
+            reason=explanation,
+            quiescence_evidence=quiescence,
+        )
+        prior = receipt.get("prior_task") if isinstance(receipt, dict) else {}
+        return {
+            "released": True,
+            "task_id": normalized_task_id,
+            "claim_epoch": int(expected_claim_epoch),
+            "operator": actor,
+            "prior_state": str((prior or {}).get("state") or ""),
+            "released_at_ms": int(receipt.get("released_at_ms") or 0),
+        }
+
     def status(self, *, token: str | None = None, task_id: str | None = None) -> dict[str, Any] | None:
         if token:
             _session, task = self._session(token, require_live=False)
@@ -530,6 +581,12 @@ def main(argv: list[str] | None = None) -> int:
     operator_hold_prestart.add_argument("--operator", required=True)
     operator_hold_prestart.add_argument("--reason", required=True)
     operator_hold_prestart.add_argument("--quiescence-evidence", required=True)
+    operator_release = commands.add_parser("operator-release")
+    operator_release.add_argument("--task-id", required=True)
+    operator_release.add_argument("--expected-claim-epoch", type=int, required=True)
+    operator_release.add_argument("--operator", required=True)
+    operator_release.add_argument("--reason", required=True)
+    operator_release.add_argument("--quiescence-evidence", required=True)
     status = commands.add_parser("status")
     status_group = status.add_mutually_exclusive_group(required=True)
     status_group.add_argument("--token")
@@ -572,6 +629,14 @@ def main(argv: list[str] | None = None) -> int:
             output = bridge.operator_hold_prestart(
                 args.task_id,
                 expected_claim_owner=args.expected_claim_owner,
+                expected_claim_epoch=args.expected_claim_epoch,
+                operator=args.operator,
+                reason=args.reason,
+                quiescence_evidence=args.quiescence_evidence,
+            )
+        elif args.command == "operator-release":
+            output = bridge.operator_release(
+                args.task_id,
                 expected_claim_epoch=args.expected_claim_epoch,
                 operator=args.operator,
                 reason=args.reason,

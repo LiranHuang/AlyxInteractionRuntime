@@ -145,15 +145,20 @@ class NativeTaskStore:
 
     def operator_release(
         self, task_id: str, expected_claim_epoch: int, *, operator: str, reason: str,
-        now_ms: int | None = None,
+        quiescence_evidence: str = "", now_ms: int | None = None,
     ) -> dict[str, Any]:
         """Record an operator's external quiescence decision; never replay or rewrite history."""
         if not isinstance(task_id, str) or not task_id.strip() or task_id != task_id.strip():
             raise ValueError("task_id_required")
         if isinstance(expected_claim_epoch, bool) or not isinstance(expected_claim_epoch, int) or expected_claim_epoch < 0:
             raise ValueError("valid_claim_epoch_required")
-        if not isinstance(operator, str) or not operator.strip() or not isinstance(reason, str) or not reason.strip():
+        if (
+            not isinstance(operator, str) or not operator.strip()
+            or not isinstance(reason, str) or not reason.strip()
+            or not isinstance(quiescence_evidence, str)
+        ):
             raise ValueError("operator_and_reason_required")
+        quiescence = quiescence_evidence.strip()
         now = self._now_ms() if now_ms is None else int(now_ms)
         try:
             self.db.execute("BEGIN IMMEDIATE")
@@ -162,7 +167,11 @@ class NativeTaskStore:
                 raise NativeTaskConflict("operator_release_epoch_conflict")
             existing = self.get_operator_release(task_id, expected_claim_epoch)
             if existing is not None:
-                if existing["operator"] != operator or existing["reason"] != reason:
+                if (
+                    existing["operator"] != operator
+                    or existing["reason"] != reason
+                    or str(existing.get("quiescence_evidence") or "") != quiescence
+                ):
                     raise NativeTaskConflict("operator_release_receipt_conflict")
                 self.db.commit()
                 return existing
@@ -176,7 +185,8 @@ class NativeTaskStore:
                 "SELECT * FROM native_tool_invocations WHERE task_id=? ORDER BY rowid", (task_id,),
             ).fetchall()
             receipt = {"task_id": task_id, "claim_epoch": expected_claim_epoch, "operator": operator,
-                       "reason": reason, "released_at_ms": now, "prior_task": dict(row),
+                       "reason": reason, "quiescence_evidence": quiescence,
+                       "released_at_ms": now, "prior_task": dict(row),
                        "prior_invocations": [dict(invocation) for invocation in invocations]}
             self.db.execute("INSERT INTO native_operator_releases VALUES (?,?,?)",
                             (task_id, expected_claim_epoch, canonical_json(receipt)))
