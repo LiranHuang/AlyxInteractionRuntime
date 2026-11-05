@@ -2265,6 +2265,43 @@ def _resolve_bound_ledger_evidence(state: dict[str, Any], binding: dict[str, Any
             item['confirmed_product_title'] = confirmed_title
         if confirmed_price_text:
             item['confirmed_price_text'] = confirmed_price_text
+        # Once QQMA has bound one raw OCR alias and exact USD price to a
+        # model-confirmed catalogue identity, settle the same private alias in
+        # every earlier viewport. Persisting the ledger across scrolling must
+        # not turn harmless OCR spacing or glyph drift into an immortal
+        # duplicate obligation. OCR still cannot create this mapping: the
+        # propagation starts only from this exact model-selected evidence row,
+        # and requires one unambiguous raw alias plus the same category/price.
+        alias_keys = {
+            _catalog_title_key(title)
+            for title in item.get('ocr_title_candidates') or []
+            if _ledger_product_title_candidate(title)
+        }
+        confirmed_price = arsenal_catalog_update_recording.usd_price_from_text(confirmed_price_text)
+        if (disposition in {'existing_catalog', 'recorded'}
+                and confirmed_title and confirmed_price is not None
+                and len(alias_keys) == 1):
+            for previous in state.get('backend_usd_ledger', []):
+                if (previous is item
+                        or previous.get('source_category') != source_category
+                        or previous.get('disposition') not in {'requires_detail', 'pending'}
+                        or arsenal_catalog_update_recording.usd_price_from_text(
+                            previous.get('price_text')) != confirmed_price):
+                    continue
+                previous_aliases = {
+                    _catalog_title_key(title)
+                    for title in previous.get('ocr_title_candidates') or []
+                    if _ledger_product_title_candidate(title)
+                }
+                if previous_aliases != alias_keys:
+                    continue
+                previous.update({
+                    'disposition': disposition,
+                    'confirmed_product_title': confirmed_title,
+                    'confirmed_price_text': confirmed_price_text,
+                    'superseded_by_observation_id': item.get('observation_id') or evidence_id,
+                    'resolution_source': 'model_confirmed_alias_across_viewports',
+                })
         # A model selection, confirmed by a saved detail or exact catalog
         # match, may supersede an earlier OCR reading of this SAME card slot.
         # OCR alone never performs this correction. Keep original observations
@@ -4733,6 +4770,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _category_key(str(item)) for item in state.get('completed_categories') or []
         }
         rejected_completion: dict[str, Any] | None = None
+        executed_recovery_after_rejection = False
         if active_category in TARGET_CATEGORIES and active_category not in completed_categories:
             history_dir = paths.get('command_history')
             for history_path in sorted(history_dir.glob('*.json')) if history_dir and history_dir.exists() else []:
@@ -4760,7 +4798,23 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                         and str(history_result.get('status') or '') != 'category_completed'
                         and rejected_source == active_category):
                     rejected_completion = history_result
-        if rejected_completion is not None:
+                    executed_recovery_after_rejection = False
+                    continue
+                # A rejected completion is a recovery checkpoint, not an
+                # immortal veto on abort_scan.  Require at least one later
+                # backend-executed, nonterminal strategy before an abort can
+                # be accepted.  This preserves the contract that refusal does
+                # not end the task while still allowing a clean terminal when
+                # the model has actually tried another visible strategy and
+                # no safe continuation remains.
+                if (rejected_completion is not None
+                        and history_command.get('action') in {
+                            'coordinate_click', 'scroll_store', 'waiting', 'recording_product',
+                        }
+                        and history_result.get('executed') is True
+                        and history_result.get('terminal') is False):
+                    executed_recovery_after_rejection = True
+        if rejected_completion is not None and not executed_recovery_after_rejection:
             # Re-evaluate the newest frame before choosing recovery guidance.
             # This is still the backend's private advisory ledger; it never
             # supplies category identity or replaces the model's image facts.

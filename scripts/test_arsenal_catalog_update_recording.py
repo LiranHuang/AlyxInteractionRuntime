@@ -2252,6 +2252,51 @@ def test_rejected_category_completion_cannot_be_promoted_to_terminal_abort() -> 
     hold_run.assert_not_called()
 
 
+def test_rejected_category_completion_allows_abort_after_executed_recovery() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner.arsenal_session_lifecycle, 'hold_run') as hold_run,
+        ):
+            paths = runner.artifact_paths('recovered-category-rejection')
+            _prime_current_grid(paths)
+            runner._save_scan_state(paths, _verified_category_state('discount'))
+            runner._append_command_history(
+                paths,
+                {'action': 'category_complete', 'agent_decision': {
+                    'source_category': 'discount', 'boundary_status': 'next_category_visible',
+                }},
+                {
+                    'ok': False, 'status': 'backend_ledger_unresolved',
+                    'source_category': 'discount', 'terminal': False, 'executed': False,
+                },
+            )
+            runner._append_command_history(
+                paths,
+                {'action': 'scroll_store', 'agent_decision': {
+                    'source_category': 'discount', 'wheel_delta': 240,
+                }},
+                {
+                    'ok': True, 'status': 'store_page_action_executed',
+                    'source_category': 'discount', 'terminal': False, 'executed': True,
+                },
+            )
+
+            result = _run_catalog_action('abort_scan', {
+                'run_id': 'recovered-category-rejection',
+                'reason': 'a later visible recovery was executed and no safe alternative remains',
+            })
+
+    assert result['status'] == 'aborted_by_qqma'
+    assert result['terminal'] is True and result['applied'] is False
+    hold_run.assert_called_once_with(
+        'recovered-category-rejection',
+        reason='a later visible recovery was executed and no safe alternative remains',
+        state='BUSINESS_FAILED',
+    )
+
+
 def test_inflight_action_cannot_revive_abort_terminal_or_apply_after_return() -> None:
     """An abort may arrive while the prior Windows action is still returning."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -5753,6 +5798,49 @@ def test_verified_category_keeps_unresolved_usd_and_marker_obligations_across_vi
     assert [(row['viewport_generation'], row.get('price_text')) for row in unresolved] == [
         (7, '$29.99'), (8, ''),
     ]
+
+
+def test_model_confirmed_alias_settles_historical_duplicate_viewports_only() -> None:
+    state = {
+        'backend_usd_ledger': [
+            {
+                'source_category': 'discount', 'evidence_id': 'old',
+                'observation_id': 'old:1', 'viewport_generation': 1,
+                'price_text': '$14.99', 'ocr_title_candidates': ['Vll Vindicator Ultra...'],
+                'disposition': 'requires_detail',
+            },
+            {
+                'source_category': 'discount', 'evidence_id': 'current',
+                'observation_id': 'current:4', 'viewport_generation': 4,
+                'price_text': '$14.99', 'ocr_title_candidates': ['Vll Vindicator Ultra...'],
+                'disposition': 'requires_detail',
+            },
+            {
+                'source_category': 'discount', 'evidence_id': 'neighbour',
+                'observation_id': 'neighbour:2', 'viewport_generation': 2,
+                'price_text': '$14.99', 'ocr_title_candidates': ['VII Predator Ultramarines'],
+                'disposition': 'requires_detail',
+            },
+        ],
+    }
+
+    assert runner._resolve_bound_ledger_evidence(
+        state,
+        {
+            'source_category': 'discount', 'evidence_id': 'current',
+            'observation_id': 'current:4',
+        },
+        'recorded',
+        confirmed_title='VII Vindicator Ultramarines',
+        confirmed_price_text='$14.99',
+    ) is True
+
+    old, current, neighbour = state['backend_usd_ledger']
+    assert current['disposition'] == 'recorded'
+    assert old['disposition'] == 'recorded'
+    assert old['confirmed_product_title'] == 'VII Vindicator Ultramarines'
+    assert old['resolution_source'] == 'model_confirmed_alias_across_viewports'
+    assert neighbour['disposition'] == 'requires_detail'
 
 
 def test_unverified_category_still_limits_ledger_gate_to_current_viewport() -> None:
