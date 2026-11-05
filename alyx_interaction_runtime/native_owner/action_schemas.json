@@ -39,53 +39,9 @@
                 "const": "waiting"
               },
               "page_type": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "const": "garage_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "lobby_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "login_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "shop_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "product_detail_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "task_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "news_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "product_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "push_product_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "payment_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "loading_page"
-                  }
-                ],
-                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+                "type": "string",
+                "const": "loading_page",
+                "description": "waiting 只允许用于当前截图明确处于加载、空白或过渡状态；任何可操作页面必须选择具体动作。"
               },
               "reason": {
                 "type": "string",
@@ -342,7 +298,15 @@
                 }
               },
               "terminal_status": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "aborted_by_qqma",
+                  "authorization_test_completed_no_purchase",
+                  "product_out_of_stock",
+                  "product_not_found",
+                  "order_cancelled_by_operator"
+                ],
+                "description": "仅可使用后端可固化的终态。authorization_test_completed_no_purchase 只在 Steam 结算页已核对目标商品、USD 价格和最终授权按钮，且未点击最终授权、已关闭结算页并完成登出后使用；未完成该边界验收时使用 aborted_by_qqma。"
               },
               "reason": {
                 "type": "string",
@@ -421,53 +385,9 @@
                 "const": "waiting"
               },
               "page_type": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "const": "garage_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "lobby_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "login_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "shop_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "product_detail_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "task_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "news_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "product_popup"
-                  },
-                  {
-                    "type": "string",
-                    "const": "push_product_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "payment_page"
-                  },
-                  {
-                    "type": "string",
-                    "const": "loading_page"
-                  }
-                ],
-                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
+                "type": "string",
+                "const": "loading_page",
+                "description": "waiting 只允许用于当前截图明确处于加载、空白或过渡状态；任何可操作页面必须选择具体动作。"
               },
               "reason": {
                 "type": "string",

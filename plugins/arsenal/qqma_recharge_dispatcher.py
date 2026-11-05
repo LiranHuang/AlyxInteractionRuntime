@@ -268,6 +268,9 @@ def submit_recharge_dispatch(
     )
     initial_screenshot_fact = _main_control_initial_screenshot_source_fact(dispatch) if main_control else {}
     initial_screenshot_handoff = _main_control_initial_handoff_text(initial_screenshot_fact) if main_control else ''
+    skip_final_steam_authorization_click = bool(
+        (dispatch.get('final_purchase_execution') or {}).get('skip_click_execution')
+    )
     message = _lines(
         *(qqma_main_control_dispatch_header(
             dispatch,
@@ -303,7 +306,13 @@ def submit_recharge_dispatch(
         f'store_entry_hint: {dispatch.get("store_entry_hint")}',
         f'max_usd_price: {dispatch.get("max_usd_price")}',
         f'target_usd: {dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}',
-        f'skip_click_execution: {bool((dispatch.get("final_purchase_execution") or {}).get("skip_click_execution"))}',
+        f'skip_final_steam_authorization_click: {skip_final_steam_authorization_click}',
+        (
+            'no_purchase_validation_boundary: 必须点击游戏内商品详情页的购买按钮进入 Steam 结算页；'
+            '在结算页核对目标商品、USD 价格和最终授权按钮，但绝不能点击最终 Steam 授权按钮；'
+            '随后关闭结算页、返回车库并登出。'
+            if skip_final_steam_authorization_click else ''
+        ),
         runner_line,
     )
     submit_kwargs: dict[str, Any] = {

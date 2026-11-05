@@ -284,6 +284,43 @@ def test_native_catalog_schema_rejects_legacy_self_contradictory_family_payload(
         })
 
 
+def test_native_action_schemas_allow_waiting_only_on_loading_frames():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    for task_type in ('qqma_recharge_dispatch', 'arsenal_catalog_update_dispatch'):
+        validator = _VALIDATORS[task_type]
+        validator.validate({
+            'action': 'waiting',
+            'page_type': 'loading_page',
+            'reason': 'current frame is visibly loading',
+        })
+        with pytest.raises(ValidationError):
+            validator.validate({
+                'action': 'waiting',
+                'page_type': 'shop_page',
+                'reason': 'actionable shop frame must not be deferred',
+            })
+
+
+def test_native_recharge_schema_rejects_unrecognized_terminal_status():
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+
+    validator = _VALIDATORS['qqma_recharge_dispatch']
+    validator.validate({
+        'action': 'abort_with_report',
+        'report': {'boundary': 'steam checkout closed without authorization'},
+        'terminal_status': 'authorization_test_completed_no_purchase',
+        'reason': 'target, USD price and final authorization control verified before safe close and logout',
+    })
+    with pytest.raises(ValidationError):
+        validator.validate({
+            'action': 'abort_with_report',
+            'report': {'boundary': 'invented model state'},
+            'terminal_status': 'no_purchase_validation_complete',
+            'reason': 'backend cannot persist this invented terminal status',
+        })
+
+
 def test_claim_task_claims_exact_task_without_consuming_earlier_queue_item():
     store = _store("first", "target")
     claim = store.claim_task("target", "owner", now_ms=100, lease_ms=100)
@@ -469,7 +506,7 @@ def test_bridge_schema_validation_precedes_handler_and_durable_success_replays(m
     with pytest.raises(ValueError, match="schema_invalid"):
         bridge.action(opened["token"], "bad", {"action": "waiting", "reason": "observe", "extra": True})
     assert calls == []
-    arguments = {"action": "waiting", "page_type": "shop_page", "reason": "observe"}
+    arguments = {"action": "waiting", "page_type": "loading_page", "reason": "observe"}
     assert bridge.action(opened["token"], "same-id", arguments) == {"ok": True, "terminal": False}
     assert bridge.action(opened["token"], "same-id", arguments) == {"ok": True, "terminal": False}
     assert calls == [arguments]
@@ -492,7 +529,7 @@ def test_bridge_schema_error_is_branch_specific_and_does_not_echo_payload(monkey
             "bad",
             {
                 "action": "waiting",
-                "page_type": "shop_page",
+                "page_type": "loading_page",
                 "reason": secret_marker,
                 "unexpected": True,
             },
@@ -526,7 +563,7 @@ def test_recharge_native_binds_exact_claimed_order_without_global_guess(monkeypa
         desktop_module.run_recharge_native_action({'action': 'waiting', 'reason': 'observe'})
     assert seen == []
     result = desktop_module.run_recharge_native_action({
-        'action': 'waiting', 'page_type': 'shop_page', 'reason': 'observe',
+        'action': 'waiting', 'page_type': 'loading_page', 'reason': 'observe',
         '_native_task_id': 'qqma-recharge-order-a', '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'operator-a',
     })
     assert result['ok'] is True
@@ -559,7 +596,7 @@ def test_catalog_native_requires_initialize_before_desktop_effect(monkeypatch, t
     monkeypatch.setattr(desktop_module, "_credentials_for_run", lambda _run_id: touched.append(True))
     with pytest.raises(RuntimeError, match="catalog_initialize_required"):
         desktop_module.run_catalog_native_action({
-            "action": "waiting", "page_type": "shop_page", "reason": "observe",
+            "action": "waiting", "page_type": "loading_page", "reason": "observe",
             "_native_task_id": "task-1", "_native_business_id": "task-1", "_native_run_id": "task-1",
         })
     assert touched == []
@@ -713,7 +750,7 @@ def test_operator_finalize_success_rejects_unresolved_or_missing_terminal_invoca
     with pytest.raises(TimeoutError):
         bridge.action(
             opened['token'], 'uncertain',
-            {'action': 'waiting', 'page_type': 'shop_page', 'reason': 'transition'},
+            {'action': 'waiting', 'page_type': 'loading_page', 'reason': 'transition'},
         )
     with pytest.raises(NativeTaskConflict, match='unresolved_tool_invocation'):
         bridge.operator_finalize_success('task-1', **kwargs)
@@ -821,7 +858,7 @@ def test_bridge_unknown_effect_is_not_replayed_and_finish_is_held(monkeypatch):
     store = _store("task-1")
     bridge = NativeBridge(store, lease_ms=100_000)
     opened = bridge.open("task-1")
-    arguments = {"action": "waiting", "page_type": "shop_page", "reason": "observe"}
+    arguments = {"action": "waiting", "page_type": "loading_page", "reason": "observe"}
     monkeypatch.setitem(bridge_module._HANDLERS, "arsenal_catalog_update_dispatch", lambda _args: (_ for _ in ()).throw(TimeoutError("uncertain")))
     with pytest.raises(TimeoutError):
         bridge.action(opened["token"], "uncertain-id", arguments)

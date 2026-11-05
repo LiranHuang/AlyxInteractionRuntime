@@ -13368,7 +13368,7 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     dispatcher = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_dispatcher.py")
     captured: list[dict[str, Any]] = []
 
-    def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None) -> dict[str, Any]:
+    def fake_submit(content: str, *, operator_user_id: str, source_order_id: str, recharge_prompt_mode: str = '', timeout_seconds: int = 8, source_facts=None, **_kwargs) -> dict[str, Any]:
         captured.append({
             "content": content,
             "operator_user_id": operator_user_id,
@@ -13418,6 +13418,9 @@ def test_recharge_dispatcher_main_control_prompt_names_green_cart_shop_entry() -
     assert "target_type=close_button" not in content
     assert "若弹出“拒绝本次邀请”，用 coordinate_click 点击可见“确认”" in content
     assert "左侧竖栏箱子图标" in content
+    assert "skip_final_steam_authorization_click: True" in content
+    assert "必须点击游戏内商品详情页的购买按钮进入 Steam 结算页" in content
+    assert "绝不能点击最终 Steam 授权按钮" in content
 
 
 def test_recharge_dispatcher_main_control_injects_initial_screenshot_source_fact() -> None:
