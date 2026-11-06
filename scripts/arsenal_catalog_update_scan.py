@@ -61,7 +61,7 @@ def _discover_dsh_url() -> str:
         )
         discovered = subprocess.run(
             ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
-            check=False, capture_output=True, text=True, timeout=10,
+            check=False, capture_output=True, text=True, timeout=30,
         ).stdout.splitlines()
         for candidate in discovered:
             if not re.fullmatch(r'\d{2,5}', candidate.strip()):
