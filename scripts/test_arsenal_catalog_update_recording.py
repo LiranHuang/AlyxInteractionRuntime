@@ -744,6 +744,53 @@ def test_timed_popup_contract_and_native_recording_to_push(tmp_path, monkeypatch
     assert (row['source_category'], row['remaining_delist_time']) == ('push', '23时59分')
 
 
+@pytest.mark.parametrize('state', [
+    {'completed_categories': ['activity_offer']},
+    {'current_category': 'discount', 'completed_categories': ['activity_offer']},
+    {'current_category': 'hot', 'completed_categories': ['activity_offer', 'hot']},
+])
+def test_shop_recording_requires_acquired_first_unfinished_category(tmp_path, monkeypatch, state) -> None:
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    paths = runner.artifact_paths('category-record-gate')
+    runner._save_scan_state(paths, state)
+    payload = {'page_type': 'product_detail_page', 'source_category': 'discount',
+               'product_title': '测试商品', 'price_text': '$1.99', 'remaining_delist_time': '',
+               'recording_structure': 'single_product'}
+    result = runner.validate_recording_product_against_current_detail('category-record-gate', payload)
+    assert result['reason'] == 'recording_requires_current_unfinished_category'
+
+
+def test_shop_recording_rejects_other_category_without_detail_binding(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    paths = runner.artifact_paths('category-mismatch')
+    runner._save_scan_state(paths, _verified_category_state('hot'))
+    payload = {'page_type': 'product_detail_page', 'source_category': 'discount',
+               'product_title': '测试商品', 'price_text': '$1.99', 'remaining_delist_time': '',
+               'recording_structure': 'single_product'}
+    assert runner.validate_recording_product_against_current_detail('category-mismatch', payload)['reason'] == 'recording_category_must_match_current_category'
+
+
+def test_unfinished_category_blocks_next_rail_and_unacquired_completion(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    monkeypatch.setattr(runner, '_run_windows_store_page_action', lambda *_: pytest.fail('must not click next category'))
+    paths = runner.artifact_paths('category-switch-gate')
+    _prime_current_grid(paths)
+    runner._save_scan_state(paths, _verified_category_state('hot'))
+    result = _run_catalog_action('coordinate_click', {
+        'run_id': 'category-switch-gate', 'page_type': 'shop_page', 'grid_cell': 'R04C02',
+        'reason': '点击优惠栏目',
+    })
+    assert result['executed'] is False
+    assert result['first_unsettled_category'] == 'hot'
+    runner._save_scan_state(paths, {'completed_categories': ['activity_offer'], 'current_category': 'discount'})
+    result = _run_catalog_action('category_complete', {
+        'run_id': 'category-switch-gate', 'source_category': 'hot',
+        'boundary_status': 'bottom', 'reason': '尝试完成当红爆款',
+    })
+    assert result['status'] == 'category_complete_requires_current_category'
+    assert runner._load_scan_state(paths)['completed_categories'] == ['activity_offer']
+
+
 def test_catalog_update_dispatch_artifact_redacts_login_credentials() -> None:
     dispatch = runner.build_dispatch(
         run_id='arsenal-catalog-update-test',

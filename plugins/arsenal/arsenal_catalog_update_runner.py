@@ -660,6 +660,7 @@ CATALOG_CATEGORY_PROGRESS_CONTRACT = (
     'next_target_category is FIRST UNSETTLED, not proof its rail exists. Only category_complete or evidenced category_unavailable advances it. '
     'For a shop rail coordinate_click, reason must name exactly one intended category in Chinese or canonical key; the backend never rewrites a declared hot/discount/tank/container click into an unsettled activity_offer click. '
     "At a boundary, finish the current category's USD cards and submit category_complete. Until the current category is complete, never click any area below a different central category heading, including its cards, controls, and blank space. "
+    'Complete only the acquired current category; shop product recording must name that same first unfinished category. Limited-time popup products use push as the explicit exception. '
     'If 活动优惠 is absent, compare icon semantics plus central title and use category_unavailable; never bind another icon. Manual rail jump is not evidence. OCR is advisory only.'
 )
 
@@ -2629,6 +2630,18 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     paths = artifact_paths(str(run_id or '').strip())
     state = _load_scan_state(paths)
     detail_source = _detail_source_category(state)
+    completed = {_category_key(str(item)) for item in (state.get('completed_categories') or [])}
+    first_unsettled = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+    current_category = _category_key(str(state.get('current_category') or ''))
+    if declared_page_type == 'product_detail_page' and (
+        current_category not in TARGET_CATEGORIES or current_category != first_unsettled
+    ):
+        return {
+            'ok': False, 'reason': 'recording_requires_current_unfinished_category',
+            'current_category': current_category, 'first_unsettled_category': first_unsettled,
+            'required_action': 'coordinate_click',
+            'recovery_hint': 'Acquire and verify the first unfinished category before recording its shop products. Limited-time popup products remain eligible for push_product_page.',
+        }
     capture = _load_current_page_fact(paths)
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     bound_category = (arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY
@@ -2637,7 +2650,7 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     source_category = _category_key(str(payload.get('source_category') or ''))
     if bound_category in arsenal_catalog_update_recording.RECORDED_SOURCE_CATEGORIES:
         if source_category and source_category != bound_category:
-            return {'ok': False, 'reason': 'recording_category_must_match_bound_detail'}
+            return {'ok': False, 'reason': 'recording_category_must_match_current_category'}
         source_category = bound_category
         payload['source_category'] = source_category
     if source_category not in arsenal_catalog_update_recording.RECORDED_SOURCE_CATEGORIES:
@@ -4409,6 +4422,17 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                       'terminal': False, 'executed': False, 'source_category': source_category,
                       'reason': 'category_complete requires the first unfinished canonical category',
                       'recovery_hint': f'Continue the first unfinished category {expected_category}; select its visible rail icon if needed, inspect its USD cards and reach its boundary before category_complete.',
+                      '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=state, last_action=action)}
+            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
+            write_runner_status(paths['status'], result)
+            return result
+        if _category_key(str(state.get('current_category') or '')) != source_category:
+            result = {'ok': False, 'status': 'category_complete_requires_current_category',
+                      'run_id': run_id, 'terminal': False, 'executed': False,
+                      'source_category': source_category,
+                      'current_category': _category_key(str(state.get('current_category') or '')),
+                      'reason': 'category_complete requires the currently acquired unfinished category',
+                      'recovery_hint': 'Acquire and scan the first unfinished category before completing it.',
                       '_openclaw_tool_result_bridge': bridge_for_capture(_load_current_page_fact(paths), state=state, last_action=action)}
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
