@@ -154,6 +154,7 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
         else {}
     )
     entries = recent.get('entries') if isinstance(recent.get('entries'), list) else []
+    proactive_runtime.fill_member_names(group_id, entries)
     rows: list[str] = []
     for raw in entries[:10]:
         if not isinstance(raw, dict):
@@ -277,11 +278,16 @@ class InteractionTriggerPlugin:
     def setup(self, services: PluginServices) -> None:
         self.services = services
         framework = services.framework
+        member_info = getattr(framework, 'group_member_info', None)
         proactive_runtime.configure(
             self.config,
             prompt_fragment_collector=services.qqma_prompt_fragment_collector,
             self_user_ids_provider=getattr(framework, 'self_user_ids', None),
             model_task_submitter=getattr(framework, 'submit_air_model_task', None),
+            member_name_resolver=(
+                (lambda group_id, user_id: proactive_runtime.nickname_from_member_response(member_info(group_id, user_id)))
+                if callable(member_info) else None
+            ),
         )
 
     def on_message(self, context: PluginContext) -> PluginResult:
@@ -309,8 +315,14 @@ class InteractionTriggerPlugin:
                 # `username` means the account-level QQ nickname. Group cards and
                 # derived display names are separate identity fields and must not
                 # silently change this value.
+                user_id = str(payload.get('user_id') or '').strip()
                 username = str(payload.get('nickname') or '').strip()
-                result = self.record_group_batch_message(group_id=group_id, user_id=str(payload.get('user_id') or ''), message_id=message_id, text=text, username=username, source_facts=sources)
+                if not username:
+                    # Some inbound events omit `sender.nickname`; reuse the cached
+                    # name so the batch line keeps its identity.  A cold miss is
+                    # resolved later on the trigger thread, never here.
+                    username = proactive_runtime.cached_member_username(group_id, user_id)
+                result = self.record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=text, username=username, source_facts=sources)
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:

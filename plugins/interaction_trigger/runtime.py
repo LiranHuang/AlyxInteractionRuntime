@@ -24,6 +24,7 @@ _THREAD: threading.Thread | None = None
 _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MODEL_TASK_SUBMITTER: Callable[..., dict[str, Any]] | None = None
+_MEMBER_NAME_RESOLVER: Callable[[str, str], str] | None = None
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
@@ -76,19 +77,157 @@ def _safe_id(value: str | int | None) -> str:
     return ''.join(ch for ch in str(value or '').strip() if ch.isalnum() or ch in {'_', '-'})[:64]
 
 
+#: Per-group nickname memory.  One inbound event may omit `sender.nickname`
+#: entirely, so the batch context falls back to the last name observed for that
+#: member and, on a cold miss, to one bounded member-info lookup.
+MEMBER_NAME_CACHE_LIMIT = 3000
+
+
+def _member_name_map(data: dict[str, Any], group_id: str) -> dict[str, str]:
+    names = data.setdefault('member_names', {})
+    if not isinstance(names, dict):
+        names = {}
+        data['member_names'] = names
+    group = names.get(group_id)
+    if not isinstance(group, dict):
+        group = {}
+        names[group_id] = group
+    return group
+
+
+def _cached_member_name(data: dict[str, Any], group_id: str, user_id: str) -> str:
+    if not group_id or not user_id:
+        return ''
+    group = (data.get('member_names') or {}).get(group_id) if isinstance(data.get('member_names'), dict) else {}
+    if not isinstance(group, dict):
+        return ''
+    return ' '.join(str(group.get(user_id) or '').split())[:120]
+
+
+def _remember_member_name(data: dict[str, Any], group_id: str, user_id: str, username: str) -> None:
+    name = ' '.join(str(username or '').split())[:120]
+    if not group_id or not user_id or not name:
+        return
+    group = _member_name_map(data, group_id)
+    group.pop(user_id, None)
+    group[user_id] = name
+    while len(group) > MEMBER_NAME_CACHE_LIMIT:
+        group.pop(next(iter(group)), None)
+
+
+def resolve_member_username(
+    group_id: str,
+    user_id: str,
+    *,
+    resolver: Callable[[str, str], str] | None = None,
+) -> str:
+    """Return a stable nickname for one group member.
+
+    The cache answers repeat lookups; a cold miss asks the configured resolver
+    (the SDK's member-info fact) exactly once so a message that arrives without
+    `sender.nickname` still carries a name into the batch context.
+    """
+    gid, uid = _safe_id(group_id), normalize_decimal_identifier(user_id)
+    if not gid or not uid:
+        return ''
+    with _LOCK:
+        cached = _cached_member_name(_read_state(), gid, uid)
+    if cached:
+        return cached
+    lookup = resolver or _MEMBER_NAME_RESOLVER
+    if lookup is None:
+        return ''
+    try:
+        name = str(lookup(gid, uid) or '').strip()
+    except Exception as exc:
+        audit('interaction_trigger_member_name_lookup_failed', group_id=safe_group_id(gid), user_id=safe_user_id(uid), error_type=exc.__class__.__name__)
+        return ''
+    if not name:
+        audit('interaction_trigger_member_name_unavailable', group_id=safe_group_id(gid), user_id=safe_user_id(uid))
+        return ''
+    with _LOCK:
+        data = _read_state()
+        _remember_member_name(data, gid, uid, name)
+        data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_now()))
+        _write_state(data)
+    audit('interaction_trigger_member_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), chars=len(name))
+    return ' '.join(name.split())[:120]
+
+
+def member_name_map(group_id: str) -> dict[str, str]:
+    """Read the cached nickname map for one group (one state read per render)."""
+    gid = _safe_id(group_id)
+    if not gid:
+        return {}
+    state = _read_state()
+    names = state.get('member_names') if isinstance(state.get('member_names'), dict) else {}
+    group = names.get(gid)
+    if not isinstance(group, dict):
+        return {}
+    return {str(key): str(value) for key, value in group.items() if str(value).strip()}
+
+
+def cached_member_username(group_id: str, user_id: str) -> str:
+    """Cache-only nickname read: never performs I/O on the ingress path."""
+    gid, uid = _safe_id(group_id), normalize_decimal_identifier(user_id)
+    if not gid or not uid:
+        return ''
+    with _LOCK:
+        return _cached_member_name(_read_state(), gid, uid)
+
+
+def fill_member_names(group_id: str, entries: list[dict[str, Any]], *, budget: int = 3) -> None:
+    """Fill missing `username` values in place, with a bounded lookup budget.
+
+    Rendering happens on the trigger thread, never on the ingress request, so a
+    cold miss may read member info once; the result is cached for every later
+    batch line.
+    """
+    remaining = max(0, int(budget))
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get('username') or '').strip():
+            continue
+        user_id = str(entry.get('user_id') or '').strip()
+        message_id = str(entry.get('message_id') or '').strip()
+        if not user_id or not message_id:
+            continue
+        name = cached_member_username(group_id, user_id)
+        if not name and remaining > 0:
+            remaining -= 1
+            name = resolve_member_username(group_id, user_id)
+        if name:
+            entry['username'] = name
+
+
+def nickname_from_member_response(response: Any) -> str:
+    """Normalize one SnowLuma member-info response into an account nickname."""
+    if not isinstance(response, dict):
+        return ''
+    body = response.get('body') if isinstance(response.get('body'), dict) else response.get('data')
+    while isinstance(body, dict) and isinstance(body.get('data'), dict) and 'nickname' not in body:
+        body = body['data']
+    data = body if isinstance(body, dict) else {}
+    return ' '.join(str(data.get('nickname') or data.get('nick') or data.get('user_name') or '').split())[:120]
+
+
+
 def configure(
     config: dict[str, Any] | None = None,
     *,
     prompt_fragment_collector: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     self_user_ids_provider: Callable[[], set[str]] | None = None,
     model_task_submitter: Callable[..., dict[str, Any]] | None = None,
+    member_name_resolver: Callable[[str, str], str] | None = None,
 ) -> None:
     """Apply the interaction trigger's runtime dependencies."""
     global _PROMPT_FRAGMENT_COLLECTOR, _SELF_USER_IDS_PROVIDER
-    global _MODEL_TASK_SUBMITTER
+    global _MODEL_TASK_SUBMITTER, _MEMBER_NAME_RESOLVER
     _PROMPT_FRAGMENT_COLLECTOR = prompt_fragment_collector
     _SELF_USER_IDS_PROVIDER = self_user_ids_provider
     _MODEL_TASK_SUBMITTER = model_task_submitter
+    _MEMBER_NAME_RESOLVER = member_name_resolver
 
 
 def _active_user_ids_from_recent_context(recent_ctx: dict[str, Any], *, limit: int = 8) -> list[str]:
@@ -222,6 +361,7 @@ def _submit_payload(payload: dict[str, Any], *, source: str) -> dict[str, Any]:
 
 def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> list[str]:
     entries = recent_ctx.get('entries') if isinstance(recent_ctx.get('entries'), list) else []
+    fill_member_names(group_id, entries)
     rows: list[str] = []
     for raw in entries[:10]:
         if not isinstance(raw, dict):
@@ -502,9 +642,16 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
     self_ids = _self_user_ids()
     if not self_ids: return {'recorded': False, 'reason': 'self_identity_unavailable'}
     if not gid or not uid or uid in self_ids or not mid: return {'recorded': False, 'reason': 'excluded_or_missing_id'}
+    # A message may arrive without `sender.nickname`; keep the member's name
+    # stable by reusing the last one observed for that account in this group.
+    username_text = ' '.join(str(username or '').split())[:120]
     now = _now(); sealed: list[dict[str, Any]] = []; count_sealed: list[dict[str, Any]] = []
     with _LOCK:
         data = _read_state(); state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
+        if username_text:
+            _remember_member_name(data, gid, uid, username_text)
+        else:
+            username_text = _cached_member_name(data, gid, uid)
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
         if mid in seen or any(str(item.get('message_id') or '') == mid for item in pending if isinstance(item, dict)): return {'recorded': False, 'duplicate': True, 'group_id': gid, 'message_id': mid}
         # Ingress and the scheduler share the same lock-boundary seal operation:
@@ -512,7 +659,7 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
         sealed.extend(_seal_due_partial_batches(data, now))
         state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
-        pending.append({'message_id': mid, 'user_id': uid, 'username': str(username or '').strip()[:120], 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
+        pending.append({'message_id': mid, 'user_id': uid, 'username': username_text, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
         group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
         started_at, deadline_at = _pending_window_metadata(group)
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
