@@ -21,7 +21,8 @@ from alyx_interaction_runtime.app.mention_rendering import render_text_preservin
 from alyx_interaction_runtime.app.model_backend import generate_reply as generate_model_reply, uses_air_task_runtime
 from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT as QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from alyx_interaction_runtime.app.audit_logger import audit as plugin_audit
-from alyx_interaction_runtime.app.state import append_turn, check_rate_limit, get_recent
+from alyx_interaction_runtime.app.state import (append_turn, check_rate_limit, get_recent,
+    mark_private_instruction_turn, private_unread_instruction_turns, consume_private_instruction_turns)
 from alyx_interaction_runtime.app.reply_normalizer import final_outbound_text_guard
 from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from alyx_interaction_runtime.app.plugin_dispatch import (
@@ -565,7 +566,10 @@ def _append_conversation_turn(
     nickname: str | None = '',
     instruction_interaction: bool = False,
 ) -> None:
-    append_turn(user_id, group_id, role, text)
+    if instruction_interaction:
+        append_turn(user_id, group_id, role, text, instruction_interaction=True)
+    else:
+        append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(alyx_message_id) or prompt_message_id(message_id)
     try:
         shared_dispatch_configured_admitted_message_action('router-turn-context', {
@@ -600,6 +604,8 @@ def _record_plugin_instruction_interaction(
         return False
     if skill_reply.get('qqma_unread_instruction_interaction') is not True:
         return False
+    if not str(group_id or '').strip():
+        mark_private_instruction_turn(user_id, user_text)
     try:
         return shared_dispatch_configured_admitted_message_action('router-instruction-interaction', {
             'user_id': user_id,
@@ -1569,6 +1575,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_turn_policy_rate_limit_exempt', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
 
     recent = get_recent(user_id, group_id, limit=3)
+    private_instruction_context = private_unread_instruction_turns(user_id) if scene == 'private' else []
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
     group_member_identity = _read_group_member_identity_for_prompt(
         scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events,
@@ -1858,6 +1865,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             debug_force_persistent_fail=debug_force_persistent_fail,
             audit_events=audit_events,
         )
+        if private_instruction_context:
+            payload['private_instruction_context'] = private_instruction_context
         _append_ingress_perf(audit_events, stage='qqma_payload_built', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, task_type=task_type)
         identity_augmentation = payload_context.get('identity_augmentation') if isinstance(payload_context.get('identity_augmentation'), dict) else {}
         _audit_main_qqma_payload_context(
@@ -1934,6 +1943,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if bool(result.get('reply_suppressed', False)):
             reply = '__NO_REPLY__'
             suppressed_event = 'air_task_queued' if str(result.get('reason') or '') == 'air_task_pending' else 'model_reply_deferred'
+            if str(result.get('reason') or '') == 'air_task_pending' and private_instruction_context:
+                consume_private_instruction_turns(user_id, [row['id'] for row in private_instruction_context])
             audit_events.append({'event_type': suppressed_event, 'payload': {
                 'message_id': str(message_id or ''),
                 'session_key': str(result.get('session_key') or ''),

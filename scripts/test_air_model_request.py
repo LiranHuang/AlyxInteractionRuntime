@@ -21,6 +21,31 @@ from alyx_plugin_runtime import PluginHost, PluginRuntime, load_plugin_manifests
 from alyx_plugin_sdk import PluginContext, PluginManifest, PluginServices
 
 
+def test_private_instruction_history_reaches_model_without_credentials(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import state
+    from alyx_interaction_runtime.app import router
+    monkeypatch.setattr(state, 'STATE_PATH', tmp_path / 'conversation.json')
+    monkeypatch.setattr(router, 'shared_dispatch_configured_admitted_message_action', lambda *_: False)
+    router._append_conversation_turn('42', '', 'user', '13')
+    router._record_plugin_instruction_interaction({'qqma_unread_instruction_interaction': True},
+        user_id='42', group_id='', user_text='13', message_id='123')
+    router._append_conversation_turn('42', '', 'assistant', 'Alyx 已选中：Lion，原价 ¥196', instruction_interaction=True)
+    state.append_turn('42', '', 'user', 'secret-account-123')
+    state.append_turn('42', '', 'assistant', '请输入密码', instruction_interaction=True)
+    rows = state.private_unread_instruction_turns('42')
+    payload = {'task_type': 'chat', 'current_user_message': '我刚才选了什么？',
+               'current_speaker': {'user_id': '42', 'group_id': ''},
+               'private_instruction_context': rows, 'plugin_prompt_fragments': [], '_air_execution_profile': {}}
+    request = build_model_request(payload)
+    text = '\n'.join(x['text'] for x in request['context_sections'])
+    assert '用户：13' in text and 'Alyx 已选中：Lion' in text
+    assert 'secret-account-123' not in text and '密码' not in text
+    assert state.private_unread_instruction_turns('99') == []
+    state.consume_private_instruction_turns('42', [x['id'] for x in rows])
+    assert state.private_unread_instruction_turns('42') == []
+    assert not any(x['id'] == 'private_instruction_context' for x in build_model_request({**payload, 'current_speaker': {'user_id': '42', 'group_id': '12345'}})['context_sections'])
+
+
 def _affinity_output_field() -> dict:
     return {
         "plugin": "persona_progression",
