@@ -54,7 +54,7 @@ STEAM_WOTB_APP_ID = '444200'
 RUNTIME_LOCK_PATH = get_state_root() / 'qqma_recharge_runtime.lock'
 WINDOWS_RUNNER_PYTHON = Path(
     os.getenv('ALYX_WINDOWS_PYTHON')
-    or (ALYX_ROOT / '.venv-native' / 'Scripts' / 'python.exe')
+    or (sys.executable if os.name == 'nt' else ALYX_ROOT / '.venv-native' / 'Scripts' / 'python.exe')
 ).resolve()
 
 
