@@ -467,6 +467,22 @@ def test_bridge_stdin_json_error_reports_structure_without_payload(monkeypatch):
     assert "must-not-leak" not in str(caught.value)
 
 
+@pytest.mark.parametrize('command, extra, payload_request', [
+    ('action', ['--action-id', 'call-1'], {'token': 'secret-token', 'arguments': {}}),
+    ('finish', ['--state', 'FAILED'], {'token': 'secret-token', 'result': {}}),
+])
+def test_bridge_rejects_mixed_stdin_and_argv_token(tmp_path, monkeypatch, capsys, command, extra, payload_request):
+    monkeypatch.setattr(bridge_module.sys, 'stdin', io.StringIO(json.dumps(payload_request)))
+    code = bridge_module.main([
+        '--db', str(tmp_path / 'native.sqlite3'), command, *extra,
+        '--token', 'secret-token', '--request-stdin',
+    ])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert 'request_stdin_cannot_be_combined_with_token' in captured.err
+    assert 'secret-token' not in captured.err + captured.out
+
+
 def test_bridge_setup_failure_does_not_enter_running(monkeypatch):
     from plugins.arsenal import arsenal_session_lifecycle
     store = _store('task-1')
@@ -905,7 +921,7 @@ def test_bridge_unknown_effect_is_not_replayed_and_finish_is_held(monkeypatch):
     with pytest.raises(TimeoutError):
         bridge.action(opened["token"], "uncertain-id", arguments)
     monkeypatch.setitem(bridge_module._HANDLERS, "arsenal_catalog_update_dispatch", lambda _args: {"ok": True})
-    with pytest.raises(RuntimeError, match="outcome_unknown"):
+    with pytest.raises(NativeTaskConflict, match="native_desktop_action_unresolved"):
         bridge.action(opened["token"], "uncertain-id", arguments)
     receipt = bridge.finish(opened["token"], "FAILED", {"reason": "effect uncertain"})
     assert receipt["terminal_state"] == "HELD_AMBIGUOUS"

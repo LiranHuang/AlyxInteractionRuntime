@@ -216,9 +216,14 @@ class NativeBridge:
             handler_arguments["_native_business_id"] = str(task["business_id"])
             handler_arguments["_native_order_id"] = str(payload.get("source_order_id") or "").strip()
             handler_arguments["_native_operator_id"] = str(payload.get("operator_user_id") or "").strip()
-        result = DurableToolInvoker(
-            self.store, task["task_id"], session["claim_owner"], int(session["claim_epoch"]),
-        )(str(action_id), "desktop_action", dict(arguments), lambda: handler(handler_arguments))
+        try:
+            result = DurableToolInvoker(
+                self.store, task["task_id"], session["claim_owner"], int(session["claim_epoch"]),
+            )(str(action_id), "desktop_action", dict(arguments), lambda: handler(handler_arguments))
+        except RuntimeError as exc:
+            if str(exc) == "tool_invocation_outcome_unknown":
+                raise NativeTaskConflict("native_desktop_action_unresolved") from exc
+            raise
         self.store.heartbeat(task["task_id"], session["claim_owner"], int(session["claim_epoch"]), lease_ms=self.lease_ms)
         return dict(result)
 
@@ -547,17 +552,19 @@ def main(argv: list[str] | None = None) -> int:
     opened_task.add_argument("--task")
     opened_task.add_argument("--task-stdin", action="store_true")
     action = commands.add_parser("action")
-    action.add_argument("--token", required=True)
+    action.add_argument("--token")
     action.add_argument("--action-id", required=True)
     action_arguments = action.add_mutually_exclusive_group(required=True)
     action_arguments.add_argument("--arguments")
     action_arguments.add_argument("--arguments-stdin", action="store_true")
+    action_arguments.add_argument("--request-stdin", action="store_true")
     finish = commands.add_parser("finish")
-    finish.add_argument("--token", required=True)
+    finish.add_argument("--token")
     finish.add_argument("--state", required=True)
     finish_result = finish.add_mutually_exclusive_group()
     finish_result.add_argument("--result")
     finish_result.add_argument("--result-stdin", action="store_true")
+    finish_result.add_argument("--request-stdin", action="store_true")
     operator_hold = commands.add_parser("operator-hold")
     operator_hold.add_argument("--task-id", required=True)
     operator_hold.add_argument("--expected-claim-owner", required=True)
@@ -600,12 +607,30 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "open":
             task = _read_stdin_json("task") if args.task_stdin else _read_json(args.task, "task") if args.task else None
             output = bridge.open(args.task_id, task)
-        elif args.command == "action":
-            arguments = _read_stdin_json("arguments") if args.arguments_stdin else _read_json(args.arguments, "arguments")
-            output = bridge.action(args.token, args.action_id, arguments)
-        elif args.command == "finish":
-            result = _read_stdin_json("result") if args.result_stdin else _read_json(args.result or "{}", "result")
-            output = bridge.finish(args.token, args.state, result)
+        elif args.command in ("action", "finish"):
+            if args.request_stdin:
+                if args.token is not None:
+                    raise ValueError("request_stdin_cannot_be_combined_with_token")
+                request = _read_stdin_json("request")
+                token = request.get("token")
+                field = "arguments" if args.command == "action" else "result"
+                payload = request.get(field)
+                if not isinstance(token, str) or not token.strip():
+                    raise ValueError("request_token_required")
+                if not isinstance(payload, dict):
+                    raise ValueError(f"request_{field}_object_required")
+            else:
+                token = args.token
+                if not token:
+                    raise ValueError("token_required")
+                if args.command == "action":
+                    payload = _read_stdin_json("arguments") if args.arguments_stdin else _read_json(args.arguments, "arguments")
+                else:
+                    payload = _read_stdin_json("result") if args.result_stdin else _read_json(args.result or "{}", "result")
+            if args.command == "action":
+                output = bridge.action(token, args.action_id, payload)
+            else:
+                output = bridge.finish(token, args.state, payload)
         elif args.command == "operator-hold":
             output = bridge.operator_hold(
                 args.task_id,
