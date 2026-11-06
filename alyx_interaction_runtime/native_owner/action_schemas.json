@@ -758,7 +758,7 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",
@@ -926,7 +926,7 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",
@@ -1069,7 +1069,7 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。只有进入商店前已经打开的推送商品弹窗可用 push_product_page；商店商品详情必须用 product_detail_page，且前一步必须是已执行的商品卡 coordinate_click。后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
                   },
                   "product_title": {
                     "type": "string",

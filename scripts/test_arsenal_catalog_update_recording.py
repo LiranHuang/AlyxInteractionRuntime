@@ -713,6 +713,37 @@ def test_popup_close_contract_prefers_verified_r01c01() -> None:
     assert contract in prompt
 
 
+def test_timed_popup_contract_and_native_recording_to_push(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import desktop
+
+    prompt, _ = runner.dispatch_message({'run_id': 'timed-popup'}, {})
+    for phrase in ('23时59分', 'page_type=push_product_page', 'source_category=push',
+                   'remaining_delist_time', '录入成功后再关闭弹窗'):
+        assert phrase in runner.CATALOG_POPUP_CONTRACT
+        assert phrase in prompt
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', tmp_path / 'shop_front.json')
+    monkeypatch.setattr(desktop, 'active_run_id', lambda: 'timed-popup')
+    paths = runner.artifact_paths('timed-popup')
+    _prime_current_grid(paths)
+    runner._save_scan_state(paths, _verified_category_state('hot'))
+    result = desktop.run_catalog_native_action({
+        '_native_task_id': 'timed-popup', '_native_business_id': 'timed-popup',
+        '_native_run_id': 'timed-popup', 'action': 'recording_product',
+        'page_type': 'push_product_page', 'product_title': '限时礼包',
+        'price_text': '$1.99', 'contents': ['金币 1500'], 'labels': [],
+        'remaining_delist_time': '23时59分', 'source_category': 'push',
+        'recording_structure': 'single_product',
+        'layout_evidence': {'visible_usd_options': [{'title': '限时礼包', 'price_text': '$1.99'}],
+                            'visible_family_controls': []},
+        'reason': '限时弹窗显示美元价格和倒计时',
+    })
+    assert result['recorded'] is True, result
+    row = json.loads(recording._record_path('timed-popup').read_text(encoding='utf-8'))['records'][0]
+    assert (row['source_category'], row['remaining_delist_time']) == ('push', '23时59分')
+
+
 def test_catalog_update_dispatch_artifact_redacts_login_credentials() -> None:
     dispatch = runner.build_dispatch(
         run_id='arsenal-catalog-update-test',

@@ -628,8 +628,9 @@ CATALOG_CLICK_RECOVERY_CONTRACT = (
 )
 
 CATALOG_POPUP_CONTRACT = (
+    '限时商品弹窗（例如时钟图标旁显示“23时59分”）：先依据最新画面读取商品标题、内容、美元价格和倒计时，调用 recording_product，page_type=push_product_page、source_category=push（推送）；remaining_delist_time 填画可见倒计时原文。录入成功后再关闭弹窗。推送的实际过期时间固定为录入后24小时，倒计时文本不改变该期限。 '
     'Pre-shop product popup: no visible price means unknown currency. Use coordinate_click on its visible non-payment view/details control (e.g. 来看看吧), never a buy/price button. '
-    'Record visible USD into provisional 推送/push (24-hour fallback), then X. '
+    'Record visible USD into provisional 推送/push (fixed 24-hour expiry), then X. '
     'When closing a popup, first inspect R01C01 for the visible upper-left X; prefer R01C01 only if its actual click point is inside that X. If the center misses, select the correct quarter (for example R01C01:4) or locate the X in its actual cell on the newest grid; never repeat a failed point. '
     'Push never settles a matching shop card: re-record under its verified target; backend promotes/removes push. '
     'Explicit non-USD/gold/free or news/task popup: close X. If closing warns 拒绝后不再出现/不能再次接受, '
@@ -807,7 +808,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
         '5) Inspect visible USD cards: known/recorded => skip; unknown => coordinate_click with click_subject.kind=product_card. A 1/2-style purchase-count card must be opened even if known; use an empty click_subject.price_text only when it has no USD. Other missing/incomplete prices require scroll_store. Bind click_subject product_title, price_text and grid_cell to the same card. Skip every explicitly gold/free/non-USD card. Backend owns the ledger; QQMA never submits inventory. Hot: only a SAME-CARD VISIBLE USD 优选礼包/独家特供/必备礼包 bypasses exact-match skipping and must be opened and recorded; its name alone never overrides a gold/free/non-USD price.',
-        '6) recording_product 直接录入模型从最新详情图读取的事实，不需要后端建立商品卡到详情的绑定；当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，不写入目录。只有登录后商店前已打开的推送弹窗可使用 push_product_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
+        '6) recording_product 直接录入模型从最新详情图读取的事实，不需要后端建立商品卡到详情的绑定；当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，不写入目录。限时商品弹窗使用 push_product_page 和推送栏目；普通商店商品详情使用 product_detail_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
