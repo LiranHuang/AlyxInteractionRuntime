@@ -702,6 +702,17 @@ def test_category_contract_forbids_clicks_below_other_headings() -> None:
     assert contract in prompt
 
 
+def test_popup_close_contract_prefers_verified_r01c01() -> None:
+    contract = runner.CATALOG_POPUP_CONTRACT
+    assert 'first inspect R01C01' in contract
+    assert 'only if its actual click point is inside that X' in contract
+    assert 'R01C01:4' in contract
+    assert 'locate the X in its actual cell on the newest grid' in contract
+    assert 'never repeat a failed point' in contract
+    prompt, _ = runner.dispatch_message({'run_id': 'popup-contract-test'}, {})
+    assert contract in prompt
+
+
 def test_catalog_update_dispatch_artifact_redacts_login_credentials() -> None:
     dispatch = runner.build_dispatch(
         run_id='arsenal-catalog-update-test',

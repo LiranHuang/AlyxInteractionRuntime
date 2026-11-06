@@ -630,6 +630,7 @@ CATALOG_CLICK_RECOVERY_CONTRACT = (
 CATALOG_POPUP_CONTRACT = (
     'Pre-shop product popup: no visible price means unknown currency. Use coordinate_click on its visible non-payment view/details control (e.g. 来看看吧), never a buy/price button. '
     'Record visible USD into provisional 推送/push (24-hour fallback), then X. '
+    'When closing a popup, first inspect R01C01 for the visible upper-left X; prefer R01C01 only if its actual click point is inside that X. If the center misses, select the correct quarter (for example R01C01:4) or locate the X in its actual cell on the newest grid; never repeat a failed point. '
     'Push never settles a matching shop card: re-record under its verified target; backend promotes/removes push. '
     'Explicit non-USD/gold/free or news/task popup: close X. If closing warns 拒绝后不再出现/不能再次接受, '
     'user authorizes refusal: click visible 确认/拒绝, not 取消. Never enter payment.'
