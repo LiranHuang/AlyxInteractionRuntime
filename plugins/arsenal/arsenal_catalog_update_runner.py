@@ -657,7 +657,7 @@ _TURN_VISUAL_CONTRACT = (
 CATALOG_CATEGORY_PROGRESS_CONTRACT = (
     'next_target_category is FIRST UNSETTLED, not proof its rail exists. Only category_complete or evidenced category_unavailable advances it. '
     'For a shop rail coordinate_click, reason must name exactly one intended category in Chinese or canonical key; the backend never rewrites a declared hot/discount/tank/container click into an unsettled activity_offer click. '
-    "At a boundary, finish this page's current-category USD cards, then category_complete; do not open next-section cards. "
+    "At a boundary, finish the current category's USD cards and submit category_complete. Until the current category is complete, never click any area below a different central category heading, including its cards, controls, and blank space. "
     'If 活动优惠 is absent, compare icon semantics plus central title and use category_unavailable; never bind another icon. Manual rail jump is not evidence. OCR is advisory only.'
 )
 
@@ -806,7 +806,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
         '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
         '5) Inspect visible USD cards: known/recorded => skip; unknown => coordinate_click with click_subject.kind=product_card. A 1/2-style purchase-count card must be opened even if known; use an empty click_subject.price_text only when it has no USD. Other missing/incomplete prices require scroll_store. Bind click_subject product_title, price_text and grid_cell to the same card. Skip every explicitly gold/free/non-USD card. Backend owns the ledger; QQMA never submits inventory. Hot: only a SAME-CARD VISIBLE USD 优选礼包/独家特供/必备礼包 bypasses exact-match skipping and must be opened and recorded; its name alone never overrides a gold/free/non-USD price.',
-        '6) recording_product 只能抄录最新详情图本身：当前详情标题必须与刚点击的商品卡同一商品/同一数量家族，当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，绝不写入目录。只有登录后商店前已打开的推送弹窗可使用 push_product_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
+        '6) recording_product 直接录入模型从最新详情图读取的事实，不需要后端建立商品卡到详情的绑定；当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，不写入目录。只有登录后商店前已打开的推送弹窗可使用 push_product_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
         '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
         f'run_id: {dispatch.get("run_id")}',
         f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
@@ -2409,43 +2409,6 @@ def _current_bound_detail_capture(paths: dict[str, Path]) -> dict[str, Any]:
     return {}
 
 
-def _bind_current_push_product_capture(
-    paths: dict[str, Path], state: dict[str, Any], declared_page_type: str,
-) -> dict[str, Any]:
-    """Bind a pre-shop push frame from the model declaration and exact grid.
-
-    Login popups are already open, so they have no product-card entry action.
-    This narrow path exists only before any shop category is owned. It cannot
-    reclassify a shop/detail frame as push and it never derives product facts
-    from OCR.
-    """
-    if (
-        str(declared_page_type or '').strip() != 'push_product_page'
-        or _detail_source_category(state) != arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY
-    ):
-        return {}
-    capture = _load_current_page_fact(paths)
-    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
-    grid_path = _latest_capture_grid_path(paths)
-    if not screenshot or grid_path is None:
-        return {}
-    bound = dict(capture)
-    bound.update({
-        'page_type': 'push_product_page',
-        'page_type_owner': 'qqma_current_image',
-        'source_category': arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY,
-        'grid_json': str(grid_path),
-    })
-    if not _bound_grid_matches_screenshot(bound, screenshot):
-        return {}
-    _save_last_product_detail_capture(
-        paths,
-        {'source_category': arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY},
-        bound,
-    )
-    return bound
-
-
 def _detail_candidate_continued_through_loading(paths: dict[str, Path]) -> dict[str, Any]:
     """Return only an entry candidate deliberately carried through this loading frame."""
     try:
@@ -2617,19 +2580,6 @@ def _recording_layout_evidence_error(payload: dict[str, Any]) -> str:
     return 'family_display_mode_required'
 
 
-def _entry_detail_identity_matches(entry_title: Any, detail_title: Any) -> bool:
-    """Require one stable model-declared card/detail identity.
-
-    A trailing quantity may legitimately differ between a family card and its
-    selected child.  Unrelated titles mean the carousel moved between the
-    model's click declaration and the returned detail; recording that frame
-    would attach entry-card facts to another product.
-    """
-    entry_key = _purchase_marker_family_key(entry_title)
-    detail_key = _purchase_marker_family_key(detail_title)
-    return bool(entry_key and detail_key and entry_key == detail_key)
-
-
 def _family_expected_member_count(traversal: dict[str, Any]) -> int:
     """Return the minimum member count proven by the entry card marker."""
     entry = traversal.get('entry_product') if isinstance(traversal.get('entry_product'), dict) else {}
@@ -2656,7 +2606,7 @@ def _family_visited_position_count(traversal: dict[str, Any], observed: list[dic
 
 
 def validate_recording_product_against_current_detail(run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate schema and bind recording to the current model-declared frame."""
+    """Validate model-recorded facts without requiring a card-to-detail binding."""
     declared_page_type = str(payload.get('page_type') or '').strip()
     if declared_page_type not in {'product_detail_page', 'push_product_page'}:
         return {'ok': False, 'reason': 'recording_product_requires_model_declared_product_page'}
@@ -2677,28 +2627,11 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     paths = artifact_paths(str(run_id or '').strip())
     state = _load_scan_state(paths)
     detail_source = _detail_source_category(state)
-    if declared_page_type == 'product_detail_page':
-        _promote_pending_product_detail_capture(paths, declared_page_type)
-        capture = _current_bound_detail_capture(paths)
-    else:
-        capture = _bind_current_push_product_capture(paths, state, declared_page_type)
-        if not capture:
-            return {
-                'ok': False,
-                'reason': 'push_product_page_requires_current_pre_shop_frame',
-                'recovery_hint': (
-                    'Use push_product_page only for the currently visible pre-shop USD offer before any shop '
-                    'category is acquired. Shop cards still require executed product-card coordinate_click provenance.'
-                ),
-            }
-    if not capture:
-        return {'ok': False, 'reason': 'current_detail_capture_required',
-                'recovery_hint': 'A waiting refresh or ordinary control click cannot enter a detail. If the prior product-card coordinate_click was known/already recorded and skipped_click=true, the current frame remains the shop: continue scanning or category_complete; do not record or close it. For an unknown visible USD card, use coordinate_click with click_subject.kind=product_card and record only after its executed result binds the returned detail frame. Do not abort.'}
+    capture = _load_current_page_fact(paths)
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
-    if not screenshot or not _bound_grid_matches_screenshot(capture, screenshot):
-        return {'ok': False, 'reason': 'current_detail_screenshot_grid_identity_mismatch', 'required_action': 'waiting',
-                'recovery_hint': 'Refresh the current frame with waiting before submitting detail facts; do not reuse the mismatched screenshot.'}
-    bound_category = _category_key(str(capture.get('source_category') or detail_source))
+    bound_category = (arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY
+                      if declared_page_type == 'push_product_page' else
+                      detail_source if detail_source in TARGET_CATEGORIES else '')
     source_category = _category_key(str(payload.get('source_category') or ''))
     if bound_category in arsenal_catalog_update_recording.RECORDED_SOURCE_CATEGORIES:
         if source_category and source_category != bound_category:
@@ -2720,42 +2653,10 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
                 'or page dots require recording_structure=paged_family. Do not encode family facts only in reason.'
             ),
         }
-    active = state.get('active_ledger_product') if isinstance(state.get('active_ledger_product'), dict) else {}
-    if (declared_page_type == 'product_detail_page'
-            and active
-            and str(active.get('declared_product_title') or '').strip()
-            and not state.get('family_traversal')
-            and not _entry_detail_identity_matches(
-                active.get('declared_product_title'), payload.get('product_title'))):
-        return {
-            'ok': False,
-            'reason': 'product_detail_identity_must_match_clicked_card',
-            'required_action': 'coordinate_click',
-            'recovery_hint': (
-                '刚点击的商品卡标题与当前详情标题不是同一商品/同一数量家族，说明轮播在点击前后切换。'
-                '禁止把商品卡的美元价格带入这个详情，也禁止记录当前非美元详情。若当前详情可见“下个/下一个”或页码圆点，'
-                '用普通 coordinate_click 遍历到下一成员；金币/免费成员只算已遍历位置，不写入目录。'
-                '到达同一家族的 USD 详情后，只抄录那个当前页自己的标题和美元价格。没有家族控件时才关闭并返回列表重试。'
-            ),
-        }
     paged_next = bool(payload.get('is_family_product')) and payload.get('family_display_mode') == 'paged_next'
     if paged_next:
         if 'family_members' in payload:
             return {'ok': False, 'reason': 'paged_next_requires_current_member_only'}
-        uncertain_family_key = str(capture.get('_uncertain_family_key') or '').strip()
-        if (uncertain_family_key
-                and _purchase_marker_family_key(payload.get('product_title')) != uncertain_family_key):
-            return {
-                'ok': False,
-                'reason': 'uncertain_family_member_identity_mismatch',
-                'required_action': 'coordinate_click_or_waiting',
-                'recovery_hint': (
-                    'The prior family-control click was not confirmed. This recovery frame may record only '
-                    'the same quantity-rotating family (trailing xN and price may change). Do not append the '
-                    'unrelated title. Reinspect the current frame; use a confirmed visible family control or '
-                    'waiting, while preserving the pending members.'
-                ),
-            }
         # Recording is the only source of member facts. Movement never submits
         # or creates them, and screenshot identity remains backend-owned.
         member = _family_member_from_recording(payload, capture)
@@ -2765,9 +2666,8 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     schema_record, reason = arsenal_catalog_update_recording.validate_record(payload)
     if not schema_record:
         return {'ok': False, 'reason': reason or 'invalid_recording_schema'}
-    if schema_record.get('detail_screenshot_path') and not _same_artifact_identity(schema_record['detail_screenshot_path'], screenshot):
-        return {'ok': False, 'reason': 'recording_screenshot_must_match_current_detail'}
-    payload['detail_screenshot_path'] = screenshot
+    if screenshot:
+        payload['detail_screenshot_path'] = screenshot
     if paged_next:
         # Use the recorder-normalized member so its observation timestamp and
         # fixed countdown survive deferred family aggregation and final apply.
@@ -2826,38 +2726,10 @@ def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
                                       + ' supersedes provisional shop-entry price ' + expected_price
                                       + '; recording succeeded. Close the detail and continue without rerecording.')
         elif active:
-            # A committed but different detail must never clear the selected
-            # group. Keep it unresolved for the ordinary recovery gate.
-            active['reconciliation_mismatch'] = True
-            state['active_ledger_product'] = active
-            # Report contradictions between the model's own entry/detail facts.
-            # Missing entry prices are uncertainty, not a contradiction; family
-            # comparisons use members rather than the derived parent label.
-            declaration_matches = category == active.get('source_category') and any(
-                _catalog_title_key(fact_title) == _catalog_title_key(expected_title)
-                and (not expected_price or
-                     arsenal_catalog_update_recording.usd_price_from_text(fact_price)
-                     == arsenal_catalog_update_recording.usd_price_from_text(expected_price))
-                for fact_title, fact_price in compared_facts
-            )
-            if expected_title and not declaration_matches:
-                enriched['status'] = 'product_recorded_declaration_mismatch'
-                enriched['reason'] = (
-                    'The product-card coordinate_click declaration '
-                    + json.dumps({'product_title': expected_title, 'price_text': expected_price}, ensure_ascii=False)
-                    + ' differs from the saved model-recorded detail facts '
-                    + json.dumps([{'product_title': name, 'price_text': price}
-                                  for name, price in compared_facts], ensure_ascii=False)
-                    + '. This compares model submissions only, not OCR judgments.'
-                )
-                enriched['recovery_hint'] = (
-                    'Recording succeeded and remains saved; do not resubmit it or report task termination. '
-                    'Close the recorded detail using ordinary coordinate_click, then re-read the newest shop image. '
-                    'Do not reopen the same recorded card with the unchanged mismatched declaration. '
-                    'Locate the intended card independently under the product-card coordinate_click same-card contract; '
-                    'if its own price is clipped, use scroll_store to reveal the complete price before opening. '
-                    'Continue this turn with the remaining unrecorded USD products.'
-                )
+            # Direct recording does not establish which earlier card was opened.
+            # Leave unmatched ledger rows unresolved, but do not carry their
+            # stale click declaration into subsequent product recordings.
+            state.pop('active_ledger_product', None)
         _reconcile_committed_ledger_facts(state, category, committed_facts)
         if category == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
             frame_digest = _screenshot_digest(_current_detail_screenshot_path(paths))

@@ -616,7 +616,7 @@ def test_successful_catalog_run_dedupe_uses_post_schedule_start_window(tmp_path:
             '2026-07-27', not_before_hour=15, not_before_minute=12) == ''
 
 
-def test_pre_shop_push_recording_binds_explicit_model_page_without_entry_click() -> None:
+def test_pre_shop_push_recording_needs_no_entry_binding() -> None:
     with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
         paths = runner.artifact_paths('popup-frame')
         grid = _prime_current_grid(paths)
@@ -642,23 +642,64 @@ def test_pre_shop_push_recording_binds_explicit_model_page_without_entry_click()
         assert payload['source_category'] == 'push'
         assert payload['detail_screenshot_path'] == current['screenshot_path']
         assert runner._load_scan_state(paths) == {}
-        bound = runner._current_bound_detail_capture(paths)
-        assert bound['page_type'] == 'push_product_page'
-        assert bound['page_type_owner'] == 'qqma_current_image'
+        assert not paths['last_product_detail_capture'].exists()
 
 
-def test_shop_phase_cannot_fall_back_to_push_when_detail_binding_is_missing() -> None:
+def test_shop_recording_does_not_require_card_to_detail_binding() -> None:
     with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
         paths = runner.artifact_paths('shop-frame')
         _prime_current_grid(paths)
         runner._save_scan_state(paths, _verified_category_state('activity_offer'))
         payload = {'product_title': '新边界', 'price_text': '$9.99',
-                   'is_family_product': False, 'reason': 'one USD offer visible',
+                   'is_family_product': False, 'remaining_delist_time': '', 'reason': 'one USD offer visible',
                    'page_type': 'product_detail_page'}
+        payload['layout_evidence'] = _recording_layout(payload)
         result = runner.validate_recording_product_against_current_detail('shop-frame', payload)
-        assert result['ok'] is False
-        assert result['reason'] == 'current_detail_capture_required'
-        assert 'source_category' not in payload
+        assert result['ok'] is True, result
+        assert payload['source_category'] == 'activity_offer'
+        assert not paths['last_product_detail_capture'].exists()
+
+
+def test_native_recording_persists_without_prior_card_binding(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import desktop
+
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', tmp_path / 'shop_front.json')
+    monkeypatch.setattr(desktop, 'active_run_id', lambda: 'direct-run')
+    paths = runner.artifact_paths('direct-run')
+    _prime_current_grid(paths)
+    state = _verified_category_state('hot')
+    state['active_ledger_product'] = {'source_category': 'hot', 'declared_product_title': '旧卡片',
+                                      'declared_price_text': '$9.99'}
+    runner._save_scan_state(paths, state)
+    result = desktop.run_catalog_native_action({
+        '_native_task_id': 'direct-run', '_native_business_id': 'direct-run',
+        '_native_run_id': 'direct-run', 'action': 'recording_product',
+        'page_type': 'product_detail_page', 'product_title': '直接录入礼包',
+        'price_text': '$1.99', 'contents': ['金币 500'], 'labels': [],
+        'remaining_delist_time': '', 'source_category': 'hot',
+        'recording_structure': 'single_product',
+        'layout_evidence': {'visible_usd_options': [{'title': '直接录入礼包', 'price_text': '$1.99'}],
+                            'visible_family_controls': []},
+        'reason': '详情页可见标题和美元价格',
+    })
+    assert result['recorded'] is True, result
+    records = json.loads(recording._record_path('direct-run').read_text(encoding='utf-8'))['records']
+    assert [(r['product_title'], r['price_text'], r['source_category']) for r in records] == [
+        ('直接录入礼包', '$1.99', 'hot')]
+    assert result['status'] == 'product_recorded'
+    assert 'active_ledger_product' not in runner._load_scan_state(paths)
+    assert not paths['last_product_detail_capture'].exists()
+
+
+def test_category_contract_forbids_clicks_below_other_headings() -> None:
+    contract = runner.CATALOG_CATEGORY_PROGRESS_CONTRACT
+    assert 'Until the current category is complete' in contract
+    assert 'never click any area below a different central category heading' in contract
+    assert 'cards, controls, and blank space' in contract
+    prompt, _ = runner.dispatch_message({'run_id': 'contract-test'}, {})
+    assert contract in prompt
 
 
 def test_catalog_update_dispatch_artifact_redacts_login_credentials() -> None:
