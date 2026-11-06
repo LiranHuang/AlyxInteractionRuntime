@@ -15,6 +15,29 @@ def _decode_base64_media(file_value: str) -> bytes:
     return base64.b64decode(file_value.removeprefix('base64://').encode('ascii'))
 
 
+def test_launch_notice_preview_images_fit_bounded_payload(tmp_path):
+    source = tmp_path / 'screenshot.png'
+    Image.frombytes('RGB', (1800, 1400), os.urandom(1800 * 1400 * 3)).save(source)
+    value, size = outbound._snowluma_local_media_for_outbound(
+        source, source='ironblood_arsenal_launch_notice_preview')
+    raw = _decode_base64_media(value)
+    assert size == len(raw) <= 40 * 1024
+    with Image.open(io.BytesIO(raw)) as image:
+        assert image.format == 'JPEG'
+        assert max(image.size) <= 1400
+    original, _ = outbound._snowluma_local_media_for_outbound(source, source='other')
+    assert _decode_base64_media(original) == source.read_bytes()
+
+
+def test_native_windows_media_path_is_not_rewritten_to_wsl(tmp_path):
+    if os.name != 'nt':
+        return
+    source = tmp_path / 'screenshot.png'
+    Image.new('RGB', (10, 10)).save(source)
+    assert outbound._local_media_candidate_path(str(source)) == source.resolve()
+    assert outbound._filter_deliverable_media_paths([str(source)]) == [str(source.resolve())]
+
+
 class FakeSnowluma:
     def __init__(self, *, private_ok=True, group_ok=True):
         self.group_calls = []

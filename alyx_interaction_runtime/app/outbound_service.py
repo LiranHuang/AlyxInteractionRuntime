@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import base64
+import io
 import json
 import os
 import re
@@ -251,6 +252,8 @@ def _local_media_candidate_path(raw_path: str) -> Path:
         if normalized.casefold().startswith(prefix.casefold()):
             suffix = normalized[len(prefix):]
             return (Path(runtime_root).expanduser() / Path(suffix)).resolve()
+    if os.name == 'nt':
+        return Path(value).expanduser().resolve()
     match = WINDOWS_DRIVE_PATH_RE.match(value)
     if match:
         drive = str(match.group('drive') or '').lower()
@@ -300,6 +303,24 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
 
 def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
     """Return image bytes independent of the AIR and Snowluma mount namespaces."""
+    if source == 'ironblood_arsenal_launch_notice_preview':
+        # A single preview carries many screenshots. Sending all original PNGs
+        # as base64 can exceed Snowluma's HTTP body limit and lose the receipt.
+        from PIL import Image, ImageOps
+
+        with Image.open(candidate) as image:
+            image = ImageOps.exif_transpose(image).convert('RGB')
+            image.thumbnail((1400, 1400))
+            while True:
+                for quality in (80, 65, 50, 35):
+                    buffer = io.BytesIO()
+                    image.save(buffer, format='JPEG', quality=quality, optimize=True)
+                    raw = buffer.getvalue()
+                    if len(raw) <= 40 * 1024:
+                        return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
+                if min(image.size) <= 320:
+                    raise ValueError('launch_notice_preview_image_too_large')
+                image.thumbnail((int(image.width * 0.8), int(image.height * 0.8)))
     return _base64_local_media_for_outbound(candidate, source=source)
 
 
