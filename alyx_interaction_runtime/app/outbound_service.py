@@ -31,6 +31,8 @@ DEFAULT_TTL_SECONDS = 3
 FORWARD_NODE_MAX_CHARS = 1800
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
+OUTBOUND_DIRECTIVE_RE = re.compile(r'^\s*(MEDIA|AUDIO|VIDEO|FILE)\s*:\s*(.+?)\s*$', re.IGNORECASE)
+OUTBOUND_DIRECTIVE_KINDS = {'MEDIA': 'image', 'AUDIO': 'audio', 'VIDEO': 'video', 'FILE': 'file'}
 WINDOWS_DRIVE_PATH_RE = re.compile(r'^(?P<drive>[A-Za-z]):[\\/](?P<rest>.*)$')
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
 
@@ -109,6 +111,55 @@ def _split_media_directives(text: str) -> tuple[str, list[str], list[str]]:
         return '', media_paths, audio_paths
     cleaned = '\n'.join(kept_lines).strip()
     return cleaned, media_paths, audio_paths
+
+
+def _split_outbound_directives(text: str) -> tuple[str, list[dict[str, str]]]:
+    """Split every generic attachment directive while preserving audio semantics."""
+    kept_lines: list[str] = []
+    attachments: list[dict[str, str]] = []
+    for line in str(text or '').splitlines():
+        match = OUTBOUND_DIRECTIVE_RE.match(line)
+        if not match:
+            kept_lines.append(line)
+            continue
+        kind = OUTBOUND_DIRECTIVE_KINDS[match.group(1).upper()]
+        value = str(match.group(2) or '').strip().strip('"\'')
+        name = ''
+        if kind == 'file' and '|' in value:
+            value, name = value.split('|', 1)
+            value, name = value.strip(), name.strip()
+        if value:
+            attachments.append({'kind': kind, 'path': value, **({'name': name} if name else {})})
+    if any(item['kind'] == 'audio' for item in attachments):
+        return '', attachments
+    return '\n'.join(kept_lines).strip(), attachments
+
+
+def _text_with_outbound_dedupe_value(text: str, attachments: list[dict[str, str]]) -> str:
+    prefix = {'image': 'MEDIA', 'audio': 'AUDIO', 'video': 'VIDEO', 'file': 'FILE'}
+    directives = [f"{prefix[item['kind']]}:{item['path']}" for item in attachments]
+    if not directives:
+        return str(text or '')
+    return str(text or '') + '\n' + '\n'.join(directives)
+
+
+def _generic_attachment_segment(item: dict[str, str]) -> dict[str, Any] | None:
+    path = str(item.get('path') or '').strip()
+    if not path:
+        return None
+    kind = item.get('kind')
+    if kind == 'image':
+        return {'type': 'image', 'data': {'file': path}}
+    if kind == 'audio':
+        return {'type': 'record', 'data': {'file': path}}
+    if kind == 'video':
+        return {'type': 'video', 'data': {'file': path}}
+    if kind == 'file':
+        data = {'file': path}
+        if item.get('name'):
+            data['name'] = str(item['name'])
+        return {'type': 'file', 'data': data}
+    return None
 
 
 def _same_media_reference(raw: str, deliverable: str) -> bool:
@@ -1036,10 +1087,121 @@ def build_reply_segments(text: str, *, source: str = '', context: dict[str, Any]
     return segments
 
 
+def _send_group_generic_attachments(
+    group_id: str,
+    text: str,
+    attachments: list[dict[str, str]],
+    *,
+    source: str,
+    context: dict[str, Any] | None,
+    dedupe_ttl_seconds: int,
+    mention_user_ids: list[str] | None,
+    mention_sender: bool,
+) -> dict[str, Any]:
+    dedupe_value = _text_with_outbound_dedupe_value(text, attachments)
+    claimed, key = _dedupe_claim_or_suppress(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
+        return _dedupe_suppressed_result()
+    deliverable: list[dict[str, str]] = []
+    for item in attachments:
+        path = str(item.get('path') or '').strip()
+        if not path:
+            continue
+        filtered = _filter_deliverable_media_paths([path], source=source, target_id=str(group_id or ''), is_group=True)
+        if filtered:
+            deliverable.append({**item, 'path': filtered[0]})
+    segments: list[dict[str, Any]] = []
+    if text:
+        segments.extend(build_reply_segments(
+            text, source=source or 'group_generic_media_reply', context=context,
+            mention_user_ids=mention_user_ids, mention_sender=mention_sender,
+            target_id=str(group_id or ''), is_group=True,
+        ))
+    results: list[dict[str, Any]] = []
+    if segments:
+        results.append(send_group_segments(group_id, segments, source=source or 'group_generic_media_reply', context=context))
+    for item in deliverable:
+        segment = _generic_attachment_segment(item)
+        if not segment:
+            continue
+        results.append(send_group_segments(group_id, [segment], source=source or 'group_generic_media_reply', context=context))
+    if not results:
+        _dedupe_release_claim(str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
+        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+    audit('outbound_generic_media_reply_send', source=str(source or ''), group_id=safe_group_id(group_id),
+          media_count=len(deliverable), segment_count=len(results), kinds=sorted({item['kind'] for item in deliverable}),
+          message_preview=preview_text(text, 120))
+    result = _aggregate_sequential_media_results(results) if len(results) > 1 else results[0]
+    if bool(result.get('success')):
+        _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+    else:
+        result = _finalize_dedupe_after_failed_send(result, str(group_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
+    return result
+
+
+def _send_private_generic_attachments(
+    user_id: str,
+    text: str,
+    attachments: list[dict[str, str]],
+    *,
+    source: str,
+    context: dict[str, Any] | None,
+    dedupe_ttl_seconds: int,
+) -> dict[str, Any]:
+    dedupe_value = _text_with_outbound_dedupe_value(text, attachments)
+    claimed, key = _dedupe_claim_or_suppress(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds)
+    if not claimed:
+        return _dedupe_suppressed_result()
+    deliverable: list[dict[str, str]] = []
+    for item in attachments:
+        path = str(item.get('path') or '').strip()
+        if not path:
+            continue
+        filtered = _filter_deliverable_media_paths([path], source=source, target_id=str(user_id or ''), is_group=False)
+        if filtered:
+            deliverable.append({**item, 'path': filtered[0]})
+    text_segments: list[dict[str, Any]] = []
+    if text:
+        text_segments.extend(build_reply_segments(
+            text, source=source or 'private_generic_media_reply', context=context,
+            target_id=str(user_id or ''), is_group=False,
+        ))
+    results: list[dict[str, Any]] = []
+    if text_segments:
+        results.append(send_private_segments(user_id, text_segments, source=source or 'private_generic_media_reply', context=context))
+    for item in deliverable:
+        if item['kind'] == 'file':
+            results.append(send_private_file(user_id, item['path'], name=str(item.get('name') or ''), source=source or 'private_generic_file', context=context))
+            continue
+        segment = _generic_attachment_segment(item)
+        if segment:
+            results.append(send_private_segments(user_id, [segment], source=source or 'private_generic_media_reply', context=context))
+    if not results:
+        _dedupe_release_claim(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
+        return {'success': False, 'skipped': True, 'reason': 'empty_parts'}
+    audit('outbound_generic_media_reply_send', source=str(source or ''), user_id=safe_user_id(user_id),
+          media_count=len(deliverable), segment_count=len(results), kinds=sorted({item['kind'] for item in deliverable}),
+          message_preview=preview_text(text, 120))
+    result = _aggregate_sequential_media_results(results) if len(results) > 1 else results[0]
+    if bool(result.get('success')):
+        _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_value, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+    elif bool(result.get('partial_delivery')):
+        _dedupe_mark_delivery_unknown(str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds)
+    else:
+        result = _finalize_dedupe_after_failed_send(result, str(user_id or ''), str(source or ''), dedupe_value, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
+    return result
+
+
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
     prepared = _prepare_text(str(text or ''), source)
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
+    generic_text, generic_attachments = _split_outbound_directives(prepared)
+    if any(item['kind'] in {'video', 'file'} for item in generic_attachments):
+        return _send_group_generic_attachments(
+            group_id, generic_text, generic_attachments, source=source, context=context,
+            dedupe_ttl_seconds=dedupe_ttl_seconds, mention_user_ids=mention_user_ids, mention_sender=mention_sender,
+        )
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     dedupe_text_body = text_body
     if media_paths or audio_paths:
@@ -1155,7 +1317,7 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
             continue
         st = str(seg.get('type') or '').strip().lower()
         data = seg.get('data') if isinstance(seg.get('data'), dict) else {}
-        if st in {'image', 'record'}:
+        if st in {'image', 'record', 'video', 'file'}:
             media_input = str(data.get('file') or '')
             if media_input.startswith(('http://', 'https://', 'base64://', 'file://')):
                 media_seg = {'type': st, 'data': {'file': media_input}}
@@ -1303,6 +1465,12 @@ def send_private_reply(user_id: str, text: str, *, source: str = '', context: di
     prepared = _prepare_text(str(text or ''), source)
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
+    generic_text, generic_attachments = _split_outbound_directives(prepared)
+    if any(item['kind'] in {'video', 'file'} for item in generic_attachments):
+        return _send_private_generic_attachments(
+            user_id, generic_text, generic_attachments, source=source, context=context,
+            dedupe_ttl_seconds=dedupe_ttl_seconds,
+        )
     text_body, media_paths, audio_paths = _split_media_directives(prepared)
     dedupe_text_body = text_body
     if media_paths or audio_paths:

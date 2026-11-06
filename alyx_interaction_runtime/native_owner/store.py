@@ -320,6 +320,7 @@ class NativeTaskStore:
         *,
         now_ms: int | None = None,
         expected_terminal_invocation_id: str | None = None,
+        allow_expired_operator_hold: bool = False,
     ) -> dict[str, Any]:
         now = self._now_ms() if now_ms is None else int(now_ms)
         try:
@@ -344,7 +345,17 @@ class NativeTaskStore:
                 or row["claim_owner"] != owner
                 or int(row["claim_epoch"]) != int(claim_epoch)
                 or row["lease_expires_at_ms"] is None
-                or int(row["lease_expires_at_ms"]) < now
+                or (int(row["lease_expires_at_ms"]) < now and not (
+                    allow_expired_operator_hold
+                    and terminal_state == "HELD_AMBIGUOUS"
+                    and result.get("action") == "lifecycle_hold"
+                    and result.get("terminal") is True
+                    and evidence.get("source") == "native_operator_hold"
+                    and str(evidence.get("operator") or "").strip()
+                    and str(evidence.get("reason") or "").strip()
+                    and str(evidence.get("quiescence_evidence") or "").strip()
+                    and evidence.get("expected_claim_owner") == owner
+                ))
             ):
                 raise NativeTaskConflict("stale_or_invalid_native_task_claim")
             if expected_terminal_invocation_id is not None:

@@ -10,13 +10,37 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from alyx_interaction_runtime.app.air_media import store_outbound_media
 from alyx_interaction_runtime.app.air_model_request import (
+    MODEL_RESPONSE_CONTRACT,
     build_model_request,
     model_response_contract,
     validate_model_response,
 )
 from alyx_interaction_runtime.app.air_task_store import AirTaskStore
 from alyx_interaction_runtime.app.runtime_paths import hot_state_root
+
+
+def _validated_model_result(account: str, output: Any, contract: dict[str, Any], media: Any) -> dict[str, Any]:
+    """Validate visible text or, for image-only turns, accept stored media alone."""
+    text = str(output or '').strip()
+    if text:
+        result = validate_model_response(output, contract)
+        stored = store_outbound_media(account, media)
+    else:
+        stored = store_outbound_media(account, media)
+        if not stored:
+            raise ValueError('AIR model response is empty')
+        result = {
+            'contract': MODEL_RESPONSE_CONTRACT,
+            'safety': 'ok',
+            'reason': '',
+            'metadata': {},
+            'text': '',
+        }
+    if stored:
+        result['media'] = stored
+    return result
 
 
 def configured_model_output_fields() -> list[dict[str, Any]]:
@@ -195,10 +219,10 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.conversation_status(account, conversation_id)
 
-    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str) -> dict[str, Any]:
+    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str, media: Any = None) -> dict[str, Any]:
         with self._delivery_available:
             response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
-            result = validate_model_response(output, response_contract)
+            result = _validated_model_result(account, output, response_contract, media)
             result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
             self._store.complete(task_id, account, owner, claim_epoch, result)
             status = self._store.status(task_id, account)
@@ -216,6 +240,7 @@ class AirTaskRuntime:
         session_ref: str,
         backend_session_id: str,
         output: str,
+        media: Any = None,
         cursor: int = 0,
         reply_to: str = '',
         claim_epoch: int = 0,
@@ -236,10 +261,10 @@ class AirTaskRuntime:
                     or int(claimed.get('claim_epoch') or 0) != claim_epoch
                 ):
                     raise ValueError('AIR reply binding mismatch')
-                return self.complete(reply_to, account, owner, claim_epoch, output)
+                return self.complete(reply_to, account, owner, claim_epoch, output, media=media)
         with self._delivery_available:
             contract = model_response_contract(self._model_output_fields_provider())
-            result = validate_model_response(output, contract)
+            result = _validated_model_result(account, output, contract, media)
             result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
             status = self._store.publish_backend_output(
                 account=account,

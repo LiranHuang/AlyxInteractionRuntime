@@ -23,6 +23,7 @@ BASE = Path(os.environ.get('ALYX_REPO_ROOT') or Path(__file__).resolve().parents
 
 from alyx_interaction_runtime.app.router import finalize_model_result, handle_message  # type: ignore
 from alyx_interaction_runtime.app.air_task_runtime import get_air_task_runtime  # type: ignore
+from alyx_interaction_runtime.app.air_media import append_media_directives  # type: ignore
 from alyx_interaction_runtime.app.plugin_dispatch import emit_plugin_event  # type: ignore
 from alyx_interaction_runtime.app.plugin_dispatch import plugin_runtime  # type: ignore
 from alyx_interaction_runtime.app.admin_console import (
@@ -439,6 +440,10 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
     result = task.get('reply') if isinstance(task.get('reply'), dict) else {}
     if not task_id or not account_id or not request_data or not router_data:
         raise ValueError('AIR delivery continuation is incomplete')
+    media_items = [
+        item for item in (result.get('media') if isinstance(result.get('media'), list) else [])
+        if item and (isinstance(item, str) or isinstance(item, dict))
+    ]
     prepared = task.get('prepared_delivery') if isinstance(task.get('prepared_delivery'), dict) else None
     model_correlation = {
         'task_id': task_id,
@@ -447,26 +452,38 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         'source_run_id': str(payload.get('run_id') or ''),
     }
     if prepared is None:
-        reply, audit_events = finalize_model_result(
-            payload=payload, result=result,
-            scene=str(router_data.get('scene') or ''),
-            user_id=str(router_data.get('user_id') or ''),
-            group_id=str(router_data.get('group_id') or ''),
-            content=str(router_data.get('content') or ''),
-            message_id=str(router_data.get('message_id') or ''),
-            current_text=str(router_data.get('current_text') or ''),
-            delivery_state=(
-                dict(router_data.get('delivery_state'))
-                if isinstance(router_data.get('delivery_state'), dict) else None
-            ),
-            audit_events=[],
-            model_final_origin='air_mcp',
-            model_final_correlation=model_correlation,
-        )
+        if not str(result.get('text') or '').strip() and media_items:
+            # An image-only reply must not acquire the empty-text fallback copy.
+            reply = append_media_directives('', media_items)
+            audit_events = []
+            audit('air_media_only_reply', {'task_id': task_id, 'media_count': len(media_items)})
+        else:
+            reply, audit_events = finalize_model_result(
+                payload=payload, result=result,
+                scene=str(router_data.get('scene') or ''),
+                user_id=str(router_data.get('user_id') or ''),
+                group_id=str(router_data.get('group_id') or ''),
+                content=str(router_data.get('content') or ''),
+                message_id=str(router_data.get('message_id') or ''),
+                current_text=str(router_data.get('current_text') or ''),
+                delivery_state=(
+                    dict(router_data.get('delivery_state'))
+                    if isinstance(router_data.get('delivery_state'), dict) else None
+                ),
+                audit_events=[],
+                model_final_origin='air_mcp',
+                model_final_correlation=model_correlation,
+            )
+            reply = append_media_directives(reply, media_items)
         prepared = get_air_task_runtime().prepare_delivery(
             task_id, account_id, owner,
             {'reply': reply, 'audit_events': audit_events},
         )
+    elif media_items:
+        prepared = {
+            **prepared,
+            'reply': append_media_directives(str(prepared.get('reply') or ''), media_items),
+        }
     request = AdapterTurnRequest(**request_data)
     return AirTurnRuntime(_air_turn_dependencies()).deliver(
         request,

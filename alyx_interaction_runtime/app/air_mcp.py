@@ -130,11 +130,17 @@ def message_send(
     session_ref: str,
     backend_session_id: str,
     output: str,
+    media: list[dict[str, Any]] | None = None,
     cursor: int = 0,
     reply_to: str = '',
     claim_epoch: int = 0,
 ) -> dict[str, Any]:
-    """Send a correlated reply or an unsolicited bound-session output to AIR."""
+    """Send a correlated reply or an unsolicited bound-session output to AIR.
+
+    `media` optionally carries validated image bytes as base64 because the
+    adapter host filesystem is not shared with this container. AIR stores them
+    under its media root and appends MEDIA directives at delivery time.
+    """
     account = _require_account(account_id)
     return get_air_task_runtime().send_message(
         account=account,
@@ -143,6 +149,7 @@ def message_send(
         session_ref=session_ref,
         backend_session_id=backend_session_id,
         output=output,
+        media=media,
         cursor=cursor,
         reply_to=reply_to,
         claim_epoch=claim_epoch,
@@ -211,10 +218,10 @@ def session_rebind_archived(task_id: str, account_id: str, adapter_id: str, expe
 
 
 @mcp.tool(name='air.task.complete')
-def task_complete(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, output: str) -> dict[str, Any]:
-    """Idempotently return raw model text for canonical AIR parsing."""
+def task_complete(task_id: str, account_id: str, adapter_id: str, claim_epoch: int, output: str, media: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Idempotently return raw model text and optional image bytes for canonical AIR parsing."""
     account = _require_account(account_id)
-    return get_air_task_runtime().complete(task_id, account, adapter_id, claim_epoch, output)
+    return get_air_task_runtime().complete(task_id, account, adapter_id, claim_epoch, output, media=media)
 
 
 @mcp.tool(name='air.task.fail')
@@ -294,7 +301,7 @@ def build_mcp_app() -> ASGIApp:
         streamable_http_path="/mcp",
         json_response=True,
         stateless_http=True,
-        max_request_body_size=1024 * 1024,
+        max_request_body_size=24 * 1024 * 1024,
         transport_security=security,
     )
     return BearerTokenASGI(app, token)

@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import mimetypes
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -408,6 +409,102 @@ def attachments_for_model_direct(
     return attachments
 
 
+INBOUND_FILE_LIMIT = 4
+INBOUND_FILE_MAX_BYTES = 8 * 1024 * 1024
+INBOUND_FILE_TOTAL_BYTES = 16 * 1024 * 1024
+
+
+def _inbound_media_items(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    items: list[tuple[str, dict[str, Any]]] = []
+    for source in ("audio", "files"):
+        values = media.get(source) if isinstance(media.get(source), list) else []
+        for item in values:
+            if isinstance(item, dict):
+                items.append((source, item))
+    segments = payload.get("message_segments") if isinstance(payload.get("message_segments"), list) else []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            continue
+        kind = str(segment.get("type") or "").lower()
+        data = segment.get("data") if isinstance(segment.get("data"), dict) else {}
+        if kind in {"record", "audio"}:
+            items.append(("audio", data))
+        elif kind in {"file", "video"}:
+            items.append(("files", data))
+    return items[:INBOUND_FILE_LIMIT]
+
+
+def _inbound_media_type(source: str, item: dict[str, Any], name: str) -> str:
+    declared = str(item.get("mimeType") or item.get("mime_type") or item.get("content_type") or "").strip().lower()
+    if declared and "/" in declared:
+        return declared
+    guessed, _ = mimetypes.guess_type(name)
+    if guessed:
+        return guessed
+    return "audio/ogg" if source == "audio" else "application/octet-stream"
+
+
+def _read_inbound_bytes(item: dict[str, Any], limit: int) -> bytes:
+    import urllib.request
+
+    path = str(item.get("path") or "").strip()
+    if path:
+        candidate = Path(path).expanduser().resolve()
+        allowed_roots = [Path(os.environ.get("ALYX_MEDIA_ROOT") or "/var/lib/alyx/media").resolve()]
+        inbound_dir = str(os.environ.get("OPENCLAW_MEDIA_INBOUND_DIR") or "").strip()
+        if inbound_dir:
+            allowed_roots.append(Path(inbound_dir).resolve())
+        if not any(candidate == root or root in candidate.parents for root in allowed_roots):
+            raise ValueError("inbound media path is outside the media roots")
+        if candidate.is_file():
+            with candidate.open('rb') as handle:
+                return handle.read(limit + 1)
+    url = str(item.get("url") or item.get("file_url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("inbound media has no downloadable source")
+    request = urllib.request.Request(url, headers={"User-Agent": "DSH-AIR/1.0"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = response.read(limit + 1)
+    return data
+
+
+def inbound_file_attachments(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Materialize inbound audio/video/files as DSH file parts."""
+    attachments: list[dict[str, Any]] = []
+    total = 0
+    seen: set[str] = set()
+    for source, item in _inbound_media_items(payload):
+        raw_name = str(item.get("name") or item.get("file") or item.get("file_name") or "").strip()
+        name = Path(raw_name).name if raw_name else f"{source}-{len(attachments) + 1}"
+        media_type = _inbound_media_type(source, item, name)
+        try:
+            raw = _read_inbound_bytes(item, INBOUND_FILE_MAX_BYTES)
+        except Exception as exc:
+            _log("inbound_media_read_failed", {"name": name[:120], "error_type": exc.__class__.__name__})
+            continue
+        if not raw or len(raw) > INBOUND_FILE_MAX_BYTES:
+            continue
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in seen:
+            continue
+        if total + len(raw) > INBOUND_FILE_TOTAL_BYTES:
+            break
+        seen.add(digest)
+        total += len(raw)
+        if media_type.startswith("video/"):
+            kind = "video"
+        elif media_type.startswith("audio/"):
+            kind = "audio"
+        else:
+            kind = "file"
+        attachments.append({
+            "type": "file", "kind": kind, "mimeType": media_type,
+            "fileName": name[:160], "content": base64.b64encode(raw).decode("ascii"),
+        })
+    return attachments
+
+
 def extra_system_prompt_for_payload(payload: dict[str, Any]) -> str:
     profile_instructions = str(execution_profile_for_payload(payload).get("extra_system_prompt") or "").strip()
     task_instructions = str(payload.get("air_business_instructions") or "").strip()
@@ -461,7 +558,10 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
         "并仅在最后一行输出一个严格匹配下列 JSON Schema 的单行 JSON 对象。"
         "JSON 只供 AIR 和插件运算，不会转发给用户。"
         "没有任何结构化数据时可以省略 JSON，AIR 仍会直接转发纯文本。"
-        "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。\n"
+        "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。"
+        "若要在回复中发送图片、语音、视频或文件，在可见正文末尾另起一行分别输出 "
+        "`MEDIA:<绝对路径>`、`AUDIO:<绝对路径>`、`VIDEO:<绝对路径>`、`FILE:<绝对路径>`；"
+        "AIR 会读取这些文件并随正文投递。不要把指令行写进 JSON，也不要输出不存在的路径。\n"
         f"{schema}"
     )
 
@@ -650,6 +750,13 @@ def build_model_request(
         "data": item["content"],
         "name": item["fileName"],
     } for item in attachments)
+    content.extend({
+        "type": "file",
+        "kind": item["kind"],
+        "mediaType": item["mimeType"],
+        "data": item["content"],
+        "name": item["fileName"],
+    } for item in inbound_file_attachments(prompt_payload))
     response_contract = model_response_contract(plugin_output_fields)
     business_instructions = extra_system_prompt_for_payload(prompt_payload).strip()
     response_instructions = model_response_system_prompt(response_contract)

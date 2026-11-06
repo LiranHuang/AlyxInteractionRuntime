@@ -10,6 +10,7 @@ SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
+ATTACHMENT_DIRECTIVE_RE = re.compile(r'^\s*(MEDIA|AUDIO|VIDEO|FILE)\s*:\s*(.+?)\s*$', re.IGNORECASE)
 CORRUPTED_SILENCE_PREFIX_RE = re.compile(r'^(?:NO_REPLY|__NO_REPLY__)\s*(?P<suffix>.+)$', re.IGNORECASE | re.DOTALL)
 CONTRACT_FIELD_AFTER_SILENCE_RE = re.compile(
     r"""^\s*[\"',;:{\[\]\\]+\s*[\"']?[A-Za-z_][A-Za-z0-9_]*[\"']?\s*[:：]""",
@@ -119,13 +120,11 @@ def _audio_only_reply(text: str) -> str:
     seen: set[tuple[str, str]] = set()
     has_audio = False
     for line in body.splitlines():
-        media_match = MEDIA_DIRECTIVE_RE.match(line)
-        audio_match = AUDIO_DIRECTIVE_RE.match(line)
-        if not media_match and not audio_match:
+        match = ATTACHMENT_DIRECTIVE_RE.match(line)
+        if not match:
             continue
-        prefix = 'MEDIA' if media_match else 'AUDIO'
-        match = media_match or audio_match
-        value = str(match.group(1) or '').strip().strip('"\'')
+        prefix = str(match.group(1) or '').upper()
+        value = str(match.group(2) or '').strip().strip('"\'')
         key = (prefix, value)
         if not value or key in seen:
             continue

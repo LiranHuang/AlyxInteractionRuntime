@@ -2282,20 +2282,11 @@ def _resolve_bound_ledger_evidence(state: dict[str, Any], binding: dict[str, Any
                 and confirmed_title and confirmed_price is not None
                 and len(alias_keys) == 1):
             for previous in state.get('backend_usd_ledger', []):
-                previous_price = arsenal_catalog_update_recording.usd_price_from_text(
-                    previous.get('price_text'))
-                previous_is_purchase_marker = bool(
-                    str(previous.get('purchase_count_text') or '').strip()
-                    or str(previous.get('requires_detail_reason') or '').strip()
-                    == 'purchase_count_marker'
-                )
                 if (previous is item
                         or previous.get('source_category') != source_category
                         or previous.get('disposition') not in {'requires_detail', 'pending'}
-                        or not (
-                            previous_price == confirmed_price
-                            or (previous_price is None and previous_is_purchase_marker)
-                        )):
+                        or arsenal_catalog_update_recording.usd_price_from_text(
+                            previous.get('price_text')) != confirmed_price):
                     continue
                 previous_aliases = {
                     _catalog_title_key(title)
@@ -4820,17 +4811,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                         and history_command.get('action') in {
                             'coordinate_click', 'scroll_store', 'waiting', 'recording_product',
                         }
-                        and (
-                            history_result.get('executed') is True
-                            or (
-                                isinstance(history_result.get('store_action_result'), dict)
-                                and history_result['store_action_result'].get('executed') is True
-                            )
-                            or (
-                                isinstance(history_result.get('action_result'), dict)
-                                and history_result['action_result'].get('executed') is True
-                            )
-                        )
+                        and history_result.get('executed') is True
                         and history_result.get('terminal') is False):
                     executed_recovery_after_rejection = True
         if rejected_completion is not None and not executed_recovery_after_rejection:

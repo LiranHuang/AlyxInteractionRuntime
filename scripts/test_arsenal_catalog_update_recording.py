@@ -2279,8 +2279,7 @@ def test_rejected_category_completion_allows_abort_after_executed_recovery() -> 
                 }},
                 {
                     'ok': True, 'status': 'store_page_action_executed',
-                    'source_category': 'discount', 'terminal': False,
-                    'store_action_result': {'executed': True},
+                    'source_category': 'discount', 'terminal': False, 'executed': True,
                 },
             )
 
@@ -5817,14 +5816,6 @@ def test_model_confirmed_alias_settles_historical_duplicate_viewports_only() -> 
                 'disposition': 'requires_detail',
             },
             {
-                'source_category': 'discount', 'evidence_id': 'marker',
-                'observation_id': 'marker:3', 'viewport_generation': 3,
-                'price_text': '', 'ocr_title_candidates': ['Vll Vindicator Ultra...'],
-                'purchase_count_text': '1/2',
-                'requires_detail_reason': 'purchase_count_marker',
-                'disposition': 'requires_detail',
-            },
-            {
                 'source_category': 'discount', 'evidence_id': 'neighbour',
                 'observation_id': 'neighbour:2', 'viewport_generation': 2,
                 'price_text': '$14.99', 'ocr_title_candidates': ['VII Predator Ultramarines'],
@@ -5844,14 +5835,11 @@ def test_model_confirmed_alias_settles_historical_duplicate_viewports_only() -> 
         confirmed_price_text='$14.99',
     ) is True
 
-    old, current, marker, neighbour = state['backend_usd_ledger']
+    old, current, neighbour = state['backend_usd_ledger']
     assert current['disposition'] == 'recorded'
     assert old['disposition'] == 'recorded'
     assert old['confirmed_product_title'] == 'VII Vindicator Ultramarines'
     assert old['resolution_source'] == 'model_confirmed_alias_across_viewports'
-    assert marker['disposition'] == 'recorded'
-    assert marker['confirmed_price_text'] == '$14.99'
-    assert marker['resolution_source'] == 'model_confirmed_alias_across_viewports'
     assert neighbour['disposition'] == 'requires_detail'
 
 

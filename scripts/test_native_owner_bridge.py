@@ -663,7 +663,7 @@ def test_operator_hold_terminalizes_exact_live_claim_without_desktop_action(monk
         bridge.operator_hold('task-1', **(kwargs | {'reason': 'different'}))
 
 
-def test_operator_hold_rejects_wrong_or_expired_claim():
+def test_operator_hold_rejects_wrong_claim_and_recovers_expired_claim():
     store = _store('task-1')
     bridge = NativeBridge(store, lease_ms=100_000)
     bridge.open('task-1')
@@ -682,7 +682,11 @@ def test_operator_hold_rejects_wrong_or_expired_claim():
     )
     store.db.commit()
     with pytest.raises(NativeTaskConflict, match='stale_or_invalid_native_task_claim'):
-        bridge.operator_hold('task-1', **kwargs)
+        bridge.operator_hold('task-1', **(kwargs | {'expected_claim_epoch': live['claim_epoch'] + 1}))
+    receipt = bridge.operator_hold('task-1', **kwargs)
+    assert receipt['terminal_state'] == 'HELD_AMBIGUOUS'
+    assert store.status('task-1')['claim_owner'] == ''
+    assert bridge.operator_hold('task-1', **kwargs) == receipt
 
 
 def test_operator_finalize_success_uses_latest_durable_terminal_invocation(monkeypatch):

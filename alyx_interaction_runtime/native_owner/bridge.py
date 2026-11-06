@@ -416,6 +416,7 @@ class NativeBridge:
             "HELD_AMBIGUOUS",
             result,
             evidence,
+            allow_expired_operator_hold=True,
         )
 
     def operator_hold_prestart(
