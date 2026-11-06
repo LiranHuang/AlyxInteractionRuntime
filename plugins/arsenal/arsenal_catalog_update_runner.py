@@ -798,23 +798,15 @@ def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None 
 
 
 def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-    facts, visual_grid = source_facts_for_capture(capture)
-    grid_json = windows_native_path(visual_grid.get('grid_json')) if isinstance(visual_grid, dict) else ''
-    overlay = str(visual_grid.get('overlay_image') or '').strip() if isinstance(visual_grid, dict) else ''
+    facts, _ = source_facts_for_capture(capture)
     lines = [
-        '【QQMA arsenal catalog update task v2】',
-        '1) One QQMA turn: first call arsenal_catalog_action with action=initialize and a non-empty reason; Windows will login and return the first current frame. Then call arsenal_catalog_action until terminal=true; do not wait for an outer owner or resume in another turn.',
-        '2) Before initialize there is no UI evidence. Afterwards read all UI evidence only from the newest same-frame grid image. Never reuse an older frame. Use waiting only while that image visibly shows loading/blank transition, or when the immediately preceding structured result explicitly says required_action=waiting. Never use waiting to recover a lifecycle/identity conflict or repeat it on a stable actionable frame.',
-        '3) A popup must be resolved before any shop action. ' + CATALOG_POPUP_CONTRACT + ' Never click or scroll the page behind it. From garage/lobby use shop cart; settle activity_offer -> hot -> discount -> tank -> container. Verify the left-rail target control: icon semantics, orange-highlighted state, central category title. No activity_offer parachute-box icon plus another title => category_unavailable; never click a substitute. ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
-        '4) Verify the orange rail/category; this is model judgment. wheel_delta=-1800; smaller negative steps reveal prices; small positive steps (e.g. +240) recover titles. Re-read; resume forward. ' + CATALOG_CATEGORY_PROGRESS_CONTRACT,
-        '5) Open every visible USD card, including known products, using coordinate_click with only action, page_type, grid_cell and reason. Never attach click_subject or product facts to a click. Skip gold/free/non-USD cards: a gold coin icon or gold amount is not a dollar sign; never invent a $ price. If currency is unclear, inspect the image or adjust the viewport. Record and match products only from current detail facts using recording_product.',
-        '6) recording_product 直接录入模型从最新详情图读取的事实，不需要后端建立商品卡到详情的绑定；当前购买区必须真实可见 $USD。商品卡上的旧美元价格绝不能带入详情；若详情购买区是金币、免费或无美元，禁止 recording_product。若有“下个/下一个”则继续遍历；金币/免费成员只算已遍历位置，不写入目录。限时商品弹窗使用 push_product_page 和推送栏目；普通商店商品详情使用 product_detail_page。recording_structure 判定：整页只有一个 USD 且无家族控件 => single_product；同屏 X2/X5/X10 等多个 USD 选项 => all_visible_family；出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点 => paged_family。paged_family 必须遍历全部位置；1/x 标记要求达到其显示的总数，未遍历完禁止 family_collection_complete。Backend derives is_family_product/family_display_mode. Never enter payment.',
-        '7) After all categories apply, exit to the shop/garage as needed, then perform verified logout. Only the tool result terminal=true ends the turn.',
+        '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
+        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；限时美元弹窗用 recording_product 的 push_product_page 录入推送，再关闭。窗口优先检查 R01C01 是否命中左上角关闭按钮。',
+        '依次扫描活动优惠、当红爆款、优惠、坦克、集装箱。确认栏目标题和入口；活动优惠图标不存在时按契约提交 category_unavailable。每屏先处理当前栏目的美元商品，再滚动；栏目未完成前禁止点击其他栏目标题下方。',
+        'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。打开美元详情，用当前详情标题、内容与价格调用 recording_product；已上架商品也须核对。',
+        '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置，单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
+        '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。全部完成后登出，登录画面用 logout_account 确认。详细参数和坐标规则见工具契约。',
         f'run_id: {dispatch.get("run_id")}',
-        f'target_categories: {", ".join(TARGET_CATEGORY_LABELS)}',
-        f'first_grid_image: {overlay}',
-        'The backend binds the latest capture grid; never provide a grid path.',
-        CATALOG_CLICK_RECOVERY_CONTRACT,
     ]
     return '\n'.join(lines) + '\n', _current_frame_image_facts(facts)
 
@@ -1169,6 +1161,7 @@ _LEDGER_NON_PRODUCT_TITLE_KEYS = {
     _catalog_title_key(value) for value in (
         '可能包含', '可能包含以下物品', '包含', '包含以下内容', '内含',
         '可获得', '可能掉落', '以下奖励', 'may contain', 'contains', 'includes',
+        '最佳价格', '最实惠', '最新', '热门',
     )
 }
 
@@ -1497,66 +1490,31 @@ def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
             if float(other['bbox'][1]) < py - height * .04
             and column_left < float(other['bbox'][0]) + float(other['bbox'][2]) / 2 < column_right
         ], default=height * .10)
+        # Only a title vertically above this price, in the same bounded card
+        # column and within 60% of the frame height, is eligible. Never fall
+        # back to a neighbouring column or a title below the price.
         titles = []
         for word in words:
             title = str(word.get('text') or '').strip()
-            # Canonical section labels belong to navigation, never product
-            # identity. Excluding them from private ledger text does not infer
-            # or change the model-owned current category.
-            if _catalog_title_key(title) in {_catalog_title_key(label) for label in TARGET_CATEGORY_LABELS}:
-                continue
             tx = float(word.get('left') or 0) + float(word.get('width') or 0) / 2
             ty = float(word.get('top') or 0)
-            if not (previous_price_bottom < ty < py and py - ty < height * .60 and tx > width * .14):
+            bottom = ty + max(float(word.get('height') or 0), 0)
+            if not (column_left < tx < column_right and previous_price_bottom < ty
+                    and bottom <= py and 0 < py - bottom <= height * .60):
                 continue
-            if '$' in title or re.fullmatch(r'[\d\s.,xX×%+\-]+', title):
+            if _catalog_title_key(title) in {_catalog_title_key(label) for label in TARGET_CATEGORY_LABELS}:
                 continue
-            if re.match(r'^(剩余|购买|限购|\d+天|\d+小时)', title):
+            if ('$' in title or re.fullmatch(r'[\d\s.,xX×%+\-]+', title)
+                    or re.match(r'^(剩余|购买|限购|\d+天|\d+小时)', title)
+                    or len(_catalog_title_key(title)) < 4
+                    or not _ledger_product_title_candidate(title)):
                 continue
-            if len(_catalog_title_key(title)) < 4:
-                continue
-            if not _ledger_product_title_candidate(title):
-                continue
-            titles.append((ty, tx, title, float(word.get('height') or 0)))
-        # The hint alone is not a card identity. Keep raw same-column title
-        # candidates separate so incomplete price fragments remain auditable
-        # without becoming mandatory detail visits or choosing model intent.
-        same_column = [item for item in titles if column_left < item[1] < column_right]
-        candidates = same_column or titles
-        latest_y = max((item[0] for item in candidates), default=0)
-        title_row = [item for item in candidates if latest_y - item[0] < height * .04]
-        aligned = title_row if same_column or len(title_row) == 1 else []
-        # A lone USD group does not imply a lone card: neighbouring cards may
-        # use gold or other currencies. Keep their headers out of this price
-        # column. A unique global header still supports a wide banner, but do
-        # not fall through to a later body row when the first row is ambiguous.
-        header_scope = same_column if peers else titles
-        first_y = min((item[0] for item in header_scope), default=0)
-        header_row = [item for item in header_scope if item[0] - first_y < height * .025]
-        if not peers and len({item[2] for item in header_row}) > 1:
-            header_row = [item for item in header_row if column_left < item[1] < column_right]
-        header_names = list(dict.fromkeys(item[2] for item in header_row))
-        if not peers and len(header_names) == 1 and same_column:
-            # A lone USD group can belong to a large banner that starts below
-            # an unrelated compact card header.  Prefer one unique large title
-            # in the actual price column; ordinary body labels stay ineligible.
-            header_keys = {_catalog_title_key(item[2]) for item in header_row}
-            header_in_column = any(
-                column_left < item[1] < column_right and _catalog_title_key(item[2]) in header_keys
-                for item in header_row
-            )
-            large_same_column = [item for item in same_column if item[3] >= height * .03]
-            if not header_in_column and large_same_column:
-                large_first_y = min(item[0] for item in large_same_column)
-                large_header_row = [
-                    item for item in large_same_column
-                    if item[0] - large_first_y < height * .025
-                ]
-                large_header_names = list(dict.fromkeys(item[2] for item in large_header_row))
-                if len(large_header_names) == 1:
-                    header_names = large_header_names
+            titles.append((ty, tx, title))
+        first_y = min((item[0] for item in titles), default=0)
+        header_names = list(dict.fromkeys(item[2] for item in titles
+                                          if item[0] - first_y < height * .025))
         group['ocr_title_candidates'] = header_names if len(header_names) == 1 else []
-        group['ocr_title_hint'] = min(aligned, default=(0, 0, ''), key=lambda item: abs(item[1] - px))[2]
+        group['ocr_title_hint'] = header_names[0] if len(header_names) == 1 else ''
         group['price_text'] = str(group['usd_tokens'][-1]['price_text'])
 
     # Purchase-count badges sit directly below a card title in the live shop
@@ -1799,9 +1757,7 @@ def _model_confirmed_ledger_alias_match(state: dict[str, Any], source_category: 
 
 def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], run_id: str,
                                 source_category: str) -> None:
-    """Bind private OCR rows only after QQMA identifies this frame as shop."""
-    if source_category not in TARGET_CATEGORIES:
-        return
+    """Retain observations pending until the current section is confirmed."""
     frame = _capture_backend_ledger_frame(paths, _load_current_page_fact(paths))
     if not frame.get('ok'):
         state['ledger_error'] = frame.get('reason', 'ledger_frame_unavailable')
@@ -1811,8 +1767,12 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
     rows = state.setdefault('backend_usd_ledger', [])
     screenshot = frame['screenshot_path']
     viewport_generation = _ledger_viewport_generation(state)
+    current = _category_key(str(state.get('current_category') or ''))
+    verified = {_category_key(str(value)) for value in state.get('verified_categories') or []}
+    confirmed = source_category if source_category == current and current in verified else ''
+    headings = _ledger_category_headings(frame)
     state['ledger_current_shop_frame'] = {
-        'screenshot_path': screenshot, 'source_category': source_category,
+        'screenshot_path': screenshot, 'source_category': confirmed,
         'viewport_generation': viewport_generation,
     }
     for group in _ledger_price_groups(frame):
@@ -1823,12 +1783,13 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
                     and item.get('viewport_generation', 0) == viewport_generation), None)
         if row is None:
             row = {
-                'key': source_category + '|' + observation_id,
+                'key': observation_id,
                 'observation_id': observation_id,
                 'evidence_id': evidence_id,
                 'viewport_generation': viewport_generation,
                 'image_size': list(frame.get('image_size') or []),
-                'source_category': source_category,
+                'source_category': '',
+                'category_status': 'pending',
                 'product_title': '',
                 'price_text': str(group.get('price_text') or ''),
                 'ocr_title_hint': str(group.get('ocr_title_hint') or ''),
@@ -1844,16 +1805,34 @@ def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], r
                 'screenshots': [],
             }
             rows.append(row)
+        group_top = float((group.get('bbox') or [0, 0])[1])
+        prior_headings = [heading for heading in headings if float(heading['bbox'][1]) <= group_top]
+        nearest_heading = str(prior_headings[-1]['label']) if prior_headings else ''
+        before_confirmed_heading = bool(
+            confirmed and not prior_headings and any(
+                _category_key(str(heading['label'])) == confirmed
+                and float(heading['bbox'][1]) > group_top for heading in headings
+            )
+        )
+        below_other = bool(confirmed and (
+            before_confirmed_heading or (nearest_heading and _category_key(nearest_heading) != confirmed)
+        ))
+        if confirmed and not below_other and row.get('category_status') == 'pending':
+            row['source_category'] = confirmed
+            row['category_status'] = 'confirmed'
+        elif row.get('category_status') == 'pending':
+            row['pending_after_boundary'] = below_other
+            row['pending_from_category'] = confirmed
         if screenshot not in row['screenshots']:
             row['screenshots'].append(screenshot)
     # A new screenshot may repeat an already recorded product. Reuse only
     # facts committed by recording_product, never a catalog or card lookup.
     committed = [
         (str(row.get('confirmed_product_title') or ''), str(row.get('confirmed_price_text') or ''))
-        for row in rows if row.get('source_category') == source_category
+        for row in rows if row.get('source_category') == confirmed
         and row.get('disposition') == 'recorded'
     ]
-    _reconcile_committed_ledger_facts(state, source_category, committed)
+    _reconcile_committed_ledger_facts(state, confirmed, committed)
     _save_scan_state(paths, state)
 
 
@@ -1867,19 +1846,12 @@ def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
     # cannot establish an unhandled product, and OCR never supplies identity.
     current = state.get('ledger_current_shop_frame') or {}
     screenshot = str(current.get('screenshot_path') or '')
-    category_verified = source_category in {
-        _category_key(str(item)) for item in state.get('verified_categories') or []
-    }
     unresolved = [row for row in state.get('backend_usd_ledger', [])
-                  if row.get('source_category') == source_category
-                  and (category_verified or (
-                      current.get('source_category') == source_category
-                      and screenshot and screenshot in (row.get('screenshots') or [])
-                      and row.get('viewport_generation', 0) == current.get('viewport_generation', 0)
-                  ))
+                  if (row.get('source_category') == source_category
+                      or (row.get('category_status') == 'pending'
+                          and not row.get('pending_after_boundary')
+                          and row.get('pending_from_category') in ('', None, source_category)))
                   and re.fullmatch(r'\$\d+\.\d{2}', str(row.get('price_text') or ''))
-                  and (str(row.get('product_title') or '').strip()
-                       or any(str(title or '').strip() for title in row.get('ocr_title_candidates') or []))
                   and row.get('disposition') not in {'detail_opened', 'existing_catalog', 'recorded'}]
     if boundary_y is not None:
         # The model supplies the different section heading's current-frame
@@ -3277,6 +3249,14 @@ def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], 
     state['category_last_actions'] = last_actions
     state.pop('required_next_action', None)
     state.pop('required_next_action_reason', None)
+    visible = _category_key(str(payload.get('visible_central_title') or ''))
+    next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+    if visible == next_category and visible in TARGET_CATEGORIES:
+        state['current_category'] = visible
+        state['verified_categories'] = sorted({
+            *(_category_key(str(item)) for item in state.get('verified_categories') or []), visible,
+        })
+        _update_backend_shop_ledger(paths, state, run_id, visible)
     _save_scan_state(paths, state)
     result = {
         'ok': True,
@@ -3976,6 +3956,19 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 write_runner_status(paths['status'], result)
                 return result
             boundary_y = boundary_point[1]
+            # The model's current-frame boundary owns the section split even
+            # when passive OCR failed to recognize the next section heading.
+            frame_path = _current_capture_path(paths)
+            for row in state.get('backend_usd_ledger', []):
+                bbox = row.get('price_bbox') or []
+                if (row.get('source_category') == source_category
+                        and frame_path in (row.get('screenshots') or [])
+                        and len(bbox) == 4 and float(bbox[1]) >= boundary_y):
+                    row['source_category'] = ''
+                    row['category_status'] = 'pending'
+                    row['pending_after_boundary'] = True
+                    row['pending_from_category'] = source_category
+            _save_scan_state(paths, state)
         viewport_blocker, unresolved = _backend_ledger_gate(state, source_category, boundary_y=boundary_y)
         if viewport_blocker:
             result = {

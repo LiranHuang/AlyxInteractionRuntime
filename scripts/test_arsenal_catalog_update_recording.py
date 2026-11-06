@@ -169,7 +169,7 @@ def test_plain_card_click_executes_without_product_binding(tmp_path: Path) -> No
 def test_new_shop_frame_reconciles_only_previously_recorded_detail(tmp_path: Path) -> None:
     with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
         paths = runner.artifact_paths('recorded-frame')
-        state = _verified_category_state('hot', backend_usd_ledger=[{
+        state = _verified_category_state('hot', verified_categories=['hot'], backend_usd_ledger=[{
             'source_category': 'hot', 'disposition': 'recorded',
             'confirmed_product_title': '礼包', 'confirmed_price_text': '$5.99',
         }])
@@ -180,12 +180,90 @@ def test_new_shop_frame_reconciles_only_previously_recorded_detail(tmp_path: Pat
             runner._update_backend_shop_ledger(paths, state, 'recorded-frame', 'hot')
         assert state['backend_usd_ledger'][-1]['disposition'] == 'recorded'
 
-        fresh = _verified_category_state('hot')
+        fresh = _verified_category_state('hot', verified_categories=['hot'])
         with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
               patch.object(runner, '_ledger_price_groups', return_value=groups),
               patch.object(recording, 'find_existing_product', side_effect=AssertionError('premature catalog lookup'))):
             runner._update_backend_shop_ledger(paths, fresh, 'recorded-frame', 'hot')
         assert fresh['backend_usd_ledger'][-1]['disposition'] == 'requires_detail'
+
+
+def test_shop_ledger_waits_for_category_confirmation_and_respects_headings(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        paths = runner.artifact_paths('pending-category')
+        state = {'current_category': 'activity_offer', 'completed_categories': []}
+        frame = {'ok': True, 'screenshot_path': 'first.png', 'image_size': [1000, 1000], 'words': []}
+        groups = [
+            {'price_text': '$1.99', 'ocr_title_candidates': ['上个栏目'], 'bbox': [500, 50, 50, 20]},
+            {'price_text': '$5.99', 'ocr_title_candidates': ['战略选择'], 'bbox': [500, 400, 50, 20]},
+            {'price_text': '$7.99', 'ocr_title_candidates': ['下个商品'], 'bbox': [500, 800, 50, 20]},
+        ]
+        headings = [{'label': '当红爆款', 'bbox': [500, 100, 100, 40]},
+                    {'label': '优惠', 'bbox': [500, 700, 100, 40]}]
+        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
+              patch.object(runner, '_ledger_price_groups', return_value=groups),
+              patch.object(runner, '_ledger_category_headings', return_value=headings)):
+            runner._update_backend_shop_ledger(paths, state, 'pending-category', 'activity_offer')
+            assert [row['source_category'] for row in state['backend_usd_ledger']] == ['', '', '']
+            assert all(row['category_status'] == 'pending' for row in state['backend_usd_ledger'])
+            state.update(current_category='hot', verified_categories=['hot'])
+            runner._update_backend_shop_ledger(paths, state, 'pending-category', 'hot')
+        before, first, second = state['backend_usd_ledger']
+        assert before['source_category'] == '' and before['pending_after_boundary'] is True
+        assert (first['source_category'], first['category_status']) == ('hot', 'confirmed')
+        assert second['source_category'] == '' and second['category_status'] == 'pending'
+        assert second['pending_after_boundary'] is True
+        blocker, rows = runner._backend_ledger_gate(state, 'hot')
+        assert blocker == 'backend_ledger_unresolved' and rows == [first]
+
+
+def test_usd_title_candidates_never_use_side_below_or_distant_text() -> None:
+    frame = {'image_size': [1000, 1000], 'words': [
+        {'text': '$5.99', 'left': 480, 'top': 700, 'width': 60, 'height': 20},
+        {'text': '旁边商品名称', 'left': 820, 'top': 500, 'width': 100, 'height': 20},
+        {'text': '下方商品名称', 'left': 480, 'top': 750, 'width': 100, 'height': 20},
+        {'text': '远处商品名称', 'left': 480, 'top': 30, 'width': 100, 'height': 20},
+    ]}
+    group, = runner._ledger_price_groups(frame)
+    assert group['ocr_title_candidates'] == []
+    frame['words'].append({'text': '正上方商品', 'left': 480, 'top': 300, 'width': 100, 'height': 20})
+    group, = runner._ledger_price_groups(frame)
+    assert group['ocr_title_candidates'] == ['正上方商品']
+
+
+def test_unavailable_confirmation_attributes_pending_same_frame(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        paths = runner.artifact_paths('unavailable-confirmed-frame')
+        _prime_current_grid(paths)
+        screenshot = runner._current_capture_path(paths)
+        state = {'current_category': 'activity_offer'}
+        runner._save_scan_state(paths, state)
+        frame = {'ok': True, 'screenshot_path': screenshot, 'image_size': [1000, 1000], 'words': []}
+        group = {'price_text': '$5.99', 'ocr_title_candidates': ['战略选择'], 'bbox': [500, 500, 50, 20]}
+        headings = [{'label': '当红爆款', 'bbox': [500, 100, 100, 40]}]
+        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
+              patch.object(runner, '_ledger_price_groups', return_value=[group]),
+              patch.object(runner, '_ledger_category_headings', return_value=headings)):
+            runner._update_backend_shop_ledger(paths, state, 'unavailable-confirmed-frame', 'activity_offer')
+            assert state['backend_usd_ledger'][0]['source_category'] == ''
+            result = runner._category_unavailable_result(paths, state, 'unavailable-confirmed-frame', 'activity_offer', {
+                'visible_central_title': '当红爆款', 'reason': '当前标题已确认',
+                'observed_rail_icon_semantics': '没有活动优惠入口',
+            })
+        assert result['status'] == 'category_unavailable_accepted'
+        saved = runner._load_scan_state(paths)
+        assert saved['current_category'] == 'hot'
+        assert saved['backend_usd_ledger'][0]['source_category'] == 'hot'
+        assert runner._backend_ledger_gate(saved, 'hot')[0] == 'backend_ledger_unresolved'
+
+
+def test_initial_dispatch_is_compact_and_retains_core_scan_contract() -> None:
+    message, _ = runner.dispatch_message({'run_id': 'test-run'}, {})
+    assert len(message) < 1000
+    for required in ('initialize', 'terminal=true', 'category_unavailable', 'category_complete',
+                     'coordinate_click', 'recording_product', 'push_product_page',
+                     'all_visible_family', 'paged_family', 'single_product', 'R01C01'):
+        assert required in message
 
 
 def test_recording_layout_rejects_black_box_multi_price_as_ordinary() -> None:
@@ -3182,7 +3260,8 @@ def test_dynamic_activity_offer_can_be_visually_refuted_without_binding_another_
     assert result['executed'] is False and result['terminal'] is False
     state = runner._load_scan_state(paths)
     assert state['completed_categories'] == ['activity_offer']
-    assert state.get('current_category') is None
+    assert state.get('current_category') == 'hot'
+    assert 'hot' in state.get('verified_categories', [])
     assert state.get('visited_categories') in (None, [])
     evidence, = state['unavailable_categories']
     assert evidence['source_category'] == 'activity_offer'
@@ -3193,7 +3272,7 @@ def test_dynamic_activity_offer_can_be_visually_refuted_without_binding_another_
     assert progress['next_target_category'] == 'hot'
     assert progress['last_unavailable_category'] == 'activity_offer'
     assert 'do not search for or bind another category to it' in guidance
-    assert 'Proceed to 当红爆款' in guidance
+    assert '当红爆款' in guidance
 
 
 def test_category_unavailable_rejects_weak_or_wrong_category_evidence(tmp_path: Path) -> None:
@@ -5830,8 +5909,9 @@ def test_private_ocr_ledger_handles_wide_banner_and_multicolumn_cards() -> None:
         {'text': '$30.75 $19.99', 'left': 990, 'top': 1025, 'width': 260},
         {'text': '下一行商品', 'left': 350, 'top': 1120, 'width': 150},
     ]}
-    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('宽幅商品标题', '$19.99')]
-    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == ['宽幅商品标题']
+    # A wide layout cannot justify binding a title outside the price column.
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('', '$19.99')]
+    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
     frame['words'] = [
         {'text': '左侧商品标题', 'left': 350, 'top': 200, 'width': 150},
         {'text': '右侧商品标题', 'left': 1000, 'top': 205, 'width': 150},
@@ -6250,7 +6330,10 @@ def test_model_section_boundary_scopes_ledger_without_reclassifying_next_cards(u
         })
         assert result['status'] == ('backend_ledger_unresolved' if unfinished_above else 'category_completed')
         after = runner._load_scan_state(paths)
-        assert after['backend_usd_ledger'] == rows  # neither fake resolution nor OCR reclassification
+        assert after['backend_usd_ledger'][0]['source_category'] == ''
+        assert after['backend_usd_ledger'][0]['category_status'] == 'pending'
+        assert after['backend_usd_ledger'][0]['pending_after_boundary'] is True
+        assert after['backend_usd_ledger'][1] == rows[1]
         assert ('discount' in after['completed_categories']) is not unfinished_above
         if unfinished_above:
             assert [item['ocr_title_candidates'] for item in result['unresolved_backend_usd_ledger']] == [['本栏商品']]
