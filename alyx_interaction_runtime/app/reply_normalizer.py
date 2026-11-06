@@ -7,6 +7,12 @@ from typing import Any
 from alyx_interaction_runtime.app.audit_logger import audit, preview_text
 FALLBACK_TEXT = '我这边生成回复格式异常喵，请稍后再试。'
 SILENCE_TOKENS = {'NO_REPLY', '__NO_REPLY__'}
+INTERNAL_PROMPT_MARKERS = (
+    '【AIR 模型回复契约】',
+    'Your previous final response did not satisfy the AIR output contract',
+    'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.',
+    '【QQMA群管上下文】',
+)
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)
 AUDIO_DIRECTIVE_RE = re.compile(r'^\s*AUDIO\s*:\s*(.+?)\s*$', re.IGNORECASE)
@@ -505,10 +511,26 @@ def normalize_model_reply_with_metadata(value: Any, *, plugin_keys: set[str] | N
     return {'reply': _audio_only_reply(str(text)), 'metadata': metadata}
 
 
+def _is_internal_prompt_echo(text: str) -> bool:
+    """Recognize model output that is really the internal prompt being echoed.
+
+    A degenerated turn can repeat AIR's own contract or the harness runtime
+    banner verbatim; forwarding that to a chat leaks system text and buries the
+    conversation, so the turn is delivered as silence instead.
+    """
+    value = str(text or '')
+    if not value.strip():
+        return False
+    return any(marker in value for marker in INTERNAL_PROMPT_MARKERS)
+
+
 def final_outbound_text_guard(text: str) -> str:
     value = str(text or '').strip()
     if not value:
         return FALLBACK_TEXT
+    if _is_internal_prompt_echo(value):
+        audit('reply_internal_prompt_echo_suppressed', chars=len(value), preview=preview_text(value, 120))
+        return 'NO_REPLY'
     if detect_json_shell(value):
         loose = _extract_loose_reply_text(value)
         audit('reply_json_shell_loose_unwrapped', preview=preview_text(value, 120), output_preview=preview_text(loose, 120))
@@ -527,7 +549,7 @@ def normalize_outbound_reply(value: Any) -> dict[str, Any]:
     if detected:
         audit('reply_json_shell_detected', blocked=bool(blocked), nested_depth=depth, preview=preview_text(text, 120))
     reply = _audio_only_reply(str(text or ''))
-    if blocked or not reply or reply in SILENCE_TOKENS:
+    if blocked or not reply or reply in SILENCE_TOKENS or _is_internal_prompt_echo(reply):
         return {'reply': '', 'segments': [], 'no_reply': True, 'json_shell_detected': bool(detected)}
     if detected:
         audit('reply_json_shell_unwrapped', nested_depth=depth, preview=preview_text(reply, 120))

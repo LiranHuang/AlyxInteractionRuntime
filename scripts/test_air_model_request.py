@@ -291,7 +291,6 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
     assert validate_model_response(incomplete)["text"] == incomplete
 
     for invalid in (
-        {key: value for key, value in annotation.items() if key != "metadata"},
         {**annotation, "unexpected": True},
         {**annotation, "safety": "unknown"},
         {**annotation, "reply": "正文不能放在 JSON"},
@@ -303,8 +302,90 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
         else:
             raise AssertionError("invalid AIR model response was accepted")
 
+    # Omitting the whole JSON is legal, so an envelope with no internal fields
+    # is legal too; AIR must not bounce the visible answer into JSON repair.
+    no_metadata = {"contract": MODEL_RESPONSE_CONTRACT, "safety": "ok", "reason": ""}
+    assert validate_model_response("正文\n" + json.dumps(no_metadata, ensure_ascii=False)) == {
+        "text": "正文", **no_metadata, "metadata": {},
+    }
+    null_metadata = {**no_metadata, "metadata": None}
+    assert validate_model_response("正文\n" + json.dumps(null_metadata, ensure_ascii=False))["metadata"] == {}
+
     ordinary_text = "不要把 user_id=1；message_id=2；reply=3 这种调试文本当作真正字段。"
     assert validate_model_response(ordinary_text)["text"] == ordinary_text
+
+
+def test_broken_metadata_envelope_never_discards_the_visible_answer() -> None:
+    """A malformed trailing JSON is dropped; the answer still reaches the user."""
+    body = "就我？我没事啊喵。你呢，要不要再回床上躺一会儿？"
+
+    # Over-escaped quotes, as some models emit when they quote the schema.
+    over_escaped = body + '\n\n{"contract\\":\\"air-model-response.v1\\",\\"safety\\":\\"ok\\"}'
+    parsed = validate_model_response(over_escaped)
+    assert parsed["text"] == body
+    assert parsed["metadata"] == {}
+
+    fenced_broken = body + '\n```json\n{"contract": "air-model-response.v1",\n```'
+    assert validate_model_response(fenced_broken)["text"] == body
+
+    # A metadata-only turn with broken JSON hides nothing from the user.
+    assert validate_model_response('{"contract\\":\\"air-model-response.v1\\"}')["text"] == ""
+
+
+def test_markdown_fenced_contract_is_consumed_as_metadata() -> None:
+    annotation = {
+        "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok",
+        "reason": "群友吐槽自己菜 傲娇嘲讽并回复", "metadata": {},
+    }
+    compact = json.dumps(annotation, ensure_ascii=False)
+    body = "哼 自己菜还怪别人喵。"
+
+    fenced = body + "\n```json\n" + compact + "\n```"
+    assert validate_model_response(fenced) == {"text": body, **annotation}
+
+    pretty = body + "\n```json\n" + json.dumps(annotation, ensure_ascii=False, indent=2) + "\n```"
+    assert validate_model_response(pretty)["text"] == body
+
+    # Windows line endings and tilde fences behave the same.
+    assert validate_model_response(body + "\r\n```JSON\r\n" + compact + "\r\n```\r\n")["text"] == body
+    assert validate_model_response(body + "\n~~~json\n" + compact + "\n~~~")["text"] == body
+
+    # A closing fence may be longer than its opener.
+    assert validate_model_response(body + "\n```json\n" + compact + "\n````")["text"] == body
+
+    # An unterminated fence must not leave its opener behind in the answer.
+    assert validate_model_response(body + "\n```json\n" + compact)["text"] == body
+
+    # Metadata-only output forwards no fence to the user.
+    assert validate_model_response("```json\n" + compact + "\n```")["text"] == ""
+
+    # A fenced JSON sample that is not the AIR contract stays visible prose.
+    sample = body + "\n```json\n{\"example\":1}\n```"
+    assert validate_model_response(sample)["text"] == sample
+
+    # The contract still has to satisfy the schema inside a fence.
+    for invalid in (
+        {**annotation, "safety": "unknown"},
+        {**annotation, "reply": "正文不能放在 JSON"},
+    ):
+        try:
+            validate_model_response(body + "\n```json\n" + json.dumps(invalid, ensure_ascii=False) + "\n```")
+        except ValueError as exc:
+            assert "AIR model response schema mismatch" in str(exc)
+        else:
+            raise AssertionError("invalid fenced AIR model response was accepted")
+
+    fields = [_affinity_output_field()]
+    contract = model_response_contract(fields)
+    owned = {
+        **annotation,
+        "metadata": {"affinity": {"delta_affinity": 2, "confidence": 0.9}},
+    }
+    parsed = validate_model_response(
+        body + "\n```json\n" + json.dumps(owned, ensure_ascii=False) + "\n```", contract,
+    )
+    assert parsed["text"] == body
+    assert parsed["metadata"] == owned["metadata"]
 
 
 def test_plugin_declarations_extend_the_same_strict_response_contract() -> None:

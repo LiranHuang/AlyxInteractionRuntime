@@ -3,9 +3,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from typing import Any
+
+
+#: Queued chat work older than this must never enter a model session.  A stalled
+#: adapter would otherwise answer hours-old group messages when it recovers.
+DEFAULT_TASK_MAX_AGE_SECONDS = 3600
+STALE_TASK_REASON = 'stale_task_age'
 
 
 class TaskConflict(ValueError):
@@ -15,6 +22,7 @@ class TaskConflict(ValueError):
 class AirTaskStore:
     def __init__(self, connection: sqlite3.Connection):
         self.db = connection
+        self.max_task_age_ms = self._configured_max_task_age_ms()
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_tasks (
             task_id TEXT PRIMARY KEY, account TEXT NOT NULL, session_id TEXT NOT NULL,
             payload TEXT NOT NULL, task_type TEXT NOT NULL DEFAULT 'chat',
@@ -116,6 +124,17 @@ class AirTaskStore:
         self.db.execute("""UPDATE air_tasks SET delivery_state='pending'
                            WHERE state='completed' AND delivery_state='waiting_result'""")
         self.db.commit()
+
+    @staticmethod
+    def _configured_max_task_age_ms() -> int:
+        raw = os.environ.get('ALYX_TASK_MAX_AGE_SECONDS', '').strip()
+        try:
+            seconds = int(raw) if raw else DEFAULT_TASK_MAX_AGE_SECONDS
+        except ValueError:
+            seconds = DEFAULT_TASK_MAX_AGE_SECONDS
+        if not 60 <= seconds <= 7 * 24 * 3600:
+            seconds = DEFAULT_TASK_MAX_AGE_SECONDS
+        return seconds * 1000
 
     @staticmethod
     def _now_ms() -> int:
@@ -518,19 +537,56 @@ class AirTaskStore:
                 (account, session_ref, owner, backend_session_id),
             ).fetchone()
             if row is None:
-                raise TaskConflict('session binding mismatch')
-            current = int(row[0] or 0)
-            if cursor > current:
+                binding = self.db.execute(
+                    '''SELECT backend_session_id FROM air_session_bindings
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (account, session_ref, owner),
+                ).fetchone()
+                if binding is None:
+                    raise TaskConflict('session binding mismatch')
+                # The adapter recreated its backend session for this AIR
+                # session.  Adopt the live id unless another in-flight task
+                # still depends on the previous one, so reconnecting a reset
+                # conversation cannot brick its cursor forever.
+                if self._other_claim_holds_binding(account, session_ref, owner, '', str(binding[0] or '')):
+                    raise TaskConflict('session binding mismatch')
+                now_ms = self._now_ms()
                 self.db.execute(
-                    '''UPDATE air_session_bindings SET output_cursor=?,updated_at_ms=?
-                        WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
-                    (cursor, self._now_ms(), account, session_ref, owner, backend_session_id),
+                    '''UPDATE air_session_bindings SET backend_session_id=?,output_cursor=?,updated_at_ms=?
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (backend_session_id, cursor, now_ms, account, session_ref, owner),
                 )
+                current = cursor
+            else:
+                current = int(row[0] or 0)
+                if cursor > current:
+                    self.db.execute(
+                        '''UPDATE air_session_bindings SET output_cursor=?,updated_at_ms=?
+                            WHERE account=? AND session_id=? AND owner=? AND backend_session_id=?''',
+                        (cursor, self._now_ms(), account, session_ref, owner, backend_session_id),
+                    )
             self.db.commit()
         except BaseException:
             self.db.rollback()
             raise
         return {'session_ref': session_ref, 'output_cursor': max(current, cursor)}
+
+    def _other_claim_holds_binding(
+        self,
+        account: str,
+        session_id: str,
+        owner: str,
+        task_id: str,
+        backend_session_id: str,
+    ) -> bool:
+        """True when another in-flight task still depends on this backend session."""
+        row = self.db.execute(
+            '''SELECT 1 FROM air_tasks
+                WHERE account=? AND session_id=? AND owner=? AND state='claimed'
+                  AND task_id<>? AND backend_session_id=? LIMIT 1''',
+            (account, session_id, owner, task_id, backend_session_id),
+        ).fetchone()
+        return row is not None
 
     def reconcile_output_cursor(
         self,
@@ -559,7 +615,23 @@ class AirTaskStore:
                 (self._now_ms(), account, session_ref, owner, backend_session_id, expected_cursor),
             ).rowcount
             if changed != 1:
-                raise TaskConflict('output cursor reconciliation conflict')
+                stale = self.db.execute(
+                    '''SELECT backend_session_id FROM air_session_bindings
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (account, session_ref, owner),
+                ).fetchone()
+                recreated = bool(stale and str(stale[0] or '') != backend_session_id)
+                if not recreated or self._other_claim_holds_binding(
+                    account, session_ref, owner, '', str(stale[0] or ''),
+                ):
+                    raise TaskConflict('output cursor reconciliation conflict')
+                # A recreated backend session starts a fresh turn stream, so its
+                # cursor is already 0: adopt the live id and settle the stream.
+                self.db.execute(
+                    '''UPDATE air_session_bindings SET backend_session_id=?,output_cursor=0,updated_at_ms=?
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (backend_session_id, self._now_ms(), account, session_ref, owner),
+                )
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -605,7 +677,24 @@ class AirTaskStore:
                 (account, session_ref, owner, backend_session_id),
             ).fetchone()
             if binding is None:
-                raise TaskConflict('session binding mismatch')
+                stale = self.db.execute(
+                    '''SELECT output_cursor,backend_session_id FROM air_session_bindings
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (account, session_ref, owner),
+                ).fetchone()
+                # The adapter recreated its backend session for this AIR
+                # session; adopt the live id unless another in-flight task
+                # still depends on the previous one.
+                if stale is None or self._other_claim_holds_binding(
+                    account, session_ref, owner, '', str(stale[1] or ''),
+                ):
+                    raise TaskConflict('session binding mismatch')
+                self.db.execute(
+                    '''UPDATE air_session_bindings SET backend_session_id=?,output_cursor=0,updated_at_ms=?
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (backend_session_id, self._now_ms(), account, session_ref, owner),
+                )
+                binding = (0,)
             existing = self.db.execute(
                 '''SELECT account,session_id,payload,reply,backend_session_id
                      FROM air_tasks WHERE task_id=?''',
@@ -774,6 +863,22 @@ class AirTaskStore:
                       AND claim_attempts<?""",
                 (now_ms, account, now_ms, max_attempts),
             )
+            # Queue age gate: work that waited longer than the patience bound is
+            # about messages the user has long moved past.  Expire it before the
+            # claim so it never enters a model session, then never retry it.
+            self.db.execute(
+                """UPDATE air_tasks
+                      SET state='failed',owner=NULL,failure_reason=?,
+                          claim_lease_expires_at_ms=0,updated_at_ms=?,
+                          delivery_state='not_applicable',delivery_updated_at_ms=?,
+                          delivery_error=?
+                    WHERE account=? AND state='pending' AND created_at_ms>0
+                      AND created_at_ms<=?""",
+                (
+                    STALE_TASK_REASON, now_ms, now_ms, STALE_TASK_REASON,
+                    account, now_ms - self.max_task_age_ms,
+                ),
+            )
             # A second process with the same stable adapter id takes over by
             # advancing the fencing epoch, so the prior process becomes stale.
             row = self.db.execute(
@@ -782,6 +887,7 @@ class AirTaskStore:
                 + exclusion_sql + " ORDER BY priority,rowid LIMIT 1",
                 (account, owner, *excluded),
             ).fetchone()
+            in_flight = row is not None
             if row is not None:
                 epoch = int(row[4] or 0) + 1
                 self.db.execute(
@@ -819,8 +925,18 @@ class AirTaskStore:
                 inherited = str(binding[0]) if binding else ''
                 task_binding = str(row[3] or '')
                 if task_binding and task_binding != inherited:
-                    raise TaskConflict('task session binding mismatch')
-                if inherited and not task_binding:
+                    if in_flight:
+                        raise TaskConflict('task session binding mismatch')
+                    # A queued task keeps the binding it had when it was last
+                    # handed out.  If the adapter has since recreated that
+                    # session, the stale id can never match again and would
+                    # wedge the queue head forever; the live binding wins.
+                    self.db.execute(
+                        'UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=?',
+                        (inherited or None, now_ms, row[0]),
+                    )
+                    row = (*row[:3], inherited or None, row[4], row[5])
+                elif inherited and not task_binding:
                     self.db.execute(
                         'UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=?',
                         (inherited, now_ms, row[0]),
@@ -885,15 +1001,27 @@ class AirTaskStore:
                 'SELECT owner,backend_session_id FROM air_session_bindings WHERE account=? AND session_id=?',
                 (account, session_id),
             ).fetchone()
-            if existing is not None and existing != (owner, backend_session_id):
-                raise TaskConflict('session binding mismatch')
-            if row[3] not in (None, '', backend_session_id):
-                raise TaskConflict('task session binding mismatch')
             now_ms = self._now_ms()
             if existing is None:
+                if row[3] not in (None, '', backend_session_id):
+                    raise TaskConflict('task session binding mismatch')
                 self.db.execute(
                     'INSERT INTO air_session_bindings(account,session_id,owner,backend_session_id,updated_at_ms) VALUES(?,?,?,?,?)',
                     (account, session_id, owner, backend_session_id, now_ms),
+                )
+            elif existing[0] != owner:
+                raise TaskConflict('session binding mismatch')
+            elif existing[1] != backend_session_id:
+                # The adapter recreated its backend session for this AIR
+                # session.  Adopt the live id (a fresh turn stream, so its
+                # cursor restarts) unless another in-flight task still depends
+                # on the previous one.
+                if self._other_claim_holds_binding(account, session_id, owner, task_id, str(existing[1] or '')):
+                    raise TaskConflict('session binding mismatch')
+                self.db.execute(
+                    '''UPDATE air_session_bindings SET backend_session_id=?,output_cursor=0,updated_at_ms=?
+                        WHERE account=? AND session_id=? AND owner=?''',
+                    (backend_session_id, now_ms, account, session_id, owner),
                 )
             self.db.execute(
                 'UPDATE air_tasks SET backend_session_id=?,updated_at_ms=? WHERE task_id=?',
@@ -1046,9 +1174,10 @@ class AirTaskStore:
                 'SELECT state,owner,failure_reason,claim_epoch,claim_lease_expires_at_ms FROM air_tasks WHERE task_id=? AND account=?',
                 (task_id, account),
             ).fetchone()
-            if row and row[0] == 'failed' and row[1] == owner and int(row[3] or 0) == claim_epoch:
-                if row[2] != reason:
-                    raise TaskConflict('task ownership or failure mismatch')
+            if row and row[0] in ('failed', 'dead_letter', 'cancelled'):
+                # Already terminal (expired, dead-lettered or cancelled): the
+                # adapter's cleanup must stay idempotent instead of turning a
+                # settled task into an MCP error.  The first reason wins.
                 self.db.commit()
                 return
             if (not row or row[1] != owner or row[0] != 'claimed'

@@ -44,6 +44,8 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 _MODEL_OUTPUT_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _MODEL_RESPONSE_CONTRACT_MAX_BYTES = 128_000
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[A-Za-z0-9_+#.-]{0,32})[ \t]*$")
+_TRAILING_FENCE_TAIL_RE = re.compile(r"(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+#.-]{0,32}[ \t]*$")
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -556,6 +558,7 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
         "用户可见正文直接输出为纯文本，不得放进 JSON。"
         "如需返回安全理由、定向目标、群管动作或其他插件字段，在正文后换行，"
         "并仅在最后一行输出一个严格匹配下列 JSON Schema 的单行 JSON 对象。"
+        "JSON 不要放进 ```json 代码块，不要换行缩进，也不要在 JSON 前后加说明。"
         "JSON 只供 AIR 和插件运算，不会转发给用户。"
         "没有任何结构化数据时可以省略 JSON，AIR 仍会直接转发纯文本。"
         "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。"
@@ -629,12 +632,80 @@ def _validate_model_annotation(annotation: Any, response_contract: dict[str, Any
         raise ValueError("AIR model response metadata must be a JSON object")
     contract = _validated_model_response_contract(response_contract or model_response_contract())
     schema = contract["schema"]
+    # Omitting the whole JSON is legal, so an envelope that simply carries no
+    # internal fields is legal too.  Only an explicitly wrong value is a schema
+    # violation; absent or null envelope fields default instead of failing the
+    # turn and sending the answer through JSON repair.
+    candidate = dict(annotation)
+    if candidate.get("metadata") is None:
+        candidate["metadata"] = {}
+    if "reason" not in candidate:
+        candidate["reason"] = ""
     try:
-        Draft202012Validator(schema).validate(annotation)
+        Draft202012Validator(schema).validate(candidate)
     except ValidationError as exc:
         location = ".".join(str(part) for part in exc.absolute_path) or "$"
         raise ValueError(f"AIR model response schema mismatch at {location}") from exc
-    return annotation
+    return candidate
+
+
+def _fenced_contract_annotation(
+    raw: str, response_contract: dict[str, Any] | None
+) -> tuple[int, dict[str, Any] | None] | None:
+    """Consume one fenced ``json`` block that ends the model output.
+
+    Models routinely wrap the internal AIR contract in a Markdown fence even
+    though the prompt asks for one bare line.  AIR owns response parsing, so the
+    block is validated here and cut out of the visible text; a fence must never
+    reach the user.  The annotation is ``None`` when the block is unparsable:
+    the block is still cut, because a malformed envelope must not discard the
+    answer the user can see.  Returns ``(visible_text_cut, annotation)``.
+    """
+    lines = raw.splitlines(keepends=True)
+    offsets: list[int] = []
+    position = 0
+    for line in lines:
+        offsets.append(position)
+        position += len(line)
+    last = len(lines) - 1
+    while last >= 0 and not lines[last].strip():
+        last -= 1
+    if last <= 0:
+        return None
+    closing = _FENCE_LINE_RE.match(lines[last].rstrip("\r\n"))
+    if closing is None or closing.group("info"):
+        return None
+    fence = closing.group("fence")
+    for index in range(last - 1, -1, -1):
+        opening = _FENCE_LINE_RE.match(lines[index].rstrip("\r\n"))
+        # CommonMark: a closing fence may be longer than its opener, never shorter.
+        if (
+            opening is None
+            or opening.group("fence")[0] != fence[0]
+            or len(opening.group("fence")) > len(fence)
+        ):
+            continue
+        body = "".join(lines[index + 1:last]).strip()
+        # Only a block that declares the AIR contract is internal metadata; a
+        # fenced JSON sample inside normal prose stays visible.
+        if not body.startswith("{") or '"contract"' not in body:
+            return None
+        try:
+            candidate = json.loads(body)
+        except json.JSONDecodeError:
+            # Broken metadata must never cost the visible answer.
+            return offsets[index], None
+        if not isinstance(candidate, dict) or "contract" not in candidate:
+            return None
+        return offsets[index], _validate_model_annotation(candidate, response_contract)
+    return None
+
+
+def _strip_trailing_fence_opener(head: str) -> str:
+    """Drop an unclosed ```json opener left directly above a suffix JSON object."""
+    stripped = head.rstrip()
+    match = _TRAILING_FENCE_TAIL_RE.search(stripped)
+    return stripped[:match.start()].rstrip() if match else stripped
 
 
 def validate_model_response(output: Any, response_contract: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -642,7 +713,8 @@ def validate_model_response(output: Any, response_contract: dict[str, Any] | Non
 
     Plain text is always a valid visible response.  A complete AIR contract at
     the end is removed and validated for internal plugin consumption whether
-    it occupies its own line or directly follows the visible text.
+    it occupies its own line, directly follows the visible text, or is wrapped
+    in a Markdown ```json fence.
     """
     if not isinstance(output, str):
         raise ValueError("AIR model response must be text")
@@ -653,13 +725,21 @@ def validate_model_response(output: Any, response_contract: dict[str, Any] | Non
     final_line = lines[-1].strip()
     annotation: dict[str, Any] | None = None
     visible_text = raw
+    handled = False
+    fenced = _fenced_contract_annotation(raw, response_contract)
+    if fenced is not None:
+        visible_cut, annotation = fenced
+        visible_text = raw[:visible_cut].rstrip()
+        handled = True
+        if annotation is None:
+            _log("air_model_response_metadata_dropped", {"reason": "invalid_fenced_json", "chars": len(raw)})
     decoder = json.JSONDecoder()
     # Locate one balanced object at the exact output suffix in linear time.
     # Scanning backwards is required because nested plugin metadata can contain
     # arbitrary objects and braces inside JSON strings are not structural.
-    end = len(raw.rstrip())
     start: int | None = None
-    if end and raw[end - 1] == "}":
+    end = len(raw.rstrip())
+    if not handled and end and raw[end - 1] == "}":
         depth = 0
         in_string = False
         for index in range(end - 1, -1, -1):
@@ -680,22 +760,32 @@ def validate_model_response(output: Any, response_contract: dict[str, Any] | Non
                     if depth == 0:
                         start = index
                         break
-    if start is not None:
+    if annotation is None and not handled and start is not None:
         try:
-            candidate, end = decoder.raw_decode(raw, start)
+            candidate, decoded_end = decoder.raw_decode(raw, start)
         except json.JSONDecodeError:
             pass
         else:
-            if not raw[end:].strip() and isinstance(candidate, dict) and "contract" in candidate:
+            if not raw[decoded_end:].strip() and isinstance(candidate, dict) and "contract" in candidate:
                 annotation = _validate_model_annotation(candidate, response_contract)
-                visible_text = raw[:start].rstrip()
-    if annotation is None and final_line.startswith("{") and (
+                # An unclosed ```json opener is the leftover of the same
+                # metadata block, not part of the answer.
+                visible_text = _strip_trailing_fence_opener(raw[:start])
+
+    if annotation is None and not handled and final_line.startswith("{") and (
         MODEL_RESPONSE_CONTRACT in final_line or '"contract"' in final_line
     ):
         try:
-            json.loads(final_line)
-        except json.JSONDecodeError as exc:
-            raise ValueError("AIR model response metadata JSON is invalid") from exc
+            candidate = json.loads(final_line)
+        except json.JSONDecodeError:
+            # A broken metadata line must not discard the visible answer; the
+            # envelope is dropped and AIR delivers plain text.
+            cut = raw.rfind(final_line)
+            visible_text = (raw[:cut] if cut > 0 else "").rstrip()
+            handled = True
+            _log("air_model_response_metadata_dropped", {"reason": "invalid_json_line", "chars": len(raw)})
+        else:
+            annotation = _validate_model_annotation(candidate, response_contract)
     if annotation is None:
         annotation = _validate_model_annotation({
             "contract": MODEL_RESPONSE_CONTRACT,
@@ -773,3 +863,4 @@ def build_model_request(
         "response_contract": response_contract,
         "prompt_plan": dict(prompt_payload.get("_prompt_plan") or {}) if isinstance(prompt_payload.get("_prompt_plan"), dict) else {},
     }
+

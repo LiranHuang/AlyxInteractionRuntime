@@ -17,7 +17,7 @@ from alyx_interaction_runtime.app.air_model_request import (
     model_response_contract,
     validate_model_response,
 )
-from alyx_interaction_runtime.app.air_task_store import AirTaskStore
+from alyx_interaction_runtime.app.air_task_store import AirTaskStore, TaskConflict
 from alyx_interaction_runtime.app.runtime_paths import hot_state_root
 
 
@@ -319,7 +319,15 @@ class AirTaskRuntime:
     def validate_completion(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str) -> dict[str, Any]:
         """Validate against the immutable task schema without changing task state."""
         with self._lock:
-            response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
+            try:
+                response_contract = self._store.completion_response_contract(
+                    task_id, account, owner, claim_epoch,
+                )
+            except TaskConflict:
+                # The claim was taken over, dead-lettered or expired by the
+                # queue age gate while the adapter was working.  Report it as a
+                # plain validation outcome instead of breaking the MCP call.
+                return {'valid': False, 'reason': 'task_not_active'}
             try:
                 validate_model_response(output, response_contract)
             except ValueError:
@@ -427,3 +435,4 @@ def get_air_task_runtime() -> AirTaskRuntime:
             if _RUNTIME is None:
                 _RUNTIME = AirTaskRuntime()
     return _RUNTIME
+

@@ -130,6 +130,50 @@ def test_air_mcp_completion_rejects_unversioned_reply() -> None:
         runtime.close()
 
 
+def test_fenced_contract_completion_keeps_only_the_visible_body() -> None:
+    """A model that wraps the AIR JSON in ```json must not leak the fence to QQ."""
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+        runtime.submit('task-fence', 'alyx', 'private:1', {'content': 'hello'}, activate=True)
+        claim = runtime.claim('alyx', 'dsh')
+        assert claim is not None
+        runtime.bind_session('task-fence', 'alyx', 'dsh', 'backend-session', claim['claim_epoch'])
+        annotation = {
+            'contract': MODEL_RESPONSE_CONTRACT, 'safety': 'ok',
+            'reason': 'internal only', 'metadata': {},
+        }
+        try:
+            runtime.complete(
+                'task-fence', 'alyx', 'dsh', claim['claim_epoch'],
+                '哼 自己菜还怪别人喵。\n```json\n' + json.dumps(annotation, ensure_ascii=False) + '\n```',
+            )
+            delivery = runtime.claim_delivery('alyx', 'air-outbound')
+            assert delivery is not None
+            assert delivery['reply']['text'] == '哼 自己菜还怪别人喵。'
+            assert delivery['reply']['reason'] == 'internal only'
+        finally:
+            runtime.close()
+
+
+def test_validation_reports_a_lost_claim_instead_of_breaking_the_mcp_call() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+        runtime.submit('task-gone', 'alyx', 'private:1', {'content': 'hello'}, activate=True)
+        claim = runtime.claim('alyx', 'dsh')
+        assert claim is not None
+        runtime.bind_session('task-gone', 'alyx', 'dsh', 'backend', claim['claim_epoch'])
+        runtime.fail('task-gone', 'alyx', 'dsh', claim['claim_epoch'], 'dsh_turn_aborted')
+        try:
+            assert runtime.validate_completion(
+                'task-gone', 'alyx', 'dsh', claim['claim_epoch'],
+                _model_response('迟到的回复'),
+            ) == {'valid': False, 'reason': 'task_not_active'}
+            # A second failure report must stay idempotent after expiry/failure.
+            assert runtime.fail('task-gone', 'alyx', 'dsh', claim['claim_epoch'], 'late_cleanup')['state'] == 'failed'
+        finally:
+            runtime.close()
+
+
 def test_failed_claim_is_terminal_and_releases_the_adapter_queue() -> None:
     with tempfile.TemporaryDirectory() as td:
         runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])

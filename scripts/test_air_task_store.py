@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -62,8 +63,12 @@ def test_task_identity_account_isolation_and_reply_idempotency():
         'session_id': 'group:1', 'backend_session_id': 'dsh-session-1',
     }
     assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-1', claim['claim_epoch'])['backend_session_id'] == 'dsh-session-1'
+    # Recreating the DSH session rebinds the conversation instead of bricking it.
+    assert store.bind_session('t', 'alyx', 'adapter', 'dsh-session-2', claim['claim_epoch']) == {
+        'session_id': 'group:1', 'backend_session_id': 'dsh-session-2',
+    }
     with pytest.raises(TaskConflict):
-        store.bind_session('t', 'alyx', 'adapter', 'other-session', claim['claim_epoch'])
+        store.bind_session('t', 'alyx', 'other-adapter', 'dsh-session-2', claim['claim_epoch'])
     store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'answer'})
     store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'answer'})
     assert store.result('t', 'alyx') == {'text': 'answer'}
@@ -95,9 +100,116 @@ def test_task_identity_account_isolation_and_reply_idempotency():
     store.submit('t-next', 'alyx', 'group:1', {'text': 'continued'}, delivery_context=delivery)
     store.activate('t-next', 'alyx', 'group:1')
     next_claim = store.claim('alyx', 'adapter')
-    assert next_claim and next_claim['task_id'] == 't-next' and next_claim['backend_session_id'] == 'dsh-session-1'
+    assert next_claim and next_claim['task_id'] == 't-next' and next_claim['backend_session_id'] == 'dsh-session-2'
     store.complete('t-next', 'alyx', 'adapter', next_claim['claim_epoch'], {'text': 'continued answer'})
     assert store.result('t-next', 'alyx') == {'text': 'continued answer'}
+
+
+def test_claim_rebinds_a_queued_task_whose_session_was_recreated():
+    """A stale session id must not wedge the queue head forever."""
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('t', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('t', 'alyx', 'adapter', 'dsh-session-old', claim['claim_epoch'])
+    # The turn is abandoned: the task goes back to the queue still carrying the
+    # session id it was handed out with.
+    store.db.execute(
+        "UPDATE air_tasks SET state='pending', owner=NULL, claim_lease_expires_at_ms=0 WHERE task_id='t'"
+    )
+    store.db.commit()
+
+    # The adapter recreated that DSH session while the task was queued.
+    store.db.execute(
+        "UPDATE air_session_bindings SET backend_session_id='dsh-session-new' "
+        "WHERE account='alyx' AND session_id='group:1' AND owner='adapter'"
+    )
+    store.db.commit()
+    reclaimed = store.claim('alyx', 'adapter')
+    assert reclaimed is not None and reclaimed['task_id'] == 't'
+    assert reclaimed['backend_session_id'] == 'dsh-session-new'
+    assert store.status('t', 'alyx')['state'] == 'claimed'
+
+
+def test_in_flight_claim_still_rejects_a_recreated_session_binding():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('t', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('t', 'alyx', 'adapter', 'dsh-session-old', claim['claim_epoch'])
+    store.db.execute(
+        "UPDATE air_session_bindings SET backend_session_id='dsh-session-new' "
+        "WHERE account='alyx' AND session_id='group:1' AND owner='adapter'"
+    )
+    store.db.commit()
+    with pytest.raises(TaskConflict):
+        store.claim('alyx', 'adapter')
+
+
+def test_output_cursor_ack_rebinds_a_recreated_session():
+    """ACK after a DSH session reset must adopt the live binding, not fail."""
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'})
+    store.activate('t', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('t', 'alyx', 'adapter', 'dsh-old', claim['claim_epoch'])
+    store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'ok'})
+    assert store.advance_output_cursor('alyx', 'adapter', 'group:1', 'dsh-new', 7) == {
+        'session_ref': 'group:1', 'output_cursor': 7,
+    }
+    assert store.advance_output_cursor('alyx', 'adapter', 'group:1', 'dsh-new', 9) == {
+        'session_ref': 'group:1', 'output_cursor': 9,
+    }
+    # An unknown session is still a real conflict.
+    with pytest.raises(TaskConflict):
+        store.advance_output_cursor('alyx', 'adapter', 'group:missing', 'dsh-new', 1)
+
+
+def test_proactive_send_rebinds_a_recreated_session():
+    """A proactive output must still publish after the DSH session was recreated."""
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    delivery = {'request': {'scene': 'group'}, 'router': {'scene': 'group'}}
+    store.submit('t', 'alyx', 'group:1', {'text': 'hello'}, delivery_context=delivery)
+    store.activate('t', 'alyx', 'group:1')
+    claim = store.claim('alyx', 'adapter')
+    store.bind_session('t', 'alyx', 'adapter', 'dsh-old', claim['claim_epoch'])
+    store.complete('t', 'alyx', 'adapter', claim['claim_epoch'], {'text': 'ok'})
+    status = store.publish_backend_output(
+        account='alyx', owner='adapter', event_id='evt-1', session_ref='group:1',
+        backend_session_id='dsh-new', cursor=3, reply={'text': 'proactive'},
+    )
+    assert status['state'] == 'completed'
+    assert status['backend_session_id'] == 'dsh-new'
+
+
+def test_claim_expires_queued_work_older_than_the_patience_bound():
+    """Backlog older than the age bound must never enter a model session."""
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('stale', 'alyx', 'group:1', {'text': 'old'})
+    store.activate('stale', 'alyx', 'group:1')
+    store.submit('fresh', 'alyx', 'group:2', {'text': 'new'})
+    store.activate('fresh', 'alyx', 'group:2')
+    expired_at = int(time.time() * 1000) - store.max_task_age_ms - 60_000
+    store.db.execute("UPDATE air_tasks SET created_at_ms=? WHERE task_id='stale'", (expired_at,))
+    store.db.commit()
+
+    claim = store.claim('alyx', 'adapter')
+    assert claim is not None and claim['task_id'] == 'fresh'
+    stale = store.status('stale', 'alyx')
+    assert stale is not None and stale['state'] == 'failed'
+    assert stale['failure_reason'] == 'stale_task_age'
+    assert stale['delivery_state'] == 'not_applicable'
+
+
+def test_claim_keeps_work_inside_the_patience_bound():
+    store = AirTaskStore(sqlite3.connect(':memory:'))
+    store.submit('recent', 'alyx', 'group:1', {'text': 'new'})
+    store.activate('recent', 'alyx', 'group:1')
+    inside = int(time.time() * 1000) - store.max_task_age_ms + 60_000
+    store.db.execute("UPDATE air_tasks SET created_at_ms=? WHERE task_id='recent'", (inside,))
+    store.db.commit()
+    claim = store.claim('alyx', 'adapter')
+    assert claim is not None and claim['task_id'] == 'recent'
 
 
 def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
@@ -113,8 +225,11 @@ def test_failed_claim_is_idempotent_terminal_and_does_not_block_next_task():
     assert status['state'] == 'failed'
     assert status['failure_reason'] == 'model_response_contract_mismatch'
     assert status['delivery_state'] == 'not_applicable'
-    with pytest.raises(TaskConflict):
-        store.fail('bad', 'alyx', 'adapter', bad_claim['claim_epoch'], 'different_reason')
+    # Replaying a settled failure stays idempotent: the first reason wins.
+    store.fail('bad', 'alyx', 'adapter', bad_claim['claim_epoch'], 'different_reason')
+    status = store.status('bad', 'alyx')
+    assert status['state'] == 'failed'
+    assert status['failure_reason'] == 'model_response_contract_mismatch'
     assert store.claim('alyx', 'adapter')['task_id'] == 'next'
 
 
