@@ -39,9 +39,53 @@
                 "const": "waiting"
               },
               "page_type": {
-                "type": "string",
-                "const": "loading_page",
-                "description": "waiting 只允许用于当前截图明确处于加载、空白或过渡状态；任何可操作页面必须选择具体动作。"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
               },
               "reason": {
                 "type": "string",
@@ -298,15 +342,7 @@
                 }
               },
               "terminal_status": {
-                "type": "string",
-                "enum": [
-                  "aborted_by_qqma",
-                  "authorization_test_completed_no_purchase",
-                  "product_out_of_stock",
-                  "product_not_found",
-                  "order_cancelled_by_operator"
-                ],
-                "description": "仅可使用后端可固化的终态。authorization_test_completed_no_purchase 只在 Steam 结算页已核对目标商品、USD 价格和最终授权按钮，且未点击最终授权、已关闭结算页并完成登出后使用；未完成该边界验收时使用 aborted_by_qqma。"
+                "type": "string"
               },
               "reason": {
                 "type": "string",
@@ -385,9 +421,53 @@
                 "const": "waiting"
               },
               "page_type": {
-                "type": "string",
-                "const": "loading_page",
-                "description": "waiting 只允许用于当前截图明确处于加载、空白或过渡状态；任何可操作页面必须选择具体动作。"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "garage_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "lobby_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "login_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shop_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_detail_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "task_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "news_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "product_popup"
+                  },
+                  {
+                    "type": "string",
+                    "const": "push_product_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "payment_page"
+                  },
+                  {
+                    "type": "string",
+                    "const": "loading_page"
+                  }
+                ],
+                "description": "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent."
               },
               "reason": {
                 "type": "string",
@@ -471,72 +551,6 @@
               }
             },
             "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "required": [
-              "action",
-              "page_type",
-              "grid_cell",
-              "click_subject",
-              "reason"
-            ],
-            "properties": {
-              "action": {
-                "type": "string",
-                "const": "coordinate_click"
-              },
-              "page_type": {
-                "type": "string",
-                "const": "shop_page"
-              },
-              "grid_cell": {
-                "type": "string",
-                "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
-                "description": "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination."
-              },
-              "click_subject": {
-                "type": "object",
-                "required": [
-                  "kind",
-                  "product_title",
-                  "price_text"
-                ],
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "const": "product_card"
-                  },
-                  "product_title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Title above the selected card artwork in the newest same-frame grid image."
-                  },
-                  "price_text": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "pattern": "^\\$[0-9]+\\.[0-9]{2}$"
-                      },
-                      {
-                        "type": "string",
-                        "const": ""
-                      }
-                    ],
-                    "description": "Exact same-card visible USD price. Empty is accepted only for a backend-bound standalone purchase-count marker."
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Attach only for a physical shop product card. Ordinary controls and family navigation must omit click_subject."
-              },
-              "reason": {
-                "type": "string",
-                "minLength": 1,
-                "description": "Concise current-frame evidence for this action."
-              }
-            },
-            "additionalProperties": false,
-            "description": "Click one physical product card through coordinate_click. click_subject is model-authored product provenance, not a second executor action. Bind its title, price and grid_cell to the same card."
           },
           {
             "type": "object",
@@ -758,7 +772,7 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "Classify the newest current product image. Use push_product_page for a push offer and product_detail_page for a shop detail. Record current visible facts directly; no card-to-detail binding is required."
                   },
                   "product_title": {
                     "type": "string",
@@ -786,7 +800,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题、当前购买区可见的美元价格及家族控件；禁止引用商品卡旧价格或更早画面。"
+                    "description": "Concise current-detail evidence for this recording."
                   },
                   "recording_structure": {
                     "type": "string",
@@ -816,7 +830,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "逐字抄录当前详情中该子商品旁真实可见的 $USD 价格。金币、免费、无价格或商品卡旧价格都不属于这里。"
+                              "description": "Exact visible USD price."
                             }
                           },
                           "additionalProperties": false
@@ -926,12 +940,12 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "Classify the newest current product image. Use push_product_page for a push offer and product_detail_page for a shop detail. Record current visible facts directly; no card-to-detail binding is required."
                   },
                   "product_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "逐字抄录最新当前详情页标题；它必须与刚点击的商品卡属于同一商品或同一数量家族。轮播切换成无关标题时禁止记录，先关闭详情。"
+                    "description": "Exact current-detail title; never copy an entry-card title."
                   },
                   "labels": {
                     "type": "array",
@@ -954,7 +968,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题、当前购买区可见的美元价格及“上个/上一个/下个/下一个”或页码圆点；禁止引用商品卡旧价格或更早画面。"
+                    "description": "Concise current-detail evidence for this recording."
                   },
                   "recording_structure": {
                     "type": "string",
@@ -984,7 +998,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。若这里显示金币、免费或没有美元，禁止 recording_product，关闭详情继续扫描。"
+                              "description": "Exact visible USD price."
                             }
                           },
                           "additionalProperties": false
@@ -1032,11 +1046,11 @@
                   "price_text": {
                     "type": "string",
                     "pattern": "\\$",
-                    "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。绝不能沿用刚点击商品卡的价格；当前详情为金币、免费或无美元时禁止 recording_product。"
+                    "description": "Exact visible USD price."
                   },
                   "family_collection_complete": {
                     "type": "boolean",
-                    "description": "仅当已遍历页面/卡片显示的全部位置时设为 true；1/x 或 x/x 标记显示的总数是必须达到的最少已遍历位置数。金币/免费位置只计为已遍历，绝不能写进商品目录；每个 USD 位置仍须逐页 recording_product。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，只能说明当前成员可能是最后成员，不能跳过未遍历位置。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
+                    "description": "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
                   }
                 },
                 "additionalProperties": false
@@ -1069,12 +1083,12 @@
                         "const": "push_product_page"
                       }
                     ],
-                    "description": "模型对最新当前图的页面分类。限时商品弹窗使用 push_product_page 并录入推送栏目；普通商店商品详情使用 product_detail_page。无需后端商品卡到详情绑定；后端 OCR 和动作意图都不能替模型填写。"
+                    "description": "Classify the newest current product image. Use push_product_page for a push offer and product_detail_page for a shop detail. Record current visible facts directly; no card-to-detail binding is required."
                   },
                   "product_title": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "逐字抄录最新当前详情页标题；不得复制商品卡标题。"
+                    "description": "Exact current-detail title; never copy an entry-card title."
                   },
                   "labels": {
                     "type": "array",
@@ -1097,7 +1111,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "只写最新当前详情图中的证据。必须明确当前详情标题和当前购买区可见的美元价格；禁止引用商品卡旧价格或更早画面。"
+                    "description": "Concise current-detail evidence for this recording."
                   },
                   "recording_structure": {
                     "type": "string",
@@ -1127,7 +1141,7 @@
                             "price_text": {
                               "type": "string",
                               "pattern": "\\$",
-                              "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。金币、免费、无价格或商品卡旧价格都不属于这里。"
+                              "description": "Exact visible USD price."
                             }
                           },
                           "additionalProperties": false
@@ -1150,7 +1164,7 @@
                   "price_text": {
                     "type": "string",
                     "pattern": "\\$",
-                    "description": "逐字抄录最新当前详情购买区真实可见的 $USD 价格。绝不能沿用刚点击商品卡的价格；当前详情为金币、免费或无美元时禁止 recording_product。"
+                    "description": "Exact visible USD price."
                   }
                 },
                 "additionalProperties": false

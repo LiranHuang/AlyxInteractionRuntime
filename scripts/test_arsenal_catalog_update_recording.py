@@ -126,7 +126,7 @@ def _selected_product(
     return {'product_title': title, 'price_text': price_text}
 
 
-def test_native_schema_retires_open_product_detail_and_uses_product_click_subject() -> None:
+def test_native_schema_retires_product_click_subject() -> None:
     schema_path = Path(runner.__file__).resolve().parents[2] / 'alyx_interaction_runtime' / 'native_owner' / 'action_schemas.json'
     schema = json.loads(schema_path.read_text(encoding='utf-8'))['arsenal_catalog_update_dispatch']
     assert 'open_product_detail' not in schema['properties']['action']['enum']
@@ -136,10 +136,56 @@ def test_native_schema_retires_open_product_detail_and_uses_product_click_subjec
         if branch.get('properties', {}).get('action', {}).get('const') == 'coordinate_click'
         and 'click_subject' in branch.get('properties', {})
     ]
-    assert len(product_clicks) == 1
-    subject = product_clicks[0]['properties']['click_subject']
-    assert subject['properties']['kind']['const'] == 'product_card'
-    assert set(subject['required']) == {'kind', 'product_title', 'price_text'}
+    assert product_clicks == []
+
+
+def test_plain_card_click_executes_without_product_binding(tmp_path: Path) -> None:
+    calls = []
+    def execute(paths, command_path):
+        calls.append(json.loads(command_path.read_text(encoding='utf-8')))
+        return SimpleNamespace(returncode=0, stdout='{"executed": true}', stderr='')
+    with (patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
+          patch.object(runner, '_observe_current_page', lambda paths: _post_action_capture(paths)),
+          patch.object(runner, '_run_windows_store_page_action', execute)):
+        paths = runner.artifact_paths('plain-card')
+        runner._save_scan_state(paths, _verified_category_state('hot'))
+        _prime_current_grid(paths)
+        result = runner.run_catalog_action('coordinate_click', {
+            'run_id': 'plain-card', 'page_type': 'shop_page', 'grid_cell': 'R10C07',
+            'reason': '当红爆款中可见美元商品卡',
+        })
+        assert result['status'] == 'store_page_action_executed'
+        assert len(calls) == 1
+        assert 'click_subject' not in calls[0].get('agent_decision', {})
+        assert not runner._load_scan_state(paths).get('active_ledger_product')
+        with pytest.raises(ValueError, match='click_subject'):
+            runner.run_catalog_action('coordinate_click', {
+                'run_id': 'plain-card', 'page_type': 'shop_page', 'grid_cell': 'R10C07',
+                'reason': '当红爆款', 'click_subject': {'kind': 'product_card'},
+            })
+        assert len(calls) == 1
+
+
+def test_new_shop_frame_reconciles_only_previously_recorded_detail(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        paths = runner.artifact_paths('recorded-frame')
+        state = _verified_category_state('hot', backend_usd_ledger=[{
+            'source_category': 'hot', 'disposition': 'recorded',
+            'confirmed_product_title': '礼包', 'confirmed_price_text': '$5.99',
+        }])
+        frame = {'ok': True, 'screenshot_path': 'new.png', 'image_size': [100, 100]}
+        groups = [{'price_text': '$5.99', 'ocr_title_candidates': ['礼包'], 'bbox': [10, 20, 5, 5]}]
+        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
+              patch.object(runner, '_ledger_price_groups', return_value=groups)):
+            runner._update_backend_shop_ledger(paths, state, 'recorded-frame', 'hot')
+        assert state['backend_usd_ledger'][-1]['disposition'] == 'recorded'
+
+        fresh = _verified_category_state('hot')
+        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
+              patch.object(runner, '_ledger_price_groups', return_value=groups),
+              patch.object(recording, 'find_existing_product', side_effect=AssertionError('premature catalog lookup'))):
+            runner._update_backend_shop_ledger(paths, fresh, 'recorded-frame', 'hot')
+        assert fresh['backend_usd_ledger'][-1]['disposition'] == 'requires_detail'
 
 
 def test_recording_layout_rejects_black_box_multi_price_as_ordinary() -> None:
@@ -331,10 +377,7 @@ def test_mixed_currency_paged_family_counts_non_usd_visited_page_without_recordi
     with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
         paths = runner.artifact_paths('mixed-family')
         runner._save_scan_state(paths, {
-            'active_ledger_product': {
-                'purchase_count_text': '1/2',
-                'pre_record_family_frame_digests': ['gold-sibling', 'usd-first'],
-            },
+            'pre_record_family_frame_digests': ['gold-sibling', 'usd-first'],
         })
         first = {
             'title': '强力组合', 'price_text': '$34.99', 'screenshot_path': 'first.png',

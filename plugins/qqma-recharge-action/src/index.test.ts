@@ -241,14 +241,14 @@ describe("qqma recharge plugin metadata", () => {
     }
   });
 
-  it("exposes nine action names with initialize first and ordinary/product-card coordinate branches", () => {
+  it("exposes nine action names with a single coordinate-click contract", () => {
     expect(ARSENAL_CATALOG_TOOL_NAME).toBe("arsenal_catalog_action");
     expect(new Set(ARSENAL_PAGE_TYPE_VALUES).size).toBe(ARSENAL_PAGE_TYPE_VALUES.length);
     const valid = [
       { action: "initialize", reason: "start this fresh catalog run" },
       { action: "waiting", page_type: "loading_page", reason: "still loading" },
       { action: "coordinate_click", page_type: "shop_page", grid_cell: "R04C10", reason: "close popup" },
-      { action: "coordinate_click", page_type: "shop_page", grid_cell: "R06C15:2", click_subject: { kind: "product_card", product_title: "测试商品", price_text: "$9.99" }, reason: "open product" },
+      { action: "coordinate_click", page_type: "shop_page", grid_cell: "R06C15:2", reason: "open product" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "continue" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: -240, reason: "advance a partial viewport" },
       { action: "scroll_store", page_type: "shop_page", wheel_delta: 240, reason: "reveal the clipped current-card title" },
@@ -286,10 +286,7 @@ describe("qqma recharge plugin metadata", () => {
     }
     const click = valid[2]!;
     const product = valid[3]!;
-    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, click_subject: { ...product.click_subject, price_text: "" } })).toBe(true);
-    for (const price_text of [undefined, "$4.", "$4.9", "$4499", "1500金币"]) {
-      expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, click_subject: { ...product.click_subject, price_text } })).toBe(false);
-    }
+    expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...product, click_subject: { kind: "product_card", product_title: "测试商品", price_text: "$9.99" } })).toBe(false);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, page_type: "product_detail_page" })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, grid_cell: "R04C10:4" })).toBe(true);
     expect(Check(ARSENAL_CATALOG_ACTION_PARAMETERS, { ...click, grid_cell: "R04C10:0" })).toBe(false);
@@ -385,8 +382,7 @@ describe("qqma recharge plugin metadata", () => {
     expect(normalizedText).toContain("successful forward scroll at the current position");
     expect(normalizedText).toContain("clipped lower card, blank right columns, known/required products complete, an empty ledger, waiting/rejected calls, or a reverse scroll are never boundary evidence");
     expect(normalizedText).not.toContain("no_new_products");
-    expect(normalizedText).toContain("click_subject is model-authored product provenance");
-    expect(normalizedText).toContain("Bind its title, price and grid_cell to the same card");
+    expect(normalizedText).not.toContain("click_subject");
     expect(normalizedText).not.toContain("newest clean image");
     expect(normalizedText).not.toContain("omit price_text");
     expect(normalizedText).toContain("refresh with waiting or try another visible safe route");
@@ -452,7 +448,7 @@ describe("qqma recharge plugin metadata", () => {
           _openclaw_tool_result_bridge: { text_payload: { ok: true, scan_progress: { current_category: "discount" } }, images: [{ path: imagePath }] },
         } })) as typeof fetch;
         const request = outcome.status.startsWith("existing_product")
-          ? { action: "coordinate_click", page_type: "shop_page", grid_cell: "R05C10", click_subject: { kind: "product_card", product_title: "T26E4 SuperPershing", price_text: "$8.99" }, reason: "same-frame USD card" }
+          ? { action: "coordinate_click", page_type: "shop_page", grid_cell: "R05C10", reason: "same-frame USD card" }
           : { action: "waiting", page_type: "shop_page", reason: "test" };
         const result = await tool.execute("evidence-test", request);
         const text = JSON.parse(result.content[0].text!);

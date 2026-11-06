@@ -180,21 +180,23 @@ def test_native_catalog_schema_exposes_initialize_as_the_only_pre_frame_action()
         })
 
 
-def test_native_catalog_schema_uses_coordinate_click_subject_and_rejects_retired_open_action():
+def test_native_catalog_schema_rejects_click_subject_and_retired_open_action():
     from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
 
     validator = _VALIDATORS['arsenal_catalog_update_dispatch']
-    validator.validate({
+    click = {
         'action': 'coordinate_click',
         'page_type': 'shop_page',
         'grid_cell': 'R06C15:2',
-        'click_subject': {
+        'reason': 'visible card is in this cell',
+    }
+    validator.validate(click)
+    with pytest.raises(ValidationError):
+        validator.validate({**click, 'click_subject': {
             'kind': 'product_card',
             'product_title': '黑箱子 x2',
             'price_text': '$1.99',
-        },
-        'reason': 'same-card title, art and USD price are visible',
-    })
+        }})
     with pytest.raises(ValidationError):
         validator.validate({
             'action': 'open_product_detail',

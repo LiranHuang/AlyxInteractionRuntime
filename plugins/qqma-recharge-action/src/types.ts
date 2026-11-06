@@ -61,7 +61,6 @@ export type ArsenalCatalogToolParams =
   | ArsenalCommonCoordinateClick
   | ArsenalCommonShopScroll
   | ArsenalCommonLogout
-  | ({ action: "coordinate_click"; page_type: "shop_page"; grid_cell: string; click_subject: { kind: "product_card"; product_title: string; price_text: string } } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: "next_category_visible"; boundary_grid_cell: string } & ArsenalCommonActionReason)
   | ({ action: "category_complete"; source_category: ArsenalCatalogSourceCategory; boundary_status: ArsenalCatalogNonNextBoundaryStatus } & ArsenalCommonActionReason)
   | ({ action: "category_unavailable"; page_type: "shop_page"; source_category: "活动优惠" | "activity_offer"; activity_offer_icon_present: false; observed_rail_icon_semantics: string; visible_central_title: string } & ArsenalCommonActionReason)

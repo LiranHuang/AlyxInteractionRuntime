@@ -126,7 +126,7 @@ const RECORDING_PAGE_TYPE = Type.Union([
   Type.Literal("product_detail_page"),
   Type.Literal("push_product_page"),
 ], {
-  description: "Explicit model classification of the newest current product image. Use push_product_page only for a pre-shop push offer that is already open; shop cards remain product_detail_page and require an executed coordinate_click with click_subject.kind=product_card. Backend OCR and action intent cannot supply this value.",
+  description: "Classify the newest current product image. Use push_product_page for a push offer and product_detail_page for a shop detail. Record current visible facts directly; no card-to-detail binding is required.",
 });
 const DETAIL_FACTS = {
   page_type: RECORDING_PAGE_TYPE,
@@ -198,23 +198,6 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
 });
 
 const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });
-const CATALOG_PRODUCT_COORDINATE_CLICK = Type.Object({
-  action: Type.Literal("coordinate_click"),
-  page_type: Type.Literal("shop_page"),
-  grid_cell: ARSENAL_GRID_CELL,
-  click_subject: Type.Object({
-    kind: Type.Literal("product_card"),
-    product_title: Type.String({ minLength: 1, description: "Title above the selected card artwork in the newest same-frame grid image." }),
-    price_text: Type.Union([
-      Type.String({ pattern: "^\\$[0-9]+\\.[0-9]{2}$" }),
-      Type.Literal(""),
-    ], { description: "Exact same-card visible USD price. Empty is accepted only for a backend-bound standalone purchase-count marker." }),
-  }, { additionalProperties: false, description: "Attach only for a physical shop product card. Ordinary controls and family navigation must omit click_subject." }),
-  reason: ARSENAL_ACTION_REASON,
-}, {
-  additionalProperties: false,
-  description: "Click one physical product card through coordinate_click. click_subject is model-authored product provenance, not a second executor action. Bind its title, price and grid_cell to the same card.",
-});
 const CATALOG_BOUNDARY_GRID_CELL = Type.String({
   pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
   description: "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell.",
@@ -249,7 +232,6 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
   ARSENAL_CATALOG_INITIALIZE_PARAMETERS,
   ARSENAL_COMMON_WAITING_PARAMETERS,
   ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS,
-  CATALOG_PRODUCT_COORDINATE_CLICK,
   ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
   CATALOG_CATEGORY_COMPLETE,
   CATALOG_CATEGORY_UNAVAILABLE,

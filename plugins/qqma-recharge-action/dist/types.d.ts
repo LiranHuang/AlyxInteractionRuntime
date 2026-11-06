@@ -74,15 +74,6 @@ type ArsenalCatalogDetailFacts = {
 export type ArsenalCatalogToolParams = ({
     action: "initialize";
 } & ArsenalCommonActionReason) | ArsenalCommonWaiting | ArsenalCommonCoordinateClick | ArsenalCommonShopScroll | ArsenalCommonLogout | ({
-    action: "coordinate_click";
-    page_type: "shop_page";
-    grid_cell: string;
-    click_subject: {
-        kind: "product_card";
-        product_title: string;
-        price_text: string;
-    };
-} & ArsenalCommonActionReason) | ({
     action: "category_complete";
     source_category: ArsenalCatalogSourceCategory;
     boundary_status: "next_category_visible";
