@@ -25,6 +25,20 @@ _PROMPT_FRAGMENT_COLLECTOR: Callable[[dict[str, Any]], list[dict[str, Any]]] | N
 _SELF_USER_IDS_PROVIDER: Callable[[], set[str]] | None = None
 _MODEL_TASK_SUBMITTER: Callable[..., dict[str, Any]] | None = None
 _MEMBER_NAME_RESOLVER: Callable[[str, str], str] | None = None
+#: Process-wide authority for observed nicknames.  Every state write merges
+#: this map, so a lookup made while a tick is rendering cannot be clobbered by
+#: that tick's own (older) state snapshot.  It is rebound whenever STATE_PATH
+#: changes (tests and instances each own one state file).
+_NAME_CACHE: dict[str, dict[str, str]] = {}
+_NAME_CACHE_PATH: Path | None = None
+
+
+def _name_cache() -> dict[str, dict[str, str]]:
+    global _NAME_CACHE, _NAME_CACHE_PATH
+    if _NAME_CACHE_PATH != STATE_PATH:
+        _NAME_CACHE = {}
+        _NAME_CACHE_PATH = STATE_PATH
+    return _NAME_CACHE
 
 PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
 PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
@@ -56,17 +70,41 @@ def _now() -> float:
     return time.time()
 
 
+def _merge_names(target: dict[str, Any], source: Any) -> dict[str, Any]:
+    """Merge one nickname map into another; existing observations win."""
+    if not isinstance(source, dict):
+        return target
+    for group_id, group in source.items():
+        if not isinstance(group, dict):
+            continue
+        bucket = target.get(group_id)
+        if not isinstance(bucket, dict):
+            bucket = {}
+            target[group_id] = bucket
+        for user_id, name in group.items():
+            text = ' '.join(str(name or '').split())[:120]
+            if text and not bucket.get(user_id):
+                bucket[user_id] = text
+    return target
+
+
 def _read_state() -> dict[str, Any]:
     try:
         if STATE_PATH.exists():
             data = json.loads(STATE_PATH.read_text(encoding='utf-8'))
-            return data if isinstance(data, dict) else {}
+            if isinstance(data, dict):
+                _merge_names(_name_cache(), data.get('member_names'))
+                return data
     except Exception:
         return {}
     return {}
 
 
 def _write_state(data: dict[str, Any]) -> None:
+    # Names learned while rendering this tick belong to the same state file.
+    cache = _name_cache()
+    _merge_names(cache, data.get('member_names'))
+    data['member_names'] = {group_id: dict(names) for group_id, names in cache.items() if names}
     STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATE_PATH.with_suffix(STATE_PATH.suffix + '.tmp')
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), encoding='utf-8')
@@ -113,6 +151,11 @@ def _remember_member_name(data: dict[str, Any], group_id: str, user_id: str, use
     group[user_id] = name
     while len(group) > MEMBER_NAME_CACHE_LIMIT:
         group.pop(next(iter(group)), None)
+    cache_group = _name_cache().setdefault(group_id, {})
+    cache_group.pop(user_id, None)
+    cache_group[user_id] = name
+    while len(cache_group) > MEMBER_NAME_CACHE_LIMIT:
+        cache_group.pop(next(iter(cache_group)), None)
 
 
 def resolve_member_username(
@@ -149,7 +192,10 @@ def resolve_member_username(
         data = _read_state()
         _remember_member_name(data, gid, uid, name)
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_now()))
-        _write_state(data)
+        try:
+            _write_state(data)
+        except Exception as exc:
+            audit('interaction_trigger_member_name_cache_write_failed', error_type=exc.__class__.__name__)
     audit('interaction_trigger_member_name_resolved', group_id=safe_group_id(gid), user_id=safe_user_id(uid), chars=len(name))
     return ' '.join(name.split())[:120]
 

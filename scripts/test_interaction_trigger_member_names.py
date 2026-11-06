@@ -84,6 +84,18 @@ def test_resolution_budget_is_bounded_per_render(monkeypatch, tmp_path) -> None:
     assert all(entry.get('username', '') == '' for entry in entries[2:])
 
 
+def test_names_survive_a_state_write_from_an_older_snapshot(monkeypatch, tmp_path) -> None:
+    """A tick that read state before the lookup must not drop the new name."""
+    _prepare(monkeypatch, tmp_path, resolver=lambda group_id, user_id: '掉线人')
+    stale = trigger_runtime._read_state()
+    trigger_runtime.resolve_member_username('111840729', '295351253')
+    stale['updated_at'] = 'tick'
+    trigger_runtime._write_state(stale)
+    assert trigger_runtime.cached_member_username('111840729', '295351253') == '掉线人'
+    persisted = (tmp_path / 'trigger-state.json').read_text(encoding='utf-8')
+    assert '掉线人' in persisted
+
+
 def test_nickname_from_member_response_normalizes_nested_payloads() -> None:
     assert trigger_runtime.nickname_from_member_response(
         {'body': {'data': {'nickname': '蓝斯'}}}
