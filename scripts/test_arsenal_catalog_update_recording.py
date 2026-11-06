@@ -47,7 +47,7 @@ def _prime_current_grid(paths: dict[str, Path], *, stamp: str = '20260908T120000
         'page_type': 'shop_page',
         'screenshot_path': str(screenshot),
     })
-    runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
+    runner._write_json(runner._ocr_frame_path(paths, str(screenshot)), {
         'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [],
     })
     return grid
@@ -166,55 +166,8 @@ def test_plain_card_click_executes_without_product_binding(tmp_path: Path) -> No
         assert len(calls) == 1
 
 
-def test_new_shop_frame_reconciles_only_previously_recorded_detail(tmp_path: Path) -> None:
-    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
-        paths = runner.artifact_paths('recorded-frame')
-        state = _verified_category_state('hot', verified_categories=['hot'], backend_usd_ledger=[{
-            'source_category': 'hot', 'disposition': 'recorded',
-            'confirmed_product_title': '礼包', 'confirmed_price_text': '$5.99',
-        }])
-        frame = {'ok': True, 'screenshot_path': 'new.png', 'image_size': [100, 100]}
-        groups = [{'price_text': '$5.99', 'ocr_title_candidates': ['礼包'], 'bbox': [10, 20, 5, 5]}]
-        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
-              patch.object(runner, '_ledger_price_groups', return_value=groups)):
-            runner._update_backend_shop_ledger(paths, state, 'recorded-frame', 'hot')
-        assert state['backend_usd_ledger'][-1]['disposition'] == 'recorded'
-
-        fresh = _verified_category_state('hot', verified_categories=['hot'])
-        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
-              patch.object(runner, '_ledger_price_groups', return_value=groups),
-              patch.object(recording, 'find_existing_product', side_effect=AssertionError('premature catalog lookup'))):
-            runner._update_backend_shop_ledger(paths, fresh, 'recorded-frame', 'hot')
-        assert fresh['backend_usd_ledger'][-1]['disposition'] == 'requires_detail'
 
 
-def test_shop_ledger_waits_for_category_confirmation_and_respects_headings(tmp_path: Path) -> None:
-    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
-        paths = runner.artifact_paths('pending-category')
-        state = {'current_category': 'activity_offer', 'completed_categories': []}
-        frame = {'ok': True, 'screenshot_path': 'first.png', 'image_size': [1000, 1000], 'words': []}
-        groups = [
-            {'price_text': '$1.99', 'ocr_title_candidates': ['上个栏目'], 'bbox': [500, 50, 50, 20]},
-            {'price_text': '$5.99', 'ocr_title_candidates': ['战略选择'], 'bbox': [500, 400, 50, 20]},
-            {'price_text': '$7.99', 'ocr_title_candidates': ['下个商品'], 'bbox': [500, 800, 50, 20]},
-        ]
-        headings = [{'label': '当红爆款', 'bbox': [500, 100, 100, 40]},
-                    {'label': '优惠', 'bbox': [500, 700, 100, 40]}]
-        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
-              patch.object(runner, '_ledger_price_groups', return_value=groups),
-              patch.object(runner, '_ledger_category_headings', return_value=headings)):
-            runner._update_backend_shop_ledger(paths, state, 'pending-category', 'activity_offer')
-            assert [row['source_category'] for row in state['backend_usd_ledger']] == ['', '', '']
-            assert all(row['category_status'] == 'pending' for row in state['backend_usd_ledger'])
-            state.update(current_category='hot', verified_categories=['hot'])
-            runner._update_backend_shop_ledger(paths, state, 'pending-category', 'hot')
-        before, first, second = state['backend_usd_ledger']
-        assert before['source_category'] == '' and before['pending_after_boundary'] is True
-        assert (first['source_category'], first['category_status']) == ('hot', 'confirmed')
-        assert second['source_category'] == '' and second['category_status'] == 'pending'
-        assert second['pending_after_boundary'] is True
-        blocker, rows = runner._backend_ledger_gate(state, 'hot')
-        assert blocker == 'backend_ledger_unresolved' and rows == [first]
 
 
 def test_usd_title_candidates_never_use_side_below_or_distant_text() -> None:
@@ -224,37 +177,13 @@ def test_usd_title_candidates_never_use_side_below_or_distant_text() -> None:
         {'text': '下方商品名称', 'left': 480, 'top': 750, 'width': 100, 'height': 20},
         {'text': '远处商品名称', 'left': 480, 'top': 30, 'width': 100, 'height': 20},
     ]}
-    group, = runner._ledger_price_groups(frame)
+    group, = runner._ocr_price_groups(frame)
     assert group['ocr_title_candidates'] == []
     frame['words'].append({'text': '正上方商品', 'left': 480, 'top': 300, 'width': 100, 'height': 20})
-    group, = runner._ledger_price_groups(frame)
+    group, = runner._ocr_price_groups(frame)
     assert group['ocr_title_candidates'] == ['正上方商品']
 
 
-def test_unavailable_confirmation_attributes_pending_same_frame(tmp_path: Path) -> None:
-    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
-        paths = runner.artifact_paths('unavailable-confirmed-frame')
-        _prime_current_grid(paths)
-        screenshot = runner._current_capture_path(paths)
-        state = {'current_category': 'activity_offer'}
-        runner._save_scan_state(paths, state)
-        frame = {'ok': True, 'screenshot_path': screenshot, 'image_size': [1000, 1000], 'words': []}
-        group = {'price_text': '$5.99', 'ocr_title_candidates': ['战略选择'], 'bbox': [500, 500, 50, 20]}
-        headings = [{'label': '当红爆款', 'bbox': [500, 100, 100, 40]}]
-        with (patch.object(runner, '_capture_backend_ledger_frame', return_value=frame),
-              patch.object(runner, '_ledger_price_groups', return_value=[group]),
-              patch.object(runner, '_ledger_category_headings', return_value=headings)):
-            runner._update_backend_shop_ledger(paths, state, 'unavailable-confirmed-frame', 'activity_offer')
-            assert state['backend_usd_ledger'][0]['source_category'] == ''
-            result = runner._category_unavailable_result(paths, state, 'unavailable-confirmed-frame', 'activity_offer', {
-                'visible_central_title': '当红爆款', 'reason': '当前标题已确认',
-                'observed_rail_icon_semantics': '没有活动优惠入口',
-            })
-        assert result['status'] == 'category_unavailable_accepted'
-        saved = runner._load_scan_state(paths)
-        assert saved['current_category'] == 'hot'
-        assert saved['backend_usd_ledger'][0]['source_category'] == 'hot'
-        assert runner._backend_ledger_gate(saved, 'hot')[0] == 'backend_ledger_unresolved'
 
 
 def test_initial_dispatch_is_compact_and_retains_core_scan_contract() -> None:
@@ -264,6 +193,62 @@ def test_initial_dispatch_is_compact_and_retains_core_scan_contract() -> None:
                      'coordinate_click', 'recording_product', 'push_product_page',
                      'all_visible_family', 'paged_family', 'single_product', 'R01C01'):
         assert required in message
+
+
+def test_completed_category_ignores_stale_ocr_product_ledger(tmp_path: Path) -> None:
+    with (patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path),
+          patch.object(runner, '_capture_private_ocr_frame', side_effect=AssertionError('OCR must not maintain the product ledger'))):
+        paths = runner.artifact_paths('model-ledger-completion')
+        grid = _prime_current_grid(paths)
+        runner._write_json(grid, {'coordinate_origin_offset': [0, 0],
+                                  'cells': [{'id': 'R08C12', 'rect': [950, 650, 100, 100]}]})
+        legacy = [{'source_category': 'hot', 'price_text': '$99.99',
+                   'disposition': 'requires_detail', 'ocr_title_candidates': []}]
+        runner._save_scan_state(paths, _verified_category_state(
+            'hot', verified_categories=['hot'], backend_usd_ledger=legacy))
+        result = runner.run_catalog_action('category_complete', {
+            'run_id': 'model-ledger-completion', 'source_category': 'hot',
+            'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R08C12',
+            'reason': '优惠标题可见，当红爆款的商品已核对',
+        })
+        assert result['status'] == 'category_completed'
+        assert runner._load_scan_state(paths)['backend_usd_ledger'] == legacy
+
+
+def test_model_record_result_does_not_create_or_modify_ocr_ledger(tmp_path: Path) -> None:
+    with patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path):
+        paths = runner.artifact_paths('model-record-only')
+        _prime_current_grid(paths)
+        runner._save_scan_state(paths, _verified_category_state('hot'))
+        output = runner.recording_product_tool_result({
+            'ok': True, 'recorded': True, 'run_id': 'model-record-only',
+            'source_category': 'hot', 'product_title': '测试商品', 'confirmed_price_text': '$5.99',
+        })
+        assert output['recorded'] is True
+        assert 'backend_usd_ledger' not in runner._load_scan_state(paths)
+
+
+def test_normal_action_guidance_is_compact_and_retains_section_boundary() -> None:
+    progress = runner._scan_progress_payload(
+        _verified_category_state('hot', unavailable_categories=[{'reason': '长文字' * 1000}]),
+        last_action='coordinate_click',
+    )
+    guidance = runner._bridge_tool_guidance(progress)
+    assert len(json.dumps(progress, ensure_ascii=False)) < 500
+    assert len(guidance) < 150
+    assert '不点击其他栏目标题下方' in guidance
+    assert 'unavailable_categories' not in progress
+
+
+def test_apply_accepts_only_model_recording_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', tmp_path / 'shop_front.json')
+    with pytest.raises(TypeError):
+        recording.apply_recorded_run('model-only', scanned_categories=['hot'],
+                                     passive_delist_observations=[{'source': 'backend_ocr_ledger'}])
+    with pytest.raises(TypeError):
+        recording.apply_recorded_run('model-only', scanned_categories=['hot'],
+                                     observed_existing_skus=['unrecorded-sku'])
 
 
 def test_recording_layout_rejects_black_box_multi_price_as_ordinary() -> None:
@@ -814,33 +799,15 @@ def test_native_recording_persists_without_prior_card_binding(tmp_path, monkeypa
     assert not paths['last_product_detail_capture'].exists()
 
 
-def test_category_contract_forbids_clicks_below_other_headings() -> None:
-    contract = runner.CATALOG_CATEGORY_PROGRESS_CONTRACT
-    assert 'Until the current category is complete' in contract
-    assert 'never click any area below a different central category heading' in contract
-    assert 'cards, controls, and blank space' in contract
-    prompt, _ = runner.dispatch_message({'run_id': 'contract-test'}, {})
-    assert contract in prompt
 
 
-def test_popup_close_contract_prefers_verified_r01c01() -> None:
-    contract = runner.CATALOG_POPUP_CONTRACT
-    assert 'first inspect R01C01' in contract
-    assert 'only if its actual click point is inside that X' in contract
-    assert 'R01C01:4' in contract
-    assert 'locate the X in its actual cell on the newest grid' in contract
-    assert 'never repeat a failed point' in contract
-    prompt, _ = runner.dispatch_message({'run_id': 'popup-contract-test'}, {})
-    assert contract in prompt
 
 
 def test_timed_popup_contract_and_native_recording_to_push(tmp_path, monkeypatch) -> None:
     from alyx_interaction_runtime.native_owner import desktop
 
     prompt, _ = runner.dispatch_message({'run_id': 'timed-popup'}, {})
-    for phrase in ('23时59分', 'page_type=push_product_page', 'source_category=push',
-                   'remaining_delist_time', '录入成功后再关闭弹窗'):
-        assert phrase in runner.CATALOG_POPUP_CONTRACT
+    for phrase in ('push_product_page', 'source_category=push', 'remaining_delist_time', '录入后关闭'):
         assert phrase in prompt
     monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
     monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
@@ -1093,50 +1060,6 @@ def test_recorded_detail_delist_timer_sets_expires_at_for_sweep() -> None:
             assert product['expires_at'] == (fixed_now + timedelta(days=1, hours=2, minutes=30)).isoformat()
 
 
-def test_passive_ocr_timer_updates_exact_existing_family_without_establishing_presence() -> None:
-    # Keep the timer safely in the future so catalog availability filtering
-    # cannot make this focused overlay test depend on the wall clock.
-    observed = datetime(2036, 10, 11, 23, 16, tzinfo=ZoneInfo('Asia/Shanghai'))
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        shop_front = root / 'shop_front.json'
-        shop_front.write_text(json.dumps({
-            'version': 1, 'updated_at': '', 'entries': [
-                {'slot': 1, 'type': 'series', 'series_key': 'strv-k',
-                 'title': 'Strv K集装箱', 'skus': ['strv-x1', 'strv-x3']},
-                {'slot': 2, 'type': 'product', 'sku': 'other', 'title': '其他礼包'},
-            ], 'products': [
-                {'sku': 'strv-x1', 'name': 'Strv K集装箱 x1', 'category': 'discount',
-                 'status': 'available', 'usd_price': .99, 'series_key': 'strv-k'},
-                {'sku': 'strv-x3', 'name': 'Strv K集装箱 x3', 'category': 'discount',
-                 'status': 'available', 'usd_price': 2.99, 'series_key': 'strv-k'},
-                {'sku': 'other', 'name': '其他礼包', 'category': 'discount',
-                 'status': 'available', 'usd_price': .99},
-            ],
-        }, ensure_ascii=False), encoding='utf-8')
-        with (
-            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
-            patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
-            patch.object(recording, 'beijing_now', return_value=observed),
-        ):
-            result = recording.apply_recorded_run(
-                'passive-timer-family', scanned_categories=['discount'],
-                observed_existing_skus=['strv-x1', 'strv-x3', 'other'],
-                passive_delist_observations=[{
-                    'source': 'backend_ocr_ledger', 'source_category': 'discount',
-                    'product_title': 'Strv K集装箱 x1', 'price_text': '$0.99',
-                    'remaining_delist_time': '9时', 'observed_at': observed.isoformat(),
-                }],
-            )
-            assert result['passive_delist_updated_skus'] == ['strv-x1', 'strv-x3']
-            products = {item['sku']: item for item in arsenal_catalog.shop_front_config()['products']}
-            expected = (observed + timedelta(hours=9)).isoformat()
-            assert products['strv-x1']['remaining_delist_time'] == '9时'
-            assert products['strv-x1']['expires_at'] == expected
-            assert products['strv-x3']['remaining_delist_time'] == '9时'
-            assert products['strv-x3']['expires_at'] == expected
-            assert 'remaining_delist_time' not in products['other']
-            assert 'expires_at' not in products['other']
 
 
 def test_recording_requires_string_remaining_delist_time_but_allows_empty() -> None:
@@ -1232,22 +1155,6 @@ def test_family_member_unknown_timer_never_inherits_parent_deadline() -> None:
                     assert rows[1]['expires_at'] == (observed + timedelta(days=1)).isoformat()
 
 
-def test_known_skip_preserves_future_timer_but_clears_stale_timer_on_positive_observation() -> None:
-    now = datetime(2026, 10, 4, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai'))
-    future = (now + timedelta(days=1)).isoformat()
-    stale = (now - timedelta(seconds=1)).isoformat()
-    future_row = recording._refresh_observed_existing_product(
-        {'sku': 'future', 'status': 'available', 'expires_at': future, 'remaining_delist_time': '1天'},
-        now_iso=now.isoformat(),
-    )
-    assert future_row['expires_at'] == future
-    assert future_row['remaining_delist_time'] == '1天'
-    stale_row = recording._refresh_observed_existing_product(
-        {'sku': 'stale', 'status': 'available', 'expires_at': stale, 'remaining_delist_time': '已过期'},
-        now_iso=now.isoformat(),
-    )
-    assert 'expires_at' not in stale_row
-    assert stale_row['remaining_delist_time'] == ''
 
 
 def test_legacy_persisted_records_without_the_new_required_field_stay_readable() -> None:
@@ -1432,7 +1339,6 @@ def test_apply_refreshes_same_price_details_without_timer_but_keeps_observation_
                 })['ok'] is True
             result = recording.apply_recorded_run(
                 'run-fresh-details', scanned_categories=['hot', 'discount'],
-                observed_existing_skus=['observed_only'],
             )
             assert set(result['updated_skus']) == {f'existing_{index}' for index in range(4)}
             assert result['added_skus'] == result['removed_skus'] == result['filtered_existing_skus'] == []
@@ -1696,32 +1602,6 @@ def test_recording_product_does_not_bind_stale_last_detail_capture() -> None:
             assert 'image_paths' not in product
 
 
-def test_apply_recorded_run_keeps_observed_existing_product() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        shop_front = root / 'shop_front.json'
-        shop_front.write_text(
-            '''{
-  "version": 1,
-  "updated_at": "",
-  "products": [
-    {"sku": "old_discount", "name": "旧优惠", "category": "discount", "status": "available", "usd_price": 5.99, "base_price_cny": 30},
-    {"sku": "stale_discount", "name": "下架优惠", "category": "discount", "status": "available", "usd_price": 1.99, "base_price_cny": 12}
-  ],
-  "entries": []
-}
-''',
-            encoding='utf-8',
-        )
-        with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
-            result = recording.apply_recorded_run('run-1', scanned_categories=['discount'], observed_existing_skus=['old_discount'])
-            assert result['removed_skus'] == []
-            assert result['retained_unobserved_skus'] == ['stale_discount']
-            products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'old_discount', 'stale_discount'}
-            assert 'expires_at' not in products[0]
-            assert 'expired_at' not in products[0]
-            assert 'remaining_delist_time' not in products[0]
 
 
 def test_apply_recorded_run_keeps_repeated_absence_on_same_beijing_date() -> None:
@@ -1784,13 +1664,14 @@ def test_apply_recorded_run_auto_delists_repeated_absence_on_later_beijing_date(
         )
         with (
             patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front),
+            patch.object(recording, 'RUNS_ROOT', root / 'runs'),
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(recording, 'beijing_iso', lambda: '2026-10-06T15:20:00+08:00'),
         ):
-            result = recording.apply_recorded_run(
-                'run-next-date',
-                scanned_categories=['discount'],
-                observed_existing_skus=['live_discount'],
-            )
+            assert recording.record_product({'run_id': 'run-next-date', 'source_category': 'discount',
+                'product_title': '仍在售优惠', 'price_text': '$2.99', 'is_family_product': False,
+                'remaining_delist_time': '', 'contents': [], 'labels': []})['recorded']
+            result = recording.apply_recorded_run('run-next-date', scanned_categories=['discount'])
             assert result['removed_skus'] == ['stale_discount']
             assert result['retained_unobserved_skus'] == []
             assert arsenal_catalog.get_product('stale_discount') is None
@@ -1799,69 +1680,8 @@ def test_apply_recorded_run_auto_delists_repeated_absence_on_later_beijing_date(
             assert all(str(item.get('sku') or '') != 'stale_discount' for item in entries)
 
 
-def test_apply_recorded_run_refreshes_observed_existing_expired_product() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        shop_front = root / 'shop_front.json'
-        shop_front.write_text(
-            '''{
-  "version": 1,
-  "updated_at": "",
-  "products": [
-    {"sku": "old_discount", "name": "旧优惠", "category": "discount", "status": "available", "usd_price": 5.99, "base_price_cny": 30, "expires_at": "2026-01-01T00:00:00+08:00", "expired_at": "2026-01-01T00:00:00+08:00"}
-  ],
-  "entries": []
-}
-''',
-            encoding='utf-8',
-        )
-        with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
-            result = recording.apply_recorded_run(
-                'run-refresh-observed',
-                scanned_categories=['discount'],
-                observed_existing_skus=['old_discount'],
-            )
-            assert result['removed_skus'] == []
-            product = arsenal_catalog.shop_front_config()['products'][0]
-            assert product['sku'] == 'old_discount'
-            assert product['status'] == 'available'
-            assert 'expires_at' not in product
-            assert 'expired_at' not in product
-            assert product['last_observed_existing_at']
-            assert product['remaining_delist_time'] == ''
 
 
-def test_apply_recorded_run_keeps_observed_existing_family_products() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        shop_front = root / 'shop_front.json'
-        shop_front.write_text(
-            '''{
-  "version": 1,
-  "updated_at": "",
-  "products": [
-    {"sku": "latest_x1", "name": "最新坦克集装箱 x1", "category": "tank", "status": "available", "usd_price": 4.99, "base_price_cny": 30, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
-    {"sku": "latest_x5", "name": "最新坦克集装箱 x5", "category": "tank", "status": "available", "usd_price": 22.99, "base_price_cny": 120, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
-    {"sku": "latest_x20", "name": "最新坦克集装箱 x20", "category": "tank", "status": "available", "usd_price": 79.99, "base_price_cny": 420, "series_key": "最新坦克集装箱", "family_label": "最新坦克集装箱系列", "expires_at": "2026-01-01T00:00:00+08:00"},
-    {"sku": "stale_tank", "name": "旧坦克", "category": "tank", "status": "available", "usd_price": 8.99, "base_price_cny": 48}
-  ],
-  "entries": []
-}
-''',
-            encoding='utf-8',
-        )
-        with patch.object(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front):
-            result = recording.apply_recorded_run(
-                'run-family-observed',
-                scanned_categories=['tank'],
-                observed_existing_skus=['latest_x5'],
-            )
-            assert result['removed_skus'] == []
-            assert result['retained_unobserved_skus'] == ['stale_tank']
-            products = arsenal_catalog.shop_front_config()['products']
-            assert {item['sku'] for item in products} == {'latest_x1', 'latest_x5', 'latest_x20', 'stale_tank'}
-            assert all('expires_at' not in item and 'expired_at' not in item for item in products)
-            assert all(item.get('remaining_delist_time') == '' for item in products if item['sku'].startswith('latest_'))
 
 
 def _prime_completed_family(paths, *, title, price_text, source_category, members):
@@ -2318,7 +2138,7 @@ def test_catalog_action_allows_category_switch_without_boundary_gate() -> None:
             assert 'discount' not in state['category_last_scroll_delta']
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_does_not_count_failed_scroll_as_boundary_progress() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2421,7 +2241,7 @@ def test_catalog_bridge_exposes_no_backend_page_type_to_qqma() -> None:
     capture = bridge['text_payload']['page']['capture']
     assert 'page_type' not in capture
     assert capture['page_type_owner'] == 'qqma_current_image'
-    assert 'text has no page_type' in bridge['text_payload']['decision']['tool_guidance']
+    assert len(bridge['text_payload']['decision']['tool_guidance']) < 150
 
 
 def test_catalog_action_rejects_actions_after_terminal_history() -> None:
@@ -2497,7 +2317,7 @@ def test_rejected_category_completion_cannot_be_promoted_to_terminal_abort() -> 
     assert result['status'] == 'recoverable_rejection_requires_continuation'
     assert result['terminal'] is False and result['executed'] is False
     assert result['prior_rejection_status'] == 'backend_ledger_unresolved'
-    assert result['current_backend_ledger_status'] == ''
+    assert 'current_backend_ledger_status' not in result
     assert result['required_action'] == 'category_complete_or_continue_scan'
     assert 'retry category_complete' in result['recovery_hint']
     hold_run.assert_not_called()
@@ -2556,7 +2376,6 @@ def test_inflight_action_cannot_revive_abort_terminal_or_apply_after_return() ->
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner.arsenal_session_lifecycle, 'hold_run') as hold_run,
             patch.object(runner, '_capture_after_runner_action', side_effect=AssertionError('late action must not capture')) as capture,
-            patch.object(runner, '_advance_ledger_viewport_generation') as advance_viewport,
             patch.object(runner, '_finalize_completed_catalog_run') as finalize,
         ):
             paths = runner.artifact_paths('inflight-abort')
@@ -2587,7 +2406,6 @@ def test_inflight_action_cannot_revive_abort_terminal_or_apply_after_return() ->
             assert stale_terminal['status'] == 'aborted_by_qqma'
             assert json.loads(paths['status'].read_text(encoding='utf-8'))['status'] == 'aborted_by_qqma'
             capture.assert_not_called()
-            advance_viewport.assert_not_called()
             finalize.assert_not_called()
             hold_run.assert_called_once()
             history = [
@@ -2668,7 +2486,6 @@ def test_abort_during_capture_prevents_late_catalog_side_effects() -> None:
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
             patch.object(runner.arsenal_session_lifecycle, 'hold_run'),
-            patch.object(runner, '_advance_ledger_viewport_generation') as advance_viewport,
             patch.object(runner, '_finalize_completed_catalog_run') as finalize,
             patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
         ):
@@ -2700,7 +2517,6 @@ def test_abort_during_capture_prevents_late_catalog_side_effects() -> None:
             assert not worker.is_alive()
             result = outcome['result']
             assert isinstance(result, dict) and result['status'] == 'aborted_by_qqma'
-            assert advance_viewport.call_count == 0
             assert finalize.call_count == 0
             history = [json.loads(path.read_text(encoding='utf-8')) for path in paths['command_history'].glob('*.json')]
             late = [item['result'] for item in history if item['command'].get('action') == 'scroll_store']
@@ -2764,7 +2580,7 @@ def test_final_catalog_commit_linearizes_abort_between_check_and_apply() -> None
                 assert finalize.call_count == 1
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_fourth_category_completion_finalizes_without_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3170,76 +2986,10 @@ def test_catalog_bridge_guidance_uses_grid_as_the_only_visual_frame() -> None:
     assert 'clean image' not in guidance
 
 
-def test_catalog_bridge_guidance_reclassifies_only_the_newest_tool_result_frame() -> None:
-    guidance = runner._bridge_tool_guidance({})
-    assert 'newest same-frame grid image' in guidance
-    assert 'QQMA classifies the image' in guidance
-    assert 'same-frame visible controls' in guidance
-    assert 'old frame' in guidance
-    assert 'remembered coordinate' in guidance
-    assert 'or plan' in guidance
-    assert 'retry ONCE in this turn' in guidance
-    assert 'Do not abort after the first miss' in guidance
-    assert 'unchanged page: re-locate' in guidance
-    assert 'Wrong detail: skip known, else record' in guidance
-    assert 'rebind title to artwork BELOW it' in guidance
-    assert 'does not reset the retry budget' in guidance
-    assert 'not the nearest label' in guidance
-    assert 'Never retry the disproved card association' in guidance
-    assert 'Nonterminal refusal: follow recovery_hint using another safe strategy' in guidance
-    assert 'No repeated failed points, bypass, payment or duplicate recording' in guidance
-    assert 'Abort if the retry also fails' not in guidance
-    assert 'Never retry purchase/recording' not in guidance
-    assert 'abort_scan only if no safe alternative remains' in guidance
-    assert guidance.count(runner.CATALOG_CLICK_RECOVERY_CONTRACT) == 1
-    assert 'If a click fails its intended transition, abort_scan' not in guidance
-    assert 'never repeat the click' not in guidance
-    assert 'expected page' in guidance
-
-    # Negative contract: the old permissive visual-source wording must not return.
-    assert 'Use raw screenshot for visual judgment' not in guidance
-    assert 'continue from the expected page' not in guidance
-    assert 'reuse the previous screenshot' not in guidance
 
 
-@pytest.mark.parametrize('last_action', ['open_product_detail', 'recording_product', 'coordinate_click', 'scroll_store', 'waiting'])
-def test_catalog_active_category_guidance_cannot_advance_from_card_or_rail(last_action: str) -> None:
-    state = {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot']}
-    progress = runner._scan_progress_payload(state, last_action=last_action)
-    guidance = runner._bridge_tool_guidance(progress)
-    assert progress['next_target_category'] == 'discount'
-    assert 'Unfinished scan target remains 优惠/discount' in guidance
-    assert 'Only category_complete or evidenced category_unavailable advances it' in guidance
-    assert 'reacquire this unfinished target' in guidance
-    assert 'Manual rail jump is not evidence' in guidance
-    assert 'category_start_order:' not in guidance
-    assert guidance.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
-    # The repair does not guess the clicked icon or add a special navigation action.
-    payload = {'page_type': 'shop_page', 'grid_cell': 'R10C1', 'reason': '点击优惠/discount栏目'}
-    resolved = runner._resolve_catalog_semantics('coordinate_click', payload, state, {})
-    assert resolved['source_category'] == 'discount'
-    assert resolved['target_type'] == 'shop_category'
-    assert state == {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot']}
 
 
-def test_catalog_phase_guidance_advances_only_with_completed_state() -> None:
-    progress = runner._scan_progress_payload(
-        {'completed_categories': ['activity_offer', 'hot', 'discount']},
-        last_action='category_complete', source_category='discount',
-    )
-    guidance = runner._bridge_tool_guidance(progress)
-    assert 'Acquire the first unsettled target 坦克/tank' in guidance
-    assert 'category_start_order:' in guidance
-    assert 'Only when the exact target icon is orange-selected' in guidance
-    assert 'a matching title verifies category_start' in guidance
-    assert 'Unfinished scan target remains' not in guidance
-    # A wrong-rail OCR title is advisory, never a state transition or permission to scan it.
-    state = {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot'],
-             'backend_category_ledger': [{'ok': True, 'headings': [{'label': '坦克'}]}]}
-    guidance = runner._bridge_tool_guidance(runner._scan_progress_payload(state, last_action='coordinate_click'))
-    assert 'Unfinished scan target remains 优惠/discount' in guidance
-    assert 'Manual rail jump is not evidence' in guidance
-    assert 'advisory, not automatic completion or navigation' in guidance
 
 
 def test_dynamic_activity_offer_can_be_visually_refuted_without_binding_another_category(tmp_path: Path) -> None:
@@ -3271,7 +3021,7 @@ def test_dynamic_activity_offer_can_be_visually_refuted_without_binding_another_
     guidance = result['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
     assert progress['next_target_category'] == 'hot'
     assert progress['last_unavailable_category'] == 'activity_offer'
-    assert 'do not search for or bind another category to it' in guidance
+    assert '已确认该栏目不可用' in guidance
     assert '当红爆款' in guidance
 
 
@@ -3480,7 +3230,7 @@ def test_catalog_action_rejects_coordinate_click_without_page_type() -> None:
 
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3507,12 +3257,11 @@ def test_catalog_category_complete_bridge_points_to_next_unfinished_category() -
             assert progress['completed_categories'] == ['activity_offer', 'discount', 'hot', 'tank']
             assert progress['last_completed_category'] == 'tank'
             assert progress['next_target_category'] == 'container'
-            assert progress['next_target_category_label'] == '集装箱'
-            assert 'do not call category_complete for 坦克 again' in guidance
-            assert 'current-frame category grid_cell for 集装箱' in guidance
+            assert '下一个栏目 container' in guidance
+            assert 'coordinate_click' in guidance
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3540,7 +3289,7 @@ def test_catalog_final_category_applies_without_waiting_for_ui_logout() -> None:
             assert result['apply_result']['ok'] is True
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_category_complete_bridge_requires_garage_before_logout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3561,9 +3310,8 @@ def test_catalog_category_complete_bridge_requires_garage_before_logout() -> Non
             })
 
             guidance = result['_openclaw_tool_result_bridge']['text_payload']['decision']['tool_guidance']
-            assert 'lobby/room with a visible back arrow' in guidance
-            assert 'coordinate_click' in guidance and 'if it is garage, call logout_account' in guidance
-            assert 'only verified login_page is terminal' in guidance
+            assert '大厅使用可见返回按钮' in guidance
+            assert 'logout_account' in guidance and 'terminal=true' in guidance
             assert 'next action: logout_account' not in guidance
 
 
@@ -3751,8 +3499,8 @@ def test_product_open_is_blocked_when_model_declares_a_different_visible_categor
 
 def test_logout_guidance_does_not_invent_failure_from_action_name() -> None:
     guidance = runner._bridge_tool_guidance({'last_action': 'logout_account'})
-    assert 'terminal=true confirms verified logout' in guidance
-    assert 'If terminal=false' in guidance
+    assert 'terminal=true' in guidance
+    assert '否则' in guidance
     assert 'did not reach a verified login_page' not in guidance
 
 
@@ -3972,7 +3720,7 @@ def test_catalog_unexpected_action_after_existing_apply_is_nonterminal_rejection
             assert result['applied'] is True
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_action_accepts_end_of_results_for_discount_boundary() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -4145,71 +3893,6 @@ def test_catalog_submit_timeout_preserves_binding_for_late_gateway_acceptance() 
             assert runner.active_run_id() == ''
 
 
-def test_catalog_update_runner_dispatch_has_concise_six_rule_contract() -> None:
-    dispatch = runner.build_dispatch(
-        run_id='arsenal-catalog-update-test',
-        email='test@example.com',
-        password='dummy-password',
-    )
-    with patch.object(recording, 'known_product_summary', lambda **_kwargs: [
-        {'category': 'hot', 'name': f'Reference Product {index}', 'usd_price': index + 0.99}
-        for index in range(1, 8)
-    ]):
-        text, facts = runner.dispatch_message(dispatch, {'screenshot_path': ''})
-    assert dispatch['task_id'] == 'arsenal-catalog-update-test'
-    assert dispatch['schema_version'] == 'arsenal_catalog_update_task_v2'
-    assert text.count(runner.CATALOG_CATEGORY_PROGRESS_CONTRACT) == 1
-    required = [
-        'until terminal=true', 'newest same-frame grid image',
-        'settle activity_offer -> hot -> discount -> tank -> container', 'category_complete',
-        'left-rail target control', 'central category title', 'orange-highlighted',
-        'popup must be resolved before any shop action',
-        'no visible price means unknown currency',
-        'non-payment view/details control',
-        'provisional 推送/push',
-        'Push never settles a matching shop card',
-        'Explicit non-USD/gold/free or news/task popup: close X',
-        'Never click or scroll the page behind it',
-        'Verify the orange rail/category', 'boundary', 'wheel_delta=-1800',
-        'small positive steps (e.g. +240)',
-        'coordinate_click with click_subject.kind=product_card',
-        'Hot: only a SAME-CARD VISIBLE USD 优选礼包/独家特供/必备礼包',
-        'recording_product 只能抄录最新详情图本身',
-        '金币/免费成员只算已遍历位置，绝不写入目录',
-        'recording_structure', 'all_visible_family', 'paged_family',
-        'verified logout',
-        '降落伞吊箱=活动优惠/activity_offer',
-        '禁止把降落伞吊箱当作当红爆款',
-        '闪光切面钻石=当红爆款/hot',
-    ]
-    assert all(phrase in text for phrase in required)
-    assert 'NO_REPLY' not in text
-    assert text.count('降落伞吊箱=活动优惠') == 1
-    assert '降落伞吊箱=当红爆款' not in text
-    assert 'otherwise only scroll_store' not in text
-    assert 'ordinary uses is_family_product=false and title+USD' not in text
-    assert 'this is model judgment' in text
-    assert 'backend OCR gate' not in text
-    assert len(text) <= 5500
-    assert text.count(runner.CATALOG_CLICK_RECOVERY_CONTRACT) == 1
-    assert text.count('One QQMA turn:') == 1
-    assert 'open_product_detail' not in text
-    assert 'its own price BELOW the artwork' not in text
-    assert 'A price ABOVE a title belongs to the PREVIOUS card' not in text
-    assert 'Complete = title plus own below-title status visible' not in text
-    assert 'Bottom-clipped/occluded => scroll_store' not in text
-    assert text.count('popup must be resolved before any shop action') == 1
-    forbidden = [
-        'Arsenal movement contract:', '商品卡处理只有四类',
-        '唯一记录契约', 'qqma_main_control', '购买按钮禁区',
-        'C23/C24 子格', 'grid_cell 优先写 RxxCyy:1..4',
-        'Brennos x20', '打开x5', 'Brennos组合错名', '114金币',
-        '已上架 USD 商品清单', '匹配时跳过', 'OCR audits mode only',
-        'close_page', 'back_to_shop',
-    ]
-    assert all(phrase not in text for phrase in forbidden)
-    assert all(f'Reference Product {index}' in text for index in range(1, 8))
-    assert facts == []
 
 
 
@@ -4251,10 +3934,8 @@ def test_catalog_post_apply_guidance_distinguishes_lobby_exit_from_garage_logout
         'last_completed_category_label': '集装箱',
         'next_target_category_label': '',
     })
-    assert 'lobby/room with a visible back arrow' in guidance
-    assert 'coordinate_click' in guidance
-    assert 'if it is garage, call logout_account' in guidance
-    assert 'only verified login_page is terminal' in guidance
+    assert '大厅使用可见返回按钮' in guidance
+    assert 'logout_account' in guidance and 'terminal=true' in guidance
 
 
 def test_catalog_update_rejects_removed_legacy_page_actions() -> None:
@@ -4295,7 +3976,7 @@ def test_catalog_update_scroll_store_normalizes_tiny_forward_delta_at_action_own
         with (
             patch.object(runner, '_run_windows_store_page_action', execute),
             patch.object(runner, '_observe_current_page', lambda *_args, **_kwargs: _post_action_capture(paths, page_type='shop_page')),
-            patch.object(runner, '_capture_backend_ledger_frame', return_value={
+            patch.object(runner, '_capture_private_ocr_frame', return_value={
                 'ok': True, 'screenshot_path': 'scroll-frame.png',
                 'image_size': [1280, 960], 'words': [],
             }),
@@ -4310,7 +3991,7 @@ def test_catalog_update_scroll_store_normalizes_tiny_forward_delta_at_action_own
         assert runner._load_scan_state(paths)['category_last_scroll_delta']['hot'] == -1800
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_catalog_non_waiting_actions_capture_after_two_to_three_second_stabilization() -> None:
     assert 2.0 <= qqma_recharge_login_worker.POST_ACTION_CAPTURE_DELAY_SECONDS <= 3.0
     for action, payload in (
@@ -4951,7 +4632,7 @@ def test_brennos_all_visible_eight_usd_members_commit_and_settle_matching_ledger
             assert len(result['confirmed_family_members']) == 8
             runner.recording_product_tool_result(result)
             state = runner._load_scan_state(paths)
-            assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded'] * 8 + ['requires_detail']
+            assert [row['disposition'] for row in state['backend_usd_ledger']] == ['requires_detail'] * 9
             for member in members:
                 assert recording.run_already_recorded_product(
                     'brennos-all-visible', source_category='discount',
@@ -5277,10 +4958,10 @@ def test_hot_completion_does_not_require_names_that_may_be_non_usd() -> None:
         paths['task_root'].mkdir(parents=True, exist_ok=True)
         with patch.object(recording, 'RUNS_ROOT', root / 'runs'):
             runner._save_scan_state(paths, {'completed_categories': list(runner.TARGET_CATEGORIES), 'observed_existing_products': [{'sku': 'seen', 'category': 'hot'}]})
-            assert runner._completion_blocker(paths, run_id='hot-completion') == ''
+            assert runner._completion_blocker(paths, run_id='hot-completion') == 'no_recorded_products'
 
 
-@patch.object(runner, '_capture_backend_ledger_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
+@patch.object(runner, '_capture_private_ocr_frame', new=lambda paths, capture: {'ok': True, 'screenshot_path': 'unit-frame', 'image_size': [2000, 1600], 'words': []})
 def test_hot_completion_is_not_blocked_by_unseen_static_product_names() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -5679,92 +5360,14 @@ def test_category_ledger_recognizes_headings_not_product_names_or_card_contents(
         {'text': '金币', 'left': 1300, 'top': 800, 'width': 90, 'height': 35},
         {'text': '坦克', 'left': 30, 'top': 600, 'width': 80, 'height': 65},
     ]}
-    headings = runner._ledger_category_headings(frame)
+    headings = runner._ocr_category_headings(frame)
     assert [item['label'] for item in headings] == ['当红爆款', '活动优惠', '社区俱乐部', '优惠']
-    assert runner._ledger_category_headings({**frame, 'ok': False}) == []
-    assert runner._ledger_category_headings({**frame, 'image_size': []}) == []
+    assert runner._ocr_category_headings({**frame, 'ok': False}) == []
+    assert runner._ocr_category_headings({**frame, 'image_size': []}) == []
 
 
-def test_every_captured_action_returns_category_boundary_advisory_without_rerouting() -> None:
-    # Includes waiting, product open, detail close, scroll, rail selection and a
-    # failed logout. All use the one capture->ledger->native result path.
-    requests = [
-        ('waiting', {'page_type': 'shop_page'}),
-        ('open_product_detail', {'page_type': 'shop_page', 'grid_cell': 'R07C10', 'product_title': '测试商品', 'price_text': '$6.99'}),
-        ('coordinate_click', {'page_type': 'product_detail_page', 'grid_cell': 'R03C02'}),
-        ('coordinate_click', {'page_type': 'shop_page', 'grid_cell': 'R05C02'}),
-        ('scroll_store', {'page_type': 'shop_page'}),
-        ('logout_account', {'page_type': 'garage_page'}),
-    ]
-    for index, (action, payload) in enumerate(requests):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-                patch.object(runner, 'source_facts_for_capture', return_value=([], {})), \
-                patch.object(recording, 'find_existing_product', return_value=None), \
-                patch.object(recording, 'run_already_recorded_product', return_value=False), \
-                patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=1 if action == 'logout_account' else 0, stdout='{"executed": true}', stderr='')) as execute:
-            run_id = f'category-advisory-{index}'
-            paths = runner.artifact_paths(run_id)
-            _prime_current_grid(paths)
-            state = _verified_category_state('hot')
-            runner._save_scan_state(paths, state)
-
-            def capture_after(*args, **kwargs):
-                _prime_current_grid(paths, stamp='20261003T021241Z')
-                capture = runner._load_current_page_fact(paths)
-                capture['visual_grid'] = {'ok': True, 'grid_json': str(runner._current_capture_grid_path(paths))}
-                runner._write_json(runner._ledger_frame_path(paths, capture['screenshot_path']), {
-                    'ok': True, 'screenshot_path': capture['screenshot_path'], 'image_size': [2074, 1607],
-                    'words': [{'text': '优惠', 'left': 1120, 'top': 165, 'width': 138, 'height': 74}],
-                })
-                return capture
-
-            with patch.object(runner, '_observe_current_page', capture_after), \
-                    patch.object(runner, '_capture_after_runner_action', capture_after):
-                result = _run_catalog_action(action, {'run_id': run_id, **payload})
-            decision = result['_openclaw_tool_result_bridge']['text_payload']['decision']
-            observation = decision['scan_progress']['category_observation']
-            assert observation == {'source': 'backend_ocr_ledger', 'advisory_only': True,
-                                   'ocr_available': True, 'visible_category_titles': ['优惠'],
-                                   'other_category_titles': ['优惠']}
-            assert '扫描完当前页属于本栏目的 USD 商品后执行 category_complete' in decision['tool_guidance']
-            assert result['terminal'] is False
-            state = runner._load_scan_state(paths)
-            assert state['current_category'] == 'hot'
-            assert state['completed_categories'] == ['activity_offer']
-            assert len(state['backend_category_ledger']) == 1
-            assert execute.call_count == (0 if action == 'waiting' else 1)
-            assert 'ocr_title_candidates' not in json.dumps(decision)
 
 
-def test_category_observation_refresh_clears_stale_hint_and_tracks_expected_category() -> None:
-    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)):
-        paths = runner.artifact_paths('category-freshness')
-        state = _verified_category_state('hot')
-        frame = {'ok': True, 'image_size': [2074, 1607], 'words': [
-            {'text': '优惠', 'left': 1120, 'top': 165, 'width': 138, 'height': 74}]}
-        with patch.object(runner, '_capture_backend_ledger_frame', return_value=frame) as ocr:
-            runner._save_catalog_capture(paths, {'screenshot_path': 'first.png'}, state=state)
-            runner._save_catalog_capture(paths, {'screenshot_path': 'first.png'}, state=state)
-            assert len(state['backend_category_ledger']) == 1
-            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == ['优惠']
-            # Recording can return the same capture and must retain the reminder.
-            with patch.object(runner, 'source_facts_for_capture', return_value=([], {})):
-                result = runner.recording_product_tool_result({'run_id': 'category-freshness', 'recorded': False})
-            assert result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']['category_observation']['other_category_titles'] == ['优惠']
-            state['current_category'] = 'discount'
-            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == []
-            state.pop('current_category')
-            assert runner._scan_progress_payload(state)['category_observation']['other_category_titles'] == []
-            state['current_category'] = 'hot'
-            ocr.return_value = {**frame, 'words': []}
-            runner._save_catalog_capture(paths, {'screenshot_path': 'second.png'}, state=state)
-            assert runner._scan_progress_payload(state)['category_observation']['visible_category_titles'] == []
-            ocr.return_value = {'ok': False, 'reason': 'ledger_ocr_failed'}
-            runner._save_catalog_capture(paths, {'screenshot_path': 'third.png'}, state=state)
-            observation = runner._scan_progress_payload(state)['category_observation']
-            assert observation['ocr_available'] is False and observation['other_category_titles'] == []
-            assert len(state['backend_category_ledger']) == 3
-            assert state['current_category'] == 'hot' and state['completed_categories'] == ['activity_offer']
 
 
 def test_detail_close_retry_uses_newest_frame_and_model_relocalized_cell() -> None:
@@ -5850,13 +5453,6 @@ def test_catalog_observation_policy_cannot_reenable_ocr() -> None:
     assert capture_payload.call_args.kwargs['enrich_with_ocr'] is False
 
 
-def test_model_presence_ledger_retains_every_observed_existing_product() -> None:
-    state = {}
-    for index in range(125):
-        runner._observe_existing_product(state, {'sku': f'product-{index}', 'usd_price': 1.99}, 'discount')
-    runner._observe_existing_product(state, {'sku': 'product-0', 'usd_price': 1.99}, 'tank')
-    assert len(state['observed_existing_products']) == 125
-    assert state['observed_existing_products'][0]['sku'] == 'product-0'
 
 
 def test_final_apply_uses_model_presence_even_when_old_ocr_ledger_disagrees() -> None:
@@ -5889,7 +5485,7 @@ def test_final_apply_uses_model_presence_even_when_old_ocr_ledger_disagrees() ->
                 'categories': {'discount': {'seen_product_names': ['OCR已出现']}},
             })
             runner._finalize_completed_catalog_run(paths, 'ocr-finalize')
-    assert apply_run.call_args.kwargs['observed_existing_skus'] == ['ocr-absent', 'ocr-seen']
+    assert 'observed_existing_skus' not in apply_run.call_args.kwargs
 
 
 def test_private_ocr_ledger_pairs_sale_price_below_title_not_next_title() -> None:
@@ -5900,7 +5496,7 @@ def test_private_ocr_ledger_pairs_sale_price_below_title_not_next_title() -> Non
         {'text': '$5.00 $0.99', 'left': 450, 'top': 970, 'width': 225},
         {'text': '下一商品标题', 'left': 330, 'top': 1100, 'width': 140},
     ]}
-    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('必备礼包', '$0.99')]
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ocr_price_groups(frame)] == [('必备礼包', '$0.99')]
 
 
 def test_private_ocr_ledger_handles_wide_banner_and_multicolumn_cards() -> None:
@@ -5910,15 +5506,15 @@ def test_private_ocr_ledger_handles_wide_banner_and_multicolumn_cards() -> None:
         {'text': '下一行商品', 'left': 350, 'top': 1120, 'width': 150},
     ]}
     # A wide layout cannot justify binding a title outside the price column.
-    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('', '$19.99')]
-    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ocr_price_groups(frame)] == [('', '$19.99')]
+    assert runner._ocr_price_groups(frame)[0]['ocr_title_candidates'] == []
     frame['words'] = [
         {'text': '左侧商品标题', 'left': 350, 'top': 200, 'width': 150},
         {'text': '右侧商品标题', 'left': 1000, 'top': 205, 'width': 150},
         {'text': '$9.99', 'left': 450, 'top': 900, 'width': 100},
         {'text': '$6.99', 'left': 1100, 'top': 902, 'width': 100},
     ]
-    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ocr_price_groups(frame)] == [
         ('左侧商品标题', '$9.99'),
         ('右侧商品标题', '$6.99'),
     ]
@@ -5934,65 +5530,14 @@ def test_lone_usd_group_uses_large_same_column_banner_title() -> None:
         {'text': '$55.36  $34.99', 'left': 1263, 'top': 969, 'width': 273, 'height': 49},
         {'text': 'X Kampfpanzer 50 t', 'left': 995, 'top': 1071, 'width': 338, 'height': 38},
     ]}
-    group, = runner._ledger_price_groups(frame)
+    group, = runner._ocr_price_groups(frame)
     assert group['price_text'] == '$34.99'
     assert group['ocr_title_hint'] == '辉煌战士'
     assert group['ocr_title_candidates'] == ['辉煌战士']
 
 
-def test_backend_ledger_updates_without_model_submission_and_never_moves() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        with (
-            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
-            patch.object(runner, '_run_windows_store_page_action', side_effect=AssertionError('OCR cannot move')),
-        ):
-            paths = runner.artifact_paths('backend-ledger')
-            _prime_current_grid(paths)
-            screenshot = runner._current_capture_path(paths)
-            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
-                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [
-                    {'text': '已有商品', 'left': 320, 'top': 200, 'width': 140},
-                    {'text': '全新商品', 'left': 1000, 'top': 200, 'width': 140},
-                    {'text': '$6.99', 'left': 450, 'top': 900, 'width': 80},
-                    {'text': '$9.99', 'left': 1120, 'top': 900, 'width': 80},
-                ],
-            })
-            state = _verified_category_state('discount')
-            runner._update_backend_shop_ledger(paths, state, 'backend-ledger', 'discount')
-            assert [row['disposition'] for row in state['backend_usd_ledger']] == ['requires_detail', 'requires_detail']
-            assert [row['price_text'] for row in state['backend_usd_ledger']] == ['$6.99', '$9.99']
-            assert state['current_category'] == 'discount'
-            assert runner._backend_ledger_gate(state, 'discount')[0] == 'backend_ledger_unresolved'
-            assert all('evidence_id' in row and row['usd_tokens'] for row in state['backend_usd_ledger'])
 
 
-def test_private_exact_raw_candidate_automatically_skips_known_catalog_product() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        def exact_existing(*, product_title: object, price_text: object, source_category: object) -> dict[str, object] | None:
-            if (str(product_title), str(price_text), str(source_category)) == ('可靠已知商品', '$6.99', 'discount'):
-                return {'sku': 'known-discount', 'name': '可靠已知商品', 'category': 'discount', 'usd_price': 6.99}
-            return None
-
-        with (
-            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
-            patch.object(recording, 'run_already_recorded_product', return_value=False),
-            patch.object(recording, 'find_existing_product', side_effect=exact_existing),
-        ):
-            paths = runner.artifact_paths('private-known')
-            _prime_current_grid(paths)
-            screenshot = runner._current_capture_path(paths)
-            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
-                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [2000, 1600], 'words': [
-                    {'text': '可靠已知商品', 'left': 320, 'top': 200, 'width': 160},
-                    {'text': '$6.99', 'left': 450, 'top': 900, 'width': 80},
-                ],
-            })
-            state = _verified_category_state('discount')
-            runner._update_backend_shop_ledger(paths, state, 'private-known', 'discount')
-            row = state['backend_usd_ledger'][0]
-            assert row['disposition'] == 'existing_catalog'
-            assert row['confirmed_product_title'] == '可靠已知商品'
-            assert state['observed_existing_products'][0]['sku'] == 'known-discount'
 
 
 def test_removed_model_inventory_action_is_rejected() -> None:
@@ -6004,53 +5549,8 @@ def test_removed_model_inventory_action_is_rejected() -> None:
         raise AssertionError('model inventory action still public')
 
 
-def test_backend_ledger_failure_is_not_empty_inventory() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = runner.artifact_paths('missing-ledger-frame')
-        state = _verified_category_state('discount')
-        with patch.object(runner, '_capture_backend_ledger_frame', return_value={'ok': False, 'reason': 'ledger_ocr_failed:RuntimeError'}), patch.object(runner, '_save_scan_state'):
-            runner._update_backend_shop_ledger(paths, state, 'missing-ledger-frame', 'discount')
-        assert runner._backend_ledger_gate(state, 'discount')[0] == 'ledger_ocr_failed:RuntimeError'
 
 
-def test_verified_category_keeps_unresolved_usd_and_marker_obligations_across_viewports() -> None:
-    state = _verified_category_state(
-        'tank',
-        verified_categories=['tank'],
-        ledger_viewport_generation=9,
-        ledger_current_shop_frame={
-            'screenshot_path': 'viewport-9.png',
-            'source_category': 'tank',
-            'viewport_generation': 9,
-        },
-        backend_usd_ledger=[
-            {
-                'source_category': 'tank', 'viewport_generation': 7,
-                'screenshots': ['viewport-7.png'], 'price_text': '$29.99',
-                'ocr_title_candidates': ['精英小队'], 'price_bbox': [500, 800, 90, 30],
-                'disposition': 'requires_detail',
-            },
-            {
-                'source_category': 'tank', 'viewport_generation': 8,
-                'screenshots': ['viewport-8.png'], 'price_text': '',
-                'ocr_title_candidates': ['Caernarvon Action X'],
-                'purchase_count_text': '1/2',
-                'requires_detail_reason': 'purchase_count_marker',
-                'price_bbox': [650, 700, 50, 30], 'disposition': 'requires_detail',
-            },
-            {
-                'source_category': 'tank', 'viewport_generation': 9,
-                'screenshots': ['viewport-9.png'], 'price_text': '$34.99',
-                'ocr_title_candidates': ['X Lion'], 'price_bbox': [800, 650, 90, 30],
-                'disposition': 'existing_catalog',
-            },
-        ],
-    )
-    status, unresolved = runner._backend_ledger_gate(state, 'tank', boundary_y=600)
-    assert status == 'backend_ledger_unresolved'
-    assert [(row['viewport_generation'], row.get('price_text')) for row in unresolved] == [
-        (7, '$29.99'), (8, ''),
-    ]
 
 
 def test_model_confirmed_alias_settles_historical_duplicate_viewports_only() -> None:
@@ -6096,22 +5596,6 @@ def test_model_confirmed_alias_settles_historical_duplicate_viewports_only() -> 
     assert neighbour['disposition'] == 'requires_detail'
 
 
-def test_unverified_category_still_limits_ledger_gate_to_current_viewport() -> None:
-    state = _verified_category_state(
-        'tank',
-        ledger_viewport_generation=9,
-        ledger_current_shop_frame={
-            'screenshot_path': 'viewport-9.png',
-            'source_category': 'tank',
-            'viewport_generation': 9,
-        },
-        backend_usd_ledger=[{
-            'source_category': 'tank', 'viewport_generation': 7,
-            'screenshots': ['viewport-7.png'], 'price_text': '$29.99',
-            'ocr_title_candidates': ['精英小队'], 'disposition': 'requires_detail',
-        }],
-    )
-    assert runner._backend_ledger_gate(state, 'tank') == ('', [])
 
 
 def test_scroll_preserves_model_viewport_control_despite_unresolved_ocr_ledger() -> None:
@@ -6201,7 +5685,7 @@ def test_clipped_title_allows_model_selected_scroll_without_resolving_or_discard
         paths = runner.artifact_paths('clipped-title-reverse')
         _prime_current_grid(paths)
         screenshot = str(runner._current_capture_path(paths))
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+        runner._write_json(runner._ocr_frame_path(paths, screenshot), {
             'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': [
                 {'text': '$49.99', 'left': 530, 'top': 930, 'width': 100, 'height': 30},
             ],
@@ -6221,26 +5705,6 @@ def test_clipped_title_allows_model_selected_scroll_without_resolving_or_discard
         assert rows[0]['ocr_title_candidates'] == []
 
 
-def test_price_fragments_remain_unresolved_but_do_not_create_product_obligations() -> None:
-    # Regression: after recording the hot cards, scrolling clipped their titles
-    # but left $2.99/$1.99 on screen. A new screenshot must not create two
-    # unidentifiable mandatory visits, nor resolve them by matching price alone.
-    rows = [{
-        'source_category': 'hot', 'screenshots': ['current.png'],
-        'viewport_generation': 3, 'price_text': price,
-        'ocr_title_candidates': [], 'ocr_title_hint': 'weak nearby label',
-        'disposition': 'requires_detail',
-    } for price in ('$2.99', '$1.99')]
-    state = _verified_category_state('hot', backend_usd_ledger=rows,
-        ledger_current_shop_frame={'screenshot_path': 'current.png',
-                                   'source_category': 'hot', 'viewport_generation': 3})
-    original = json.dumps(state, sort_keys=True)
-    assert runner._backend_ledger_gate(state, 'hot') == ('', [])
-    assert json.dumps(state, sort_keys=True) == original
-    # Identifiable unknowns still block. This is not a known-price exemption.
-    rows[0]['ocr_title_candidates'] = ['另一个同价商品']
-    status, unresolved = runner._backend_ledger_gate(state, 'hot')
-    assert status == 'backend_ledger_unresolved' and unresolved == [rows[0]]
 
 
 def test_numeric_currency_ocr_debris_cannot_become_a_product_title() -> None:
@@ -6248,7 +5712,7 @@ def test_numeric_currency_ocr_debris_cannot_become_a_product_title() -> None:
     assert runner._ledger_product_title_candidate('750') is False
     assert runner._ledger_product_title_candidate('Concept 1B') is True
     assert runner._ledger_product_title_candidate('最美好的时刻') is True
-    group, = runner._ledger_price_groups({'image_size': [1298, 1007], 'words': [
+    group, = runner._ocr_price_groups({'image_size': [1298, 1007], 'words': [
         {'text': '1063 750 ≥', 'left': 280, 'top': 610, 'width': 155, 'height': 30},
         {'text': '$16.75 $1.99', 'left': 282, 'top': 762, 'width': 153, 'height': 25},
     ]})
@@ -6328,15 +5792,10 @@ def test_model_section_boundary_scopes_ledger_without_reclassifying_next_cards(u
             'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R08C12:2',
             'reason': 'Different central section heading below completed current-section cards',
         })
-        assert result['status'] == ('backend_ledger_unresolved' if unfinished_above else 'category_completed')
+        assert result['status'] == 'category_completed'
         after = runner._load_scan_state(paths)
-        assert after['backend_usd_ledger'][0]['source_category'] == ''
-        assert after['backend_usd_ledger'][0]['category_status'] == 'pending'
-        assert after['backend_usd_ledger'][0]['pending_after_boundary'] is True
-        assert after['backend_usd_ledger'][1] == rows[1]
-        assert ('discount' in after['completed_categories']) is not unfinished_above
-        if unfinished_above:
-            assert [item['ocr_title_candidates'] for item in result['unresolved_backend_usd_ledger']] == [['本栏商品']]
+        assert after['backend_usd_ledger'] == rows
+        assert 'discount' in after['completed_categories']
 
 
 def test_section_boundary_requires_current_grid_location_and_rejects_field_leakage() -> None:
@@ -6403,7 +5862,7 @@ def test_incomplete_price_observations_do_not_block_revealing_scroll() -> None:
             words = [{'text': '待确认商品', 'left': 330, 'top': 240, 'width': 140}]
             if price:
                 words.append({'text': price, 'left': 530, 'top': 930, 'width': 100, 'height': 30})
-            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+            runner._write_json(runner._ocr_frame_path(paths, screenshot), {
                 'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': words,
             })
             runner._save_scan_state(paths, _verified_category_state('discount'))
@@ -6420,39 +5879,6 @@ def test_incomplete_price_observations_do_not_block_revealing_scroll() -> None:
         assert move.call_count == 5
 
 
-def test_latest_shop_frame_replaces_carousel_gate_without_forging_old_resolutions() -> None:
-    with tempfile.TemporaryDirectory() as tmp, \
-            patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-            patch.object(recording, 'run_already_recorded_product', return_value=False), \
-            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'known'} if kw['product_title'] == 'Brennos集装箱x15' and kw['price_text'] == '$39.99' else None):
-        paths = runner.artifact_paths('carousel-refresh')
-        state = _verified_category_state('discount', ledger_viewport_generation=4)
-        frames = [('x10', '$2.99'), ('x2', '$2.99'), ('x20', '$2.94'), ('x15', '$39.99')]
-        for index, (quantity, price) in enumerate(frames):
-            _prime_current_grid(paths, stamp=f'frame-{index}')
-            screenshot = runner._current_capture_path(paths)
-            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-                'ok': True, 'screenshot_path': screenshot, 'image_size': [2000, 1600], 'words': [
-                    {'text': 'Brennos集装箱' + quantity, 'left': 330, 'top': 240, 'width': 240},
-                    {'text': price, 'left': 530, 'top': 930, 'width': 100, 'height': 30},
-                ],
-            })
-            runner._update_backend_shop_ledger(paths, state, 'carousel-refresh', 'discount')
-            status, pending = runner._backend_ledger_gate(state, 'discount')
-            assert status == ('' if index == 3 else 'backend_ledger_unresolved')
-            assert len(pending) == (0 if index == 3 else 1)
-        assert [row['disposition'] for row in state['backend_usd_ledger']] == [
-            'requires_detail', 'requires_detail', 'requires_detail', 'existing_catalog',
-        ]
-        # An empty-price row cannot block even if supplied by a future producer.
-        state['backend_usd_ledger'].append({
-            'source_category': 'discount', 'viewport_generation': 4, 'screenshots': [screenshot],
-            'product_title': '下一商品', 'price_text': '', 'disposition': 'requires_detail',
-        })
-        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
-        # A real current-frame unknown USD card still must be handled.
-        state['backend_usd_ledger'][-1]['price_text'] = '$9.99'
-        assert runner._backend_ledger_gate(state, 'discount')[0] == 'backend_ledger_unresolved'
 
 
 def test_category_switch_never_attributes_pre_switch_frame_to_destination() -> None:
@@ -6482,7 +5908,7 @@ def test_ledger_title_pairing_ignores_neighbouring_card_reward_labels() -> None:
         {'text': '$6.99', 'left': 522, 'top': 972, 'width': 101},
         {'text': '下一行商品', 'left': 333, 'top': 1068, 'width': 171},
     ]}
-    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ledger_price_groups(frame)] == [('进阶战令', '$6.99')]
+    assert [(group['ocr_title_hint'], group['price_text']) for group in runner._ocr_price_groups(frame)] == [('进阶战令', '$6.99')]
 
 
 def test_selected_product_with_correct_model_facts_is_not_vetoed_by_ocr_title_hint() -> None:
@@ -6512,45 +5938,6 @@ def test_selected_product_with_correct_model_facts_is_not_vetoed_by_ocr_title_hi
             assert command['agent_decision']['grid_cell'] == 'R07C07'
 
 
-def test_frozen_live_style_price_groups_keep_sale_tokens_and_neighbour_cards_separate() -> None:
-    # Raw text/geometry from the cached 20261002T230727Z frame. Preserve both
-    # the real headers and the misleading body text, not an invented header.
-    frame = {'image_size': [2074, 1607], 'words': [
-        {'text': '钢铁捕食者', 'left': 333, 'top': 168, 'width': 171, 'height': 39},
-        {'text': '集装箱、金币和铁杯订阅', 'left': 885, 'top': 171, 'width': 375, 'height': 35},
-        {'text': 'Brennos集装箱 x10', 'left': 1436, 'top': 168, 'width': 302, 'height': 37},
-        {'text': '2122232425ZU', 'left': 1063, 'top': 350, 'width': 220, 'height': 60},
-        {'text': '可能包含', 'left': 1444, 'top': 752, 'width': 130, 'height': 39},
-        {'text': '$58.75', 'left': 1000, 'top': 920, 'width': 136, 'height': 44},
-        {'text': '$7.99', 'left': 1120, 'top': 922, 'width': 129, 'height': 40},
-        {'text': '$29.90', 'left': 1542, 'top': 920, 'width': 137, 'height': 44},
-        {'text': '-$27.99', 'left': 1658, 'top': 924, 'width': 149, 'height': 36},
-    ]}
-    groups = runner._ledger_price_groups(frame)
-    assert len(groups) == 2
-    assert [group['price_text'] for group in groups] == ['$7.99', '$27.99']
-    assert [[token['price_text'] for token in group['usd_tokens']] for group in groups] == [
-        ['$58.75', '$7.99'], ['$29.90', '$27.99'],
-    ]
-    assert groups[0]['bbox'] != groups[1]['bbox']
-    assert [group['ocr_title_candidates'] for group in groups] == [
-        ['集装箱、金币和铁杯订阅'], ['Brennos集装箱 x10'],
-    ]
-    # Test the full producer->known and producer->committed paths. A catalog
-    # name coinciding with OCR body text must never settle either USD group.
-    rows = [dict(group, source_category='discount', disposition='requires_detail') for group in groups]
-    with patch.object(recording, 'run_already_recorded_product', return_value=False), \
-            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'body'} if kw['product_title'] in {'可能包含', '2122232425ZU'} else None):
-        assert all(runner._private_known_ledger_match('fixture', 'discount', row) == ('', '') for row in rows)
-    state = {'backend_usd_ledger': rows}
-    runner._reconcile_committed_ledger_facts(state, 'discount', [('可能包含', '$27.99'), ('2122232425ZU', '$7.99')])
-    assert all(row['disposition'] == 'requires_detail' for row in rows)
-    with patch.object(recording, 'run_already_recorded_product', return_value=False), \
-            patch.object(recording, 'find_existing_product', side_effect=lambda **kw: {'sku': 'subscription'} if (kw['product_title'], kw['price_text']) == ('集装箱、金币和铁杯订阅', '$7.99') else None):
-        assert runner._private_known_ledger_match('fixture', 'discount', rows[0]) == ('existing_catalog', '集装箱、金币和铁杯订阅')
-        assert runner._private_known_ledger_match('fixture', 'discount', rows[1]) == ('', '')
-    runner._reconcile_committed_ledger_facts(state, 'discount', [('集装箱、金币和铁杯订阅', '$7.99')])
-    assert [row['disposition'] for row in rows] == ['recorded', 'requires_detail']
 
 
 def test_ledger_header_candidates_do_not_cross_previous_price_row_or_ambiguous_header() -> None:
@@ -6561,74 +5948,11 @@ def test_ledger_header_candidates_do_not_cross_previous_price_row_or_ambiguous_h
         {'text': '商品内容说明', 'left': 400, 'top': 1000, 'width': 160},
         {'text': '$7.99', 'left': 500, 'top': 1200, 'width': 80, 'height': 30},
     ]}
-    assert [g['ocr_title_candidates'] for g in runner._ledger_price_groups(frame)] == [['上一商品标题'], ['下一商品标题']]
+    assert [g['ocr_title_candidates'] for g in runner._ocr_price_groups(frame)] == [['上一商品标题'], ['下一商品标题']]
     frame['words'].append({'text': '另一候选标题', 'left': 600, 'top': 660, 'width': 160})
-    assert runner._ledger_price_groups(frame)[1]['ocr_title_candidates'] == []
+    assert runner._ocr_price_groups(frame)[1]['ocr_title_candidates'] == []
 
 
-def test_lone_usd_group_keeps_its_header_among_non_usd_neighbours() -> None:
-    # Frozen 20261003T000821Z raw OCR: USD count is not card count. The
-    # adjacent headers belong to cards priced in shards and gold, not USD.
-    words = [
-        {'text': '进阶战令', 'left': 330, 'top': 220, 'width': 139, 'height': 40},
-        {'text': '“花费碎片！”抽奖', 'left': 895, 'top': 221, 'width': 267, 'height': 38},
-        {'text': 'KJPZ Tll Jager抽奖', 'left': 1436, 'top': 222, 'width': 305, 'height': 38},
-        {'text': '$6.99', 'left': 522, 'top': 972, 'width': 101, 'height': 44},
-        {'text': '钢铁捕食者', 'left': 333, 'top': 1068, 'width': 171, 'height': 39},
-    ]
-    frame = {'image_size': [2074, 1607], 'words': words}
-    group, = runner._ledger_price_groups(frame)
-    assert group['ocr_title_candidates'] == ['进阶战令']
-    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-            patch.object(recording, 'find_existing_product', return_value=None), \
-            patch.object(recording, 'run_already_recorded_product', return_value=False) as recorded:
-        paths = runner.artifact_paths('mixed-currency-header')
-        _prime_current_grid(paths, stamp='20261003T000821Z')
-        screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-            **frame, 'ok': True, 'screenshot_path': screenshot,
-        })
-        state = _verified_category_state('discount')
-        runner._update_backend_shop_ledger(paths, state, 'mixed-currency-header', 'discount')
-        row, = state['backend_usd_ledger']
-        state['active_ledger_product'] = {
-            'source_category': 'discount', 'evidence_id': row['evidence_id'],
-            'observation_id': row['observation_id'],
-            'declared_product_title': '钢铁捕食者', 'declared_price_text': '$6.99',
-        }
-        runner._save_scan_state(paths, state)
-        outcome = runner.recording_product_tool_result({
-            'run_id': 'mixed-currency-header', 'recorded': True,
-            'product_title': '进阶战令', 'confirmed_price_text': '$6.99', 'source_category': 'discount',
-        })
-        assert outcome['recorded'] is True
-        assert outcome['terminal'] is False
-        assert outcome['status'] == 'product_recorded_declaration_mismatch'
-        assert '钢铁捕食者' in outcome['reason'] and '进阶战令' in outcome['reason']
-        assert '$6.99' in outcome['reason']
-        assert 'do not resubmit' in outcome['recovery_hint']
-        assert 'Close the recorded detail using ordinary coordinate_click' in outcome['recovery_hint']
-        assert 'Continue this turn' in outcome['recovery_hint']
-        assert 'ocr_title_candidates' not in outcome['reason']
-        assert 'grid_cell' not in outcome['reason']
-        state = runner._load_scan_state(paths)
-        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
-        assert state['backend_usd_ledger'][0]['confirmed_product_title'] == '进阶战令'
-        # No declared-title override: only the independent exact raw header +
-        # committed detail fact resolved it. A fresh frame reuses those facts.
-        assert state['active_ledger_product']['reconciliation_mismatch'] is True
-        recorded.side_effect = lambda run_id, **kw: (kw['product_title'], kw['price_text']) == ('进阶战令', '$6.99')
-        _prime_current_grid(paths, stamp='20261003T000858Z')
-        screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-            **frame, 'ok': True, 'screenshot_path': screenshot,
-        })
-        runner._update_backend_shop_ledger(paths, state, 'mixed-currency-header', 'discount')
-        assert len(state['backend_usd_ledger']) == 2
-        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
-    # Two competing headers in the actual price column must stay ambiguous.
-    words.append({'text': '另一候选标题', 'left': 630, 'top': 225, 'width': 150, 'height': 38})
-    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
 
 
 def test_recording_feedback_distinguishes_contradictions_from_missing_entry_price_and_family_label() -> None:
@@ -6678,37 +6002,9 @@ def test_lone_usd_ambiguous_first_row_never_falls_through_to_body_text() -> None
         {'text': '可能包含', 'left': 950, 'top': 800, 'width': 100},
         {'text': '$7.99', 'left': 970, 'top': 1000, 'width': 100, 'height': 30},
     ]}
-    assert runner._ledger_price_groups(frame)[0]['ocr_title_candidates'] == []
+    assert runner._ocr_price_groups(frame)[0]['ocr_title_candidates'] == []
 
 
-def test_hot_section_heading_never_reopens_recorded_product_obligations() -> None:
-    # Real raw coordinates from 20261002T234654Z: the center section heading
-    # precedes the product's header in the same price column.
-    words = [
-        {'text': '当红爆款', 'left': 1063, 'top': 172, 'width': 255, 'height': 64},
-        {'text': '优选礼包', 'left': 883, 'top': 270, 'width': 142, 'height': 43},
-        {'text': '独家特供', 'left': 1435, 'top': 272, 'width': 142, 'height': 40},
-        {'text': '$10.00  $2.99', 'left': 1000, 'top': 1025, 'width': 248, 'height': 42},
-        {'text': '$13.40  $1.99', 'left': 1552, 'top': 1024, 'width': 248, 'height': 42},
-    ]
-    groups = runner._ledger_price_groups({'image_size': [2074, 1607], 'words': words})
-    assert {g['price_text']: g['ocr_title_candidates'] for g in groups} == {
-        '$2.99': ['优选礼包'], '$1.99': ['独家特供'],
-    }
-    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-            patch.object(recording, 'run_already_recorded_product', side_effect=lambda run_id, **kw: kw['product_title'] in {'优选礼包', '独家特供'}), \
-            patch.object(recording, 'find_existing_product', return_value=None):
-        paths = runner.artifact_paths('hot-header-refresh')
-        state = _verified_category_state('hot')
-        for stamp in ('20261002T234654Z', '20261002T234726Z'):
-            _prime_current_grid(paths, stamp=stamp)
-            screenshot = runner._current_capture_path(paths)
-            runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-                'ok': True, 'screenshot_path': screenshot, 'image_size': [2074, 1607], 'words': words,
-            })
-            runner._update_backend_shop_ledger(paths, state, 'hot-header-refresh', 'hot')
-            assert runner._backend_ledger_gate(state, 'hot') == ('', [])
-        assert len(state['backend_usd_ledger']) == 4
 
 
 def test_existing_product_lookup_rejects_ambiguous_skus_and_other_category() -> None:
@@ -6944,50 +6240,8 @@ def test_committed_exact_fact_reconciles_only_matching_historical_evidence() -> 
         assert state['active_ledger_product']['reconciliation_mismatch'] is True
 
 
-def test_exact_private_record_match_resolves_fresh_same_viewport_evidence() -> None:
-    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-            patch.object(recording, 'run_already_recorded_product', return_value=True), \
-            patch.object(recording, 'find_existing_product', return_value=None):
-        paths = runner.artifact_paths('signature-recapture')
-        first = paths['store_scans'] / 'raw_observation_first.png'
-        second = paths['store_scans'] / 'raw_observation_second.png'
-        first.parent.mkdir(parents=True, exist_ok=True)
-        first.write_bytes(b'first')
-        second.write_bytes(b'second')
-        words = [{'text': '精确已录商品', 'left': 330, 'top': 240, 'width': 140}, {'text': '$7.99', 'left': 530, 'top': 930, 'width': 80}]
-        runner._write_json(runner._ledger_frame_path(paths, str(first)), {'ok': True, 'screenshot_path': str(first), 'image_size': [2074, 1607], 'words': words})
-        runner._write_json(runner._ledger_frame_path(paths, str(second)), {'ok': True, 'screenshot_path': str(second), 'image_size': [2074, 1607], 'words': words})
-        state = _verified_category_state('discount')
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
-        runner._update_backend_shop_ledger(paths, state, 'signature-recapture', 'discount')
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
-        runner._update_backend_shop_ledger(paths, state, 'signature-recapture', 'discount')
-        assert len(state['backend_usd_ledger']) == 2
-        assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded', 'recorded']
-        assert state['backend_usd_ledger'][0]['evidence_id'] != state['backend_usd_ledger'][1]['evidence_id']
 
 
-def test_geometry_and_price_do_not_resolve_new_viewport_evidence_after_scroll() -> None:
-    with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)), \
-            patch.object(recording, 'run_already_recorded_product', return_value=False), \
-            patch.object(recording, 'find_existing_product', return_value=None):
-        paths = runner.artifact_paths('signature-scroll')
-        first = paths['store_scans'] / 'raw_observation_first.png'
-        second = paths['store_scans'] / 'raw_observation_second.png'
-        first.parent.mkdir(parents=True, exist_ok=True)
-        first.write_bytes(b'first')
-        second.write_bytes(b'second')
-        words = [{'text': '未知商品', 'left': 330, 'top': 240, 'width': 140}, {'text': '$7.99', 'left': 530, 'top': 930, 'width': 80}]
-        runner._write_json(runner._ledger_frame_path(paths, str(first)), {'ok': True, 'screenshot_path': str(first), 'image_size': [2074, 1607], 'words': words})
-        runner._write_json(runner._ledger_frame_path(paths, str(second)), {'ok': True, 'screenshot_path': str(second), 'image_size': [2074, 1607], 'words': words})
-        state = _verified_category_state('discount')
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
-        runner._update_backend_shop_ledger(paths, state, 'signature-scroll', 'discount')
-        state['backend_usd_ledger'][0]['disposition'] = 'recorded'
-        runner._advance_ledger_viewport_generation(state)
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
-        runner._update_backend_shop_ledger(paths, state, 'signature-scroll', 'discount')
-        assert [row['disposition'] for row in state['backend_usd_ledger']] == ['recorded', 'requires_detail']
 
 
 def test_run_recorded_lookup_includes_exact_family_member_within_category() -> None:
@@ -7472,7 +6726,7 @@ def test_push_usd_close_is_blocked_until_same_frame_recorded() -> None:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_capture_backend_ledger_frame', return_value={
+            patch.object(runner, '_capture_private_ocr_frame', return_value={
                 'ok': True,
                 'screenshot_path': str(root / 'placeholder.png'),
                 'image_size': [2000, 1600],
@@ -7512,89 +6766,10 @@ def test_push_usd_close_is_blocked_until_same_frame_recorded() -> None:
             assert runner._unrecorded_push_usd_observation(paths, state) == {}
 
 
-def test_generic_card_body_label_never_becomes_blocking_title_candidate() -> None:
-    frame = {'image_size': [1298, 1007], 'words': [
-        {'text': '可能包含：', 'left': 260, 'top': 325, 'width': 135, 'height': 25},
-        {'text': '$11.10', 'left': 282, 'top': 432, 'width': 76, 'height': 25},
-        {'text': '$9.99', 'left': 371, 'top': 432, 'width': 64, 'height': 25},
-    ]}
-    group, = runner._ledger_price_groups(frame)
-    assert group['price_text'] == '$9.99'
-    assert group['ocr_title_candidates'] == []
-    state = _verified_category_state('discount', backend_usd_ledger=[{
-        **group, 'source_category': 'discount', 'disposition': 'requires_detail',
-        'screenshots': ['current.png'], 'viewport_generation': 3,
-    }], ledger_current_shop_frame={
-        'screenshot_path': 'current.png', 'source_category': 'discount', 'viewport_generation': 3,
-    }, ledger_viewport_generation=3)
-    assert runner._backend_ledger_gate(state, 'discount') == ('', [])
 
 
-def test_model_confirmed_raw_alias_resolves_same_product_in_later_viewport(tmp_path: Path) -> None:
-    with (
-        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
-        patch.object(recording, 'run_already_recorded_product', return_value=False),
-        patch.object(recording, 'find_existing_product', return_value=None),
-    ):
-        paths = runner.artifact_paths('model-confirmed-alias')
-        first = paths['store_scans'] / 'raw_observation_first.png'
-        second = paths['store_scans'] / 'raw_observation_second.png'
-        first.parent.mkdir(parents=True, exist_ok=True)
-        first.write_bytes(b'first')
-        second.write_bytes(b'second')
-        words = [
-            {'text': 'w Vlll Kampfpanzer O7 RH', 'left': 690, 'top': 290, 'width': 420, 'height': 42},
-            {'text': '$87.28', 'left': 798, 'top': 730, 'width': 78, 'height': 28},
-            {'text': '$8.99', 'left': 889, 'top': 730, 'width': 65, 'height': 28},
-        ]
-        for screenshot in (first, second):
-            runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
-                'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1298, 1007], 'words': words,
-            })
-        state = _verified_category_state('discount')
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(first)})
-        runner._update_backend_shop_ledger(paths, state, 'model-confirmed-alias', 'discount')
-        first_row = state['backend_usd_ledger'][0]
-        assert first_row['disposition'] == 'requires_detail'
-        assert runner._resolve_bound_ledger_evidence(state, {
-            'source_category': 'discount', 'evidence_id': first_row['evidence_id'],
-            'observation_id': first_row['observation_id'],
-        }, 'existing_catalog', confirmed_title='VIII Kampfpanzer 07 RH', confirmed_price_text='$8.99')
-        assert first_row['resolution_source'] == 'model_confirmed_selection'
-
-        runner._advance_ledger_viewport_generation(state)
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(second)})
-        runner._update_backend_shop_ledger(paths, state, 'model-confirmed-alias', 'discount')
-        second_row = state['backend_usd_ledger'][-1]
-        assert second_row['viewport_generation'] == 1
-        assert second_row['disposition'] == 'existing_catalog'
-        assert second_row['confirmed_product_title'] == 'VIII Kampfpanzer 07 RH'
-        assert runner._backend_ledger_gate(state, 'discount') == ('', [])
 
 
-def test_model_confirmed_alias_never_resolves_ambiguous_or_different_raw_title() -> None:
-    base = {
-        'source_category': 'discount', 'price_text': '$8.99',
-        'ocr_title_candidates': ['w Vlll Kampfpanzer O7 RH'],
-        'disposition': 'existing_catalog', 'resolution_source': 'model_confirmed_selection',
-        'confirmed_price_text': '$8.99',
-    }
-    target = {
-        'source_category': 'discount', 'price_text': '$8.99',
-        'ocr_title_candidates': ['w Vlll Kampfpanzer O7 RH'], 'disposition': 'requires_detail',
-    }
-    ambiguous = {'backend_usd_ledger': [
-        {**base, 'confirmed_product_title': 'VIII Kampfpanzer 07 RH'},
-        {**base, 'confirmed_product_title': 'Another Product'},
-        target,
-    ]}
-    assert runner._model_confirmed_ledger_alias_match(ambiguous, 'discount', target) == ('', '')
-    distinct = {'backend_usd_ledger': [
-        {**base, 'confirmed_product_title': 'VIII Kampfpanzer 07 RH'},
-        {**target, 'ocr_title_candidates': ['A genuinely different product']},
-    ]}
-    assert runner._model_confirmed_ledger_alias_match(
-        distinct, 'discount', distinct['backend_usd_ledger'][-1]) == ('', '')
 
 
 def test_purchase_count_marker_creates_concept_1b_detail_obligation_without_usd() -> None:
@@ -7608,36 +6783,13 @@ def test_purchase_count_marker_creates_concept_1b_detail_obligation_without_usd(
         {'text': '7 500', 'left': 655, 'top': 573, 'width': 93, 'height': 33},
         {'text': '16500', 'left': 995, 'top': 576, 'width': 93, 'height': 27},
     ]}
-    group, = runner._ledger_price_groups(frame)
+    group, = runner._ocr_price_groups(frame)
     assert group['ocr_title_candidates'] == ['W X Concept 1B']
     assert group['purchase_count_text'] == '1/2'
     assert group['requires_detail_reason'] == 'purchase_count_marker'
     assert group['price_text'] == '' and group['usd_tokens'] == []
 
 
-def test_card_countdown_ocr_binds_to_same_strv_card_without_creating_a_gate() -> None:
-    frame = {'image_size': [1298, 1007], 'words': [
-        {'text': 'Strv K集装箱 x1', 'left': 580, 'top': 131, 'width': 190, 'height': 28},
-        {'text': '1/3', 'left': 555, 'top': 169, 'width': 56, 'height': 30},
-        {'text': '①9时', 'left': 555, 'top': 467, 'width': 65, 'height': 28},
-        {'text': '$0.99', 'left': 673, 'top': 610, 'width': 62, 'height': 25},
-        # A navigation/header duration cannot bind to the product card.
-        {'text': '0天', 'left': 805, 'top': 55, 'width': 48, 'height': 24},
-    ]}
-    group, = runner._ledger_price_groups(frame)
-    assert group['remaining_delist_time'] == '9时'
-    assert group['remaining_delist_bbox'] == [555.0, 467.0, 65.0, 28.0]
-    assert group['purchase_count_text'] == '1/3'
-    state = {
-        'ledger_current_shop_frame': {
-            'screenshot_path': 'same.png', 'source_category': 'discount', 'viewport_generation': 0,
-        },
-        'backend_usd_ledger': [{
-            **group, 'source_category': 'discount', 'viewport_generation': 0,
-            'screenshots': ['same.png'], 'disposition': 'existing_catalog',
-        }],
-    }
-    assert runner._backend_ledger_gate(state, 'discount') == ('', [])
 
 
 def test_countdown_without_price_or_purchase_marker_creates_no_ledger_product() -> None:
@@ -7645,7 +6797,7 @@ def test_countdown_without_price_or_purchase_marker_creates_no_ledger_product() 
         {'text': '普通金币商品', 'left': 580, 'top': 131, 'width': 190, 'height': 28},
         {'text': '2天', 'left': 555, 'top': 467, 'width': 65, 'height': 28},
     ]}
-    assert runner._ledger_price_groups(frame) == []
+    assert runner._ocr_price_groups(frame) == []
 
 
 def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -> None:
@@ -7659,7 +6811,7 @@ def test_secondary_purchase_marker_ocr_recovers_split_fraction(tmp_path: Path) -
         {'text': '1', 'left': 87, 'top': 88, 'width': 63, 'height': 80, 'confidence': 99},
         {'text': '/6', 'left': 149, 'top': 77, 'width': 148, 'height': 101, 'confidence': 95},
     ])
-    with patch.object(runner, '_CATALOG_LEDGER_OCR', fake_ocr):
+    with patch.object(runner, '_CATALOG_SCREEN_OCR', fake_ocr):
         words = runner._augment_purchase_marker_ocr(str(image_path), [
             {'text': '6', 'left': 213, 'top': 563, 'width': 17, 'height': 19},
         ], [1298, 1007])
@@ -7676,38 +6828,13 @@ def test_hero_purchase_marker_above_title_marks_usd_group() -> None:
         {'text': '$79.84', 'left': 618, 'top': 641, 'width': 85, 'height': 27},
         {'text': '$64.99', 'left': 703, 'top': 641, 'width': 85, 'height': 27},
     ]}
-    group, = runner._ledger_price_groups(frame)
+    group, = runner._ocr_price_groups(frame)
     assert group['ocr_title_candidates'] == ['Ambassador高级集装箱 x20']
     assert group['price_text'] == '$64.99'
     assert group['purchase_count_text'] == '1/6'
     assert group['requires_detail_reason'] == 'purchase_count_marker'
 
 
-def test_purchase_count_marker_overrides_existing_catalog_skip(tmp_path: Path) -> None:
-    with (
-        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
-        patch.object(recording, 'run_already_recorded_product', return_value=False),
-        patch.object(recording, 'find_existing_product', return_value={
-            'sku': 'concept', 'name': 'W X Concept 1B', 'category': 'tank', 'usd_price': 34.99,
-        }),
-    ):
-        paths = runner.artifact_paths('purchase-marker-existing')
-        _prime_current_grid(paths)
-        screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-            'ok': True, 'screenshot_path': screenshot, 'image_size': [1298, 1007], 'words': [
-                {'text': 'W X Concept 1B', 'left': 936, 'top': 106, 'width': 178, 'height': 26},
-                {'text': '1/2', 'left': 899, 'top': 141, 'width': 56, 'height': 30},
-                {'text': '$34.99', 'left': 995, 'top': 576, 'width': 93, 'height': 27},
-            ],
-        })
-        state = _verified_category_state('tank')
-        runner._update_backend_shop_ledger(paths, state, 'purchase-marker-existing', 'tank')
-        row, = state['backend_usd_ledger']
-        assert row['price_text'] == '$34.99'
-        assert row['purchase_count_text'] == '1/2'
-        assert row['disposition'] == 'requires_detail'
-        assert runner._backend_ledger_gate(state, 'tank') == ('backend_ledger_unresolved', [row])
 
 
 def test_purchase_count_marker_does_not_reopen_exact_family_member_recorded_this_run(tmp_path: Path) -> None:
@@ -7722,7 +6849,7 @@ def test_purchase_count_marker_does_not_reopen_exact_family_member_recorded_this
         paths = runner.artifact_paths('purchase-marker-family-member-recorded')
         _prime_current_grid(paths)
         screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+        runner._write_json(runner._ocr_frame_path(paths, screenshot), {
             'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1335, 992], 'words': [
                 {'text': 'Obj. 777 II集装箱 x11', 'left': 595, 'top': 510, 'width': 270, 'height': 28},
                 {'text': '3/3', 'left': 595, 'top': 548, 'width': 56, 'height': 30},
@@ -7763,7 +6890,7 @@ def test_purchase_count_marker_does_not_reopen_same_run_member_repeated_under_an
         paths = runner.artifact_paths('purchase-marker-cross-category-recorded')
         _prime_current_grid(paths)
         screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
+        runner._write_json(runner._ocr_frame_path(paths, screenshot), {
             'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1335, 992], 'words': [
                 {'text': 'Obj. 777 II集装箱 x1', 'left': 600, 'top': 580, 'width': 260, 'height': 28},
                 {'text': '1/3', 'left': 600, 'top': 615, 'width': 56, 'height': 30},
@@ -7783,111 +6910,10 @@ def test_purchase_count_marker_does_not_reopen_same_run_member_repeated_under_an
         move.assert_not_called()
 
 
-def test_marker_card_without_usd_blocks_forward_progress_but_unmarked_title_does_not() -> None:
-    current = {'screenshot_path': 'current.png', 'source_category': 'tank', 'viewport_generation': 4}
-    marker = {
-        'source_category': 'tank', 'viewport_generation': 4, 'screenshots': ['current.png'],
-        'price_text': '', 'ocr_title_candidates': ['W X Concept 1B'],
-        'purchase_count_text': '2/2', 'requires_detail_reason': 'purchase_count_marker',
-        'disposition': 'requires_detail',
-    }
-    unmarked = {
-        'source_category': 'tank', 'viewport_generation': 4, 'screenshots': ['current.png'],
-        'price_text': '', 'ocr_title_candidates': ['W IX WZ-114'], 'disposition': 'requires_detail',
-    }
-    state = _verified_category_state(
-        'tank', backend_usd_ledger=[marker, unmarked], ledger_current_shop_frame=current,
-        ledger_viewport_generation=4,
-    )
-    assert runner._backend_ledger_gate(state, 'tank') == ('backend_ledger_unresolved', [marker])
 
 
-def test_open_product_detail_allows_empty_price_only_for_bound_purchase_marker(tmp_path: Path) -> None:
-    calls = []
-    with (
-        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
-        patch.object(runner, '_grid_cell_raw_point', return_value=[1020.0, 300.0]),
-        patch.object(runner, '_observe_current_page', lambda paths: _post_action_capture(paths, page_type='product_detail_page')),
-        patch.object(runner, '_run_windows_store_page_action',
-                     lambda _paths, _command: calls.append('clicked') or SimpleNamespace(
-                         returncode=0, stdout='{"executed": true}', stderr='')),
-    ):
-        paths = runner.artifact_paths('purchase-marker-open')
-        _prime_current_grid(paths)
-        screenshot = runner._current_capture_path(paths)
-        runner._write_json(runner._ledger_frame_path(paths, screenshot), {
-            'ok': True, 'screenshot_path': screenshot, 'image_size': [1298, 1007], 'words': [
-                {'text': 'W X Concept 1B', 'left': 936, 'top': 106, 'width': 178, 'height': 26},
-                {'text': '1/2', 'left': 899, 'top': 141, 'width': 56, 'height': 30},
-            ],
-        })
-        runner._save_scan_state(paths, _verified_category_state('tank'))
-        result = _run_catalog_action('open_product_detail', {
-            'run_id': 'purchase-marker-open', 'grid_cell': 'R05C19',
-            'product_title': 'Concept 1B', 'price_text': '',
-        })
-        assert result['status'] == 'store_page_action_executed'
-        assert calls == ['clicked']
-        active = runner._load_scan_state(paths)['active_ledger_product']
-        assert active['requires_detail_reason'] == 'purchase_count_marker'
-        assert active['purchase_count_text'] == '1/2'
-        saved_state = runner._load_scan_state(paths)
-        resolved = next(row for row in saved_state['backend_usd_ledger']
-                        if row.get('evidence_id') == active.get('evidence_id')
-                        and row.get('observation_id') == active.get('observation_id'))
-        assert resolved['disposition'] == 'detail_opened'
-        verified, = saved_state['verified_purchase_marker_families']
-        assert verified['source_category'] == 'tank'
-        assert verified['family_key'] == 'concept1b'
-        assert verified['model_confirmed_title'] == 'Concept 1B'
-        _, unresolved = runner._backend_ledger_gate(saved_state, 'tank')
-        assert all(row.get('observation_id') != resolved.get('observation_id') for row in unresolved)
-
-        _prime_current_grid(paths, stamp='20260908T120001Z')
-        rejected = _run_catalog_action('open_product_detail', {
-            'run_id': 'purchase-marker-open', 'grid_cell': 'R05C08',
-            'product_title': 'W IX WZ-114', 'price_text': '',
-        })
-        assert rejected['status'] == 'open_product_detail_requires_visible_usd'
-        assert rejected['executed'] is False
-        assert rejected['terminal'] is False
-        assert calls == ['clicked']
 
 
-def test_verified_purchase_marker_family_does_not_reopen_after_carousel_refresh(tmp_path: Path) -> None:
-    with (
-        patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts'),
-        patch.object(recording, 'run_already_recorded_product', return_value=False),
-        patch.object(recording, 'find_existing_product', return_value=None),
-    ):
-        paths = runner.artifact_paths('purchase-marker-carousel')
-        screenshot = paths['store_scans'] / 'raw_observation_carousel.png'
-        screenshot.parent.mkdir(parents=True, exist_ok=True)
-        screenshot.write_bytes(b'carousel')
-        runner._write_json(paths['page_fact'], {'screenshot_path': str(screenshot)})
-        runner._write_json(runner._ledger_frame_path(paths, str(screenshot)), {
-            'ok': True, 'screenshot_path': str(screenshot), 'image_size': [1298, 1007], 'words': [
-                {'text': 'Ambassador集装箱 x5', 'left': 247, 'top': 104, 'width': 220, 'height': 27},
-                {'text': '1/3', 'left': 203, 'top': 141, 'width': 56, 'height': 30},
-                {'text': 'Ambassador高级集装箱 x7', 'left': 592, 'top': 104, 'width': 260, 'height': 29},
-                {'text': '3/6', 'left': 548, 'top': 141, 'width': 56, 'height': 30},
-            ],
-        })
-        state = _verified_category_state('discount', verified_purchase_marker_families=[{
-            'source_category': 'discount', 'family_key': 'ambassador集装箱',
-            'model_confirmed_title': 'Ambassador集装箱 x1',
-        }])
-        runner._update_backend_shop_ledger(paths, state, 'purchase-marker-carousel', 'discount')
-        rows = state['backend_usd_ledger']
-        ordinary = next(row for row in rows if row['ocr_title_candidates'] == ['Ambassador集装箱 x5'])
-        premium = next(row for row in rows if row['ocr_title_candidates'] == ['Ambassador高级集装箱 x7'])
-        assert ordinary['disposition'] == 'detail_opened'
-        assert ordinary['resolution_source'] == 'prior_model_confirmed_marker_family_open'
-        assert premium['disposition'] == 'requires_detail'
-        assert runner._backend_ledger_gate(state, 'discount') == ('backend_ledger_unresolved', [premium])
-        assert runner._bind_open_to_ledger_evidence(paths, state, 'discount', {
-            'product_title': 'Ambassador集装箱 x5', 'price_text': '', 'grid_cell': 'R05C05',
-        }) == {}
 
 
 @pytest.mark.parametrize('ocr_title', [
@@ -7959,32 +6985,6 @@ def test_purchase_marker_binding_outranks_split_price_evidence(tmp_path: Path) -
         assert binding['purchase_count_text'] == '2/2'
 
 
-def test_visual_purchase_badge_blocks_discount_completion_when_fraction_ocr_fails(tmp_path: Path) -> None:
-    frame = {
-        'ok': True,
-        'image_size': [1298, 1007],
-        'words': [
-            {'text': '恶意保险箱的恶意钥匙', 'left': 898, 'top': 634, 'width': 217, 'height': 27},
-            {'text': '__purchase_count_badge__', 'left': 894, 'top': 668, 'width': 28, 'height': 40,
-             'source': 'purchase_count_badge_visual'},
-        ],
-    }
-    groups = runner._ledger_price_groups(frame)
-    marker, = [group for group in groups if group.get('requires_detail_reason') == 'purchase_count_marker']
-    assert marker['ocr_title_candidates'] == ['恶意保险箱的恶意钥匙']
-    assert marker['purchase_count_text'] == 'badge_detected'
-    state = _verified_category_state(
-        'discount', ledger_viewport_generation=5,
-        ledger_current_shop_frame={'screenshot_path': 'discount.png', 'source_category': 'discount',
-                                   'viewport_generation': 5},
-        backend_usd_ledger=[{
-            **marker, 'source_category': 'discount', 'viewport_generation': 5,
-            'screenshots': ['discount.png'], 'disposition': 'requires_detail',
-        }],
-    )
-    status, unresolved = runner._backend_ledger_gate(state, 'discount')
-    assert status == 'backend_ledger_unresolved'
-    assert unresolved[0]['ocr_title_candidates'] == ['恶意保险箱的恶意钥匙']
 
 
 def test_category_completion_requires_direct_next_rail_click(tmp_path: Path) -> None:
@@ -8027,7 +7027,7 @@ def test_required_next_rail_is_not_cleared_without_matching_central_heading(tmp_
         patch.object(runner, '_execute_desktop_step', return_value=fake_step),
         patch.object(runner, '_capture_grid_failure', return_value=''),
         patch.object(runner, '_save_catalog_capture'),
-        patch.object(runner, '_capture_backend_ledger_frame', return_value={
+        patch.object(runner, '_capture_private_ocr_frame', return_value={
             'ok': True, 'image_size': [1298, 1007],
             'words': [{'text': '社区俱乐部', 'left': 700, 'top': 90, 'width': 180, 'height': 42}],
         }),
@@ -8109,7 +7109,7 @@ def test_first_category_click_requires_matching_central_heading_before_binding(
         patch.object(runner, '_execute_desktop_step', return_value=fake_step),
         patch.object(runner, '_capture_grid_failure', return_value=''),
         patch.object(runner, '_save_catalog_capture'),
-        patch.object(runner, '_capture_backend_ledger_frame', return_value={
+        patch.object(runner, '_capture_private_ocr_frame', return_value={
             'ok': True, 'image_size': [1298, 1007],
             'words': [{'text': '优惠', 'left': 700, 'top': 90, 'width': 88, 'height': 48}],
         }),

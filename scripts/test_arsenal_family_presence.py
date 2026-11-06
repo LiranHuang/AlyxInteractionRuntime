@@ -61,11 +61,8 @@ def _brennos_rows(*, missing_x5: bool = True, category: str = 'container', serie
 def test_legacy_x5_hydrates_then_preserves_all_explicit_series_siblings() -> None:
     with isolated_catalog_state():
         rows = _brennos_rows()
-        catalog._write_json(catalog.SHOP_FRONT_PATH, {'version': 1, 'products': rows, 'entries': []})
-        result = recording.apply_recorded_run('legacy-brennos', scanned_categories=['container'], observed_existing_skus=['brennos-5'])
-        assert result['ok'], result
-        saved = json.loads(catalog.SHOP_FRONT_PATH.read_text(encoding='utf-8'))
-        saved_rows = {row['sku']: row for row in saved['products']}
+        hydrated = recording._hydrate_legacy_family_metadata(rows)
+        saved_rows = {row['sku']: row for row in hydrated}
         assert set(saved_rows) == {row['sku'] for row in rows}
         assert saved_rows['brennos-5']['series_key'] == 'brennos集装箱系列'
         assert saved_rows['brennos-5']['family_key'] == 'brennos-family'

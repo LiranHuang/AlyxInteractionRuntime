@@ -1176,21 +1176,6 @@ def _merge_existing_delist_timer(existing: dict[str, Any], incoming: dict[str, A
     return row
 
 
-def _refresh_observed_existing_product(product: dict[str, Any], *, now_iso: str) -> dict[str, Any]:
-    # A known-card skip is only presence evidence.  It cannot extend or erase
-    # a still-valid detail countdown.  A stale already-expired timer, however,
-    # is contradicted by this positive observation and becomes an explicit
-    # empty placeholder until a later detail recording supplies a new timer.
-    row = dict(product)
-    row['status'] = 'available'
-    row['updated_at'] = now_iso
-    row['last_observed_existing_at'] = now_iso
-    observed_at = _recorded_at_base(now_iso) or beijing_now()
-    if _is_expired_at(row.get('expires_at'), now=observed_at):
-        row.pop('expires_at', None)
-        row.pop('expired_at', None)
-        row['remaining_delist_time'] = ''
-    return row
 
 
 def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1212,70 +1197,10 @@ def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -
     return deduped, removed_skus
 
 
-def _passive_delist_timer_by_identity(
-    observations: list[dict[str, Any]] | None,
-) -> dict[tuple[str, str, float], dict[str, str]]:
-    """Normalize OCR-ledger timers without letting them establish presence."""
-    timers: dict[tuple[str, str, float], dict[str, str]] = {}
-    for item in observations or []:
-        if not isinstance(item, dict) or item.get('source') != 'backend_ocr_ledger':
-            continue
-        category = _source_category(item.get('source_category'))
-        title = str(item.get('product_title') or '').strip()
-        price = _price_fact(item.get('price_text'))
-        remaining = str(item.get('remaining_delist_time') or '').strip()
-        observed_at = _recorded_at_base(item.get('observed_at'))
-        expires_at = _expires_at_from_delist_text(remaining, now=observed_at) if observed_at else ''
-        if category not in TARGET_SOURCE_CATEGORIES or not title or price is None or not expires_at:
-            continue
-        key = (category, _normalize_title(title), round(float(price.get('usd_price') or 0), 2))
-        candidate = {
-            'remaining_delist_time': remaining,
-            'expires_at': expires_at,
-            'observed_at': observed_at.isoformat(timespec='seconds'),
-        }
-        current = timers.get(key)
-        if current is None or candidate['observed_at'] < current['observed_at']:
-            timers[key] = candidate
-    return timers
-
-
-def _apply_passive_delist_timers(
-    products: list[dict[str, Any]],
-    timers: dict[tuple[str, str, float], dict[str, str]],
-) -> list[str]:
-    """Overlay timers on exact products and their already-owned family only."""
-    updated: set[str] = set()
-    for identity, timer in timers.items():
-        matched = [product for product in products if _identity_key(product) == identity]
-        if len(matched) != 1:
-            continue
-        targets = matched
-        series_key = str(matched[0].get('series_key') or '').strip()
-        category = str(matched[0].get('category') or '').strip()
-        if series_key:
-            targets = [
-                product for product in products
-                if str(product.get('category') or '').strip() == category
-                and str(product.get('series_key') or '').strip() == series_key
-            ]
-        for product in targets:
-            product['remaining_delist_time'] = timer['remaining_delist_time']
-            product['expires_at'] = timer['expires_at']
-            product.pop('expired_at', None)
-            sku = str(product.get('sku') or '').strip()
-            if sku:
-                updated.add(sku)
-    return sorted(updated)
-
-
-def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = None,
-                       observed_existing_skus: list[str] | None = None,
-                       passive_delist_observations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = None) -> dict[str, Any]:
     path = _record_path(run_id)
     data = _read_json(path, {})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
-    observed_existing = {str(sku or '').strip() for sku in (observed_existing_skus or []) if str(sku or '').strip()}
     categories = tuple(
         category
         for category in (_source_category(item) for item in (scanned_categories or list(TARGET_SOURCE_CATEGORIES)))
@@ -1283,7 +1208,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     )
     if not categories:
         categories = tuple(TARGET_SOURCE_CATEGORIES)
-    if not records and not observed_existing and not scanned_categories:
+    if not records and not scanned_categories:
         return {
             'ok': False,
             'run_id': _safe_id(run_id),
@@ -1349,28 +1274,13 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             product = _preserve_existing_family_metadata(product, existing_product)
             product['sku'] = matched_sku
             # A submitted detail is fresh evidence even without a timer.
-            # Known-card skips arrive separately as observed_existing_skus;
-            # matching identity here deduplicates the SKU, not its facts.
+            # Matching identity deduplicates the SKU, not its facts.
         recorded_products[str(product.get('sku') or '')] = product
         recorded_by_global_identity[global_key] = str(product.get('sku') or '').strip()
     updated_skus: list[str] = []
     added_skus: list[str] = []
     relaunched_skus: list[str] = []
-    seen_live_skus: set[str] = set(observed_existing)
-    observed_existing_categories = {
-        str(existing_by_sku[sku].get('category') or '').strip()
-        for sku in observed_existing
-        if sku in existing_by_sku
-    }
-    observed_family_keys = {
-        _family_presence_key(existing_by_sku[sku])
-        for sku in observed_existing
-        if sku in existing_by_sku and _family_presence_key(existing_by_sku[sku]) != ('', '')
-    }
-    if observed_family_keys:
-        for sku, product in existing_by_sku.items():
-            if _family_presence_key(product) in observed_family_keys:
-                seen_live_skus.add(sku)
+    seen_live_skus: set[str] = set()
     reclassified_push_skus = sorted({
         str(product.get('sku') or '').strip()
         for product in existing
@@ -1395,9 +1305,6 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             if sku:
                 seen_live_skus.add(sku)
             continue
-        if sku in seen_live_skus and str(product.get('category') or '').strip() in set(categories):
-            next_products.append(_refresh_observed_existing_product(product, now_iso=now_iso))
-            continue
         next_products.append(product)
     for sku, product in recorded_products.items():
         if sku in existing_by_sku:
@@ -1414,13 +1321,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         added_skus.append(sku)
         if sku:
             seen_live_skus.add(sku)
-    passive_delist_updated_skus = _apply_passive_delist_timers(
-        next_products,
-        _passive_delist_timer_by_identity(passive_delist_observations),
-    )
-    for sku in passive_delist_updated_skus:
-        if sku not in added_skus and sku not in updated_skus:
-            updated_skus.append(sku)
+    passive_delist_updated_skus: list[str] = []
     next_products, deduped_skus = _dedupe_target_products_by_global_identity(next_products)
     added_skus = [sku for sku in added_skus if sku not in set(deduped_skus)]
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
@@ -1482,7 +1383,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'reclassified_push_skus': reclassified_push_skus,
         'filtered_existing_skus': [],
         'filtered_existing_keys': [],
-        'observed_existing_skus': sorted(observed_existing),
+        'observed_existing_skus': [],
         'passive_delist_updated_skus': passive_delist_updated_skus,
     }
     arsenal_catalog._write_shop_front_payload(payload)

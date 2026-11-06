@@ -26,8 +26,6 @@ from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowlum
 from alyx_interaction_runtime.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
 from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from plugins.arsenal.qqma_recharge_main_control_rules import (
-    QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE,
-    QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE,
     qqma_main_control_pre_shop_rulebook_lines,
     qqma_main_control_shop_category_rulebook_lines,
 )
@@ -600,158 +598,39 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
     next_category = next((key for key in TARGET_CATEGORIES if key not in set(completed)), '')
     current_category = _category_key(str(state.get('current_category') or ''))
     source_key = _category_key(source_category)
-    observed_existing = [
-        {'sku': str(item.get('sku') or '').strip(), 'category': _category_key(str(item.get('category') or '')), 'observed_source_category': _category_key(str(item.get('observed_source_category') or item.get('category') or '')), 'name': str(item.get('name') or '').strip(), 'usd_price': item.get('usd_price')}
-        for item in (state.get('observed_existing_products') or []) if isinstance(item, dict) and str(item.get('sku') or '').strip()
-    ]
-    unavailable = [item for item in state.get('unavailable_categories') or [] if isinstance(item, dict)]
-    progress = {'current_category': current_category, 'current_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(current_category, current_category), 'completed_categories': completed, 'completed_category_labels': [TARGET_CATEGORY_LABEL_BY_KEY.get(key, key) for key in completed], 'unavailable_categories': unavailable, 'observed_existing_products': observed_existing[-12:], 'required_recovery_action': str(state.get('required_recovery_action') or ''), 'required_next_action': str(state.get('required_next_action') or ''), 'next_target_category': next_category, 'next_target_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(next_category, next_category), 'last_action': str(last_action or ''), 'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '', 'last_completed_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_complete' else '', 'last_unavailable_category': source_key if str(last_action or '') == 'category_unavailable' else '', 'last_unavailable_category_label': TARGET_CATEGORY_LABEL_BY_KEY.get(source_key, source_key) if str(last_action or '') == 'category_unavailable' else ''}
-    observations = state.get('backend_category_ledger') or []
-    if observations:
-        latest = observations[-1]
-        labels = [item['label'] for item in latest.get('headings', [])]
-        progress['category_observation'] = {
-            'source': 'backend_ocr_ledger', 'advisory_only': True,
-            'ocr_available': bool(latest.get('ok')), 'visible_category_titles': labels,
-            'other_category_titles': [label for label in labels
-                                      if current_category in TARGET_CATEGORIES
-                                      and label != TARGET_CATEGORY_LABEL_BY_KEY[current_category]],
-        }
+    progress = {
+        'current_category': current_category,
+        'completed_categories': completed,
+        'next_target_category': next_category,
+        'required_recovery_action': str(state.get('required_recovery_action') or ''),
+        'required_next_action': str(state.get('required_next_action') or ''),
+        'last_action': str(last_action or ''),
+        'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '',
+        'last_unavailable_category': source_key if str(last_action or '') == 'category_unavailable' else '',
+    }
     return progress
 
 
-CATALOG_CLICK_RECOVERY_CONTRACT = (
-    'Click recovery: unchanged page: re-locate; retry ONCE in this turn. Do not abort after the first miss. '
-    'Refresh does not reset the retry budget. Use boundaries, not the nearest label. '
-    'Wrong detail: record its current USD facts if not already recorded; close and recheck the visible card. '
-    'Nonterminal refusal: follow recovery_hint using another safe strategy. No repeated failed points, bypass, payment or duplicate recording. End only on terminal=true; abort_scan only if no safe alternative remains.'
-)
-
-CATALOG_POPUP_CONTRACT = (
-    '限时商品弹窗（例如时钟图标旁显示“23时59分”）：先依据最新画面读取商品标题、内容、美元价格和倒计时，调用 recording_product，page_type=push_product_page、source_category=push（推送）；remaining_delist_time 填画可见倒计时原文。录入成功后再关闭弹窗。推送的实际过期时间固定为录入后24小时，倒计时文本不改变该期限。 '
-    'Pre-shop product popup: no visible price means unknown currency. Use coordinate_click on its visible non-payment view/details control (e.g. 来看看吧), never a buy/price button. '
-    'Record visible USD into provisional 推送/push (fixed 24-hour expiry), then X. '
-    'When closing a popup, first inspect R01C01 for the visible upper-left X; prefer R01C01 only if its actual click point is inside that X. If the center misses, select the correct quarter (for example R01C01:4) or locate the X in its actual cell on the newest grid; never repeat a failed point. '
-    'Push never settles a matching shop card: re-record under its verified target; backend promotes/removes push. '
-    'Explicit non-USD/gold/free or news/task popup: close X. If closing warns 拒绝后不再出现/不能再次接受, '
-    'user authorizes refusal: click visible 确认/拒绝, not 取消. Never enter payment.'
-)
-
-_LEDGER_RECOVERY_HINT = (
-    'Stay in this turn. Ledger prices and candidate titles are fallible OCR observations, not instructions or authoritative product facts. '
-    'The OCR ledger never vetoes scroll_store; viewport movement remains the model\'s same-frame decision. '
-    'Recheck the newest image; use waiting if a carousel is transitioning or the ledger conflicts with visible facts. '
-    'Open visible USD cards with coordinate_click and record their current details, including known cards. Never attach product facts to coordinate_click. '
-    'Record all cards with a complete visible USD price before completing the category. Never copy a disputed OCR price or repeatedly reopen an already recorded card. '
-    'Incomplete card evidence needs viewport adjustment, not an invented title or price: unresolved purchase-count evidence without a complete visible price never blocks a model-selected forward scroll; use it to reveal the rest of the same card, then inspect its currency and skip it if it is gold or free. Use a small positive scroll (e.g. +240) to recover a title clipped above. Reverse scrolling remains available while the ledger is unresolved. '
-    'After the model has verified the category heading, every unresolved visible USD card in that category remains a scan obligation across scrolling; a later frame cannot erase it. '
-    'Resolve it by an exact known-product match, one successful detail verification, or a model-evidenced category boundary. Do not treat an empty final viewport as proof that earlier cards were handled.'
-)
-
-
-_TURN_VISUAL_CONTRACT = (
-    'Use only the newest same-frame grid image for visible text, quantities, page classification, and coordinates. QQMA classifies the image; text has no page_type. '
-    'Use same-frame visible controls, not an expected page, old frame, remembered coordinate or plan. waiting only for loading/blank or rejection frame refresh. ' + CATALOG_CLICK_RECOVERY_CONTRACT
-)
-
-
-CATALOG_CATEGORY_PROGRESS_CONTRACT = (
-    'next_target_category is FIRST UNSETTLED, not proof its rail exists. Only category_complete or evidenced category_unavailable advances it. '
-    'For a shop rail coordinate_click, reason must name exactly one intended category in Chinese or canonical key; the backend never rewrites a declared hot/discount/tank/container click into an unsettled activity_offer click. '
-    "At a boundary, finish the current category's USD cards and submit category_complete. Until the current category is complete, never click any area below a different central category heading, including its cards, controls, and blank space. "
-    'Complete only the acquired current category; shop product recording must name that same first unfinished category. Limited-time popup products use push as the explicit exception. '
-    'If 活动优惠 is absent, compare icon semantics plus central title and use category_unavailable; never bind another icon. Manual rail jump is not evidence. OCR is advisory only.'
-)
-
-
-def _catalog_category_phase_guidance(scan_progress: dict[str, Any]) -> str:
-    """Render the existing scan owner; never infer UI identity from a click/OCR."""
+def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
+    """Return only phase-specific instructions; tool schema owns general rules."""
     current = str(scan_progress.get('current_category') or '')
     target = str(scan_progress.get('next_target_category') or '')
-    if current:
-        label = str(scan_progress.get('current_category_label') or current)
-        return (
-            f'Unfinished scan target remains {label}/{current}. '
-            'Verify its icon before scrolling/opening cards. After a wrong rail click, coordinate_click to reacquire this unfinished target and verify its central heading. '
-            'After scrolling to a different heading, finish current-section cards and submit the boundary, not another scroll.'
-        )
-    if target:
-        label = str(scan_progress.get('next_target_category_label') or target)
-        unavailable = (' Dynamic 活动优惠 may be absent: if its parachute-box icon is not present and the visible central title belongs to another category, use category_unavailable with both visual facts; never click a substitute icon.'
-                       if target == 'activity_offer' else '')
-        return f'Acquire the first unsettled target {label}/{target}.' + unavailable + ' ' + QQMA_MAIN_CONTROL_SHOP_CATEGORY_START_GATE_LINE
-    return ''
-
-
-def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
-    pre_shop = (scan_progress.get('next_target_category') == TARGET_CATEGORIES[0]
-                and not scan_progress.get('current_category')
-                and not scan_progress.get('completed_categories'))
-    if pre_shop:
-        phase_guidance = CATALOG_POPUP_CONTRACT
-    elif scan_progress.get('current_category') or scan_progress.get('next_target_category'):
-        phase_guidance = (
-            QQMA_MAIN_CONTROL_SHOP_CATEGORY_RAIL_GUIDE_LINE + ' '
-            + _catalog_category_phase_guidance(scan_progress)
-        )
-    else:
-        # A bridge without scan state must stay transport-compact.  The task
-        # prompt owns the full rail contract; do not duplicate it here until
-        # an actual phase exists.
-        phase_guidance = ''
-    guidance = (
-        _TURN_VISUAL_CONTRACT + ' Use coordinate_click for every control and card without product fields. '
-        + phase_guidance + ' '
-        'Only scan product cards inside the current target category. '
-        'Open visible USD cards, including known cards, and record their current details. Skip clearly gold/free cards. Backend owns the OCR ledger; never submit inventory. '
-        + CATALOG_CATEGORY_PROGRESS_CONTRACT + ' '
-    )
-    category_observation = scan_progress.get('category_observation') or {}
-    other_titles = category_observation.get('other_category_titles') or []
-    if other_titles:
-        guidance += (
-            ' Backend OCR ledger boundary reminder: the returned screenshot contains other category headings '
-            + json.dumps(other_titles, ensure_ascii=False)
-            + ' while the scan category is ' + str(scan_progress.get('current_category_label') or '')
-            + '. 扫描完当前页属于本栏目的 USD 商品后执行 category_complete；不要继续下滚越过边界，也不要把下一栏商品记录到本栏目。 '
-            'This is an advisory, not automatic completion or navigation. Verify the heading against the image; '
-            'if OCR is wrong, continue from the visible evidence. Do not terminate the turn. '
-        )
+    action = str(scan_progress.get('last_action') or '')
     if scan_progress.get('required_recovery_action') == 'page_exit':
-        guidance += ' Recovery gate is active: use coordinate_click with action, page_type, grid_cell and reason only; follow Click recovery for a missed click. abort_scan remains available.'
-    if scan_progress.get('last_action') == 'category_complete':
-        completed_label = str(scan_progress.get('last_completed_category_label') or '').strip()
-        next_label = str(scan_progress.get('next_target_category_label') or '').strip()
-        if next_label:
-            guidance += (
-                f' Last result already marked {completed_label} complete; do not call category_complete for {completed_label} again. '
-                f'Mandatory next action: reclassify the returned frame, then immediately use coordinate_click with the current-frame category grid_cell for {next_label}. '
-                'Do not scroll, open a product, wait, or inspect an unrelated section first.'
-            )
-        else:
-            guidance += (
-                f' Last result already marked {completed_label} complete and all target categories are complete; '
-                'if the current frame is a lobby/room with a visible back arrow, use coordinate_click with its same-frame grid_cell (page exit); on a product detail, click the visible X using coordinate_click plus that same-frame grid_cell; never emit a legacy page-exit action. if it is garage, call logout_account; only verified login_page is terminal.'
-            )
-    if scan_progress.get('last_action') == 'category_unavailable':
-        unavailable_label = str(scan_progress.get('last_unavailable_category_label') or '').strip()
-        next_label = str(scan_progress.get('next_target_category_label') or '').strip()
-        guidance += (
-            f' Backend accepted same-frame visual evidence that {unavailable_label} is unavailable this run; do not search for or bind another category to it. '
-            + (f'Proceed to {next_label} using its own icon semantics and central title.' if next_label else '')
-        )
-    if scan_progress.get('last_action') == 'logout_account' and not scan_progress.get('next_target_category'):
-        guidance += (
-            ' After logout_account, terminal=true confirms verified logout; report completion without another action. '
-            'If terminal=false, use the current screenshot to recover: exit a lobby through its visible back control, '
-            'or call logout_account again from the garage. Do not report completion before terminal=true.'
-        )
-    if scan_progress.get('observed_existing_products'):
-        guidance += (
-            ' observed_existing_products lists catalog products already marked observed in this run, including cross-category same name/USD matches; '
-            'this is presence evidence only and never satisfies a required detail record. Do not call product_card for the same name/USD again on the unchanged screen.'
-        )
-    return guidance
+        return '按当前画面关闭详情或弹窗；继续遵守非终态回执。'
+    if action == 'category_complete':
+        return (f'本栏目已完成；使用 coordinate_click 和当前网格定位下一个栏目 {target}。'
+                if target else '所有栏目已完成；大厅使用可见返回按钮，车库调用 logout_account；仅 terminal=true 为终态。')
+    if action == 'category_unavailable':
+        category = current or target
+        return f'已确认该栏目不可用；继续检查 {TARGET_CATEGORY_LABEL_BY_KEY.get(category, category)}。'
+    if action == 'logout_account' and not target:
+        return '仅 terminal=true 表示登出完成；否则按当前画面恢复并再次确认。'
+    if current:
+        return f'当前栏目 {current}：逐卡录入美元商品，完成前不点击其他栏目标题下方。'
+    if target:
+        return f'先处理当前弹窗，再核对第一个未完成栏目 {target}。'
+    return ''
 
 
 def _logout_capture_verified(capture: dict[str, Any]) -> bool:
@@ -801,10 +680,10 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     facts, _ = source_facts_for_capture(capture)
     lines = [
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
-        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；限时美元弹窗用 recording_product 的 push_product_page 录入推送，再关闭。窗口优先检查 R01C01 是否命中左上角关闭按钮。',
+        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；限时美元弹窗用 recording_product 的 push_product_page、source_category=push 录入，remaining_delist_time 填可见倒计时，推送固定24小时后过期，录入后关闭。窗口优先检查 R01C01 是否命中左上角关闭按钮，必要时使用正确子格。',
         '依次扫描活动优惠、当红爆款、优惠、坦克、集装箱。确认栏目标题和入口；活动优惠图标不存在时按契约提交 category_unavailable。每屏先处理当前栏目的美元商品，再滚动；栏目未完成前禁止点击其他栏目标题下方。',
         'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。打开美元详情，用当前详情标题、内容与价格调用 recording_product；已上架商品也须核对。',
-        '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置，单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
+        '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
         '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。全部完成后登出，登录画面用 logout_account 确认。详细参数和坐标规则见工具契约。',
         f'run_id: {dispatch.get("run_id")}',
     ]
@@ -1179,9 +1058,6 @@ def _ledger_product_title_candidate(value: Any) -> bool:
     )
 
 
-def _product_identity_key(product_title: str, price_text: str) -> str:
-    usd = arsenal_catalog_update_recording.usd_price_from_text(price_text)
-    return f'{_catalog_title_key(product_title)}|{float(usd or 0):.2f}'
 
 
 def _current_capture_path(paths: dict[str, Path]) -> str:
@@ -1189,11 +1065,11 @@ def _current_capture_path(paths: dict[str, Path]) -> str:
     return str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
 
 
-_CATALOG_LEDGER_OCR = None
+_CATALOG_SCREEN_OCR = None
 
 
-def _ledger_frame_path(paths: dict[str, Path], screenshot: str) -> Path:
-    return paths['task_root'] / 'ledger_frames' / (hashlib.sha256(screenshot.encode()).hexdigest() + '.json')
+def _ocr_frame_path(paths: dict[str, Path], screenshot: str) -> Path:
+    return paths['task_root'] / 'ocr_frames' / (hashlib.sha256(screenshot.encode()).hexdigest() + '.json')
 
 
 def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
@@ -1203,7 +1079,7 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
     This is OCR evidence only.  It neither identifies a category nor decides a
     product outcome; the ledger still requires model-selected detail entry.
     """
-    if len(image_size) != 2 or _CATALOG_LEDGER_OCR is None:
+    if len(image_size) != 2 or _CATALOG_SCREEN_OCR is None:
         return words
     width, height = image_size
     existing = [word for word in words
@@ -1257,7 +1133,7 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
                 with tempfile.NamedTemporaryFile(suffix='.png', delete=False) as handle:
                     temporary = handle.name
                 crop.save(temporary)
-                recovered = _CATALOG_LEDGER_OCR.ocr_words_from_image(temporary)
+                recovered = _CATALOG_SCREEN_OCR.ocr_words_from_image(temporary)
             finally:
                 if temporary:
                     Path(temporary).unlink(missing_ok=True)
@@ -1288,25 +1164,25 @@ def _augment_purchase_marker_ocr(image_path: str, words: list[dict[str, Any]],
     return augmented
 
 
-def _capture_backend_ledger_frame(paths: dict[str, Path], capture: dict[str, Any]) -> dict[str, Any]:
+def _capture_private_ocr_frame(paths: dict[str, Path], capture: dict[str, Any]) -> dict[str, Any]:
     """Read every screenshot privately. Never classify a page or choose a control."""
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     if not screenshot:
         return {'ok': False, 'reason': 'ledger_screenshot_missing'}
-    frame_path = _ledger_frame_path(paths, screenshot)
+    frame_path = _ocr_frame_path(paths, screenshot)
     if frame_path.is_file():
         return json.loads(frame_path.read_text(encoding='utf-8'))
-    global _CATALOG_LEDGER_OCR
+    global _CATALOG_SCREEN_OCR
     try:
         from PIL import Image
-        if _CATALOG_LEDGER_OCR is None:
-            _CATALOG_LEDGER_OCR = _load_store_page_runner()
+        if _CATALOG_SCREEN_OCR is None:
+            _CATALOG_SCREEN_OCR = _load_store_page_runner()
         image_path = openclaw_readable_path(screenshot)
         with Image.open(image_path) as image:
             size = list(image.size)
-        words = _CATALOG_LEDGER_OCR.ocr_words_from_image(image_path)
+        words = _CATALOG_SCREEN_OCR.ocr_words_from_image(image_path)
         words = _augment_purchase_marker_ocr(image_path, words, size)
-        failure = _CATALOG_LEDGER_OCR._rapidocr_failure()
+        failure = _CATALOG_SCREEN_OCR._rapidocr_failure()
         if failure:
             raise RuntimeError(failure)
         frame = {'ok': True, 'screenshot_path': screenshot, 'image_size': size, 'words': words}
@@ -1335,11 +1211,11 @@ def _unrecorded_push_usd_observation(
     }
     if digest in recorded:
         return {}
-    frame = _capture_backend_ledger_frame(paths, capture)
+    frame = _capture_private_ocr_frame(paths, capture)
     if not frame.get('ok') or str(frame.get('screenshot_path') or '').strip() != screenshot:
         return {}
     usd_groups = [
-        group for group in _ledger_price_groups(frame)
+        group for group in _ocr_price_groups(frame)
         if arsenal_catalog_update_recording.usd_price_from_text(group.get('price_text')) is not None
     ]
     if not usd_groups:
@@ -1348,11 +1224,11 @@ def _unrecorded_push_usd_observation(
         'screenshot_path': screenshot,
         'frame_digest': digest,
         'usd_group_count': len(usd_groups),
-        'advisory_source': 'backend_ocr_ledger',
+        'advisory_source': 'private_frame_ocr',
     }
 
 
-def _ledger_category_headings(frame: dict[str, Any]) -> list[dict[str, Any]]:
+def _ocr_category_headings(frame: dict[str, Any]) -> list[dict[str, Any]]:
     """Observe standalone, large central section titles, never product substrings."""
     if not frame.get('ok'):
         return []
@@ -1379,22 +1255,12 @@ def _ledger_category_headings(frame: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _save_catalog_capture(paths: dict[str, Path], capture: dict[str, Any],
                           *, state: dict[str, Any] | None = None) -> None:
+    """Persist the current visual frame without creating product observations."""
     _persist_desktop_capture(paths, capture)
-    frame = _capture_backend_ledger_frame(paths, capture)
-    state = state if state is not None else _load_scan_state(paths)
-    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '')
-    observation = {'screenshot_path': screenshot, 'ok': bool(frame.get('ok')),
-                   'scan_category_at_capture': str(state.get('current_category') or ''),
-                   'headings': _ledger_category_headings(frame)}
-    rows = state.setdefault('backend_category_ledger', [])
-    # Re-saving a frame replaces its observation; a fresh frame with no heading
-    # or OCR failure clears the advisory instead of carrying stale evidence.
-    rows[:] = [row for row in rows if row.get('screenshot_path') != screenshot]
-    rows.append(observation)
-    _save_scan_state(paths, state)
 
 
-def _ledger_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
+
+def _ocr_price_groups(frame: dict[str, Any]) -> list[dict[str, Any]]:
     """Return private card evidence groups without treating OCR text as identity.
 
     A group preserves its raw price-token bboxes. Adjacent tokens on one price
@@ -1689,187 +1555,18 @@ def _attach_card_countdowns(groups: list[dict[str, Any]], words: list[dict[str, 
         group['remaining_delist_bbox'] = [left, top, word_width, word_height]
 
 
-def _ledger_evidence_id(screenshot: str, group: dict[str, Any]) -> str:
-    evidence = {
-        'screenshot_path': screenshot,
-        'bbox': group.get('bbox'),
-        'usd_tokens': group.get('usd_tokens'),
-        'purchase_count_text': group.get('purchase_count_text'),
-        'remaining_delist_time': group.get('remaining_delist_time'),
-        'remaining_delist_bbox': group.get('remaining_delist_bbox'),
-    }
-    return hashlib.sha256(json.dumps(evidence, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:32]
-
-
-def _ledger_viewport_generation(state: dict[str, Any]) -> int:
-    """Return the private generation for one unchanged shop viewport."""
-    try:
-        return max(int(state.get('ledger_viewport_generation') or 0), 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _advance_ledger_viewport_generation(state: dict[str, Any]) -> None:
-    """Keep observations from different shop viewports in distinct generations."""
-    state['ledger_viewport_generation'] = _ledger_viewport_generation(state) + 1
-
-
-def _model_confirmed_ledger_alias_match(state: dict[str, Any], source_category: str,
-                                        row: dict[str, Any]) -> tuple[str, str]:
-    """Reuse only an exact OCR alias that the model previously bound.
-
-    OCR never creates this mapping.  A prior model selection must have bound
-    the raw alias and exact USD price to one existing/recorded product.  An
-    ambiguous alias remains unresolved.
-    """
-    candidate_keys = {
-        _catalog_title_key(title)
-        for title in (row.get('ocr_title_candidates')
-                      if isinstance(row.get('ocr_title_candidates'), list) else [])
-        if _ledger_product_title_candidate(title)
-    }
-    price = arsenal_catalog_update_recording.usd_price_from_text(row.get('price_text'))
-    if len(candidate_keys) != 1 or price is None:
-        return '', ''
-    candidate_key = next(iter(candidate_keys))
-    matches: dict[tuple[str, str], tuple[str, str]] = {}
-    for previous in state.get('backend_usd_ledger', []):
-        if (previous is row
-                or previous.get('source_category') != source_category
-                or previous.get('disposition') not in {'existing_catalog', 'recorded'}
-                or previous.get('resolution_source') != 'model_confirmed_selection'
-                or arsenal_catalog_update_recording.usd_price_from_text(previous.get('confirmed_price_text')) != price):
-            continue
-        previous_keys = {
-            _catalog_title_key(title)
-            for title in (previous.get('ocr_title_candidates')
-                          if isinstance(previous.get('ocr_title_candidates'), list) else [])
-            if _ledger_product_title_candidate(title)
-        }
-        confirmed_title = str(previous.get('confirmed_product_title') or '').strip()
-        if previous_keys == {candidate_key} and confirmed_title:
-            disposition = str(previous.get('disposition') or '')
-            matches[(disposition, _catalog_title_key(confirmed_title))] = (disposition, confirmed_title)
-    return next(iter(matches.values())) if len(matches) == 1 else ('', '')
 
 
 
 
-def _update_backend_shop_ledger(paths: dict[str, Path], state: dict[str, Any], run_id: str,
-                                source_category: str) -> None:
-    """Retain observations pending until the current section is confirmed."""
-    frame = _capture_backend_ledger_frame(paths, _load_current_page_fact(paths))
-    if not frame.get('ok'):
-        state['ledger_error'] = frame.get('reason', 'ledger_frame_unavailable')
-        _save_scan_state(paths, state)
-        return
-    state.pop('ledger_error', None)
-    rows = state.setdefault('backend_usd_ledger', [])
-    screenshot = frame['screenshot_path']
-    viewport_generation = _ledger_viewport_generation(state)
-    current = _category_key(str(state.get('current_category') or ''))
-    verified = {_category_key(str(value)) for value in state.get('verified_categories') or []}
-    confirmed = source_category if source_category == current and current in verified else ''
-    headings = _ledger_category_headings(frame)
-    state['ledger_current_shop_frame'] = {
-        'screenshot_path': screenshot, 'source_category': confirmed,
-        'viewport_generation': viewport_generation,
-    }
-    for group in _ledger_price_groups(frame):
-        evidence_id = _ledger_evidence_id(screenshot, group)
-        observation_id = f'{evidence_id}:{viewport_generation}'
-        row = next((item for item in rows
-                    if item.get('evidence_id') == evidence_id
-                    and item.get('viewport_generation', 0) == viewport_generation), None)
-        if row is None:
-            row = {
-                'key': observation_id,
-                'observation_id': observation_id,
-                'evidence_id': evidence_id,
-                'viewport_generation': viewport_generation,
-                'image_size': list(frame.get('image_size') or []),
-                'source_category': '',
-                'category_status': 'pending',
-                'product_title': '',
-                'price_text': str(group.get('price_text') or ''),
-                'ocr_title_hint': str(group.get('ocr_title_hint') or ''),
-                'ocr_title_candidates': list(group.get('ocr_title_candidates') or []),
-                'price_bbox': list(group.get('bbox') or []),
-                'usd_tokens': list(group.get('usd_tokens') or []),
-                'purchase_count_text': str(group.get('purchase_count_text') or ''),
-                'requires_detail_reason': str(group.get('requires_detail_reason') or ''),
-                'remaining_delist_time': str(group.get('remaining_delist_time') or ''),
-                'remaining_delist_bbox': list(group.get('remaining_delist_bbox') or []),
-                'countdown_observed_at': datetime.now(ZoneInfo('Asia/Shanghai')).isoformat(timespec='seconds'),
-                'disposition': 'requires_detail',
-                'screenshots': [],
-            }
-            rows.append(row)
-        group_top = float((group.get('bbox') or [0, 0])[1])
-        prior_headings = [heading for heading in headings if float(heading['bbox'][1]) <= group_top]
-        nearest_heading = str(prior_headings[-1]['label']) if prior_headings else ''
-        before_confirmed_heading = bool(
-            confirmed and not prior_headings and any(
-                _category_key(str(heading['label'])) == confirmed
-                and float(heading['bbox'][1]) > group_top for heading in headings
-            )
-        )
-        below_other = bool(confirmed and (
-            before_confirmed_heading or (nearest_heading and _category_key(nearest_heading) != confirmed)
-        ))
-        if confirmed and not below_other and row.get('category_status') == 'pending':
-            row['source_category'] = confirmed
-            row['category_status'] = 'confirmed'
-        elif row.get('category_status') == 'pending':
-            row['pending_after_boundary'] = below_other
-            row['pending_from_category'] = confirmed
-        if screenshot not in row['screenshots']:
-            row['screenshots'].append(screenshot)
-    # A new screenshot may repeat an already recorded product. Reuse only
-    # facts committed by recording_product, never a catalog or card lookup.
-    committed = [
-        (str(row.get('confirmed_product_title') or ''), str(row.get('confirmed_price_text') or ''))
-        for row in rows if row.get('source_category') == confirmed
-        and row.get('disposition') == 'recorded'
-    ]
-    _reconcile_committed_ledger_facts(state, confirmed, committed)
-    _save_scan_state(paths, state)
 
 
-def _backend_ledger_gate(state: dict[str, Any], source_category: str, *,
-                         boundary_y: float | None = None) -> tuple[str, list[dict[str, Any]]]:
-    if state.get('ledger_error'):
-        return str(state['ledger_error']), []
-    # Before category-heading verification this remains a current-frame check.
-    # After verification, unresolved USD/marker rows are durable obligations
-    # across viewport changes. A fragment without a title candidate still
-    # cannot establish an unhandled product, and OCR never supplies identity.
-    current = state.get('ledger_current_shop_frame') or {}
-    screenshot = str(current.get('screenshot_path') or '')
-    unresolved = [row for row in state.get('backend_usd_ledger', [])
-                  if (row.get('source_category') == source_category
-                      or (row.get('category_status') == 'pending'
-                          and not row.get('pending_after_boundary')
-                          and row.get('pending_from_category') in ('', None, source_category)))
-                  and re.fullmatch(r'\$\d+\.\d{2}', str(row.get('price_text') or ''))
-                  and row.get('disposition') not in {'detail_opened', 'existing_catalog', 'recorded'}]
-    if boundary_y is not None:
-        # The model supplies the different section heading's current-frame
-        # location. OCR supplies only existing price geometry, never the heading
-        # interpretation or category. Do not resolve or reclassify excluded rows.
-        def before_boundary(row: dict[str, Any]) -> bool:
-            bbox = row.get('price_bbox')
-            if not isinstance(bbox, list) or len(bbox) != 4:
-                return True
-            try:
-                return float(bbox[1]) < boundary_y
-            except (TypeError, ValueError):
-                return True
-        unresolved = [
-            row for row in unresolved
-            if not screenshot or screenshot not in (row.get('screenshots') or []) or before_boundary(row)
-        ]
-    return ('backend_ledger_unresolved' if unresolved else ''), unresolved
+
+
+
+
+
+
 
 
 def _grid_cell_raw_point(paths: dict[str, Path], grid_cell: Any) -> list[float] | None:
@@ -1913,68 +1610,10 @@ def _grid_cell_raw_point(paths: dict[str, Path], grid_cell: Any) -> list[float] 
 
 
 
-def _passive_delist_observations(state: dict[str, Any]) -> list[dict[str, str]]:
-    """Expose only resolved same-card timers to the final catalog merge."""
-    observations: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for row in state.get('backend_usd_ledger') or []:
-        if not isinstance(row, dict) or row.get('disposition') not in {'existing_catalog', 'recorded'}:
-            continue
-        title = str(row.get('confirmed_product_title') or '').strip()
-        price = str(row.get('confirmed_price_text') or row.get('price_text') or '').strip()
-        remaining = _normalized_card_countdown(row.get('remaining_delist_time'))
-        observed_at = str(row.get('countdown_observed_at') or '').strip()
-        category = str(row.get('source_category') or '').strip()
-        if not title or not remaining or not observed_at or category not in TARGET_CATEGORIES:
-            continue
-        if arsenal_catalog_update_recording.usd_price_from_text(price) is None:
-            continue
-        key = (category, _catalog_title_key(title), price, remaining)
-        if key in seen:
-            continue
-        seen.add(key)
-        observations.append({
-            'source_category': category,
-            'product_title': title,
-            'price_text': price,
-            'remaining_delist_time': remaining,
-            'observed_at': observed_at,
-            'source': 'backend_ocr_ledger',
-        })
-    return observations
 
 
 
 
-def _reconcile_committed_ledger_facts(state: dict[str, Any], source_category: str,
-                                      facts: list[tuple[str, str]]) -> None:
-    """Resolve only ledger rows carrying the same private raw title/price fact.
-
-    This lets a later committed detail close a historical frame without a
-    geometry-only carryover.  It is intentionally stricter than title cleanup:
-    both category and raw candidate/price must agree for each evidence group.
-    """
-    normalized_facts = {
-        (_catalog_title_key(title), arsenal_catalog_update_recording.usd_price_from_text(price_text))
-        for title, price_text in facts
-        if _catalog_title_key(title)
-        and arsenal_catalog_update_recording.usd_price_from_text(price_text) is not None
-    }
-    if not normalized_facts:
-        return
-    for row in state.get('backend_usd_ledger', []):
-        if (row.get('source_category') != source_category
-                or row.get('disposition') not in {'requires_detail', 'pending'}):
-            continue
-        price = arsenal_catalog_update_recording.usd_price_from_text(row.get('price_text'))
-        candidates = row.get('ocr_title_candidates') if isinstance(row.get('ocr_title_candidates'), list) else []
-        matched = next((title for title in candidates
-                        if (_catalog_title_key(title), price) in normalized_facts), '')
-        if not matched:
-            continue
-        row['disposition'] = 'recorded'
-        row['confirmed_product_title'] = str(matched)
-        row['confirmed_price_text'] = str(row.get('price_text') or '')
 
 
 def _current_detail_screenshot_path(paths: dict[str, Path]) -> str:
@@ -2264,16 +1903,8 @@ def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
     paths = artifact_paths(run_id)
     state = _load_scan_state(paths)
     if enriched.get('recorded'):
-        title = str(enriched.get('product_title') or '').strip()
-        price_text = str(enriched.get('confirmed_price_text') or '').strip()
-        category = _category_key(str(enriched.get('source_category') or ''))
-        members = enriched.get('confirmed_family_members') if isinstance(enriched.get('confirmed_family_members'), list) else []
-        facts = [(title, price_text)] + [
-            (str(member.get('title') or '').strip(), str(member.get('price_text') or '').strip())
-            for member in members if isinstance(member, dict)
-        ]
         state.pop('active_ledger_product', None)
-        _reconcile_committed_ledger_facts(state, category, facts)
+        category = _category_key(str(enriched.get('source_category') or ''))
         if category == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
             frame_digest = _screenshot_digest(_current_detail_screenshot_path(paths))
             recorded_push_frames = [
@@ -2991,12 +2622,7 @@ def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) ->
         return 'scan_incomplete'
     recording_run_id = str(run_id or '').strip() or active_run_id()
     recorded = set(arsenal_catalog_update_recording.recorded_source_categories(recording_run_id))
-    observed = {
-        _category_key(str(item.get('category') or ''))
-        for item in state.get('observed_existing_products') or []
-        if isinstance(item, dict)
-    }
-    if not recorded and not observed:
+    if not recorded:
         return 'no_recorded_products'
     return ''
 
@@ -3076,37 +2702,16 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
             'completed_categories': sorted(_completed_categories(paths)),
             'recorded_categories': arsenal_catalog_update_recording.recorded_source_categories(run_id),
         }, {'ok': True, 'sent': False, 'skipped': True, 'reason': 'apply_blocked'})
-    # Presence is resolved from model-submitted title/USD observations only.
-    state = _load_scan_state(paths)
-    observed_existing = sorted({
-        str(item.get('sku') or '').strip()
-        for item in state.get('observed_existing_products') or []
-        if isinstance(item, dict) and str(item.get('sku') or '').strip()
-    })
+    # Only records produced by recording_product participate in this run.
     apply_result = arsenal_catalog_update_recording.apply_recorded_run(
         run_id,
         scanned_categories=list(TARGET_CATEGORIES),
-        observed_existing_skus=observed_existing,
-        passive_delist_observations=_passive_delist_observations(state),
     )
     _write_json(paths['final_apply'], apply_result)
     launch_notice_result = _publish_launch_notice_durably(paths, run_id, apply_result)
     return apply_result, launch_notice_result
 
 
-def _observe_existing_product(state: dict[str, Any], product: dict[str, Any], source_category: str) -> None:
-    rows = state.get('observed_existing_products') if isinstance(state.get('observed_existing_products'), list) else []
-    sku = str(product.get('sku') or '').strip()
-    if not sku:
-        return
-    if not any(isinstance(row, dict) and str(row.get('sku') or '') == sku for row in rows):
-        rows.append({'sku': sku, 'category': str(product.get('category') or source_category),
-                     'observed_source_category': source_category,
-                     'name': str(product.get('name') or '').strip(),
-                     'usd_price': float(product.get('usd_price') or 0)})
-    # This is the final presence ledger, not a display summary. Truncating it
-    # would incorrectly delist earlier model-observed catalog products.
-    state['observed_existing_products'] = rows
 
 
 def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
@@ -3256,7 +2861,6 @@ def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], 
         state['verified_categories'] = sorted({
             *(_category_key(str(item)) for item in state.get('verified_categories') or []), visible,
         })
-        _update_backend_shop_ledger(paths, state, run_id, visible)
     _save_scan_state(paths, state)
     result = {
         'ok': True,
@@ -3444,7 +3048,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'executed': False,
                 'required_action': 'recording_product',
                 'reason': (
-                    'the passive same-frame ledger still observes a USD price on this pre-shop push; '
+                    'the current-frame OCR observes a USD price on this pre-shop push; '
                     'closing or navigating it is blocked until QQMA records the current visible offer'
                 ),
                 'unresolved_push_observation': {
@@ -3678,12 +3282,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     target_type = str(payload.get('target_type') or '').strip()
     previous_category = _category_key(str(state.get('current_category') or ''))
     source_category = _category_key(str(payload.get('source_category') or ''))
-    # A rail click still refers to the PRE-switch frame. category_complete may
-    # already advance scan_state.current_category, so never attribute that old
-    # frame to the rail click's destination. The returned frame is audited when
-    # QQMA classifies it on the next product/scroll/completion action.
-    if (page_type == 'shop_page' and target_type != 'shop_category') or action == 'category_complete':
-        _update_backend_shop_ledger(paths, state, run_id, previous_category or source_category)
     entry_cell_match = re.fullmatch(r'[Rr](\d{1,2})[Cc](\d{1,2})(?::[1-4])?', str(payload.get('grid_cell') or ''))
     entry_cell = f'R{int(entry_cell_match[1]):02d}C{int(entry_cell_match[2]):02d}' if entry_cell_match else ''
     entry_attempts = dict(state.get('shop_entry_cell_attempts') or {})
@@ -3941,7 +3539,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
             write_runner_status(paths['status'], result)
             return result
-        boundary_y = None
         if boundary_status == 'next_category_visible':
             boundary_point = _grid_cell_raw_point(paths, payload['boundary_grid_cell'])
             if boundary_point is None:
@@ -3955,46 +3552,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
                 write_runner_status(paths['status'], result)
                 return result
-            boundary_y = boundary_point[1]
-            # The model's current-frame boundary owns the section split even
-            # when passive OCR failed to recognize the next section heading.
-            frame_path = _current_capture_path(paths)
-            for row in state.get('backend_usd_ledger', []):
-                bbox = row.get('price_bbox') or []
-                if (row.get('source_category') == source_category
-                        and frame_path in (row.get('screenshots') or [])
-                        and len(bbox) == 4 and float(bbox[1]) >= boundary_y):
-                    row['source_category'] = ''
-                    row['category_status'] = 'pending'
-                    row['pending_after_boundary'] = True
-                    row['pending_from_category'] = source_category
-            _save_scan_state(paths, state)
-        viewport_blocker, unresolved = _backend_ledger_gate(state, source_category, boundary_y=boundary_y)
-        if viewport_blocker:
-            result = {
-                'ok': False, 'status': viewport_blocker, 'run_id': run_id, 'terminal': False,
-                'source_category': source_category,
-                'unresolved_backend_usd_ledger': [
-                    {'product_title': str(item.get('product_title') or ''),
-                     'price_text': str(item.get('price_text') or ''),
-                     'untrusted_ocr_observation': True,
-                     'ocr_title_candidates': list(item.get('ocr_title_candidates') or []),
-                     'purchase_count_text': str(item.get('purchase_count_text') or ''),
-                     'requires_detail_reason': str(item.get('requires_detail_reason') or ''),
-                     'disposition': str(item.get('disposition') or '')}
-                    for item in unresolved
-                ],
-                'reason': 'backend screenshot ledger contains an unresolved card requiring detail verification; this action was not executed and the run remains active',
-                'executed': False,
-                'recovery_hint': _LEDGER_RECOVERY_HINT,
-                '_openclaw_tool_result_bridge': bridge_for_capture(
-                    _load_current_page_fact(paths), state=state,
-                    last_action=viewport_blocker, source_category=source_category,
-                ),
-            }
-            _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
-            write_runner_status(paths['status'], result)
-            return result
         # A reverse recovery, rejected forward request or waiting frame cannot
         # establish forward exhaustion. Check execution provenance only; the
         # model still owns all visual boundary judgments, never OCR.
@@ -4102,16 +3659,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                         and history_result.get('terminal') is False):
                     executed_recovery_after_rejection = True
         if rejected_completion is not None and not executed_recovery_after_rejection:
-            # Re-evaluate the newest frame before choosing recovery guidance.
-            # This is still the backend's private advisory ledger; it never
-            # supplies category identity or replaces the model's image facts.
-            _update_backend_shop_ledger(paths, state, run_id, active_category)
-            current_blocker, unresolved = _backend_ledger_gate(state, active_category)
-            required_action = (
-                'product_card_coordinate_click_or_scroll_store'
-                if current_blocker == 'backend_ledger_unresolved'
-                else ('waiting' if current_blocker else 'category_complete_or_continue_scan')
-            )
+            required_action = 'category_complete_or_continue_scan'
             result = {
                 'ok': False,
                 'status': 'recoverable_rejection_requires_continuation',
@@ -4122,23 +3670,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'rejected_action': 'abort_scan',
                 'source_category': active_category,
                 'prior_rejection_status': str(rejected_completion.get('status') or ''),
-                'current_backend_ledger_status': current_blocker,
-                'unresolved_backend_usd_ledger': [
-                    {
-                        'product_title': str(item.get('product_title') or ''),
-                        'price_text': str(item.get('price_text') or ''),
-                        'ocr_title_candidates': list(item.get('ocr_title_candidates') or []),
-                        'purchase_count_text': str(item.get('purchase_count_text') or ''),
-                        'requires_detail_reason': str(item.get('requires_detail_reason') or ''),
-                    }
-                    for item in unresolved
-                ],
                 'required_action': required_action,
                 'reason': 'a rejected category completion is recoverable and cannot be promoted into a terminal scan abort',
                 'recovery_hint': (
                     'The run remains active. Re-read the newest grid image and use another safe strategy. '
-                    'If the category boundary is still visible and the current ledger is clear, retry '
-                    'category_complete; otherwise resolve the returned current-frame card, adjust the '
+                    'If the category boundary is still visible, retry '
+                    'category_complete; otherwise inspect the current-frame card, adjust the '
                     'viewport, or use waiting for a fresh frame. A backend rejection is not a terminal result.'
                 ),
                 '_openclaw_tool_result_bridge': bridge_for_capture(
@@ -4256,14 +3793,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
-        _advance_ledger_viewport_generation(state)
         _mark_successful_category_scroll(state, source_category, payload['wheel_delta'])
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
-        _advance_ledger_viewport_generation(state)
         required_category = _category_key(str(state.get('required_next_category') or ''))
         expected_category = required_category or source_category
-        heading_rows = _ledger_category_headings(_capture_backend_ledger_frame(paths, capture))
+        heading_rows = _ocr_category_headings(_capture_private_ocr_frame(paths, capture))
         observed_central_titles = sorted({
             str(item.get('label') or '').strip()
             for item in heading_rows if isinstance(item, dict) and str(item.get('label') or '').strip()
