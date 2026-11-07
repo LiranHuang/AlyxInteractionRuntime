@@ -123,9 +123,9 @@ def _current_speaker_prompt_lines(payload: dict[str, Any]) -> list[str]:
             text = str(value or '').strip()
             if text:
                 fields.append(f'{label}={text}')
-    nickname = str(speaker.get('nickname') or '').strip()
-    if nickname:
-        fields.append(f'qq={nickname}')
+    username = str(speaker.get('nickname') or '').strip()
+    if username:
+        fields.append(f'username={username}')
     fields.append(f'role={role_text}')
     return ['【当前发言人】', ';'.join(fields)]
 

@@ -108,7 +108,7 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
     assert text.startswith("【记忆】\n蓝色的猫")
-    assert "【当前发言人】\nuid=42;gid=100;qq=tester;role=member" in text
+    assert "【当前发言人】\nuid=42;gid=100;username=tester;role=member" in text
     assert "被引用文本" in text
     assert text.endswith("【当前用户消息】\n回答当前问题")
     assert request["context_sections"] == []
@@ -154,7 +154,7 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
     assert by_slot["speaker_identity"] == {
         "slot": "speaker_identity",
         "priority": 65,
-        "lines": ["【当前发言人】", "uid=42;gid=100;qq=tester;role=member"],
+        "lines": ["【当前发言人】", "uid=42;gid=100;username=tester;role=member"],
         "owner": "interaction_trigger",
         "manifest_position": 0,
     }
@@ -167,7 +167,7 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
     # adapter does not inject context_sections, so nothing may rely on them.
     visible_text = request["content"][0]["text"]
     assert visible_text.count("【当前发言人】") == 1
-    assert "uid=42;gid=100;qq=tester;role=member" in visible_text
+    assert "uid=42;gid=100;username=tester;role=member" in visible_text
     assert visible_text.index("【当前发言人】") < visible_text.index("【当前用户消息】")
     assert visible_text.count("JSON目标字段：") == 1
     assert request["context_sections"] == []

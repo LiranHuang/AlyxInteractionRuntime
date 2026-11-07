@@ -8,8 +8,8 @@ sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
 from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
-from alyx_interaction_runtime.app.openclaw_persistent_backend import _message_text_for_payload
 from alyx_interaction_runtime.app.router import _build_current_speaker, _recent_identity_from_speaker
+from plugins.interaction_trigger.plugin import _current_speaker_prompt_lines
 
 
 def test_member_identity_normalizes_title_and_card() -> None:
@@ -92,7 +92,9 @@ def test_recent_identity_uses_enriched_current_speaker() -> None:
 
 
 def test_qqma_prompt_includes_group_title_and_role() -> None:
-    message = _message_text_for_payload({
+    # 直接验证插件产出的【当前发言人】行：card/username/title/grole 各自来源不同，
+    # 不能让 card 冒充 username（AIR 的 nickname 才是 username）。
+    lines = _current_speaker_prompt_lines({
         'task_type': 'chat',
         'current_user_message': '测试头衔注入',
         'current_speaker': {
@@ -107,10 +109,13 @@ def test_qqma_prompt_includes_group_title_and_role() -> None:
         },
         'user_profile_context': {'enabled': True, 'user_id': '534612161', 'affinity': {}},
     })
+    message = '\n'.join(lines)
     assert 'card=Snowluma群名片' in message
-    assert 'qq=Snowluma昵称' in message
+    assert 'username=Snowluma昵称' in message
     assert 'title=Snowluma头衔' in message
     assert 'grole=admin' in message
+    # 身份字段里不得再出现 qq= 作为 username 的载体
+    assert 'qq=' not in message
 
 
 if __name__ == '__main__':
