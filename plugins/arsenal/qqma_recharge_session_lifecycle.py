@@ -522,7 +522,19 @@ def _terminal_report_from_path(raw_path: str) -> dict[str, Any]:
 
 def _terminal_report_from_record(record: dict[str, Any]) -> dict[str, Any]:
     evidence = record.get('terminal_evidence') if isinstance(record.get('terminal_evidence'), dict) else {}
-    return _terminal_report_from_path(str(evidence.get('report_path') or record.get('terminal_report_path') or ''))
+    report = _terminal_report_from_path(str(evidence.get('report_path') or record.get('terminal_report_path') or ''))
+    if report:
+        return report
+    # A Windows worker may persist its absolute path in a lease later read by
+    # the Linux AIR container.  Derive the same task's artifact from this
+    # process's configured artifact root; report identity is checked below.
+    task_id = str(record.get('task_id') or '')
+    if not task_id:
+        return {}
+    try:
+        return _terminal_report_from_path(_terminal_report_path({'task_id': task_id}))
+    except Exception:
+        return {}
 
 
 def _verified_logout_and_payment(paths: dict[str, Path], status: str) -> bool:

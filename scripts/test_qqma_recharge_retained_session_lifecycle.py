@@ -227,3 +227,13 @@ def test_coordinator_wakes_queue_only_when_lane_is_reusable(monkeypatch: pytest.
         lifecycle._write(record)
     lifecycle._dispatch_waiting_order()
     assert len(calls) == 1 and calls[0]['flow_mode'] == 'test-flow'
+
+
+def test_recovery_resolves_report_from_current_artifact_root(tmp_path: Path) -> None:
+    dispatch = _dispatch()
+    _bind(dispatch)
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'task_id': dispatch['task_id']}), encoding='utf-8')
+    record = lifecycle.state()
+    record['terminal_report_path'] = 'Z:/old-host/unavailable.json'
+    assert lifecycle._terminal_report_from_record(record)['task_id'] == dispatch['task_id']
