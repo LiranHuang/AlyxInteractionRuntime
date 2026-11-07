@@ -340,6 +340,28 @@ def test_model_response_contract_rejects_missing_or_unknown_fields() -> None:
     assert validate_model_response(ordinary_text)["text"] == ordinary_text
 
 
+def test_model_invented_tag_envelopes_are_consumed_as_metadata() -> None:
+    """`正文<minidump>{contract}</minidump>` must never reach the user."""
+    annotation = {
+        "contract": MODEL_RESPONSE_CONTRACT, "safety": "ok",
+        "reason": "讨论游戏倒计时bug，顺便卖个萌", "metadata": {},
+    }
+    body = "这倒计时卡得也是没谁了喵~"
+    compact = json.dumps(annotation, ensure_ascii=False)
+
+    assert validate_model_response(body + "<minidump>" + compact + "</minidump>") == {
+        "text": body, **annotation,
+    }
+    assert validate_model_response(body + "\n<minidump>\n" + compact + "\n</minidump>\n")["text"] == body
+    # A closing tag is optional; the trailing object is enough.
+    assert validate_model_response(body + "<dump>" + compact)["text"] == body
+    # Broken tag content is dropped rather than shown or repaired.
+    assert validate_model_response(body + '<minidump>{"contract": "air-model-response.v1", </minidump>')["text"] == body
+    # An ordinary XML-ish snippet in prose stays visible.
+    sample = body + " <b>加粗</b>"
+    assert validate_model_response(sample)["text"] == sample
+
+
 def test_broken_metadata_envelope_never_discards_the_visible_answer() -> None:
     """A malformed trailing JSON is dropped; the answer still reaches the user."""
     body = "就我？我没事啊喵。你呢，要不要再回床上躺一会儿？"

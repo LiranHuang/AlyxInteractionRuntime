@@ -46,6 +46,8 @@ _MODEL_OUTPUT_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _MODEL_RESPONSE_CONTRACT_MAX_BYTES = 128_000
 _FENCE_LINE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[A-Za-z0-9_+#.-]{0,32})[ \t]*$")
 _TRAILING_FENCE_TAIL_RE = re.compile(r"(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*[A-Za-z0-9_+#.-]{0,32}[ \t]*$")
+#: Model-invented wrapper around the internal JSON: ``<minidump>{...}</minidump>``.
+_TAG_OPEN_RE = re.compile(r"(?s)<(?P<tag>[A-Za-z][A-Za-z0-9_.-]{0,32})>[ \t\r\n]*(?=\{)")
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -567,7 +569,7 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
         "用户可见正文直接输出为纯文本，不得放进 JSON。"
         "如需返回安全理由、定向目标、群管动作或其他插件字段，在正文后换行，"
         "并仅在最后一行输出一个严格匹配下列 JSON Schema 的单行 JSON 对象。"
-        "JSON 不要放进 ```json 代码块，不要换行缩进，也不要在 JSON 前后加说明。"
+        "JSON 不要放进 ```json 代码块，不要换行缩进，也不要在 JSON 前后加说明或任何标签（例如 <minidump>）。"
         "JSON 只供 AIR 和插件运算，不会转发给用户。"
         "没有任何结构化数据时可以省略 JSON，AIR 仍会直接转发纯文本。"
         "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。"
@@ -658,6 +660,41 @@ def _validate_model_annotation(annotation: Any, response_contract: dict[str, Any
     return candidate
 
 
+def _tagged_contract_annotation(
+    raw: str, response_contract: dict[str, Any] | None
+) -> tuple[int, dict[str, Any] | None] | None:
+    """Consume a trailing ``<tag>{json}</tag>`` envelope.
+
+    Some models wrap the internal contract in an invented XML-ish tag (for
+    example ``<minidump>``) instead of a bare line.  AIR owns response parsing:
+    the envelope is validated and cut, and a malformed one is dropped without
+    losing the answer.  Returns ``(visible_text_cut, annotation)``.
+    """
+    decoder = json.JSONDecoder()
+    chosen: tuple[int, Any, int] | None = None
+    for match in _TAG_OPEN_RE.finditer(raw):
+        try:
+            candidate, end = decoder.raw_decode(raw, match.end())
+        except json.JSONDecodeError:
+            continue
+        rest = raw[end:].strip()
+        if rest not in {"", f"</{match.group('tag')}>"}:
+            continue
+        chosen = (match.start(), candidate, match.start())
+    if chosen is None:
+        # A tag that opens straight into the contract but never closes: the
+        # envelope is broken, so drop it instead of showing raw JSON.
+        broken_cut = None
+        for match in _TAG_OPEN_RE.finditer(raw):
+            if '"contract"' in raw[match.start():]:
+                broken_cut = match.start()
+        return (broken_cut, None) if broken_cut is not None else None
+    cut, candidate, _ = chosen
+    if not isinstance(candidate, dict) or "contract" not in candidate:
+        return None
+    return cut, _validate_model_annotation(candidate, response_contract)
+
+
 def _fenced_contract_annotation(
     raw: str, response_contract: dict[str, Any] | None
 ) -> tuple[int, dict[str, Any] | None] | None:
@@ -735,13 +772,19 @@ def validate_model_response(output: Any, response_contract: dict[str, Any] | Non
     annotation: dict[str, Any] | None = None
     visible_text = raw
     handled = False
-    fenced = _fenced_contract_annotation(raw, response_contract)
-    if fenced is not None:
-        visible_cut, annotation = fenced
+    for parser, dropped_reason in (
+        (_tagged_contract_annotation, "invalid_tagged_json"),
+        (_fenced_contract_annotation, "invalid_fenced_json"),
+    ):
+        parsed = parser(raw, response_contract)
+        if parsed is None:
+            continue
+        visible_cut, annotation = parsed
         visible_text = raw[:visible_cut].rstrip()
         handled = True
         if annotation is None:
-            _log("air_model_response_metadata_dropped", {"reason": "invalid_fenced_json", "chars": len(raw)})
+            _log("air_model_response_metadata_dropped", {"reason": dropped_reason, "chars": len(raw)})
+        break
     decoder = json.JSONDecoder()
     # Locate one balanced object at the exact output suffix in linear time.
     # Scanning backwards is required because nested plugin metadata can contain
