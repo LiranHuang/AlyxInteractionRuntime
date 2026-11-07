@@ -216,6 +216,7 @@ class NativeBridge:
             handler_arguments["_native_business_id"] = str(task["business_id"])
             handler_arguments["_native_order_id"] = str(payload.get("source_order_id") or "").strip()
             handler_arguments["_native_operator_id"] = str(payload.get("operator_user_id") or "").strip()
+            handler_arguments["_native_initialize_required"] = payload.get("native_initialize") is True
         try:
             result = DurableToolInvoker(
                 self.store, task["task_id"], session["claim_owner"], int(session["claim_epoch"]),

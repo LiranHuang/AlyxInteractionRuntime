@@ -118,12 +118,22 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
     business_id = str(payload.pop('_native_business_id', '')).strip()
     order_id = str(payload.pop('_native_order_id', '')).strip()
     operator_id = str(payload.pop('_native_operator_id', '')).strip()
+    initialize_required = payload.pop('_native_initialize_required', False) is True
     if not task_id or not order_id or not operator_id or business_id != order_id:
         raise RuntimeError('recharge_native_task_identity_mismatch')
     # The model cannot supply routing fields. Bind the exact claimed order
     # rather than allowing the legacy helper to choose an active order globally.
     if task_id != f'qqma-recharge-{order_id}':
         raise RuntimeError('recharge_native_task_identity_mismatch')
+    if initialize_required and action != 'initialize':
+        from plugins.arsenal import qqma_recharge_runner
+        marker = qqma_recharge_runner.artifact_paths(task_id)['event'].with_name(f'{task_id}_native_bootstrap.json')
+        try:
+            state = json.loads(marker.read_text(encoding='utf-8'))
+        except Exception as exc:
+            raise RuntimeError('recharge_native_initialize_required') from exc
+        if state.get('task_id') != task_id or state.get('order_id') != order_id or state.get('state') != 'started':
+            raise RuntimeError('recharge_native_initialize_required')
     if action == 'initialize':
         if os.name != 'nt':
             raise RuntimeError('qqma_recharge_requires_native_windows_runtime')

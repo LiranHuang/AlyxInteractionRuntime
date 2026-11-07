@@ -17,9 +17,12 @@ def validate_payload_identity(payload: Mapping[str, Any], task_type: str, task_i
     if not isinstance(content, str) or not content.strip():
         raise ValueError("native_task_prompt_required")
     facts = payload.get("source_facts")
-    if not isinstance(facts, list) or not facts:
+    bootstrap = task_type == 'qqma_recharge_dispatch' and payload.get('native_initialize') is True
+    if (not isinstance(facts, list) or not facts) and not bootstrap:
         raise ValueError("native_task_source_facts_required")
-    for fact in facts:
+    if facts is not None and not isinstance(facts, list):
+        raise ValueError("native_task_source_facts_required")
+    for fact in facts or []:
         if not isinstance(fact, Mapping) or not str(fact.get("path") or "").strip():
             raise ValueError("native_task_source_fact_path_required")
         path = Path(str(fact["path"])).expanduser()

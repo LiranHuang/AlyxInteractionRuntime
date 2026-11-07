@@ -343,3 +343,33 @@ def test_abandon_cancelled_validation_only_before_native_claim(tmp_path, monkeyp
     result = lifecycle.abandon_unclaimed_validation(task_id=dispatch['task_id'], air_task_id='air-test', operator_user_id='master')
     assert (result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected), result
     assert lifecycle.lane_available() is (expected == 'ABANDONED')
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows recovery only')
+@pytest.mark.parametrize('lease_state', ['RUNNING', 'HOLD_TERMINAL_EVIDENCE'])
+def test_abandon_bound_failed_validation_before_native_owner_created(tmp_path, monkeypatch, lease_state):
+    from types import SimpleNamespace
+    from alyx_interaction_runtime.app import air_mcp_client
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_runner
+    order_id = 'ARMVALtest'
+    dispatch = _dispatch('qqma-recharge-' + order_id, order_id)
+    _bind(dispatch)
+    with lifecycle._lock():
+        record = lifecycle._read()
+        record['state'] = lease_state
+        lifecycle._write(record)
+    run_id = 'dsh:' + dispatch['task_id']
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': order_id, 'status': 'cancelled'})
+    monkeypatch.setattr(arsenal_orders, '_existing_qqma_recharge_dispatch', lambda _: {
+        **dispatch, 'final_purchase_execution': {'skip_click_execution': True}})
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'dispatch': tmp_path / 'missing.json'})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: {'account_id': 'test'} if name == 'air.runtime_status' else {
+        'task': {'task_id': args['task_id'], 'state': 'failed', 'session_id': qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)}})
+    monkeypatch.setattr(lifecycle.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout=''))
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    native = NativeTaskStore.open(str(db)); native.db.close()
+    result = lifecycle.abandon_unclaimed_validation(task_id=dispatch['task_id'], air_task_id=run_id, operator_user_id='master')
+    assert result.get('state') == 'ABANDONED', result
+    assert lifecycle.lane_available()

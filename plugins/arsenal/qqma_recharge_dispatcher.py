@@ -62,6 +62,7 @@ def _submit_to_recharge_session(
     recharge_prompt_mode: str = AUTONOMOUS_PROMPT_MODE,
     timeout_seconds: int = 8,
     source_facts: list[dict[str, Any]] | None = None,
+    native_initialize: bool = False,
     task_type: str = 'qqma_recharge_dispatch',
 ) -> dict[str, Any]:
     session_key = _recharge_session_key_for_order(source_order_id)
@@ -83,6 +84,8 @@ def _submit_to_recharge_session(
     }
     if source_facts:
         payload['source_facts'] = source_facts
+    if native_initialize:
+        payload['native_initialize'] = True
     result = submit_air_model_task_via_mcp(
         payload,
         account_id='',
@@ -342,6 +345,8 @@ def submit_recharge_dispatch(
         'dispatch_task_id': task_id,
         'recharge_prompt_mode': recharge_prompt_mode,
     }
+    if native_initialize:
+        submit_kwargs['native_initialize'] = True
     if main_control and initial_screenshot_fact:
         submit_kwargs['source_facts'] = _main_control_initial_source_facts(initial_screenshot_fact)
     if main_control and not initial_screenshot_fact and not native_initialize:

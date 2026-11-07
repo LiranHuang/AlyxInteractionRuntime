@@ -617,6 +617,21 @@ def test_recharge_initialize_starts_native_runner_once_and_returns_grid(tmp_path
     assert first['_openclaw_tool_result_bridge']['images'][0]['path'].endswith('grid.png')
 
 
+def test_recharge_native_bootstrap_without_facts_requires_initialize(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.native_owner.enqueue import validate_payload_identity
+    from plugins.arsenal import qqma_recharge_runner
+    payload = {'task_type': 'qqma_recharge_dispatch', 'task_id': 'qqma-recharge-order-a',
+               'source_order_id': 'order-a', 'content': 'initialize first', 'native_initialize': True}
+    validate_payload_identity(payload, 'qqma_recharge_dispatch', 'qqma-recharge-order-a', 'order-a')
+    with pytest.raises(ValueError, match='source_facts_required'):
+        validate_payload_identity({**payload, 'native_initialize': False}, 'qqma_recharge_dispatch', 'qqma-recharge-order-a', 'order-a')
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'event': tmp_path / 'event.json'})
+    with pytest.raises(RuntimeError, match='initialize_required'):
+        desktop_module.run_recharge_native_action({'action': 'waiting', '_native_task_id': 'qqma-recharge-order-a',
+            '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'op',
+            '_native_initialize_required': True})
+
+
 def test_catalog_native_rejects_wrong_active_run_before_desktop_effect(monkeypatch):
     monkeypatch.setattr(desktop_module, "active_run_id", lambda: "other-run")
     touched = []

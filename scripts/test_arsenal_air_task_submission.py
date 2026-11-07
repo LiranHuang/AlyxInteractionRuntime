@@ -148,6 +148,18 @@ def test_container_recharge_never_spawns_a_linux_desktop_runner() -> None:
     assert seen == [{'started': False, 'pending': True, 'mode': 'native_owner_initialize'}]
 
 
+def test_native_initialize_flag_reaches_air_task_payload() -> None:
+    seen = []
+    with patch.object(qqma_recharge_dispatcher, 'submit_air_model_task_via_mcp',
+                      side_effect=lambda payload, **kwargs: seen.append(payload) or {'task_id': 'air-task'}):
+        result = qqma_recharge_dispatcher._submit_to_recharge_session(
+            'initialize first', operator_user_id='op', source_order_id='order-1',
+            dispatch_task_id='qqma-recharge-order-1', native_initialize=True,
+        )
+    assert result['submitted'] is True
+    assert seen[0]['native_initialize'] is True and not seen[0].get('source_facts')
+
+
 def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
     submitted: list[dict] = []
     lifecycle: list[tuple] = []

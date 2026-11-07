@@ -322,9 +322,12 @@ def abandon_unclaimed_validation(*, task_id: str, air_task_id: str, operator_use
         with _lock():
             record = _read()
         order_id = str(record.get('order_id') or '')
-        if (record.get('state') != 'HOLD_SUBMISSION_UNCONFIRMED' or record.get('task_id') != task_id
-                or task_id != f'qqma-recharge-{order_id}' or not order_id.startswith('ARMVAL')
-                or record.get('submission_run_id') or record.get('candidate_run_id')):
+        bound = (record.get('state') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}
+                 and record.get('submission_run_id') == air_task_id)
+        unconfirmed = (record.get('state') == 'HOLD_SUBMISSION_UNCONFIRMED'
+                       and not record.get('submission_run_id') and not record.get('candidate_run_id'))
+        if (not (bound or unconfirmed) or record.get('task_id') != task_id
+                or task_id != f'qqma-recharge-{order_id}' or not order_id.startswith('ARMVAL')):
             return {'ok': False, 'reason': 'not_matching_unconfirmed_validation'}
         try:
             from alyx_interaction_runtime.app import air_mcp_client
@@ -335,7 +338,8 @@ def abandon_unclaimed_validation(*, task_id: str, air_task_id: str, operator_use
             if order.get('status') != 'cancelled' or not arsenal_orders._is_validation_recharge_order(order):
                 return {'ok': False, 'reason': 'validation_order_not_cancelled'}
             paths = qqma_recharge_runner.artifact_paths(task_id)
-            dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+            dispatch = (json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+                        if paths['dispatch'].is_file() else arsenal_orders._existing_qqma_recharge_dispatch(order_id) or {})
             if (dispatch.get('task_id') != task_id or dispatch.get('source_order_id') != order_id
                     or (dispatch.get('final_purchase_execution') or {}).get('skip_click_execution') is not True):
                 return {'ok': False, 'reason': 'validation_no_purchase_evidence_missing'}
@@ -361,12 +365,12 @@ def abandon_unclaimed_validation(*, task_id: str, air_task_id: str, operator_use
                 return {'ok': False, 'reason': 'validation_native_owner_unavailable'}
             store = NativeTaskStore.open(str(db))
             try:
-                native = store.status(task_id) or {}
-                if (native.get('task_type') != 'qqma_recharge_dispatch' or native.get('business_id') != order_id
+                native = store.status(task_id)
+                if native and (native.get('task_type') != 'qqma_recharge_dispatch' or native.get('business_id') != order_id
                         or native.get('state') not in {'QUEUED', 'CANCELLED'} or int(native.get('claim_epoch') or 0) != 0
                         or store.tool_invocations(task_id, 0)):
                     return {'ok': False, 'reason': 'validation_native_task_not_pristine'}
-                if native['state'] == 'QUEUED':
+                if native and native['state'] == 'QUEUED':
                     store.cancel_queued(task_id, expected_task_type=native['task_type'], expected_business_id=order_id,
                                         expected_dispatch_id=native['dispatch_id'], expected_payload_sha256=native['payload_sha256'],
                                         result={'reason': 'cancelled failed no-purchase validation'},
