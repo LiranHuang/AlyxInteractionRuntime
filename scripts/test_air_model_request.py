@@ -12,6 +12,7 @@ from alyx_interaction_runtime.app.air_model_request import (
     MODEL_RESPONSE_CONTRACT,
     build_model_request,
     model_response_contract,
+    model_response_system_prompt,
     validate_model_response,
 )
 from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
@@ -611,3 +612,67 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
     assert request["extra_system_prompt"].startswith("【AIR 模型回复契约】")
     assert request["response_contract"] == model_response_contract(fields)
     assert request["prompt_plan"] == {}
+
+
+def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
+    """The model sees shape and closed enums; validation keeps the full schema."""
+    action_enum = ["recall", "mute", "unmute", "kick", "set_group_card",
+                   "set_group_special_title", "set_essence", "poke", "niuniu_penalty"]
+    field = {
+        "plugin": "moderation",
+        "field": "moderation_actions",
+        "manifest_position": 1,
+        "schema": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["action", "reason"],
+                "properties": {
+                    "action": {"type": "string", "enum": action_enum},
+                    "reason": {"type": "string", "maxLength": 160, "description": "为什么"},
+                    "target_user_id": {"type": "string", "pattern": "^[0-9]{5,20}$"},
+                    "duration_seconds": {"type": "integer", "minimum": -1, "maximum": 259200},
+                },
+            },
+        },
+    }
+    contract = model_response_contract([field])
+    prompt = model_response_system_prompt(contract)
+
+    assert prompt.startswith("【AIR 模型回复契约】")
+    assert "用户可见正文直接输出为纯文本" in prompt
+    assert "JSON 只供 AIR 和插件运算" in prompt
+    assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
+
+    shown = json.loads(prompt[prompt.index("{"):])
+    assert shown["type"] == "object"
+    assert shown["additionalProperties"] is False
+    assert shown["properties"]["contract"]["const"] == MODEL_RESPONSE_CONTRACT
+    assert set(shown["required"]) >= {"contract", "safety", "reason", "metadata"}
+    assert "reply" not in shown["properties"]
+    actions = shown["properties"]["metadata"]["properties"]["moderation_actions"]
+    assert actions["items"]["required"] == ["action", "reason"]
+    assert actions["items"]["properties"]["action"]["enum"] == action_enum
+    assert actions["items"]["properties"]["duration_seconds"] == {"type": "integer", "minimum": -1, "maximum": 259200}
+
+    def schema_keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield key
+                yield from schema_keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from schema_keys(item)
+
+    assert set(schema_keys(shown)).isdisjoint(
+        {"$schema", "$id", "title", "description", "default", "maxLength", "minLength", "pattern", "maxItems"}
+    )
+
+    # Validation still owns the complete schema and its limits.
+    kept = contract["schema"]["properties"]["metadata"]["properties"]["moderation_actions"]
+    assert kept["maxItems"] == 8
+    assert kept["items"]["properties"]["reason"]["maxLength"] == 160
+    assert kept["items"]["properties"]["reason"]["description"] == "为什么"
+    assert kept["items"]["properties"]["target_user_id"]["pattern"] == "^[0-9]{5,20}$"

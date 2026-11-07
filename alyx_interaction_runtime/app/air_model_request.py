@@ -42,6 +42,14 @@ MODEL_RESPONSE_SCHEMA: dict[str, Any] = {
         },
     },
 }
+#: Documentation-only schema keywords. The model needs the shape and the closed
+#: enums; limits it cannot act on stay on the envelope, which is what AIR
+#: validates and what every consumer reads. Their machine-checkable effect is
+#: unchanged because only ``model_response_system_prompt`` renders this copy.
+_PROMPT_SCHEMA_OMIT = frozenset({
+    "$schema", "$id", "title", "description", "default",
+    "maxLength", "minLength", "pattern", "maxItems",
+})
 _MODEL_OUTPUT_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _MODEL_RESPONSE_CONTRACT_MAX_BYTES = 128_000
 _FENCE_LINE_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[A-Za-z0-9_+#.-]{0,32})[ \t]*$")
@@ -555,21 +563,36 @@ def model_response_contract(plugin_output_fields: list[dict[str, Any]] | None = 
     return contract
 
 
+def prompt_schema(value: Any) -> Any:
+    """Return the model-facing copy of a response schema.
+
+    Structure, closed enums, required members and numeric bounds stay; keys the
+    model cannot act on are dropped. Callers must never feed the result back into
+    ``response_contract``: the envelope keeps the full schema for validation.
+    """
+    if isinstance(value, dict):
+        return {key: prompt_schema(item) for key, item in value.items() if key not in _PROMPT_SCHEMA_OMIT}
+    if isinstance(value, list):
+        return [prompt_schema(item) for item in value]
+    return value
+
+
 def model_response_system_prompt(response_contract: dict[str, Any] | None = None) -> str:
     contract = response_contract or model_response_contract()
-    schema = json.dumps(contract["schema"], ensure_ascii=False, separators=(",", ":"))
+    schema = json.dumps(prompt_schema(contract["schema"]), ensure_ascii=False, separators=(",", ":"))
     return (
         "【AIR 模型回复契约】\n"
         "用户可见正文直接输出为纯文本，不得放进 JSON。"
-        "如需返回安全理由、定向目标、群管动作或其他插件字段，在正文后换行，"
-        "并仅在最后一行输出一个严格匹配下列 JSON Schema 的单行 JSON 对象。"
-        "JSON 不要放进 ```json 代码块，不要换行缩进，也不要在 JSON 前后加说明或任何标签（例如 <minidump>）。"
-        "JSON 只供 AIR 和插件运算，不会转发给用户。"
-        "没有任何结构化数据时可以省略 JSON，AIR 仍会直接转发纯文本。"
-        "NO_REPLY 和 POKE 等精确控制词写在正文位置；它们不会被当作普通文本发送。"
-        "若要在回复中发送图片、语音、视频或文件，在可见正文末尾另起一行分别输出 "
-        "`MEDIA:<绝对路径>`、`AUDIO:<绝对路径>`、`VIDEO:<绝对路径>`、`FILE:<绝对路径>`；"
-        "AIR 会读取这些文件并随正文投递。不要把指令行写进 JSON，也不要输出不存在的路径。\n"
+        "需要回传安全理由、@目标、群管动作或其他字段时，在正文后另起一行输出严格匹配下方 Schema 的单行 JSON；"
+        "不要代码块、缩进、说明或标签。"
+        "JSON 只供 AIR 和插件运算，不转发给用户；无结构化数据时省略，AIR 直接转发正文。"
+        "要把一段回复拆成多条消息，用 `///` 断句；它只拆消息，不会出现在正文里。\n"
+        "NO_REPLY、POKE 等控制词写在正文位置。发媒体在正文末行写 `MEDIA:<绝对路径>`"
+        "（同类 `AUDIO:`/`VIDEO:`/`FILE:`），AIR 会读取投递；不要写不存在的路径或把它放进 JSON。\n"
+        "普通回复 message_id、user_id 留空；@ 某人填 user_id，引用某条消息填 message_id，二者不同时非空；"
+        "POKE 只填 user_id。\n"
+        "moderation_actions ≤8 条；group_id/target_user_id 填 QQ 数字号；"
+        "上限 reason 2000，动作内 reason 160、category/card 80、title/target_name 40、evidence_message_id 120。\n"
         f"{schema}"
     )
 
