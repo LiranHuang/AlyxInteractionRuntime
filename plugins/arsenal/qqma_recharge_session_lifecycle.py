@@ -257,7 +257,7 @@ def abandon_interrupted_validation(*, task_id: str, operator_user_id: str) -> di
             command = ("Get-CimInstance Win32_Process | Where-Object { "
                        "$_.Name -match '^(wotblitz|worldoftanksblitz)\\.exe$' -or "
                        "($_.Name -match '^(python|pythonw)\\.exe$' -and "
-                       "$_.CommandLine -match 'qqma_recharge') } | "
+                       "$_.CommandLine -match 'qqma_recharge|native_owner[.]bridge') } | "
                        "Select-Object ProcessId,Name | ConvertTo-Json -Compress")
             check = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
                                    capture_output=True, text=True, timeout=20, check=True)
@@ -266,6 +266,33 @@ def abandon_interrupted_validation(*, task_id: str, operator_user_id: str) -> di
                 found = [found]
             if any(int(item.get('ProcessId') or 0) != os.getpid() for item in found):
                 return {'ok': False, 'reason': 'validation_desktop_or_runner_still_active'}
+            # The native owner has an independent desktop fence.  Reconcile
+            # only this exact interrupted task through its own public API.
+            from alyx_interaction_runtime.native_owner.bridge import NativeBridge
+            from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+            from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+            native_db = native_owner_db_path()
+            if not native_db.is_file():
+                return {'ok': False, 'reason': 'validation_native_owner_unavailable'}
+            store = NativeTaskStore.open(str(native_db))
+            try:
+                native = store.status(task_id)
+                if native:
+                    if (native.get('task_type') != 'qqma_recharge_dispatch'
+                            or native.get('business_id') != order_id):
+                        return {'ok': False, 'reason': 'validation_native_identity_mismatch'}
+                    epoch = int(native.get('claim_epoch') or 0)
+                    if native.get('state') in {'HELD_AMBIGUOUS', 'CANCELLED'}:
+                        if not store.get_operator_release(task_id, epoch):
+                            NativeBridge(store).operator_release(
+                                task_id, expected_claim_epoch=epoch, operator=operator,
+                                reason='interrupted no-purchase validation recovery',
+                                quiescence_evidence='AIR task stopped; native desktop and bridge processes absent; authorization skipped',
+                            )
+                    elif native.get('state') not in {'SUCCEEDED', 'FAILED'}:
+                        return {'ok': False, 'reason': 'validation_native_task_not_terminal'}
+            finally:
+                store.db.close()
         except Exception:
             return {'ok': False, 'reason': 'validation_recovery_evidence_unavailable'}
         with _lock():

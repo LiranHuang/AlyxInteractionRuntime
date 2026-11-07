@@ -253,6 +253,7 @@ def test_recovery_resolves_report_from_current_artifact_root(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows recovery only')
+@pytest.mark.parametrize('native_hold', [False, True])
 @pytest.mark.parametrize('task_state,game,executed,order_exists,expected', [
     ('failed', False, False, False, 'ABANDONED'),
     ('claimed', False, False, False, 'validation_air_task_not_stopped'),
@@ -262,13 +263,24 @@ def test_recovery_resolves_report_from_current_artifact_root(tmp_path: Path) -> 
 ])
 def test_abandon_only_stopped_no_purchase_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_state: str,
-    game: bool, executed: bool, order_exists: bool, expected: str,
+    game: bool, executed: bool, order_exists: bool, expected: str, native_hold: bool,
 ) -> None:
     from types import SimpleNamespace
     from alyx_interaction_runtime.app import air_mcp_client
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
     from plugins.arsenal import qqma_recharge_runner
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(tmp_path / 'native-owner.sqlite3'))
     order_id = 'ARMVALtest'
     dispatch = _dispatch('qqma-recharge-' + order_id, order_id)
+    native = NativeTaskStore.open(str(tmp_path / 'native-owner.sqlite3'))
+    if native_hold:
+        native.enqueue(NativeTaskSpec(dispatch['task_id'], 'qqma_recharge_dispatch', order_id, 'dispatch-id', {}))
+        claim = native.claim_task(dispatch['task_id'], 'old-owner', lease_ms=100000)
+        native.start(dispatch['task_id'], 'old-owner', claim['claim_epoch'], lease_ms=100000)
+        native.terminal(dispatch['task_id'], 'old-owner', claim['claim_epoch'], 'HELD_AMBIGUOUS',
+                        {'reason': 'interrupted validation'}, {'source': 'test'})
+    native.db.close()
     _bind(dispatch)
     paths = {'dispatch': tmp_path / 'dispatch.json', 'event': tmp_path / 'test_runner_event.json'}
     paths['dispatch'].write_text(json.dumps({
@@ -291,3 +303,7 @@ def test_abandon_only_stopped_no_purchase_validation(
     result = lifecycle.abandon_interrupted_validation(task_id=dispatch['task_id'], operator_user_id='master')
     assert result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected
     assert lifecycle.lane_available() is (expected == 'ABANDONED')
+    if native_hold:
+        native = NativeTaskStore.open_readonly(str(tmp_path / 'native-owner.sqlite3'))
+        assert bool(native.get_operator_release(dispatch['task_id'], 1)) is (expected == 'ABANDONED')
+        native.db.close()
