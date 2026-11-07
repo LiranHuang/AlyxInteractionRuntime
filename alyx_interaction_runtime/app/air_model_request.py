@@ -299,7 +299,10 @@ def model_context_for_payload(payload: dict[str, Any]) -> tuple[str, list[dict[s
     if plan is None:
         return base, []
     ordered = plan.ordered_blocks()
-    visible_block_ids = {"current_message", "plugin:tick_batch_context"}
+    # Speaker identity must be visible: the adapter is not guaranteed to inject
+    # AIR context sections, and without it the model cannot tell a private
+    # stranger from the configured master.
+    visible_block_ids = {"current_message", "plugin:tick_batch_context", "plugin:speaker_identity"}
     visible_blocks = [block.content for block in ordered if block.block_id in visible_block_ids]
     if plan.scene == "task" and not visible_blocks:
         # Task routing is already implicit in the AIR envelope. Keep only the
