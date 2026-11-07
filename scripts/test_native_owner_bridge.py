@@ -632,6 +632,15 @@ def test_recharge_native_bootstrap_without_facts_requires_initialize(tmp_path, m
             '_native_initialize_required': True})
 
 
+def test_recharge_terminal_exposes_action_identity_for_native_fence(monkeypatch):
+    monkeypatch.setattr(desktop_module, 'run_recharge_tool_action', lambda *a: {
+        'ok': True, 'terminal': True, 'execution': {'action': 'logout_account', 'terminal': True}})
+    result = desktop_module.run_recharge_native_action({
+        'action': 'logout_account', '_native_task_id': 'qqma-recharge-order-a',
+        '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'op'})
+    assert result['action'] == 'logout_account' and result['terminal'] is True
+
+
 def test_catalog_native_rejects_wrong_active_run_before_desktop_effect(monkeypatch):
     monkeypatch.setattr(desktop_module, "active_run_id", lambda: "other-run")
     touched = []

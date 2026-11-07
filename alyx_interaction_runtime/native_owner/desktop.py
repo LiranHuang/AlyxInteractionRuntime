@@ -180,4 +180,8 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
     payload['task_id'] = task_id
     payload['source_order_id'] = order_id
     payload['operator_user_id'] = operator_id
-    return run_recharge_tool_action(action, payload)
+    result = run_recharge_tool_action(action, payload)
+    # The native owner and DSH terminal fence both need the canonical action
+    # identity even when the compact result keeps execution data nested.
+    result.setdefault('action', action)
+    return result
