@@ -95,6 +95,19 @@ def test_unconfirmed_submit_is_held_without_replay_or_session_mutation(monkeypat
     assert calls == []
 
 
+def test_coordinator_preserves_recent_cross_host_submission(monkeypatch: pytest.MonkeyPatch) -> None:
+    dispatch = _dispatch()
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    assert lifecycle._claim_submission(dispatch)['ok'] is True
+    assert lifecycle.sweep_once()['state'] == 'SUBMIT_IN_FLIGHT'
+    assert lifecycle.state()['state'] == 'SUBMIT_IN_FLIGHT'
+    with lifecycle._lock():
+        record = lifecycle._read()
+        record['submit_claimed_at'] = '2020-01-01T00:00:00+00:00'
+        lifecycle._write(record)
+    assert lifecycle.sweep_once()['state'] == 'HOLD_SUBMISSION_UNCONFIRMED'
+
+
 def test_definitive_submit_rejection_releases_only_after_exact_safe_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -33,6 +33,9 @@ EXECUTION_LOCK_PATH = STATE_DIR / 'fixed_lane.execution.lock'
 RECHARGE_SESSION_KEY = 'agent:qqmanageragent:qqma-recharge'
 RECHARGE_AGENT_ID = 'qqmanageragent'
 SWEEP_INTERVAL_SECONDS = 30.0
+# Windows and the AIR container do not share the same advisory-lock primitive.
+# An in-flight submit must be allowed to bind before restart recovery holds it.
+SUBMISSION_RECOVERY_GRACE_SECONDS = 180.0
 
 _THREAD_LOCK = threading.RLock()
 _EXECUTION_THREAD_LOCK = threading.Lock()
@@ -893,6 +896,12 @@ def sweep_once() -> dict[str, Any]:
                     _write(record)
                 return {'state': 'COMPLETE', 'deleted': False, 'session_retained': True}
             if str(record.get('state') or '') == 'SUBMIT_IN_FLIGHT':
+                try:
+                    claimed_at = datetime.fromisoformat(str(record.get('submit_claimed_at') or '')).timestamp()
+                except (TypeError, ValueError, OverflowError):
+                    claimed_at = 0.0
+                if claimed_at > 0 and time.time() - claimed_at < SUBMISSION_RECOVERY_GRACE_SECONDS:
+                    return {'state': 'SUBMIT_IN_FLIGHT', 'deleted': False, 'session_retained': True}
                 record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
                 with _lock():
                     _write(record)
