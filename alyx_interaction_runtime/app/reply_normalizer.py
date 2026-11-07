@@ -12,6 +12,9 @@ INTERNAL_PROMPT_MARKERS = (
     'Your previous final response did not satisfy the AIR output contract',
     'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.',
     '【QQMA群管上下文】',
+    '【近期未读上下文】',
+    '【AIR 任务元数据】',
+    '【AIR 消息来源】',
 )
 MEDIA_PREFIX_RE = re.compile(r'^\s*MEDIA\s*:\s*', re.IGNORECASE)
 MEDIA_DIRECTIVE_RE = re.compile(r'^\s*MEDIA\s*:\s*(.+?)\s*$', re.IGNORECASE)

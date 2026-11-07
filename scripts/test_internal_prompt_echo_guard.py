@@ -16,10 +16,12 @@ REPAIR_ECHO = (
     'Preserve the same user-visible answer as plain text.'
 )
 MODERATION_ECHO = '【QQMA群管上下文】\nAGENTS「QQMA Group Moderation Policy」'
+BATCH_ECHO = '【近期未读上下文】\nbatch_id=qqma-g10-111840729-c23aa498 | group_id=111840729'
+TASK_ECHO = '【AIR 任务元数据】\n{"task_type":"chat","session_ref":"group:111840729"}'
 
 
 def test_prompt_echo_is_delivered_as_silence() -> None:
-    for echo in (RUNTIME_BANNER, CONTRACT_ECHO, REPAIR_ECHO, MODERATION_ECHO):
+    for echo in (RUNTIME_BANNER, CONTRACT_ECHO, REPAIR_ECHO, MODERATION_ECHO, BATCH_ECHO, TASK_ECHO):
         assert final_outbound_text_guard(echo) == 'NO_REPLY'
         assert normalize_outbound_reply(echo)['no_reply'] is True
 
