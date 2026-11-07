@@ -5420,6 +5420,20 @@ def test_auto_confirmed_order_reports_busy_lane_as_not_started():
     assert '已确认收款，但代充流程尚未拉起' in master_notice
 
 
+def test_validation_recharge_never_sends_external_notices(monkeypatch):
+    monkeypatch.setattr(qqma_recharge_login_worker, 'send_private_reply', lambda *a, **k: (_ for _ in ()).throw(AssertionError('unexpected send')))
+    assert qqma_recharge_login_worker._notify_masters('test', order_id='ARMVALtest', source='test') == []
+    assert qqma_recharge_login_worker._notify_order_user({'order_id': 'ARMVALtest', 'user_id': '1'}, 'test', source='test')['skipped']
+
+
+def test_recharge_notice_transport_error_does_not_hide_desktop_result(monkeypatch):
+    monkeypatch.setattr(qqma_recharge_login_worker, '_master_user_ids', lambda: ['1'])
+    monkeypatch.setattr(qqma_recharge_login_worker, 'audit', lambda *a, **k: None)
+    monkeypatch.setattr(qqma_recharge_login_worker, 'send_private_reply', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('adapter unavailable')))
+    assert qqma_recharge_login_worker._notify_masters('test', order_id='ARM-real', source='test')[0]['success'] is False
+    assert qqma_recharge_login_worker._notify_order_user({'order_id': 'ARM-real', 'user_id': '1'}, 'test', source='test')['success'] is False
+
+
 def test_arsenal_auto_confirm_payment_window_is_always_open():
     def window_at(hour: int, minute: int = 0) -> bool:
         patch = Patch(

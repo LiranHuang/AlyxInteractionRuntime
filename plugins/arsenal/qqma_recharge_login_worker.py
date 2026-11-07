@@ -760,17 +760,29 @@ def _master_user_ids() -> list[str]:
 
 
 def _notify_masters(text: str, *, order_id: str, source: str) -> list[dict[str, Any]]:
+    if arsenal_orders._is_validation_recharge_order({'order_id': str(order_id or '')}):
+        return []
     sent = []
     for uid in _master_user_ids():
-        sent.append(send_private_reply(uid, text, source=source, context={'order_id': str(order_id or '')}))
+        try:
+            sent.append(send_private_reply(uid, text, source=source, context={'order_id': str(order_id or '')}))
+        except Exception as exc:
+            audit('qqma_recharge_notice_failed', order_id=str(order_id or ''), source=source, error_type=exc.__class__.__name__)
+            sent.append({'success': False, 'reason': 'notification_transport_unavailable'})
     return sent
 
 
 def _notify_order_user(order: dict[str, Any], text: str, *, source: str) -> dict[str, Any]:
+    if arsenal_orders._is_validation_recharge_order(order):
+        return {'ok': True, 'skipped': True, 'reason': 'validation_notification_suppressed'}
     user_id = str(order.get('user_id') or '').strip()
     if not user_id:
         return {'ok': False, 'reason': 'missing_user_id'}
-    return send_private_reply(user_id, text, source=source, context={'order_id': str(order.get('order_id') or '')})
+    try:
+        return send_private_reply(user_id, text, source=source, context={'order_id': str(order.get('order_id') or '')})
+    except Exception as exc:
+        audit('qqma_recharge_notice_failed', order_id=str(order.get('order_id') or ''), source=source, error_type=exc.__class__.__name__)
+        return {'success': False, 'reason': 'notification_transport_unavailable'}
 
 
 def _credential_retry_prompt(order: dict[str, Any], status: dict[str, Any]) -> str:
