@@ -11,7 +11,9 @@ from app.air_turn_runtime import (
     AirTurnRuntime,
     AsyncTurnTracker,
     _outbound_dedupe_key,
+    _reply_segment_gap,
     _should_send_outbound_once,
+    split_model_reply_segments,
 )
 from app.qqma_delivery_projection import qqma_output_delivery_effects, reply_target_request
 
@@ -179,7 +181,8 @@ def _request(*, scene: str = 'group') -> AdapterTurnRequest:
 def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] | None = None,
              send_error: bool = False, primary_delivered: bool = True,
              effect_send_error: bool = False, suppress_quote: bool = True,
-             send_result: dict | None = None) -> tuple[AirTurnRuntime, dict]:
+             send_result: dict | None = None,
+             segment_gap=None, sleep=None) -> tuple[AirTurnRuntime, dict]:
     calls: dict = {'audits': [], 'router': [], 'group_sends': [], 'private_sends': [], 'events': []}
     adapter = FakeAdapter()
     audit_events = list(events if events is not None else [{
@@ -226,6 +229,8 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
         dry_run=lambda: dry_run,
         audit=lambda event, payload: calls['audits'].append((event, payload)),
         adapter_runtime=adapter,
+        segment_gap=segment_gap or (lambda _segment: 0.0),
+        sleep=sleep or (lambda _seconds: None),
     )
     calls['adapter'] = adapter
     return AirTurnRuntime(deps), calls
@@ -334,6 +339,95 @@ def test_single_newline_stays_in_one_qq_message_when_enabled() -> None:
         'formatted:line one\nline two',
     ]
     assert not any(event == 'air_reply_newline_split' for event, _payload in calls['audits'])
+
+
+def test_split_helper_handles_blank_lines_markers_and_paths() -> None:
+    assert split_model_reply_segments('a\n\nb', paragraph_split=True) == ['a', 'b']
+    assert split_model_reply_segments('a\n\nb', paragraph_split=False) == ['a\n\nb']
+    assert split_model_reply_segments(' a /// b ', paragraph_split=False) == ['a', 'b']
+    assert split_model_reply_segments(
+        'https://x.test 和 MEDIA:file:///mnt/d/x.jpg', paragraph_split=False,
+    ) == ['https://x.test 和 MEDIA:file:///mnt/d/x.jpg']
+    assert split_model_reply_segments('\n\n///\n\n', paragraph_split=True) == []
+    capped = split_model_reply_segments('///'.join(f's{i}' for i in range(10)), paragraph_split=False)
+    assert len(capped) == 8
+    assert capped[-1] == 's7\n\ns8\n\ns9'
+
+
+def test_slash_marker_splits_one_paragraph_into_separate_messages() -> None:
+    runtime, calls = _runtime()
+    outcome = runtime.deliver(
+        _request(), '尾巴都快被你弄乱了……///要不要把手指伸进来听水声？', _delivery_events(),
+        delivery_source='air_task:task-marker',
+        model_output_task_type='chat',
+        split_reply_on_newlines=True,
+    )
+
+    assert [entry[0][1] for entry in calls['group_sends']] == [
+        'formatted:尾巴都快被你弄乱了……',
+        'formatted:要不要把手指伸进来听水声？',
+    ]
+    assert all('///' not in entry[0][1] for entry in calls['group_sends'])
+    assert [entry[1]['source'] for entry in calls['group_sends']] == [
+        'air_task:task-marker:segment:1',
+        'air_task:task-marker:segment:2',
+    ]
+    split_event = next(payload for event, payload in calls['audits'] if event == 'air_reply_newline_split')
+    assert split_event['split_by'] == 'marker'
+    assert split_event['segment_count'] == 2
+    assert outcome['terminal'] is True and outcome['delivered'] is True
+
+
+def test_slash_marker_splits_even_with_blank_line_splitting_disabled() -> None:
+    runtime, calls = _runtime()
+    runtime.deliver(
+        _request(), 'first///second', _delivery_events(),
+        delivery_source='air_task:marker-off',
+        split_reply_on_newlines=False,
+    )
+    assert [entry[0][1] for entry in calls['group_sends']] == ['formatted:first', 'formatted:second']
+
+
+def test_slash_marker_inside_a_url_stays_visible_text() -> None:
+    text = '看这个 https://example.test/x 和 MEDIA:file:///mnt/d/x.jpg'
+    runtime, calls = _runtime()
+    runtime.deliver(
+        _request(), text, _delivery_events(),
+        delivery_source='air_task:url',
+        split_reply_on_newlines=True,
+    )
+    assert [entry[0][1] for entry in calls['group_sends']] == [f'formatted:{text}']
+
+
+def test_reply_segment_gap_is_fixed_plus_typing_time_with_a_cap() -> None:
+    pacing = {'fixed_seconds': 2.0, 'per_char_seconds': 0.1, 'max_seconds': 15.0}
+    assert _reply_segment_gap('abc', **pacing) == 2.3
+    assert _reply_segment_gap('x' * 200, **pacing) == 15.0
+    assert _reply_segment_gap('abc', fixed_seconds=0.0, per_char_seconds=0.0, max_seconds=15.0) == 0.0
+    assert _reply_segment_gap('', fixed_seconds=-5.0, per_char_seconds=-1.0, max_seconds=15.0) == 0.0
+
+
+def test_follow_up_segments_wait_for_the_configured_gap_only() -> None:
+    sleeps: list[float] = []
+    pacing = {'fixed_seconds': 2.0, 'per_char_seconds': 0.1, 'max_seconds': 15.0}
+    runtime, calls = _runtime(
+        segment_gap=lambda segment: _reply_segment_gap(segment, **pacing),
+        sleep=sleeps.append,
+    )
+    runtime.deliver(
+        _request(), '喵///今天也要加油哦', _delivery_events(),
+        delivery_source='air_task:pacing',
+        split_reply_on_newlines=True,
+    )
+    assert len(calls['group_sends']) == 2
+    sent_text = calls['group_sends'][1][0][1]
+    assert sleeps == [_reply_segment_gap(sent_text, **pacing)]
+    gap_events = [
+        payload for event, payload in calls['audits']
+        if event == 'perf_marker' and payload.get('stage') == 'outbound_segment_gap'
+    ]
+    assert [payload['segment_index'] for payload in gap_events] == [2]
+    assert gap_events[0]['gap_ms'] == int(sleeps[0] * 1000)
 
 
 def test_plugin_adapter_action_uses_the_same_air_outbound_owner() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -12,6 +13,48 @@ from app.qqma_delivery_projection import adapter_action_requests, post_primary_d
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
+MAX_REPLY_SEGMENTS = 8
+_PARAGRAPH_BREAK_RE = re.compile(r'\n[ \t]*\n[ \t\n]*')
+#: The model forces one extra QQ message with `///`. A `scheme:///` URL or a
+#: `file:///` media path is never a break, so the slash run must not follow `:`
+#: or another slash.
+_SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
+
+
+def split_model_reply_segments(
+    text: str,
+    *,
+    paragraph_split: bool,
+    max_segments: int = MAX_REPLY_SEGMENTS,
+) -> list[str]:
+    """Split one model reply into the messages it should become.
+
+    `///` always ends a segment because it is an explicit transport marker that
+    must never reach the chat. Blank lines only split when the runtime is
+    configured for it. Both markers are removed from the visible text.
+    """
+    normalized = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
+    paragraphs = _PARAGRAPH_BREAK_RE.split(normalized) if paragraph_split else [normalized]
+    segments: list[str] = []
+    for paragraph in paragraphs:
+        segments.extend(part.strip() for part in _SEGMENT_MARKER_RE.split(paragraph) if part.strip())
+    if len(segments) > max(1, int(max_segments)):
+        limit = max(1, int(max_segments))
+        segments = segments[: limit - 1] + ['\n\n'.join(segments[limit - 1:])]
+    return segments
+
+
+def _zero_segment_gap(_segment: str) -> float:
+    return 0.0
+
+
+def _reply_segment_gap(segment: str, *, fixed_seconds: float, per_char_seconds: float, max_seconds: float) -> float:
+    """Human-like pause before one segment: fixed thinking time plus typing time."""
+    fixed = max(0.0, float(fixed_seconds or 0.0))
+    per_char = max(0.0, float(per_char_seconds or 0.0))
+    cap = max(0.0, float(max_seconds or 0.0))
+    gap = fixed + max(0, len(str(segment or ''))) * per_char
+    return min(gap, cap) if cap else gap
 
 
 def _outbound_result_is_terminal(result: Any, *, delivered: bool) -> bool:
@@ -107,6 +150,10 @@ class AirTurnDependencies:
     dry_run: Callable[[], bool]
     audit: Callable[[str, dict[str, Any]], None]
     adapter_runtime: Any
+    #: Pause owed before one follow-up segment. The default keeps library and
+    #: test callers immediate; `app.main` supplies the configured pacing.
+    segment_gap: Callable[[str], float] = _zero_segment_gap
+    sleep: Callable[[float], None] = time.sleep
 
 
 class AirTurnRuntime:
@@ -241,22 +288,21 @@ class AirTurnRuntime:
             return {'terminal': True, 'delivered': False, 'reason': 'empty_reply', 'receipt': {}}
         explicit_segments = reply_segments is not None
         requested_segments = [str(item).strip() for item in (reply_segments or []) if isinstance(item, str) and item.strip()]
-        if not explicit_segments and split_reply_on_newlines:
-            normalized_newlines = raw_reply.replace('\r\n', '\n').replace('\r', '\n')
-            paragraph_segments = [
-                item.strip()
-                for item in normalized_newlines.split('\n\n')
-                if item.strip()
-            ]
-            if len(paragraph_segments) > 1:
-                if len(paragraph_segments) > 8:
-                    paragraph_segments = paragraph_segments[:7] + ['\n\n'.join(paragraph_segments[7:])]
-                requested_segments = paragraph_segments
+        if not explicit_segments:
+            split_segments = split_model_reply_segments(raw_reply, paragraph_split=split_reply_on_newlines)
+            if len(split_segments) > 1:
+                requested_segments = split_segments
                 deps.audit('air_reply_newline_split', {
                     'scene': request.scene, 'user_id': request.user_id,
                     'group_id': request.group_id, 'message_id': inbound_message_id,
                     'segment_count': len(requested_segments),
+                    'split_by': 'marker' if _SEGMENT_MARKER_RE.search(raw_reply) else 'blank_line',
                 })
+            else:
+                # Without an explicit marker the reply stays byte-identical: the
+                # flag only decides whether blank lines become messages.
+                if _SEGMENT_MARKER_RE.search(raw_reply):
+                    raw_reply = split_segments[0] if split_segments else ''
         segmented_delivery = bool(requested_segments)
         if requested_segments:
             if explicit_segments and (len(requested_segments) > 8 or any(len(item) > 12_000 for item in requested_segments)):
@@ -342,6 +388,17 @@ class AirTurnRuntime:
                     segment_kwargs['source'] = f"{send_kwargs['source']}:segment:{index + 1}"
                     if index > 0:
                         segment_kwargs['context'] = {**reply_context, 'suppress_quote': True}
+                        # A follow-up segment waits like a person typing: fixed
+                        # thinking time plus typing time for its own characters.
+                        gap_seconds = max(0.0, float(deps.segment_gap(segment) or 0.0))
+                        if gap_seconds:
+                            deps.audit('perf_marker', {
+                                'stage': 'outbound_segment_gap', 'message_id': inbound_message_id,
+                                'segment_index': index + 1, 'segment_count': len(final_replies),
+                                'gap_ms': int(gap_seconds * 1000),
+                                'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id,
+                            })
+                            deps.sleep(gap_seconds)
                 if request.scene == 'group':
                     mention_user_ids = (
                         [str(reply_target['user_id'])]

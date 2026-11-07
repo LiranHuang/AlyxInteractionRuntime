@@ -178,6 +178,31 @@ def split_model_reply_on_newlines() -> bool:
     return bool(outbound.get('split_model_reply_on_newlines', False))
 
 
+def reply_segment_pacing() -> tuple[float, float, float]:
+    """Fixed thinking time, per-character typing time, and the per-segment cap."""
+    config = load_runtime_config()
+    outbound = config.get('outbound') if isinstance(config.get('outbound'), dict) else {}
+
+    def seconds(key: str, default: float) -> float:
+        try:
+            return max(0.0, float(outbound.get(key, default)))
+        except (TypeError, ValueError):
+            return default
+
+    return (
+        seconds('reply_segment_gap_seconds', 2.0),
+        seconds('reply_segment_gap_per_char_seconds', 0.1),
+        seconds('max_reply_segment_gap_seconds', 15.0),
+    )
+
+
+def reply_segment_gap(segment: str) -> float:
+    """Pause before one follow-up segment, mimicking think-then-type."""
+    fixed, per_char, cap = reply_segment_pacing()
+    gap = fixed + max(0, len(str(segment or ''))) * per_char
+    return min(gap, cap) if cap else gap
+
+
 def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
     segments = message_segments if isinstance(message_segments, list) else []
     media_obj = media if isinstance(media, dict) else {}
@@ -421,6 +446,7 @@ def _air_turn_dependencies() -> AirTurnDependencies:
         send_private_reply=send_private_reply, dry_run=staging_outbound_dry_run,
         perform_adapter_action=perform_adapter_action_once,
         audit=audit, adapter_runtime=QQ_ADAPTER_RUNTIME,
+        segment_gap=reply_segment_gap,
     )
 
 
