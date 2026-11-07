@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -204,6 +205,78 @@ def lane_available() -> bool:
     with _lock():
         record = _read()
         return not record or str(record.get('state') or '') in _REUSABLE_STATES
+
+
+def abandon_interrupted_validation(*, task_id: str, operator_user_id: str) -> dict[str, Any]:
+    """Release one stopped synthetic validation, without asserting account logout."""
+    if os.name != 'nt':
+        return {'ok': False, 'reason': 'native_windows_process_check_required'}
+    task_id = str(task_id or '').strip()
+    operator = str(operator_user_id or '').strip()
+    if not task_id or not operator:
+        return {'ok': False, 'reason': 'missing_task_or_operator'}
+    with qqma_desktop_lane.locked(), _execution_lock(blocking=False) as owner:
+        if not owner:
+            return {'ok': False, 'reason': 'fixed_recharge_session_lane_busy'}
+        with _lock():
+            record = _read()
+        order_id = str(record.get('order_id') or '')
+        if (str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}
+                or str(record.get('task_id') or '') != task_id
+                or task_id != f'qqma-recharge-{order_id}'
+                or not order_id.startswith('ARMVAL') or not _retained_session_backend(record)):
+            return {'ok': False, 'reason': 'not_matching_interrupted_validation'}
+        from plugins.arsenal import arsenal_orders
+        from plugins.arsenal.qqma_recharge_runner import artifact_paths
+        from plugins.arsenal.qqma_recharge_login_worker import _payment_authorization_marker_path
+        from alyx_interaction_runtime.app import air_mcp_client
+        if arsenal_orders.get_order(order_id):
+            return {'ok': False, 'reason': 'validation_order_exists_in_production_store'}
+        paths = artifact_paths(task_id)
+        try:
+            dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+            marker = json.loads(_payment_authorization_marker_path(paths).read_text(encoding='utf-8'))
+            execution = dispatch.get('final_purchase_execution') or {}
+            credential = dispatch.get('credential_resolution') or {}
+            if (dispatch.get('task_id') != task_id or dispatch.get('source_order_id') != order_id
+                    or credential.get('owner') != 'validation_runtime_encrypted'
+                    or execution.get('authorized_by') != 'validation_skip_final_authorize'
+                    or execution.get('skip_click_execution') is not True
+                    or marker.get('source_order_id') != order_id
+                    or marker.get('skip_click_execution') is not True or marker.get('executed') is not False):
+                return {'ok': False, 'reason': 'validation_no_purchase_evidence_missing'}
+            status = air_mcp_client.call_tool('air.runtime_status', {})
+            run_id = str(record.get('submission_run_id') or '')
+            response = air_mcp_client.call_tool('air.task.status', {'account_id': status['account_id'], 'task_id': run_id})
+            task = response.get('task') or {}
+            if not run_id or task.get('task_id') != run_id or task.get('state') not in {'failed', 'cancelled'}:
+                return {'ok': False, 'reason': 'validation_air_task_not_stopped'}
+            command = ("Get-CimInstance Win32_Process | Where-Object { "
+                       "$_.Name -match '^(wotblitz|worldoftanksblitz)\\.exe$' -or "
+                       "($_.Name -match '^(python|pythonw)\\.exe$' -and "
+                       "$_.CommandLine -match 'qqma_recharge') } | "
+                       "Select-Object ProcessId,Name | ConvertTo-Json -Compress")
+            check = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                   capture_output=True, text=True, timeout=20, check=True)
+            found = json.loads(check.stdout) if check.stdout.strip() else []
+            if isinstance(found, dict):
+                found = [found]
+            if any(int(item.get('ProcessId') or 0) != os.getpid() for item in found):
+                return {'ok': False, 'reason': 'validation_desktop_or_runner_still_active'}
+        except Exception:
+            return {'ok': False, 'reason': 'validation_recovery_evidence_unavailable'}
+        with _lock():
+            current = _read()
+            if any(current.get(k) != record.get(k) for k in ('state', 'task_id', 'order_id', 'submission_run_id')):
+                return {'ok': False, 'reason': 'validation_lease_changed'}
+            current.update(state='ABANDONED', last_error='', cleanup={
+                'confirmed_by': 'stopped_validation_no_purchase_and_desktop_exited',
+                'operator_user_id': operator, 'air_task_state': task['state'], 'at': _now(),
+                'account_logout_verified': False,
+            })
+            _write(current)
+        audit('qqma_recharge_validation_abandoned', task_id=task_id, order_id=order_id, operator_user_id=operator)
+        return {'ok': True, 'state': 'ABANDONED', 'account_logout_verified': False}
 
 
 def _catalog_lane_available() -> bool:

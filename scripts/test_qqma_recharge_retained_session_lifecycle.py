@@ -237,3 +237,44 @@ def test_recovery_resolves_report_from_current_artifact_root(tmp_path: Path) -> 
     record = lifecycle.state()
     record['terminal_report_path'] = 'Z:/old-host/unavailable.json'
     assert lifecycle._terminal_report_from_record(record)['task_id'] == dispatch['task_id']
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows recovery only')
+@pytest.mark.parametrize('task_state,game,executed,order_exists,expected', [
+    ('failed', False, False, False, 'ABANDONED'),
+    ('claimed', False, False, False, 'validation_air_task_not_stopped'),
+    ('failed', True, False, False, 'validation_desktop_or_runner_still_active'),
+    ('failed', False, True, False, 'validation_no_purchase_evidence_missing'),
+    ('failed', False, False, True, 'validation_order_exists_in_production_store'),
+])
+def test_abandon_only_stopped_no_purchase_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task_state: str,
+    game: bool, executed: bool, order_exists: bool, expected: str,
+) -> None:
+    from types import SimpleNamespace
+    from alyx_interaction_runtime.app import air_mcp_client
+    from plugins.arsenal import qqma_recharge_runner
+    order_id = 'ARMVALtest'
+    dispatch = _dispatch('qqma-recharge-' + order_id, order_id)
+    _bind(dispatch)
+    paths = {'dispatch': tmp_path / 'dispatch.json', 'event': tmp_path / 'test_runner_event.json'}
+    paths['dispatch'].write_text(json.dumps({
+        'task_id': dispatch['task_id'], 'source_order_id': order_id,
+        'credential_resolution': {'owner': 'validation_runtime_encrypted'},
+        'final_purchase_execution': {'authorized_by': 'validation_skip_final_authorize', 'skip_click_execution': True},
+    }), encoding='utf-8')
+    (tmp_path / 'test_payment_authorization_marker.json').write_text(json.dumps({
+        'source_order_id': order_id, 'skip_click_execution': True, 'executed': executed,
+    }), encoding='utf-8')
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: paths)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'status': 'pending_pay'} if order_exists else None)
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': task_state}}
+    ))
+    monkeypatch.setattr(lifecycle.subprocess, 'run', lambda *a, **kw: SimpleNamespace(
+        stdout=json.dumps([{'ProcessId': 77777, 'Name': 'wotblitz.exe'}]) if game else ''
+    ))
+    result = lifecycle.abandon_interrupted_validation(task_id=dispatch['task_id'], operator_user_id='master')
+    assert result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected
+    assert lifecycle.lane_available() is (expected == 'ABANDONED')
