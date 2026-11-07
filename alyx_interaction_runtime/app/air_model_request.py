@@ -294,37 +294,28 @@ def message_text_for_payload(payload: dict[str, Any]) -> str:
 
 
 def model_context_for_payload(payload: dict[str, Any]) -> tuple[str, list[dict[str, str]]]:
-    """Separate the visible message body from AIR-owned contextual prompt blocks."""
+    """Render the whole prompt plan into the message the model actually reads.
+
+    AIR also publishes structured ``context_sections``, but the deployed adapter
+    never injects them: verified on 2026-11-07, a private or group turn reached
+    the model as bare user text, so speaker identity, moderation policy, quoted
+    context and inventory rules were silently dropped.  Until an adapter proves
+    it renders sections, every block stays inside the message itself and no
+    sections are returned (which also keeps a future adapter from duplicating
+    them).
+    """
     base, plan = _prompt_plan_for_payload(payload)
     if plan is None:
         return base, []
-    ordered = plan.ordered_blocks()
-    # Speaker identity must be visible: the adapter is not guaranteed to inject
-    # AIR context sections, and without it the model cannot tell a private
-    # stranger from the configured master.
-    visible_block_ids = {"current_message", "plugin:tick_batch_context", "plugin:speaker_identity"}
-    visible_blocks = [block.content for block in ordered if block.block_id in visible_block_ids]
-    if plan.scene == "task" and not visible_blocks:
-        # Task routing is already implicit in the AIR envelope. Keep only the
-        # task payload itself visible; never expose the synthetic task wrapper.
-        visible_blocks.append(base)
-    sections = []
-    for block in ordered:
-        if block.block_id in visible_block_ids:
-            continue
-        category = (
-            "quoted_context" if block.block_id == "quoted_context"
-            else "mentioned_users" if block.block_id == "mentioned_users"
-            else "source_identity" if block.block_id == "plugin:speaker_identity"
-            else "plugin_context"
-        )
-        sections.append({
-            "id": block.block_id,
-            "category": category,
-            "summary": block.content.splitlines()[0][:120],
-            "text": block.content,
-        })
-    return "\n\n".join(visible_blocks), sections
+    if plan.scene == "task":
+        # Task routing is already implicit in the AIR envelope; never expose the
+        # synthetic task wrapper, but keep the declared rule blocks.
+        blocks = [
+            base if block.block_id == "current_task" else block.content
+            for block in plan.ordered_blocks()
+        ]
+        return "\n\n".join(block for block in blocks if block.strip()), []
+    return plan.render(), []
 
 
 def image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:

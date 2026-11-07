@@ -37,13 +37,14 @@ def test_private_instruction_history_reaches_model_without_credentials(tmp_path,
                'current_speaker': {'user_id': '42', 'group_id': ''},
                'private_instruction_context': rows, 'plugin_prompt_fragments': [], '_air_execution_profile': {}}
     request = build_model_request(payload)
-    text = '\n'.join(x['text'] for x in request['context_sections'])
+    text = request['content'][0]['text']
     assert '用户：13' in text and 'Alyx 已选中：Lion' in text
     assert 'secret-account-123' not in text and '密码' not in text
     assert state.private_unread_instruction_turns('99') == []
     state.consume_private_instruction_turns('42', [x['id'] for x in rows])
     assert state.private_unread_instruction_turns('42') == []
-    assert not any(x['id'] == 'private_instruction_context' for x in build_model_request({**payload, 'current_speaker': {'user_id': '42', 'group_id': '12345'}})['context_sections'])
+    group_text = build_model_request({**payload, 'current_speaker': {'user_id': '42', 'group_id': '12345'}})['content'][0]['text']
+    assert '【近期未读指令交互】' not in group_text
 
 
 def _affinity_output_field() -> dict:
@@ -106,12 +107,11 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert request["response_contract"] == model_response_contract()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
-    assert text.startswith("【当前发言人】\nuid=42;gid=100;qq=tester;role=member")
+    assert text.startswith("【记忆】\n蓝色的猫")
+    assert "【当前发言人】\nuid=42;gid=100;qq=tester;role=member" in text
+    assert "被引用文本" in text
     assert text.endswith("【当前用户消息】\n回答当前问题")
-    context = {block["id"]: block for block in request["context_sections"]}
-    assert context["plugin:memory"]["text"] == "【记忆】\n蓝色的猫"
-    assert "被引用文本" in context["quoted_context"]["text"]
-    assert "plugin:speaker_identity" not in context
+    assert request["context_sections"] == []
     assert [block["block_id"] for block in request["prompt_plan"]["blocks"]] == [
         "plugin:memory", "quoted_context", "plugin:speaker_identity", "current_message",
     ]
@@ -163,15 +163,14 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
     )
     payload["plugin_prompt_fragments"] = fragments
     request = build_model_request(payload)
-    context_text = "\n".join(block["text"] for block in request["context_sections"])
-    # The speaker identity travels with the visible message: an adapter that
-    # ignores context_sections must still know who is talking.
+    # Every declared block travels inside the visible message: the deployed
+    # adapter does not inject context_sections, so nothing may rely on them.
     visible_text = request["content"][0]["text"]
     assert visible_text.count("【当前发言人】") == 1
     assert "uid=42;gid=100;qq=tester;role=member" in visible_text
     assert visible_text.index("【当前发言人】") < visible_text.index("【当前用户消息】")
-    assert context_text.count("【当前发言人】") == 0
-    assert context_text.count("JSON目标字段：") == 1
+    assert visible_text.count("JSON目标字段：") == 1
+    assert request["context_sections"] == []
 
 
 def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> None:
@@ -207,8 +206,9 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     }
     chat_request = build_model_request(chat_payload)
     chat_text = chat_request["content"][0]["text"]
-    assert chat_text.startswith("【当前用户消息】\n当前问题")
-    assert chat_request["context_sections"][-1]["id"] == "plugin:recent_unread_context"
+    assert chat_text.startswith("【近期未读上下文】")
+    assert chat_text.strip().endswith("【当前用户消息】\n当前问题")
+    assert chat_request["context_sections"] == []
     assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
 
     direct_payload = {
