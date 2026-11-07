@@ -2492,24 +2492,14 @@ def _shared_main_control_response(
             'path': openclaw_readable_path(overlay), 'mimeType': 'image/png',
             'role': 'grid_cell_selection', 'label': 'grid_cell_selection',
         }
-        page['current_grid_source'] = image_source
         images.append(image_source)
     terminal = _terminal(result)
     guidance = str(result.get('decision_prompt') or (
-        f'target={dispatch.get("target_product_name")} | expected_usd={dispatch.get("expected_usd_price")} | '
-        'Read only the newest grid. Choose the next generic action and continue in this turn. '
-        'A nonterminal rejection is not completion: correct the action or try another visible safe route. '
-        'Use ordinary coordinate_click to close popups, enter the shop, switch categories or open a product. '
-        'Verify the order product and USD before buying; never infer success from a click acknowledgement.'
+        '查看最新网格图；非终态继续，购买前核对目标和美元价格。'
     ))
     if _dispatch_skip_final_authorization_click(dispatch):
         guidance = (
-            'TEST ORDER: skip_click_execution=true. NEVER request or click the final Steam authorize button. '
-            'On the current Steam grid, visually verify the target product, USD amount and visible authorize button; '
-            'then use ordinary coordinate_click on the visible checkout close control, reporting those three visual facts in reason. '
-            'This close declaration records the no-purchase boundary. Inspect the returned frame and close any remaining dialogs/shop with ordinary coordinate_click. '
-            'Only after reaching the unobstructed garage call logout_account, then verify the login screen. Logout does not close checkout. '
-            'If the button is below the viewport, use bounded payment scroll first. '
+            '验证单 NEVER request or click 最终 Steam 授权；核对商品、美元金额及授权按钮，用 coordinate_click 关闭并在 reason 写明三项；按钮不可见先滚动，回车库再登出。'
             + guidance
         )
     response = {

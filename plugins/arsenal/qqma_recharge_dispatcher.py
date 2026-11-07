@@ -315,6 +315,26 @@ def submit_recharge_dispatch(
         ),
         runner_line,
     )
+    if main_control:
+        entry = (
+            '目标是车库推送商品：从当前画面右侧促销卡进入，不点商店入口。'
+            if str(dispatch.get('store_entry_hint') or '').strip() == 'garage_right_promo_panel'
+            else '从车库右上角购物车进入商店；栏目图标按形状辨认，点击后核对中央标题。'
+        )
+        validation = (
+            '验证单：点击游戏内购买按钮进入 Steam 结算，核对商品、美元价格和最终授权按钮；禁止点击最终授权，关闭结算后返回车库并登出。'
+            if skip_final_steam_authorization_click else
+            '只购买订单授权的目标商品；核对详情和 Steam 结算商品、美元金额，再按授权与工具契约操作。'
+        )
+        message = _lines(
+            '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。',
+            f'目标：{dispatch.get("target_product_name")}；价格：${dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}；栏目候选：{dispatch.get("shop_category_candidates")}。',
+            entry,
+            '仅点击目标美元商品，金币、免费或不同商品均不可替代。普通点击与关闭使用 coordinate_click；优先检查左上 R01C01。参数和网格规则以工具契约为准。',
+            validation,
+            '加载中用 waiting；非终态拒绝按回执纠正。确认终态前不要结束。',
+            f'订单：{source_order_id}；任务：{task_id}。',
+        )
     submit_kwargs: dict[str, Any] = {
         'operator_user_id': str(operator_user_id or ''),
         'source_order_id': source_order_id,

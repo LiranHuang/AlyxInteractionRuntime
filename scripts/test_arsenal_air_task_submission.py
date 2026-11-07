@@ -101,6 +101,25 @@ def test_recharge_dispatch_records_definitive_mcp_rejection_separately() -> None
     assert unknown == []
 
 
+def test_recharge_main_control_initial_prompt_is_compact_and_keeps_validation_boundary() -> None:
+    dispatch = {'task_id': 'test-task', 'source_order_id': 'test-order',
+                'recharge_flow_mode': 'qqma_intervention_recharge_flow',
+                'target_product_name': '必备礼包', 'expected_usd_price': '0.99',
+                'shop_category_candidates': ['hot'],
+                'final_purchase_execution': {'skip_click_execution': True}}
+    sent = []
+    with patch.object(qqma_recharge_dispatcher, '_main_control_initial_screenshot_source_fact', return_value={'path': str(_OPENCLAW)}), \
+         patch.object(qqma_recharge_dispatcher, '_main_control_initial_source_facts', return_value=[]), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'acquire_submission', return_value={'acquired': True}), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'submission_execution', return_value=nullcontext({'ok': True})), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'bind_submission', return_value={'ok': True}), \
+         patch.object(qqma_recharge_dispatcher, '_submit_to_recharge_session', side_effect=lambda message, **_: sent.append(message) or {'submitted': True, 'run_id': 'task'}):
+        qqma_recharge_dispatcher.submit_recharge_dispatch(dispatch, operator_user_id='20002', runner_info={'started': True})
+    assert len(sent) == 1 and len(sent[0]) < 700
+    assert '必备礼包' in sent[0] and '$0.99' in sent[0]
+    assert '禁止点击最终授权' in sent[0] and '登出' in sent[0]
+
+
 def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
     submitted: list[dict] = []
     lifecycle: list[tuple] = []

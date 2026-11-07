@@ -109,6 +109,20 @@ def test_nonterminal_rejection_retains_reason_and_recovery_guidance():
     assert compact['decision']['tool_guidance'] == 'correct current-frame cell and continue'
 
 
+def test_shared_recharge_reply_is_compact_and_keeps_payment_guard():
+    capture = {'visual_grid': {'ok': True, 'rows': 16, 'cols': 24, 'overlay_image': 'grid.png'}}
+    dispatch = {'target_product_name': '必备礼包', 'expected_usd_price': '0.99',
+                'final_purchase_execution': {'skip_click_execution': True}}
+    with patch.object(tool, '_capture_with_visual_grid', side_effect=lambda value: value):
+        response = tool._shared_main_control_response('coordinate_click',
+            {'ok': True, 'status': 'store_page_action_executed', 'post_action_capture': capture}, dispatch, {})
+    bridge = response['_openclaw_tool_result_bridge']
+    assert len(json.dumps(bridge['text_payload'], ensure_ascii=False)) < 700
+    assert 'NEVER request or click 最终 Steam 授权' in bridge['text_payload']['decision']['tool_guidance']
+    assert 'current_grid_source' not in bridge['text_payload']['page']
+    assert len(bridge['images']) == 1
+
+
 def test_prompt_does_not_request_legacy_model_routing():
     text = qqma_main_control_dispatch_rulebook_text()
     assert 'target_type=' not in text
