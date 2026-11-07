@@ -175,3 +175,55 @@ def test_master_completion_releases_retained_session_lane(
     assert result["state"] == "COMPLETE"
     assert lifecycle.lane_available() is True
     assert delete_calls == []
+
+
+@pytest.mark.parametrize('task_state,logout,expected', [
+    ('completed', True, 'COMPLETE'),
+    ('claimed', True, 'HOLD_TERMINAL_EVIDENCE'),
+    ('failed', False, 'RUNNING'),
+])
+def test_sweep_recovers_only_exact_finished_task_with_safe_business_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    task_state: str, logout: bool, expected: str,
+) -> None:
+    from alyx_interaction_runtime.app import air_mcp_client
+
+    dispatch = _dispatch()
+    _bind(dispatch)
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({
+        'status': 'authorization_test_completed_no_purchase',
+        'task_id': dispatch['task_id'],
+        'source_order_id': dispatch['source_order_id'],
+    }), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_args: logout)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda *_args: {})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': task_state}}
+    ))
+
+    assert lifecycle.sweep_once()['state'] == expected
+    assert lifecycle.lane_available() is (expected == 'COMPLETE')
+    if expected == 'COMPLETE':
+        assert (lifecycle.RUNS_DIR / f"{dispatch['task_id']}.json").exists()
+
+
+def test_coordinator_wakes_queue_only_when_lane_is_reusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugins.arsenal import qqma_recharge_queue, runtime
+
+    calls = []
+    monkeypatch.setattr(arsenal_orders, 'queued_qqma_recharge_orders', lambda: [{'order_id': 'waiting'}])
+    monkeypatch.setattr(runtime, '_frontend_recharge_flow_mode', lambda: 'test-flow')
+    monkeypatch.setattr(qqma_recharge_queue, 'dispatch_next_queued_order',
+                        lambda **kwargs: calls.append(kwargs) or {'started': True})
+    dispatch = _dispatch()
+    _bind(dispatch)
+    lifecycle._dispatch_waiting_order()
+    assert calls == []
+    with lifecycle._lock():
+        record = lifecycle._read()
+        record['state'] = 'COMPLETE'
+        lifecycle._write(record)
+    lifecycle._dispatch_waiting_order()
+    assert len(calls) == 1 and calls[0]['flow_mode'] == 'test-flow'

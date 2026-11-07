@@ -1701,7 +1701,10 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             return {
                 'handled': True,
-                'reply': _credentials_received_queue_reply(confirmed),
+                'reply': (
+                    _credentials_received_queue_reply(confirmed)
+                    if started else '登录信息已收到，代充暂未启动，正在等待处理喵。'
+                ),
                 'action': action_name,
                 'order': confirmed,
                 'auto_dispatch': auto,

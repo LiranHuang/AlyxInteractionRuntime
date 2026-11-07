@@ -638,7 +638,7 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
 
 
 def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
-    if str(record.get('state') or '') not in {'RUNNING', 'TERMINAL_PENDING_DELETE'}:
+    if str(record.get('state') or '') not in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE'}:
         return record
     report = _terminal_report_from_record(record)
     if not report:
@@ -811,6 +811,36 @@ def sweep_once() -> dict[str, Any]:
                 record.update(state='HOLD_SUBMISSION_UNCONFIRMED', last_error='submit_outcome_unconfirmed_after_restart')
                 with _lock():
                     _write(record)
+            # The retained AIR session still owns a fixed desktop lease.  A
+            # coordinator restart must reconcile durable business evidence,
+            # rather than leave a safely finished lease RUNNING indefinitely.
+            if str(record.get('state') or '') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
+                before = json.dumps(record, ensure_ascii=False, sort_keys=True)
+                record = _refresh_terminal_from_artifact(record)
+                record = _refresh_terminal_from_order(record)
+                if str(record.get('state') or '') == 'TERMINAL_PENDING_DELETE':
+                    try:
+                        from alyx_interaction_runtime.app import air_mcp_client
+                        account = air_mcp_client.call_tool('air.runtime_status', {})
+                        task_id = str(record.get('submission_run_id') or '')
+                        response = air_mcp_client.call_tool('air.task.status', {
+                            'account_id': str(account.get('account_id') or ''),
+                            'task_id': task_id,
+                        })
+                        task = response.get('task') if isinstance(response.get('task'), dict) else {}
+                        terminal = str(task.get('state') or '') in {'completed', 'failed', 'cancelled'}
+                        if task_id and str(task.get('task_id') or '') == task_id and terminal:
+                            record.update(state='COMPLETE', last_error='', cleanup={
+                                'confirmed_by': 'business_terminal_and_air_task_terminal_session_retained',
+                                'at': _now(),
+                            })
+                        else:
+                            record.update(state='HOLD_TERMINAL_EVIDENCE', last_error='air_task_not_terminal')
+                    except Exception:
+                        record.update(state='HOLD_TERMINAL_EVIDENCE', last_error='air_task_status_unavailable')
+                if json.dumps(record, ensure_ascii=False, sort_keys=True) != before:
+                    with _lock():
+                        _write(record)
             return {'state': str(record.get('state') or 'IDLE'), 'deleted': False, 'session_retained': True}
 
         def persist() -> None:
@@ -1008,10 +1038,26 @@ def coordinator_status() -> dict[str, Any]:
     return {'alive': bool(thread and thread.is_alive()), 'state': state().get('state') or 'IDLE'}
 
 
+def _dispatch_waiting_order() -> None:
+    # Queue ownership remains in the existing queue dispatcher.  Recheck on
+    # each coordinator pass so a crash after lease release cannot strand it.
+    from plugins.arsenal import arsenal_orders, qqma_recharge_queue, runtime
+    if not lane_available() or not arsenal_orders.queued_qqma_recharge_orders():
+        return
+    result = qqma_recharge_queue.dispatch_next_queued_order(
+        operator_user_id='auto_payment_window',
+        flow_mode=runtime._frontend_recharge_flow_mode(),
+    )
+    audit('qqma_recharge_coordinator_queue_dispatch',
+          started=bool(result.get('started')), queued=bool(result.get('queued')),
+          reason=str(result.get('reason') or ''))
+
+
 def _loop() -> None:
     while True:
         try:
             sweep_once()
+            _dispatch_waiting_order()
         except Exception as exc:
             audit('qqma_recharge_session_lifecycle_sweep_failed', error=f'{exc.__class__.__name__}:{str(exc)[:240]}')
         if _COORDINATOR_STOP.wait(SWEEP_INTERVAL_SECONDS):
