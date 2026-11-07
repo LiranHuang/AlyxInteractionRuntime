@@ -120,6 +120,34 @@ def test_recharge_main_control_initial_prompt_is_compact_and_keeps_validation_bo
     assert '禁止点击最终授权' in sent[0] and '登出' in sent[0]
 
 
+def test_container_recharge_submits_initialize_before_first_screenshot() -> None:
+    sent = []
+    dispatch = {'task_id': 'qqma-recharge-order-1', 'source_order_id': 'order-1',
+                'recharge_flow_mode': 'qqma_intervention_recharge_flow',
+                'target_product_name': '必备礼包', 'expected_usd_price': '0.99',
+                'final_purchase_execution': {'skip_click_execution': True}}
+    with patch.object(qqma_recharge_dispatcher, '_main_control_initial_screenshot_source_fact', side_effect=AssertionError('container must not capture')), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'acquire_submission', return_value={'acquired': True}), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'submission_execution', return_value=nullcontext({'ok': True})), \
+         patch.object(qqma_recharge_dispatcher.qqma_recharge_session_lifecycle, 'bind_submission', return_value={'ok': True}), \
+         patch.object(qqma_recharge_dispatcher, '_submit_to_recharge_session', side_effect=lambda message, **_: sent.append(message) or {'submitted': True, 'run_id': 'task'}):
+        result = qqma_recharge_dispatcher.submit_recharge_dispatch(dispatch, operator_user_id='20002', runner_info={'mode': 'native_owner_initialize', 'pending': True})
+    assert result['submitted'] is True
+    assert len(sent) == 1 and '先调用 qqma_recharge_action.initialize' in sent[0]
+
+
+def test_container_recharge_never_spawns_a_linux_desktop_runner() -> None:
+    from types import SimpleNamespace
+    from plugins.arsenal import qqma_recharge_queue as queue
+    seen = []
+    with patch.object(queue, 'os', SimpleNamespace(name='posix')), \
+         patch.object(queue.qqma_recharge_runner_launcher, 'start_autonomous_login_runner', side_effect=AssertionError('unexpected Linux runner')), \
+         patch.object(queue.qqma_recharge_dispatcher, 'submit_recharge_dispatch', side_effect=lambda *a, **k: seen.append(k['runner_info']) or {'submitted': True}):
+        result = queue._dispatch_runner({'source_order_id': 'order-1'}, operator_user_id='op', flow_mode=queue.QQMA_INTERVENTION_RECHARGE_FLOW)
+    assert result['session']['submitted'] is True
+    assert seen == [{'started': False, 'pending': True, 'mode': 'native_owner_initialize'}]
+
+
 def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
     submitted: list[dict] = []
     lifecycle: list[tuple] = []

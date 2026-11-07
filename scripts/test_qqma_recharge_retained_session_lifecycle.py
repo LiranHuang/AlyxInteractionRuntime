@@ -301,9 +301,45 @@ def test_abandon_only_stopped_no_purchase_validation(
         stdout=json.dumps([{'ProcessId': 77777, 'Name': 'wotblitz.exe'}]) if game else ''
     ))
     result = lifecycle.abandon_interrupted_validation(task_id=dispatch['task_id'], operator_user_id='master')
-    assert result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected
+    assert (result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected), result
     assert lifecycle.lane_available() is (expected == 'ABANDONED')
     if native_hold:
         native = NativeTaskStore.open_readonly(str(tmp_path / 'native-owner.sqlite3'))
         assert bool(native.get_operator_release(dispatch['task_id'], 1)) is (expected == 'ABANDONED')
         native.db.close()
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows recovery only')
+@pytest.mark.parametrize('task_state,active,expected', [
+    ('failed', False, 'ABANDONED'),
+    ('claimed', False, 'validation_air_task_identity_or_state_mismatch'),
+    ('failed', True, 'validation_desktop_or_runner_still_active'),
+])
+def test_abandon_cancelled_validation_only_before_native_claim(tmp_path, monkeypatch, task_state, active, expected):
+    from types import SimpleNamespace
+    from alyx_interaction_runtime.app import air_mcp_client
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from plugins.arsenal import qqma_recharge_dispatcher, qqma_recharge_runner
+    order_id = 'ARMVALtest'
+    dispatch = _dispatch('qqma-recharge-' + order_id, order_id)
+    assert lifecycle.acquire_submission(dispatch, operator_user_id='operator')['acquired'] is True
+    with lifecycle._lock():
+        record = lifecycle._read()
+        record.update(state='HOLD_SUBMISSION_UNCONFIRMED')
+        lifecycle._write(record)
+    p = tmp_path / 'dispatch.json'
+    p.write_text(json.dumps({**dispatch, 'final_purchase_execution': {'skip_click_execution': True}}), encoding='utf8')
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'dispatch': p})
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': order_id, 'status': 'cancelled'})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: {'account_id': 'test'} if name == 'air.runtime_status' else {
+        'task': {'task_id': args['task_id'], 'state': task_state, 'session_id': qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)}})
+    monkeypatch.setattr(lifecycle.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='[{"ProcessId":77777}]' if active else ''))
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    native = NativeTaskStore.open(str(db))
+    native.enqueue(NativeTaskSpec(dispatch['task_id'], 'qqma_recharge_dispatch', order_id, 'dispatch-id', {}))
+    native.db.close()
+    result = lifecycle.abandon_unclaimed_validation(task_id=dispatch['task_id'], air_task_id='air-test', operator_user_id='master')
+    assert (result.get('state') == expected if expected == 'ABANDONED' else result.get('reason') == expected), result
+    assert lifecycle.lane_available() is (expected == 'ABANDONED')

@@ -245,6 +245,7 @@ def submit_recharge_dispatch(
         return {'submitted': False, 'reason': 'missing_task_id_or_order_id'}
 
     runner_started = bool((runner_info or {}).get('started'))
+    native_initialize = str((runner_info or {}).get('mode') or '') == 'native_owner_initialize'
     runner_pid = str((runner_info or {}).get('pid') or '').strip()
     runner_mode = str((runner_info or {}).get('mode') or '').strip()
     flow_mode = str(dispatch.get('recharge_flow_mode') or '').strip()
@@ -266,7 +267,7 @@ def submit_recharge_dispatch(
         if main_control
         else 'tool_names: dismiss_popup, retry_server_connect, coordinate_click, scroll_store, return_to_shop, select_product, select_product_variant, switch_purchase_page, click_product_buy, logout_account, abort_with_report'
     )
-    initial_screenshot_fact = _main_control_initial_screenshot_source_fact(dispatch) if main_control else {}
+    initial_screenshot_fact = _main_control_initial_screenshot_source_fact(dispatch) if main_control and not native_initialize else {}
     initial_screenshot_handoff = _main_control_initial_handoff_text(initial_screenshot_fact) if main_control else ''
     skip_final_steam_authorization_click = bool(
         (dispatch.get('final_purchase_execution') or {}).get('skip_click_execution')
@@ -327,7 +328,7 @@ def submit_recharge_dispatch(
             '只购买订单授权的目标商品；核对详情和 Steam 结算商品、美元金额，再按授权与工具契约操作。'
         )
         message = _lines(
-            '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。',
+            ('代充任务：先调用 qqma_recharge_action.initialize 启动 Windows runner 并获取首帧；之后根据最新网格图判页、选点并持续操作至 terminal=true。' if native_initialize else '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。'),
             f'目标：{dispatch.get("target_product_name")}；价格：${dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}；栏目候选：{dispatch.get("shop_category_candidates")}。',
             entry,
             '仅点击目标美元商品，金币、免费或不同商品均不可替代。普通点击与关闭使用 coordinate_click；优先检查左上 R01C01。参数和网格规则以工具契约为准。',
@@ -343,7 +344,7 @@ def submit_recharge_dispatch(
     }
     if main_control and initial_screenshot_fact:
         submit_kwargs['source_facts'] = _main_control_initial_source_facts(initial_screenshot_fact)
-    if main_control and not initial_screenshot_fact:
+    if main_control and not initial_screenshot_fact and not native_initialize:
         return {
             'submitted': False,
             'session_key': _recharge_session_key_for_order(source_order_id),

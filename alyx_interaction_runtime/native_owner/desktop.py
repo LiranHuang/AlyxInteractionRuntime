@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -28,7 +29,7 @@ CATALOG_ACTIONS = frozenset({
     "logout_account", "abort_scan",
 })
 RECHARGE_ACTIONS = frozenset({
-    "waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report",
+    "initialize", "waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report",
 })
 
 
@@ -123,6 +124,49 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # rather than allowing the legacy helper to choose an active order globally.
     if task_id != f'qqma-recharge-{order_id}':
         raise RuntimeError('recharge_native_task_identity_mismatch')
+    if action == 'initialize':
+        if os.name != 'nt':
+            raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+        from plugins.arsenal import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner, qqma_recharge_runner_launcher
+        from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge
+        order = arsenal_orders.get_order(order_id) or {}
+        dispatch = arsenal_orders.build_qqma_recharge_dispatch(
+            order, operator_id,
+            skip_final_authorization_click=arsenal_orders._is_validation_recharge_order(order),
+            flow_mode='qqma_intervention_recharge_flow',
+        )
+        if dispatch.get('task_id') != task_id:
+            raise RuntimeError('recharge_native_task_identity_mismatch')
+        paths = qqma_recharge_runner.artifact_paths(task_id)
+        bootstrap = paths['event'].with_name(f'{task_id}_native_bootstrap.json')
+        if bootstrap.exists():
+            try:
+                state = json.loads(bootstrap.read_text(encoding='utf-8'))
+            except Exception as exc:
+                raise RuntimeError('recharge_native_bootstrap_state_invalid') from exc
+            if state.get('task_id') != task_id or state.get('order_id') != order_id:
+                raise RuntimeError('recharge_native_bootstrap_identity_mismatch')
+            if state.get('state') != 'started':
+                raise RuntimeError('recharge_native_bootstrap_outcome_ambiguous')
+        else:
+            bootstrap.parent.mkdir(parents=True, exist_ok=True)
+            state = {'task_id': task_id, 'order_id': order_id, 'state': 'starting'}
+            bootstrap.write_text(json.dumps(state), encoding='utf-8')
+            info = qqma_recharge_runner_launcher.start_autonomous_login_runner(dispatch, operator_user_id=operator_id)
+            if not info.get('started'):
+                raise RuntimeError('recharge_native_runner_start_failed')
+            state.update(state='started', pid=info.get('pid'))
+            bootstrap.write_text(json.dumps(state), encoding='utf-8')
+        fact = qqma_recharge_dispatcher._main_control_initial_screenshot_source_fact(dispatch)
+        images = qqma_recharge_dispatcher._main_control_initial_source_facts(fact)
+        if not images:
+            raise RuntimeError('recharge_native_first_capture_not_ready')
+        grid = fact.get('visual_grid') if isinstance(fact.get('visual_grid'), dict) else {}
+        result = {'ok': True, 'status': 'initialized', 'action': 'initialize', 'terminal': False,
+                  'reason': 'Windows runner started; inspect the attached current grid before acting',
+                  'page': {'visual_grid': {k: grid.get(k) for k in ('grid_json', 'rows', 'cols') if grid.get(k)}}}
+        result['_openclaw_tool_result_bridge'] = build_tool_result_bridge(result, images)
+        return result
     payload['task_id'] = task_id
     payload['source_order_id'] = order_id
     payload['operator_user_id'] = operator_id

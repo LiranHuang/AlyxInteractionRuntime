@@ -593,6 +593,30 @@ def test_recharge_native_binds_exact_claimed_order_without_global_guess(monkeypa
     assert len(seen) == 1
 
 
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows bootstrap')
+def test_recharge_initialize_starts_native_runner_once_and_returns_grid(tmp_path, monkeypatch):
+    from plugins.arsenal import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner, qqma_recharge_runner_launcher
+    from alyx_interaction_runtime.native_owner.bridge import _VALIDATORS
+    _VALIDATORS['qqma_recharge_dispatch'].validate({'action': 'initialize', 'reason': 'start Windows runner'})
+    task = 'qqma-recharge-order-a'
+    dispatch = {'task_id': task, 'source_order_id': 'order-a'}
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': 'order-a'})
+    monkeypatch.setattr(arsenal_orders, '_is_validation_recharge_order', lambda _: True)
+    monkeypatch.setattr(arsenal_orders, 'build_qqma_recharge_dispatch', lambda *a, **k: dispatch)
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'event': tmp_path / (task + '_runner_event.json')})
+    calls = []
+    monkeypatch.setattr(qqma_recharge_runner_launcher, 'start_autonomous_login_runner', lambda *a, **k: calls.append(1) or {'started': True, 'pid': 42})
+    monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_screenshot_source_fact', lambda _: {'visual_grid': {'rows': 8, 'cols': 12}})
+    monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_source_facts', lambda _: [{'path': str(tmp_path / 'grid.png'), 'mimeType': 'image/png'}])
+    args = {'action': 'initialize', 'reason': 'start', '_native_task_id': task,
+            '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'operator-a'}
+    first = desktop_module.run_recharge_native_action(args)
+    second = desktop_module.run_recharge_native_action(args)
+    assert first['status'] == second['status'] == 'initialized'
+    assert len(calls) == 1
+    assert first['_openclaw_tool_result_bridge']['images'][0]['path'].endswith('grid.png')
+
+
 def test_catalog_native_rejects_wrong_active_run_before_desktop_effect(monkeypatch):
     monkeypatch.setattr(desktop_module, "active_run_id", lambda: "other-run")
     touched = []

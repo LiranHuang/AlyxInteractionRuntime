@@ -293,8 +293,8 @@ def abandon_interrupted_validation(*, task_id: str, operator_user_id: str) -> di
                         return {'ok': False, 'reason': 'validation_native_task_not_terminal'}
             finally:
                 store.db.close()
-        except Exception:
-            return {'ok': False, 'reason': 'validation_recovery_evidence_unavailable'}
+        except Exception as exc:
+            return {'ok': False, 'reason': f'validation_recovery_evidence_unavailable:{exc.__class__.__name__}'}
         with _lock():
             current = _read()
             if any(current.get(k) != record.get(k) for k in ('state', 'task_id', 'order_id', 'submission_run_id')):
@@ -302,6 +302,86 @@ def abandon_interrupted_validation(*, task_id: str, operator_user_id: str) -> di
             current.update(state='ABANDONED', last_error='', cleanup={
                 'confirmed_by': 'stopped_validation_no_purchase_and_desktop_exited',
                 'operator_user_id': operator, 'air_task_state': task['state'], 'at': _now(),
+                'account_logout_verified': False,
+            })
+            _write(current)
+        audit('qqma_recharge_validation_abandoned', task_id=task_id, order_id=order_id, operator_user_id=operator)
+        return {'ok': True, 'state': 'ABANDONED', 'account_logout_verified': False}
+
+
+def abandon_unclaimed_validation(*, task_id: str, air_task_id: str, operator_user_id: str) -> dict[str, Any]:
+    """Reconcile a cancelled validation with a failed AIR turn and zero native actions."""
+    if os.name != 'nt':
+        return {'ok': False, 'reason': 'native_windows_process_check_required'}
+    task_id, air_task_id, operator = (str(v or '').strip() for v in (task_id, air_task_id, operator_user_id))
+    if not task_id or not air_task_id or not operator:
+        return {'ok': False, 'reason': 'missing_task_or_operator'}
+    with qqma_desktop_lane.locked(), _execution_lock(blocking=False) as owner:
+        if not owner:
+            return {'ok': False, 'reason': 'fixed_recharge_session_lane_busy'}
+        with _lock():
+            record = _read()
+        order_id = str(record.get('order_id') or '')
+        if (record.get('state') != 'HOLD_SUBMISSION_UNCONFIRMED' or record.get('task_id') != task_id
+                or task_id != f'qqma-recharge-{order_id}' or not order_id.startswith('ARMVAL')
+                or record.get('submission_run_id') or record.get('candidate_run_id')):
+            return {'ok': False, 'reason': 'not_matching_unconfirmed_validation'}
+        try:
+            from alyx_interaction_runtime.app import air_mcp_client
+            from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+            from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+            from plugins.arsenal import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner
+            order = arsenal_orders.get_order(order_id) or {}
+            if order.get('status') != 'cancelled' or not arsenal_orders._is_validation_recharge_order(order):
+                return {'ok': False, 'reason': 'validation_order_not_cancelled'}
+            paths = qqma_recharge_runner.artifact_paths(task_id)
+            dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+            if (dispatch.get('task_id') != task_id or dispatch.get('source_order_id') != order_id
+                    or (dispatch.get('final_purchase_execution') or {}).get('skip_click_execution') is not True):
+                return {'ok': False, 'reason': 'validation_no_purchase_evidence_missing'}
+            status = air_mcp_client.call_tool('air.runtime_status', {})
+            task = (air_mcp_client.call_tool('air.task.status', {'account_id': status['account_id'], 'task_id': air_task_id}).get('task') or {})
+            if (task.get('task_id') != air_task_id or task.get('state') != 'failed'
+                    or task.get('session_id') != qqma_recharge_dispatcher._recharge_session_key_for_order(order_id)):
+                return {'ok': False, 'reason': 'validation_air_task_identity_or_state_mismatch'}
+            command = ("Get-CimInstance Win32_Process | Where-Object { "
+                       "$_.Name -match '^(wotblitz|worldoftanksblitz)\\.exe$' -or "
+                       "($_.Name -match '^(python|pythonw)\\.exe$' -and "
+                       "$_.CommandLine -match 'qqma_recharge|native_owner[.]bridge') } | "
+                       "Select-Object ProcessId,Name | ConvertTo-Json -Compress")
+            check = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command],
+                                   capture_output=True, text=True, timeout=20, check=True)
+            found = json.loads(check.stdout) if check.stdout.strip() else []
+            if isinstance(found, dict):
+                found = [found]
+            if any(int(item.get('ProcessId') or 0) != os.getpid() for item in found):
+                return {'ok': False, 'reason': 'validation_desktop_or_runner_still_active'}
+            db = native_owner_db_path()
+            if not db.is_file():
+                return {'ok': False, 'reason': 'validation_native_owner_unavailable'}
+            store = NativeTaskStore.open(str(db))
+            try:
+                native = store.status(task_id) or {}
+                if (native.get('task_type') != 'qqma_recharge_dispatch' or native.get('business_id') != order_id
+                        or native.get('state') not in {'QUEUED', 'CANCELLED'} or int(native.get('claim_epoch') or 0) != 0
+                        or store.tool_invocations(task_id, 0)):
+                    return {'ok': False, 'reason': 'validation_native_task_not_pristine'}
+                if native['state'] == 'QUEUED':
+                    store.cancel_queued(task_id, expected_task_type=native['task_type'], expected_business_id=order_id,
+                                        expected_dispatch_id=native['dispatch_id'], expected_payload_sha256=native['payload_sha256'],
+                                        result={'reason': 'cancelled failed no-purchase validation'},
+                                        evidence={'air_task_id': air_task_id, 'native_actions': 0})
+            finally:
+                store.db.close()
+        except Exception as exc:
+            return {'ok': False, 'reason': f'validation_recovery_evidence_unavailable:{exc.__class__.__name__}'}
+        with _lock():
+            current = _read()
+            if any(current.get(k) != record.get(k) for k in ('state', 'task_id', 'order_id', 'submission_run_id', 'candidate_run_id')):
+                return {'ok': False, 'reason': 'validation_lease_changed'}
+            current.update(state='ABANDONED', last_error='', cleanup={
+                'confirmed_by': 'cancelled_validation_air_failed_native_unclaimed_desktop_exited',
+                'operator_user_id': operator, 'air_task_id': air_task_id, 'at': _now(),
                 'account_logout_verified': False,
             })
             _write(current)

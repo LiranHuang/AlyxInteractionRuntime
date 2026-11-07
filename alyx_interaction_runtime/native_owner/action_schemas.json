@@ -9,6 +9,7 @@
       "action": {
         "type": "string",
         "enum": [
+          "initialize",
           "waiting",
           "coordinate_click",
           "scroll_store",
@@ -26,6 +27,15 @@
     "allOf": [
       {
         "anyOf": [
+          {
+            "type": "object",
+            "required": ["action", "reason"],
+            "properties": {
+              "action": {"type": "string", "const": "initialize"},
+              "reason": {"type": "string", "minLength": 1}
+            },
+            "additionalProperties": false
+          },
           {
             "type": "object",
             "required": [

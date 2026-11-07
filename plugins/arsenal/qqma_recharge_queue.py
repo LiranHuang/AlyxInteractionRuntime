@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import os
 from typing import Any
 
 from plugins.arsenal import (
@@ -72,10 +73,13 @@ def _dispatch_runner(
     flow_mode: str,
     submit_session_async: bool = False,
 ) -> dict[str, Any]:
-    runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
-        dispatch,
-        operator_user_id=operator_user_id,
-    )
+    if os.name != 'nt' and flow_mode == QQMA_INTERVENTION_RECHARGE_FLOW:
+        runner_info = {'started': False, 'pending': True, 'mode': 'native_owner_initialize'}
+    else:
+        runner_info = qqma_recharge_runner_launcher.start_autonomous_login_runner(
+            dispatch,
+            operator_user_id=operator_user_id,
+        )
     if flow_mode != QQMA_INTERVENTION_RECHARGE_FLOW:
         return {'runner': runner_info, 'session': {}}
     if submit_session_async:
