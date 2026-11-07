@@ -303,8 +303,8 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
 
 def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
     """Return image bytes independent of the AIR and Snowluma mount namespaces."""
-    if source == 'ironblood_arsenal_launch_notice_preview':
-        # A single preview carries many screenshots. Sending all original PNGs
+    if source in {'ironblood_arsenal_launch_notice_preview', 'ironblood_arsenal_launch_notice'}:
+        # A launch notice carries many screenshots. Sending all original PNGs
         # as base64 can exceed Snowluma's HTTP body limit and lose the receipt.
         from PIL import Image, ImageOps
 

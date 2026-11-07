@@ -18,13 +18,13 @@ def _decode_base64_media(file_value: str) -> bytes:
 def test_launch_notice_preview_images_fit_bounded_payload(tmp_path):
     source = tmp_path / 'screenshot.png'
     Image.frombytes('RGB', (1800, 1400), os.urandom(1800 * 1400 * 3)).save(source)
-    value, size = outbound._snowluma_local_media_for_outbound(
-        source, source='ironblood_arsenal_launch_notice_preview')
-    raw = _decode_base64_media(value)
-    assert size == len(raw) <= 40 * 1024
-    with Image.open(io.BytesIO(raw)) as image:
-        assert image.format == 'JPEG'
-        assert max(image.size) <= 1400
+    for notice_source in ('ironblood_arsenal_launch_notice_preview', 'ironblood_arsenal_launch_notice'):
+        value, size = outbound._snowluma_local_media_for_outbound(source, source=notice_source)
+        raw = _decode_base64_media(value)
+        assert size == len(raw) <= 40 * 1024
+        with Image.open(io.BytesIO(raw)) as image:
+            assert image.format == 'JPEG'
+            assert max(image.size) <= 1400
     original, _ = outbound._snowluma_local_media_for_outbound(source, source='other')
     assert _decode_base64_media(original) == source.read_bytes()
 
