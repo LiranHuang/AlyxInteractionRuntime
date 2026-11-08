@@ -354,6 +354,27 @@ def test_split_helper_handles_blank_lines_markers_and_paths() -> None:
     assert capped[-1] == 's7\n\ns8\n\ns9'
 
 
+def test_media_directives_always_become_their_own_message() -> None:
+    assert split_model_reply_segments('喵\nMEDIA:/var/lib/alyx/media/a.png', paragraph_split=False) == [
+        '喵', 'MEDIA:/var/lib/alyx/media/a.png',
+    ]
+    assert split_model_reply_segments(
+        '第一段\n\n第二段\nMEDIA:/m/a.png\nAUDIO:/m/b.opus', paragraph_split=True,
+    ) == ['第一段', '第二段', 'MEDIA:/m/a.png', 'AUDIO:/m/b.opus']
+    assert split_model_reply_segments('好的///FILE:/m/c.pdf|x.pdf', paragraph_split=True) == [
+        '好的', 'FILE:/m/c.pdf|x.pdf',
+    ]
+    assert split_model_reply_segments('MEDIA:C:\\x.png', paragraph_split=False) == ['MEDIA:C:\\x.png']
+
+
+def test_attachment_directives_are_not_merged_into_a_capped_prose_tail() -> None:
+    prose = '///'.join(f's{i}' for i in range(10))
+    segments = split_model_reply_segments(f'{prose}\nMEDIA:/m/a.png', paragraph_split=False)
+    assert segments[-1] == 'MEDIA:/m/a.png'
+    assert len(segments) == 9
+    assert [item for item in segments if item.startswith('MEDIA:')] == ['MEDIA:/m/a.png']
+
+
 def test_slash_marker_splits_one_paragraph_into_separate_messages() -> None:
     runtime, calls = _runtime()
     outcome = runtime.deliver(

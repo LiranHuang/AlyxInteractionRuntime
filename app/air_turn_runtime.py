@@ -19,6 +19,48 @@ _PARAGRAPH_BREAK_RE = re.compile(r'\n[ \t]*\n[ \t\n]*')
 #: `file:///` media path is never a break, so the slash run must not follow `:`
 #: or another slash.
 _SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
+#: A transport directive (MEDIA/AUDIO/VIDEO/FILE) is an attachment order, never
+#: prose, so each line becomes its own message instead of riding the last
+#: paragraph.
+_REPLY_DIRECTIVE_RE = re.compile(r'^[ \t]*(?:MEDIA|AUDIO|VIDEO|FILE)[ \t]*:[ \t]*\S', re.IGNORECASE)
+
+
+def _isolate_reply_directives(part: str) -> list[str]:
+    chunks: list[str] = []
+    buffer: list[str] = []
+    for line in part.split('\n'):
+        if _REPLY_DIRECTIVE_RE.match(line):
+            if buffer:
+                chunks.append('\n'.join(buffer).strip())
+                buffer.clear()
+            chunks.append(line.strip())
+            continue
+        buffer.append(line)
+    if buffer:
+        chunks.append('\n'.join(buffer).strip())
+    return [chunk for chunk in chunks if chunk]
+
+
+def _cap_prose_segments(segments: list[str], max_segments: int) -> list[str]:
+    """Bound the prose messages; attachment directives always keep their own."""
+    limit = max(1, int(max_segments))
+    prose = [index for index, segment in enumerate(segments) if not _REPLY_DIRECTIVE_RE.match(segment)]
+    if len(prose) <= limit:
+        return segments
+    keep = prose[: max(1, limit - 1)]
+    overflow = prose[len(keep):]
+    if not overflow:
+        return segments
+    merged = '\n\n'.join(segments[index] for index in overflow)
+    result: list[str] = []
+    for index, segment in enumerate(segments):
+        if index == overflow[0]:
+            result.append(merged)
+        elif index in overflow:
+            continue
+        else:
+            result.append(segment)
+    return result
 
 
 def split_model_reply_segments(
@@ -31,17 +73,18 @@ def split_model_reply_segments(
 
     `///` always ends a segment because it is an explicit transport marker that
     must never reach the chat. Blank lines only split when the runtime is
-    configured for it. Both markers are removed from the visible text.
+    configured for it. Both markers are removed from the visible text, and every
+    MEDIA/AUDIO/VIDEO/FILE directive becomes a standalone message.
     """
     normalized = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
     paragraphs = _PARAGRAPH_BREAK_RE.split(normalized) if paragraph_split else [normalized]
     segments: list[str] = []
     for paragraph in paragraphs:
-        segments.extend(part.strip() for part in _SEGMENT_MARKER_RE.split(paragraph) if part.strip())
-    if len(segments) > max(1, int(max_segments)):
-        limit = max(1, int(max_segments))
-        segments = segments[: limit - 1] + ['\n\n'.join(segments[limit - 1:])]
-    return segments
+        for part in _SEGMENT_MARKER_RE.split(paragraph):
+            part = part.strip()
+            if part:
+                segments.extend(_isolate_reply_directives(part))
+    return _cap_prose_segments(segments, max_segments)
 
 
 def _zero_segment_gap(_segment: str) -> float:
@@ -296,7 +339,9 @@ class AirTurnRuntime:
                     'scene': request.scene, 'user_id': request.user_id,
                     'group_id': request.group_id, 'message_id': inbound_message_id,
                     'segment_count': len(requested_segments),
-                    'split_by': 'marker' if _SEGMENT_MARKER_RE.search(raw_reply) else 'blank_line',
+                    'split_by': 'marker' if _SEGMENT_MARKER_RE.search(raw_reply)
+                    else 'media' if any(_REPLY_DIRECTIVE_RE.match(item) for item in split_segments)
+                    else 'blank_line',
                 })
             else:
                 # Without an explicit marker the reply stays byte-identical: the
