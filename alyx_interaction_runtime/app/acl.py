@@ -71,12 +71,6 @@ def _role_sets(acl: dict | None = None) -> tuple[set[str], set[str], set[str]]:
     return masters, leaders, deputies
 
 
-def system_masters() -> set[str]:
-    """The configured owner ids; empty means ACL could not be read."""
-    masters, _, _ = _role_sets()
-    return masters
-
-
 def is_system_master(user_id: str | None) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
