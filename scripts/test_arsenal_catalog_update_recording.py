@@ -22,6 +22,36 @@ from alyx_interaction_runtime.app import alyx_session_cli as session_cli
 from plugins.arsenal import runtime as ironblood_arsenal
 
 
+def test_catalog_bridge_exposes_scoped_catalog_and_recorded_products() -> None:
+    products = [
+        {'sku': 'd1', 'category': 'discount', 'name': '优惠礼包', 'usd_price': 5.99},
+        {'sku': 'h1', 'category': 'hot', 'name': '爆款礼包', 'usd_price': 0.99},
+    ]
+    with (patch.object(recording.arsenal_catalog, 'shop_front_config', return_value={'products': products}),
+          patch.object(runner, 'active_run_id', return_value='test-run'),
+          patch.object(recording, 'recorded_run_product_summaries', return_value=[
+              {'product_title': '新礼包', 'price_text': '$1.99', 'source_category': 'discount'}])):
+        bridge = runner.bridge_for_capture({}, state={'current_category': 'discount'})
+    view = bridge['text_payload']['decision']['listed_products']
+    assert [row['sku'] for row in view['products']] == ['d1']
+    assert view['recorded_this_run'][0]['product_title'] == '新礼包'
+    assert '仅打开并录入未上架' in bridge['text_payload']['decision']['tool_guidance']
+    assert '逐卡核对并录入' in runner._bridge_tool_guidance({'current_category': 'hot'})
+
+
+def test_recording_product_replaces_prior_same_run_facts(tmp_path: Path) -> None:
+    payload = {'run_id': 'refresh', 'product_title': '测试礼包', 'price_text': '$5.99',
+               'source_category': 'discount', 'contents': ['旧内容'], 'labels': [],
+               'is_family_product': False, 'remaining_delist_time': ''}
+    with (patch.object(recording, 'RUNS_ROOT', tmp_path / 'records'),
+          patch.object(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')):
+        assert recording.record_product(payload)['recorded']
+        assert recording.record_product({**payload, 'contents': ['新内容']})['recorded']
+        data = json.loads(recording._record_path('refresh').read_text(encoding='utf-8'))
+    assert len(data['records']) == 1
+    assert data['records'][0]['contents'] == ['新内容']
+
+
 @pytest.fixture(autouse=True)
 def _isolate_arsenal_session_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / 'session_lifecycle'
@@ -1636,7 +1666,7 @@ def test_apply_recorded_run_keeps_repeated_absence_on_same_beijing_date() -> Non
             assert arsenal_catalog.get_product('stale_discount') is not None
 
 
-def test_apply_recorded_run_auto_delists_repeated_absence_on_later_beijing_date() -> None:
+def test_apply_recorded_run_does_not_delist_skipped_discount_on_later_date() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         shop_front = root / 'shop_front.json'
@@ -1672,12 +1702,12 @@ def test_apply_recorded_run_auto_delists_repeated_absence_on_later_beijing_date(
                 'product_title': '仍在售优惠', 'price_text': '$2.99', 'is_family_product': False,
                 'remaining_delist_time': '', 'contents': [], 'labels': []})['recorded']
             result = recording.apply_recorded_run('run-next-date', scanned_categories=['discount'])
-            assert result['removed_skus'] == ['stale_discount']
-            assert result['retained_unobserved_skus'] == []
-            assert arsenal_catalog.get_product('stale_discount') is None
+            assert result['removed_skus'] == []
+            assert result['retained_unobserved_skus'] == ['stale_discount']
+            assert arsenal_catalog.get_product('stale_discount') is not None
             assert arsenal_catalog.get_product('live_discount') is not None
             entries = arsenal_catalog.shop_front_config()['entries']
-            assert all(str(item.get('sku') or '') != 'stale_discount' for item in entries)
+            assert any(str(item.get('sku') or '') == 'stale_discount' for item in entries)
 
 
 

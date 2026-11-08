@@ -42,7 +42,7 @@ def compact_tool_result_text_payload(response: dict[str, Any]) -> dict[str, Any]
         'page': _selected(page, ('capture', 'flow_state', 'current_grid_source')),
         'decision': _selected(
             decision,
-            ('tool_guidance', 'scan_progress', 'required_field', 'required_value', 'blockers'),
+            ('tool_guidance', 'scan_progress', 'listed_products', 'required_field', 'required_value', 'blockers'),
         ),
         'execution': _selected(
             execution,

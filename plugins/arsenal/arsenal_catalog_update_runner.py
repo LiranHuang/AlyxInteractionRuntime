@@ -627,7 +627,8 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     if action == 'logout_account' and not target:
         return '仅 terminal=true 表示登出完成；否则按当前画面恢复并再次确认。'
     if current:
-        return f'当前栏目 {current}：逐卡录入美元商品，完成前不点击其他栏目标题下方。'
+        rule = '逐卡核对并录入美元商品' if current == 'hot' else '对照已上架摘要，仅打开并录入未上架的美元商品'
+        return f'当前栏目 {current}：{rule}；完成前不点击其他栏目标题下方。'
     if target:
         return f'先处理当前弹窗，再核对第一个未完成栏目 {target}。'
     return ''
@@ -665,7 +666,13 @@ def bridge_for_capture(capture: dict[str, Any], *, state: dict[str, Any] | None 
         {'path': item['path'], 'mimeType': item['mimeType'], 'role': item['role'], 'label': item['role']}
         for item in _current_frame_image_facts(facts)
     ]
-    decision = {'tool_guidance': _bridge_tool_guidance(scan_progress), 'scan_progress': scan_progress}
+    category = scan_progress.get('current_category') or scan_progress.get('next_target_category')
+    known = arsenal_catalog_update_recording.known_product_summary(categories=(category,)) if category else []
+    run_id = active_run_id()
+    recorded = arsenal_catalog_update_recording.recorded_run_product_summaries(run_id) if run_id else []
+    recorded = [item for item in recorded if item.get('source_category') == category]
+    decision = {'tool_guidance': _bridge_tool_guidance(scan_progress), 'scan_progress': scan_progress,
+                'listed_products': {'category': category, 'products': known, 'recorded_this_run': recorded}}
     return build_tool_result_bridge(
         {
             'ok': True,
@@ -682,7 +689,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
         '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；限时美元弹窗用 recording_product 的 push_product_page、source_category=push 录入，remaining_delist_time 填可见倒计时，推送固定24小时后过期，录入后关闭。窗口优先检查 R01C01 是否命中左上角关闭按钮，必要时使用正确子格。',
         '依次扫描活动优惠、当红爆款、优惠、坦克、集装箱。确认栏目标题和入口；活动优惠图标不存在时按契约提交 category_unavailable。每屏先处理当前栏目的美元商品，再滚动；栏目未完成前禁止点击其他栏目标题下方。',
-        'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。打开美元详情，用当前详情标题、内容与价格调用 recording_product；已上架商品也须核对。',
+        'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。工具回执按栏目提供 listed_products 在售摘要及本轮录入摘要；本轮录入是较新的证据。当红爆款的美元商品全部打开详情并录入；其他栏目中标题、价格与当前栏目摘要明确匹配的已上架商品跳过详情，仅对未上架或无法确定匹配的商品打开详情，用当前详情调用 recording_product。',
         '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
         '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。全部完成后登出，登录画面用 logout_account 确认。详细参数和坐标规则见工具契约。',
         f'run_id: {dispatch.get("run_id")}',

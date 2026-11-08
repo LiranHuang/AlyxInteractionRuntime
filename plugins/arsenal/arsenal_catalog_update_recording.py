@@ -621,7 +621,12 @@ def record_product(payload: dict[str, Any]) -> dict[str, Any]:
     data = _read_json(path, {'version': 1, 'records': []})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
     conflict = _same_run_record_conflict(records, record)
-    if conflict:
+    if conflict and conflict.get('reason') == 'duplicate_recorded_product':
+        records = [item for item in records if not (isinstance(item, dict)
+                   and _source_category(item.get('source_category')) == _source_category(record.get('source_category'))
+                   and _normalize_title(item.get('product_title')) == _normalize_title(record.get('product_title'))
+                   and _price_matches(item.get('price_text'), record.get('price_text')))]
+    elif conflict:
         return {'ok': False, 'recorded': False, **conflict}
     try:
         from plugins.arsenal import arsenal_catalog_update_runner as _runner
@@ -755,7 +760,7 @@ def known_product_summary(*, categories: tuple[str, ...] = TARGET_SOURCE_CATEGOR
         if not isinstance(item, dict):
             continue
         category = str(item.get('category') or '').strip()
-        if category not in scoped or str(item.get('status') or 'available') == 'retired':
+        if category not in scoped or str(item.get('status') or 'available') != 'available':
             continue
         try:
             usd = float(item.get('usd_price') or 0)
@@ -1355,8 +1360,10 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
+        # Non-hot scans intentionally skip listed offers, so absence from the
+        # recording-only ledger is not evidence that those offers disappeared.
         if category in categories_set and status == 'available' and sku and sku not in seen_live_skus:
-            if can_confirm_prior_absence and sku in previous_unobserved_skus:
+            if category == 'hot' and can_confirm_prior_absence and sku in previous_unobserved_skus:
                 removed_skus.append(sku)
             else:
                 retained_unobserved_skus.append(sku)
