@@ -126,7 +126,20 @@ def _current_speaker_prompt_lines(payload: dict[str, Any]) -> list[str]:
     username = str(speaker.get('nickname') or '').strip()
     if username:
         fields.append(f'username={username}')
-    fields.append(f'role={role_text}')
+    # 私聊里没有群角色可言，`role=普通成员` 只会误导模型把主人当成陌生群友。
+    # 只在群里输出 role；私聊一律不给这个字段。
+    if group_id:
+        fields.append(f'role={role_text}')
+    # 主人身份必须显式标注：模型只有拿到这个字段，才能把 uid 和「主人」对应起来。
+    # 否则私聊里所有账号长得一模一样（uid + 昵称），无法区分亲疏。
+    # 判定复用 ACL 的 is_system_master，不在这里另立一套主人名单。
+    try:
+        from alyx_interaction_runtime.app.acl import is_system_master
+
+        fields.append(f'is_owner={"true" if is_system_master(user_id) else "false"}')
+    except Exception:
+        # ACL 不可用时宁可不说，也不要给出错误的亲疏判断
+        pass
     return ['【当前发言人】', ';'.join(fields)]
 
 
