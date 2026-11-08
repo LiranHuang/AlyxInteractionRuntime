@@ -623,9 +623,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     with Patch(scheduler, '_PROMPT_FRAGMENT_COLLECTOR', lambda payload: collect_qqma_prompt_fragments(payload, runtime=Runtime())):
         payload = scheduler._topic_payload('1072756612', recent)
     fragments = payload['plugin_prompt_fragments']
-    assert [(f['owner'], f['slot']) for f in fragments] == [
-        ('interaction_trigger', 'reply_target_contract'),
-    ]
+    assert fragments == [], 'reply-target routing is owned by the response contract, not a per-turn fragment'
     rendered = message_text_for_payload(payload)
     assert '【AIR主动协作任务】' not in rendered
     assert 'task_type: group_proactive_topic' not in rendered
@@ -634,7 +632,9 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'message_id=9001; user_id=1001; username=车长甲; text=这车今天又被秒了' in rendered
     assert 'message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
     assert '【本轮回复策略】' not in rendered
-    assert rendered.startswith('【当前任务消息】\n【近期未读上下文】')
+    # No contributing plugin means no task wrapper: the recent-context batch is
+    # the whole message, and the response contract owns reply targeting.
+    assert rendered.startswith('【近期未读上下文】')
     model_text = build_model_request(payload)['content'][0]['text']
     assert model_text.startswith('【近期未读上下文】')
     assert '【当前任务消息】' not in model_text
@@ -831,9 +831,9 @@ def test_tick_reply_targets_are_exactly_the_current_sealed_batch_pairs() -> None
         {'user_id': '534612161', 'message_id': '-1641305113'},
         {'user_id': '1736651719', 'message_id': '-2143729816'},
     ]
-    assert '普通接续或新话题只填 reply 正文，user_id 与 message_id 均留空' in payload['content']
-    assert '明确要 @ 某用户时仅填 user_id' in payload['content']
-    assert '明确要引用某条消息时仅填 message_id' in payload['content']
+    assert 'POKE candidates=' in payload['air_business_instructions']
+    assert 'reply 内不得内嵌字段' in payload['air_business_instructions']
+    assert 'user_id 与 message_id 均留空' not in payload['air_business_instructions']
 
 
 def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> None:
@@ -858,10 +858,13 @@ def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> N
         '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
         '_alyx_internal_payload': {'task_type': 'chat', 'current_speaker': {'user_id': '534612161'}},
     })).payload['decision']
-    contract = next(item for item in decision['fragments'] if item['slot'] == 'reply_target_contract')
-    text = '\n'.join(contract['lines'])
-    assert '普通文本回复的 metadata.user_id 与 metadata.message_id 均留空' in text
-    assert '二者不得同时非空' in text
+    assert all(item['slot'] != 'reply_target_contract' for item in decision['fragments']), (
+        'reply-target routing must stay in the AIR response contract'
+    )
+    from alyx_interaction_runtime.app.air_model_request import build_model_request
+    prompt = build_model_request({'task_type': 'chat', 'current_user_message': '你好'})['response_instructions']
+    assert '普通回复都留空' in prompt
+    assert '二者不得同时非空' in prompt
 
 
 def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:

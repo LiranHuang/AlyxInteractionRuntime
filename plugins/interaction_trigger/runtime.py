@@ -438,10 +438,11 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
     action_instructions = '\n'.join([
-        '仅根据末尾未读上下文自行选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY；不要等待其他信息。',
-        '是否回应、回应哪个话题以及采用哪种动作均由你根据上下文判断；实际回复模态遵循上方策略。',
-        '字段：普通接续或新话题只填 reply 正文，user_id 与 message_id 均留空；明确要 @ 某用户时仅填 user_id，明确要引用某条消息时仅填 message_id；POKE 填 reply=POKE、user_id∈candidates、message_id 留空；NO_REPLY 的动作字段留空。',
-        f'reply 不得内嵌字段；POKE candidates={poke_candidate_text}，preferred={preferred_poke_user_id or "none"}（仅建议）。',
+        '仅凭末尾未读上下文自行选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY，不要等更多信息；'
+        '是否回应、回应哪个话题、用哪种动作均由你根据上下文判断，实际回复模态遵循上方策略。',
+        f'POKE：reply 只写 POKE、message_id 留空，POKE candidates={poke_candidate_text}'
+        f'（preferred={preferred_poke_user_id or "none"}，仅建议）；'
+        'NO_REPLY 不带任何字段；reply 内不得内嵌字段。',
     ])
     message = '\n'.join(_recent_context_prompt_lines(group_id, recent_ctx)).strip()
     source_facts: list[dict[str, Any]] = []

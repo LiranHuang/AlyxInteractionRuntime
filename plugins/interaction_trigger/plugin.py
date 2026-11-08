@@ -178,13 +178,6 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
     return ['【近期未读上下文】', *rows]
 
 
-def _reply_target_contract_lines() -> list[str]:
-    return [
-        'JSON目标字段：普通文本回复的 metadata.user_id 与 metadata.message_id 均留空；'
-        '仅明确要 @ 某用户时填写 user_id，或明确要引用某条消息时填写 message_id，二者不得同时非空；POKE 仅填写 user_id。',
-    ]
-
-
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
     if str((turn or {}).get('task_type') or '').strip() != 'group_proactive_topic':
         return {'requested': False, 'user_id': '', 'reason': 'not_proactive_topic'}
@@ -372,11 +365,9 @@ class InteractionTriggerPlugin:
         if operation == QQMA_PROMPT_FRAGMENTS_OPERATION:
             payload = context.extras.get('_alyx_internal_payload')
             payload = payload if isinstance(payload, dict) else {}
-            fragments = [{
-                'slot': 'reply_target_contract',
-                'priority': 98,
-                'lines': _reply_target_contract_lines(),
-            }]
+            # Reply-target routing is owned once by the AIR response contract;
+            # this fragment used to restate it in every turn message.
+            fragments = []
             speaker_lines = _current_speaker_prompt_lines(payload)
             if speaker_lines:
                 fragments.append({'slot': 'speaker_identity', 'priority': 65, 'lines': speaker_lines})

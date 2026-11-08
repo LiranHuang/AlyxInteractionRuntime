@@ -202,17 +202,16 @@ class ModerationPlugin:
         role = str(authority.get('role') or 'unknown')
         allowed_actions = ','.join(str(item) for item in authority.get('allowed_actions') or []) or 'none'
         if authority.get('can_manage_group'):
-            permission_line = '当前具备群管权限；只能请求 allowed_actions 中的动作，执行层仍会实时复核。'
+            permission_line = '当前具备群管权限；只能请求上述动作，执行层仍会复核。'
         elif authority.get('ok'):
             permission_line = (
-                '当前不是群主或管理员；不得请求 recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence。'
-                '但若有人恶意辱骂、而你在本群没有权限，可调用 DSH 工具 cross_group_revenge'
-                '（target_user_id 填对方 QQ 号，reason 写一句原因），它会在你有权限、且对方也在的群里执行禁言，不受本群权限限制。'
+                '当前不是群主或管理员：不得请求 recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence；'
+                '被恶意辱骂可用 DSH 工具 cross_group_revenge（target_user_id=对方QQ，reason=一句原因）。'
             )
         else:
             permission_line = (
-                '当前群权限不可确认，按无群管权限处理；不得请求任何需要群主或管理员权限的动作。'
-                '若被恶意辱骂，可调用 DSH 工具 cross_group_revenge（target_user_id 填对方 QQ 号）由有权限的群处理。'
+                '群权限无法确认，按无群管权限处理：不得请求群管动作；'
+                '被恶意辱骂可用 DSH 工具 cross_group_revenge（target_user_id=对方QQ）。'
             )
         lines = [
             *QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),

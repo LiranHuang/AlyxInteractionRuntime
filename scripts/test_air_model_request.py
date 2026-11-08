@@ -159,9 +159,7 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
         "owner": "interaction_trigger",
         "manifest_position": 0,
     }
-    assert "普通文本回复的 metadata.user_id 与 metadata.message_id 均留空" in "\n".join(
-        by_slot["reply_target_contract"]["lines"]
-    )
+    assert "reply_target_contract" not in by_slot, "reply-target routing has one owner: the response contract"
     payload["plugin_prompt_fragments"] = fragments
     request = build_model_request(payload)
     # Every declared block travels inside the visible message: the deployed
@@ -170,7 +168,8 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
     assert visible_text.count("【当前发言人】") == 1
     assert "uid=42;gid=100;username=tester;role=member" in visible_text
     assert visible_text.index("【当前发言人】") < visible_text.index("【当前用户消息】")
-    assert visible_text.count("JSON目标字段：") == 1
+    assert "JSON目标字段" not in visible_text
+    assert "普通回复都留空" in request["response_instructions"]
     assert request["context_sections"] == []
 
 
@@ -615,7 +614,7 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
 
 
 def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
-    """The model sees shape and closed enums; validation keeps the full schema."""
+    """The model sees shape, closed enums and bounds; validation keeps the schema."""
     action_enum = ["recall", "mute", "unmute", "kick", "set_group_card",
                    "set_group_special_title", "set_essence", "poke", "niuniu_penalty"]
     field = {
@@ -646,29 +645,18 @@ def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
     assert "JSON 只供 AIR 和插件运算" in prompt
     assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
 
-    shown = json.loads(prompt[prompt.index("{"):])
-    assert shown["type"] == "object"
-    assert shown["additionalProperties"] is False
-    assert shown["properties"]["contract"]["const"] == MODEL_RESPONSE_CONTRACT
-    assert set(shown["required"]) >= {"contract", "safety", "reason", "metadata"}
-    assert "reply" not in shown["properties"]
-    actions = shown["properties"]["metadata"]["properties"]["moderation_actions"]
-    assert actions["items"]["required"] == ["action", "reason"]
-    assert actions["items"]["properties"]["action"]["enum"] == action_enum
-    assert actions["items"]["properties"]["duration_seconds"] == {"type": "integer", "minimum": -1, "maximum": 259200}
-
-    def schema_keys(value):
-        if isinstance(value, dict):
-            for key, item in value.items():
-                yield key
-                yield from schema_keys(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from schema_keys(item)
-
-    assert set(schema_keys(shown)).isdisjoint(
-        {"$schema", "$id", "title", "description", "default", "maxLength", "minLength", "pattern", "maxItems"}
-    )
+    shown = prompt[prompt.rindex("结构"):]
+    assert '*"contract":"air-model-response.v1"' in shown
+    assert '"safety":"ok"|"refused"' in shown
+    assert '*"reason":"str"' in shown
+    assert '"metadata":{' in shown
+    assert '"reply":' not in shown
+    assert '"moderation_actions":[{' in shown and "}]≤8" in shown
+    assert '*"action":"' + '"|"'.join(action_enum) + '"' in shown
+    assert '"duration_seconds":int -1~259200' in shown
+    assert not set(prompt.split()) & {
+        "$schema", "$id", "title", "description", "default", "maxLength", "minLength", "pattern", "maxItems",
+    }
 
     # Validation still owns the complete schema and its limits.
     kept = contract["schema"]["properties"]["metadata"]["properties"]["moderation_actions"]
