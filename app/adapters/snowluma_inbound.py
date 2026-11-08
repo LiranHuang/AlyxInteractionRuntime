@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Mapping
 import re
+import time
 import uuid
 
 from app.adapters.snowluma_adapter import parse_snowluma_segments, snowluma_message_to_text
@@ -15,6 +16,38 @@ from app.snowluma_replay_guard import is_stale_replay_message, stale_replay_age_
 
 SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS = 5 * 60
 _ACCEPTED_TRANSPORTS = frozenset({'snowluma', 'snowluma_history', 'qqbot'})
+#: QQ private events carry no `sender` block at all, so the nickname has to be
+#: looked up once and remembered; one cache entry per private peer.
+_PRIVATE_NICKNAME_CACHE: dict[str, tuple[float, str]] = {}
+_PRIVATE_NICKNAME_TTL_SECONDS = 6 * 60 * 60
+_PRIVATE_NICKNAME_MISS_TTL_SECONDS = 10 * 60
+
+
+def resolve_private_sender_nickname(user_id: str, transport: str) -> str:
+    """Return the QQ nickname for one private sender, cached per peer.
+
+    Only SnowLuma can answer this; a failed lookup is cached briefly so a
+    stranger without profile access cannot slow down every message.
+    """
+    uid = str(user_id or '').strip()
+    if not uid.isdigit() or str(transport or '').strip().lower() != 'snowluma':
+        return ''
+    now = time.monotonic()
+    cached = _PRIVATE_NICKNAME_CACHE.get(uid)
+    if cached and cached[0] > now:
+        return cached[1]
+    nickname = ''
+    try:
+        from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
+
+        identity = get_snowluma_client().get_stranger_identity(uid)
+        if bool(identity.get('ok')):
+            nickname = str(identity.get('nickname') or '').strip()[:80]
+    except Exception:
+        nickname = ''
+    ttl = _PRIVATE_NICKNAME_TTL_SECONDS if nickname else _PRIVATE_NICKNAME_MISS_TTL_SECONDS
+    _PRIVATE_NICKNAME_CACHE[uid] = (now + ttl, nickname)
+    return nickname
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +296,10 @@ def normalize_snowluma_event(event: Mapping[str, Any], route_key: str) -> dict[s
     conversation_id = group_id if scene == 'group' and group_id else user_id
     sender = event.get('sender', {}) if isinstance(event.get('sender'), dict) else {}
     sender_nickname = str(sender.get('nickname') or '')
+    if scene == 'private' and not sender_nickname:
+        # Private QQ events omit `sender` entirely; resolve once instead of
+        # injecting a nameless speaker into the model prompt.
+        sender_nickname = resolve_private_sender_nickname(user_id, transport)
     sender_card = str(sender.get('card') or '')
     sender_role = str(sender.get('role') or '')
     sender_title = str(sender.get('title') or '')
