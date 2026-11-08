@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -44,6 +45,10 @@ LOCK_PATH = GATE_ROOT / 'gate.lock'
 _TIMER_STOP = threading.Event()
 _TIMER_THREAD: threading.Thread | None = None
 _PROCESS_LOCK = threading.RLock()
+
+
+def _native_desktop_process() -> bool:
+    return sys.platform == 'win32'
 
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
@@ -205,7 +210,7 @@ def _sync_delivery(state: dict[str, Any]) -> None:
     if not isinstance(existing, dict):
         existing = {}
     existing.update({'run_id': state.get('run_id'), 'status': state.get('status'), 'sent': state.get('status') == 'sent',
-                     'ok': state.get('status') in {'pending', 'paused', 'approved', 'cancelled', 'sent'},
+                     'ok': state.get('status') in {'preview_queued', 'pending', 'paused', 'approved', 'cancelled', 'sent'},
                      'pending_approval': state.get('status') == 'pending', 'failed_group_ids': list(state.get('failed_group_ids') or []),
                      'unknown_group_ids': list(state.get('unknown_group_ids') or []),
                      'preview_delivery': dict(state.get('preview_delivery') or {}),
@@ -403,7 +408,7 @@ def _send_preview_locked(store: dict[str, Any], state: dict[str, Any]) -> bool:
     delivery = send_group_reply(
         PREVIEW_GROUP_ID,
         preview,
-        source='ironblood_arsenal_launch_notice_preview',
+        source=('ironblood_arsenal_launch_notice_preview_resend' if state.get('explicit_preview_resend') else 'ironblood_arsenal_launch_notice_preview'),
         context={'run_id': state.get('run_id'), 'group_id': PREVIEW_GROUP_ID},
         dedupe_ttl_seconds=86400,
     )
@@ -574,6 +579,16 @@ def prepare_preview(*, paths: dict[str, Path], run_id: str, notice: str, added_s
             'delivery_path': str(paths.get('launch_notice_delivery') or ''), 'failed_group_ids': [], 'unknown_group_ids': [],
             'preview_sent_at': '', 'preview_sent_at_epoch': 0.0, 'auto_dispatch_enabled': False, 'auto_dispatch_at_epoch': 0.0, 'created_at': _now(),
         }
+        if _native_desktop_process():
+            # The selected QQ adapter is registered in the AIR process only.
+            # Hand the durable request to its existing timer instead of sending
+            # from the native desktop child, which has no active adapter.
+            state['status'] = 'preview_queued'
+            state['preview_delivery']['status'] = 'queued'
+            _save_gate(store, state)
+            _sync_delivery(state)
+            return {'ok': True, 'sent': False, 'pending_approval': False,
+                    'run_id': run_id, 'status': 'preview_queued'}
         preview_ok = _send_preview_locked(store, state)
     return {'ok': preview_ok, 'sent': False, 'pending_approval': preview_ok, 'run_id': run_id, 'added_skus': clean_skus,
             'preview_message_id': state['preview_message_id'], 'preview_delivery': state['preview_delivery'], 'status': state['status']}
@@ -629,6 +644,9 @@ def sweep_due_gates(*, now_epoch: float | None = None) -> dict[str, Any]:
             return {'ok': False, 'reason': 'gate_storage_invalid', 'dispatched_run_ids': []}
         if store.get('_recovery_required') or store.get('_migration_required'):
             _save_store(store)
+        for state in list(store.get('gates', {}).values()):
+            if isinstance(state, dict) and state.get('status') == 'preview_queued':
+                _send_preview_locked(store, state)
         recovery = _reconcile_unknown_previews_locked(store, now_epoch=now)
         for state in list(store.get('gates', {}).values()):
             if not isinstance(state, dict) or state.get('status') not in {'pending', 'approved'}:
@@ -674,6 +692,29 @@ def resume_dispatch(run_id: str) -> dict[str, Any]:
         state['status'] = 'dispatching'; _save_gate(store, state)
         result = _dispatch_locked(store, state)
         return {'ok': True, 'status': result['status'], 'failed_group_ids': result.get('failed_group_ids', [])}
+
+
+def queue_preview_resend(run_id: str) -> dict[str, Any]:
+    """Replace one unacted-on preview with an explicitly requested resend."""
+    with _locked():
+        store = _load_store()
+        if store.get('_storage_error'):
+            return {'ok': False, 'reason': 'gate_storage_invalid'}
+        state = store.get('gates', {}).get(str(run_id))
+        if not isinstance(state, dict) or state.get('status') != 'pending' or not _persisted_preview_confirmed(state):
+            return {'ok': False, 'reason': 'confirmed_pending_preview_required'}
+        deliveries = state.get('remaining_deliveries') or {}
+        if any(isinstance(entry, dict) and entry.get('status') != 'pending' for entry in deliveries.values()):
+            return {'ok': False, 'reason': 'target_delivery_already_started'}
+        state['superseded_preview_message_id'] = str(state.get('preview_message_id') or '')
+        state['explicit_preview_resend'] = True
+        state['status'] = 'preview_queued'
+        state['preview_delivery'] = {'group_id': PREVIEW_GROUP_ID, 'status': 'queued', 'updated_at': _now()}
+        state['auto_dispatch_enabled'] = False
+        state['auto_dispatch_at_epoch'] = 0.0
+        _save_gate(store, state)
+        _sync_delivery(state)
+        return {'ok': True, 'status': 'preview_queued', 'run_id': str(run_id)}
 
 
 def active_pending() -> dict[str, Any] | None:

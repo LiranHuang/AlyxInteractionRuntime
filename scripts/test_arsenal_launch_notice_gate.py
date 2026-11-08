@@ -17,6 +17,7 @@ def _sandbox(send):
             patch.object(gate, 'PENDING_PATH', root / 'pending.json'),
             patch.object(gate, 'LOCK_PATH', root / 'gate.lock'),
             patch.object(gate, 'send_group_reply', side_effect=send),
+            patch.object(gate, '_native_desktop_process', return_value=False),
             patch.object(gate, 'resolve_group_reply_delivery_absent', return_value={
                 'success': True, 'retry_allowed': True, 'released': True, 'previous_status': 'delivery_unknown',
             }),
@@ -33,6 +34,37 @@ def _reply(preview_id: str, text: str, *, user_id: str = gate.APPROVER_USER_ID, 
         'message_type': 'group', 'group_id': group_id, 'user_id': user_id, 'message_id': 'in-' + text,
         'message': [{'type': 'reply', 'data': {'id': preview_id}}, *(extra or []), {'type': 'text', 'data': {'text': text}}],
     }
+
+
+def test_windows_preview_is_handed_to_air_timer_without_native_send() -> None:
+    calls = []
+    def send(group_id, *_args, **_kwargs):
+        calls.append(group_id)
+        return {'success': True, 'message_id': 'preview-id'}
+    with _sandbox(send) as root, patch.object(gate, '_epoch', return_value=100):
+        with patch.object(gate, '_native_desktop_process', return_value=True):
+            result = gate.prepare_preview(paths=_paths(root, 'queued'), run_id='queued', notice='N', added_skus=['sku'])
+        assert result['status'] == 'preview_queued' and calls == []
+        gate.sweep_due_gates(now_epoch=100)
+        state = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['queued']
+        assert calls == [gate.PREVIEW_GROUP_ID]
+        assert state['status'] == 'pending' and state['auto_dispatch_at_epoch'] == 1900
+
+
+def test_explicit_preview_resend_replaces_one_pending_gate() -> None:
+    calls = []
+    def send(group_id, *_args, **kwargs):
+        calls.append((group_id, kwargs.get('source')))
+        return {'success': True, 'message_id': f'id-{len(calls)}'}
+    with _sandbox(send) as root, patch.object(gate, '_epoch', return_value=100):
+        gate.prepare_preview(paths=_paths(root, 'one'), run_id='one', notice='N', added_skus=['sku'])
+        assert gate.queue_preview_resend('one')['status'] == 'preview_queued'
+        gate.sweep_due_gates(now_epoch=100)
+        state = json.loads((root / 'pending.json').read_text(encoding='utf-8'))['gates']['one']
+        assert state['preview_message_id'] == 'id-2'
+        assert state['superseded_preview_message_id'] == 'id-1'
+        assert state['status'] == 'pending' and state['auto_dispatch_at_epoch'] == 1900
+        assert calls[-1][1] == 'ironblood_arsenal_launch_notice_preview_resend'
 
 
 def test_runs_are_independent_and_duplicate_prepare_does_not_repeat_preview() -> None:
