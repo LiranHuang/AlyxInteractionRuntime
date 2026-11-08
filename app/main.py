@@ -191,7 +191,7 @@ def reply_segment_pacing() -> tuple[float, float, float]:
 
     return (
         seconds('reply_segment_gap_seconds', 2.0),
-        seconds('reply_segment_gap_per_char_seconds', 0.1),
+        seconds('reply_segment_gap_per_char_seconds', 0.4),
         seconds('max_reply_segment_gap_seconds', 15.0),
     )
 
