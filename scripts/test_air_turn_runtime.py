@@ -11,8 +11,9 @@ from app.air_turn_runtime import (
     AirTurnRuntime,
     AsyncTurnTracker,
     _outbound_dedupe_key,
-    _reply_segment_gap,
     _should_send_outbound_once,
+    reply_segment_gap,
+    reply_segment_is_attachment,
     split_model_reply_segments,
 )
 from app.qqma_delivery_projection import qqma_output_delivery_effects, reply_target_request
@@ -422,17 +423,26 @@ def test_slash_marker_inside_a_url_stays_visible_text() -> None:
 
 def test_reply_segment_gap_is_fixed_plus_typing_time_with_a_cap() -> None:
     pacing = {'fixed_seconds': 2.0, 'per_char_seconds': 0.1, 'max_seconds': 15.0}
-    assert _reply_segment_gap('abc', **pacing) == 2.3
-    assert _reply_segment_gap('x' * 200, **pacing) == 15.0
-    assert _reply_segment_gap('abc', fixed_seconds=0.0, per_char_seconds=0.0, max_seconds=15.0) == 0.0
-    assert _reply_segment_gap('', fixed_seconds=-5.0, per_char_seconds=-1.0, max_seconds=15.0) == 0.0
+    assert reply_segment_gap('abc', **pacing) == 2.3
+    assert reply_segment_gap('x' * 200, **pacing) == 15.0
+    assert reply_segment_gap('abc', fixed_seconds=0.0, per_char_seconds=0.0, max_seconds=15.0) == 0.0
+    assert reply_segment_gap('', fixed_seconds=-5.0, per_char_seconds=-1.0, max_seconds=15.0) == 0.0
+
+
+def test_attachment_segments_take_only_the_fixed_pause() -> None:
+    pacing = {'fixed_seconds': 2.0, 'per_char_seconds': 0.1, 'max_seconds': 15.0}
+    assert reply_segment_is_attachment('MEDIA:/var/lib/alyx/media/a.png')
+    assert reply_segment_is_attachment('  file:/m/a.pdf|a.pdf')
+    assert not reply_segment_is_attachment('图片在 MEDIA:/m/a.png 这里')
+    assert reply_segment_gap('MEDIA:/var/lib/alyx/media/' + 'x' * 200 + '.png', **pacing) == 2.0
+    assert reply_segment_gap('喵喵喵', **pacing) == 2.3
 
 
 def test_follow_up_segments_wait_for_the_configured_gap_only() -> None:
     sleeps: list[float] = []
     pacing = {'fixed_seconds': 2.0, 'per_char_seconds': 0.1, 'max_seconds': 15.0}
     runtime, calls = _runtime(
-        segment_gap=lambda segment: _reply_segment_gap(segment, **pacing),
+        segment_gap=lambda segment: reply_segment_gap(segment, **pacing),
         sleep=sleeps.append,
     )
     runtime.deliver(
@@ -442,7 +452,7 @@ def test_follow_up_segments_wait_for_the_configured_gap_only() -> None:
     )
     assert len(calls['group_sends']) == 2
     sent_text = calls['group_sends'][1][0][1]
-    assert sleeps == [_reply_segment_gap(sent_text, **pacing)]
+    assert sleeps == [reply_segment_gap(sent_text, **pacing)]
     gap_events = [
         payload for event, payload in calls['audits']
         if event == 'perf_marker' and payload.get('stage') == 'outbound_segment_gap'

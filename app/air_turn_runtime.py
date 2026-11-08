@@ -25,6 +25,11 @@ _SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
 _REPLY_DIRECTIVE_RE = re.compile(r'^[ \t]*(?:MEDIA|AUDIO|VIDEO|FILE)[ \t]*:[ \t]*\S', re.IGNORECASE)
 
 
+def reply_segment_is_attachment(segment: str) -> bool:
+    """True when this segment is a MEDIA/AUDIO/VIDEO/FILE order, not prose."""
+    return bool(_REPLY_DIRECTIVE_RE.match(str(segment or '')))
+
+
 def _isolate_reply_directives(part: str) -> list[str]:
     chunks: list[str] = []
     buffer: list[str] = []
@@ -91,12 +96,17 @@ def _zero_segment_gap(_segment: str) -> float:
     return 0.0
 
 
-def _reply_segment_gap(segment: str, *, fixed_seconds: float, per_char_seconds: float, max_seconds: float) -> float:
-    """Human-like pause before one segment: fixed thinking time plus typing time."""
+def reply_segment_gap(segment: str, *, fixed_seconds: float, per_char_seconds: float, max_seconds: float) -> float:
+    """Human-like pause before one segment: fixed thinking time plus typing time.
+
+    An attachment order carries no typed characters, so a long container path
+    never buys a long pause.
+    """
     fixed = max(0.0, float(fixed_seconds or 0.0))
     per_char = max(0.0, float(per_char_seconds or 0.0))
     cap = max(0.0, float(max_seconds or 0.0))
-    gap = fixed + max(0, len(str(segment or ''))) * per_char
+    typed_chars = 0 if reply_segment_is_attachment(segment) else len(str(segment or ''))
+    gap = fixed + typed_chars * per_char
     return min(gap, cap) if cap else gap
 
 

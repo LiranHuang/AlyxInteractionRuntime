@@ -62,7 +62,7 @@ from alyx_interaction_runtime.app.qqma_session_control import (
 )
 
 from app.adapter_runtime import build_qq_adapter_runtime, register_active_qq_adapter_runtime
-from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime, AsyncTurnTracker
+from app.air_turn_runtime import AdapterTurnRequest, AirTurnDependencies, AirTurnRuntime, AsyncTurnTracker, reply_segment_gap as runtime_segment_gap
 
 CFG = load_runtime_config()
 BRIDGE_CFG = yaml.safe_load(resolve_bridge_config_path().read_text(encoding='utf-8')) or {}
@@ -197,10 +197,9 @@ def reply_segment_pacing() -> tuple[float, float, float]:
 
 
 def reply_segment_gap(segment: str) -> float:
-    """Pause before one follow-up segment, mimicking think-then-type."""
+    """Configured think-then-type pause for one follow-up segment."""
     fixed, per_char, cap = reply_segment_pacing()
-    gap = fixed + max(0, len(str(segment or ''))) * per_char
-    return min(gap, cap) if cap else gap
+    return runtime_segment_gap(segment, fixed_seconds=fixed, per_char_seconds=per_char, max_seconds=cap)
 
 
 def _mentioned_empty_message_prompt(message_segments: list[dict] | None, media: dict | None) -> str:
