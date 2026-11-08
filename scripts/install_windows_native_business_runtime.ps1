@@ -2,12 +2,17 @@
 param(
     [switch]$Apply,
     [string]$CatalogTaskName = 'Alyx Arsenal Catalog Update',
+    [string]$PythonPath = '',
     [string]$LegacyBrokerTaskName = 'Alyx Windows Runner Broker'
 )
 
 $ErrorActionPreference = 'Stop'
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$python = Join-Path $repositoryRoot '.venv-native\Scripts\python.exe'
+$python = $PythonPath
+if (-not $python) {
+    $python = (& py -3.13 -c 'import sys; print(sys.executable)').Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'native_python_discovery_failed' }
+}
 $launcher = Join-Path $repositoryRoot 'scripts\arsenal_catalog_update_scan.py'
 
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
