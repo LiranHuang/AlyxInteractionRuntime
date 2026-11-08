@@ -16,6 +16,20 @@ from plugins.arsenal.qqma_recharge_runner import validate_runner_command
 from scripts import qqma_recharge_tool as tool
 
 
+def test_verified_logout_manual_abort_closes_with_canonical_terminal_status():
+    dispatch = {'source_order_id': 'test-order', 'target_product_name': 'item'}
+    command = {'action': 'abort_with_report', 'terminal_status': 'manual_evidence_review',
+               'reason': 'manual handoff', 'report': {}}
+    with (patch.object(worker, '_logout_completed', return_value=True),
+          patch.object(worker, '_sanitize_abort_report_for_terminal', side_effect=lambda _p, report, **_k: report),
+          patch.object(worker.arsenal_orders, 'get_order', return_value={'status': worker.arsenal_orders.QQMA_RECHARGE_ACTIVE_STATUS}),
+          patch.object(worker, '_notify_masters', return_value=[])):
+        result = worker._execute_command(dispatch, {}, command)
+    assert result['status'] == 'aborted_by_qqma'
+    assert result['report']['requested_terminal_status'] == 'manual_evidence_review'
+    assert tool._terminal(result)
+
+
 @pytest.mark.parametrize('action,fields', [
     ('coordinate_click', {'page_type': 'garage_page', 'grid_cell': 'R03C02:4'}),
     ('waiting', {'page_type': 'loading_page'}),

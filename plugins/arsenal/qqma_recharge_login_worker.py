@@ -2307,8 +2307,13 @@ def _execute_command(
             'report': report,
         }
     if action == 'abort_with_report':
-        status = str(command.get('terminal_status') or 'aborted_by_qqma')
+        requested_status = str(command.get('terminal_status') or 'aborted_by_qqma')
+        # A model-declared handoff label is not a new terminal protocol. After
+        # verified logout, close every ordinary abort with the canonical status.
+        status = requested_status if requested_status == TERMINAL_OUT_OF_STOCK_STATUS else 'aborted_by_qqma'
         report = command.get('report') if isinstance(command.get('report'), dict) else {}
+        if requested_status != status:
+            report = {**report, 'requested_terminal_status': requested_status}
         order_id = str(dispatch.get('source_order_id') or '').strip()
         terminal_reason = str(command.get('reason') or report.get('reason') or status)
         if status == TERMINAL_OUT_OF_STOCK_STATUS:

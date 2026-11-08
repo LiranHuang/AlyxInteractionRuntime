@@ -31,6 +31,28 @@ from plugins.arsenal import arsenal_catalog_update_runner, qqma_recharge_dispatc
 from alyx_interaction_runtime.app import air_mcp, air_mcp_client, framework_bridge
 
 
+def test_recharge_prompt_distinguishes_live_validation_and_missing_authorization() -> None:
+    d = qqma_recharge_dispatcher
+    captured = []
+    def submit(message, **kwargs):
+        captured.append(message)
+        return {'submitted': True, 'run_id': 'air-test'}
+    base = {'task_id': 'qqma-recharge-order-1', 'source_order_id': 'order-1',
+            'target_product_name': 'item', 'max_usd_price': 2.99,
+            'recharge_flow_mode': 'qqma_intervention_recharge_flow'}
+    cases = [({'authorized': True, 'mode': 'live'}, '点击最终授权按钮'),
+             ({'authorized': True, 'mode': 'live', 'skip_click_execution': True}, '禁止点击最终授权'),
+             ({'authorized': False, 'mode': 'live'}, '最终购买授权未确认')]
+    with (patch.object(d.qqma_recharge_session_lifecycle, 'acquire_submission', return_value={'acquired': True}),
+          patch.object(d.qqma_recharge_session_lifecycle, 'submission_execution', return_value=nullcontext({'ok': True})),
+          patch.object(d.qqma_recharge_session_lifecycle, 'bind_submission', return_value={'ok': True}),
+          patch.object(d, '_submit_to_recharge_session', side_effect=submit)):
+        for policy, expected in cases:
+            d.submit_recharge_dispatch({**base, 'final_purchase_execution': policy}, operator_user_id='op',
+                                       runner_info={'mode': 'native_owner_initialize'})
+            assert expected in captured[-1]
+
+
 def test_recharge_submission_uses_air_mcp_queue_owner() -> None:
     calls: list[tuple[dict, dict]] = []
 

@@ -275,6 +275,10 @@ def submit_recharge_dispatch(
     skip_final_steam_authorization_click = bool(
         (dispatch.get('final_purchase_execution') or {}).get('skip_click_execution')
     )
+    final_purchase = dispatch.get('final_purchase_execution') if isinstance(dispatch.get('final_purchase_execution'), dict) else {}
+    live_purchase_authorized = (final_purchase.get('authorized') is True
+                                and str(final_purchase.get('mode') or '') == 'live'
+                                and not skip_final_steam_authorization_click)
     message = _lines(
         *(qqma_main_control_dispatch_header(
             dispatch,
@@ -328,7 +332,9 @@ def submit_recharge_dispatch(
         validation = (
             '验证单：点击游戏内购买按钮进入 Steam 结算，核对商品、美元价格和最终授权按钮；禁止点击最终授权，关闭结算后返回车库并登出。'
             if skip_final_steam_authorization_click else
-            '只购买订单授权的目标商品；核对详情和 Steam 结算商品、美元金额，再按授权与工具契约操作。'
+            ('正常订单已授权最终购买：核对目标商品、美元金额及 Steam 最终授权按钮均匹配后，点击最终授权按钮；然后核实结果并登出。'
+             if live_purchase_authorized else
+             '最终购买授权未确认；不得点击最终授权按钮，安全登出并转人工处理。')
         )
         message = _lines(
             ('代充任务：先调用 qqma_recharge_action.initialize 启动 Windows runner 并获取首帧；之后根据最新网格图判页、选点并持续操作至 terminal=true。' if native_initialize else '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。'),
