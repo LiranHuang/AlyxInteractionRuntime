@@ -713,6 +713,8 @@ def queue_preview_resend(run_id: str) -> dict[str, Any]:
         state['superseded_preview_message_id'] = str(state.get('preview_message_id') or state.get('superseded_preview_message_id') or '')
         state['explicit_preview_resend'] = True
         state['preview_attempt_count'] = 0
+        state.pop('preview_absence_proof', None)
+        state.pop('preview_absence_proved_at', None)
         state['status'] = 'preview_queued'
         state['preview_delivery'] = {'group_id': PREVIEW_GROUP_ID, 'status': 'queued', 'updated_at': _now()}
         state['auto_dispatch_enabled'] = False
