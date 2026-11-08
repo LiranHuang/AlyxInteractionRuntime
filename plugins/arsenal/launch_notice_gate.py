@@ -701,12 +701,16 @@ def queue_preview_resend(run_id: str) -> dict[str, Any]:
         if store.get('_storage_error'):
             return {'ok': False, 'reason': 'gate_storage_invalid'}
         state = store.get('gates', {}).get(str(run_id))
-        if not isinstance(state, dict) or state.get('status') != 'pending' or not _persisted_preview_confirmed(state):
+        pending = isinstance(state, dict) and state.get('status') == 'pending' and _persisted_preview_confirmed(state)
+        proved_absent = (isinstance(state, dict) and state.get('status') == 'failed'
+                         and (state.get('preview_delivery') or {}).get('status') == 'failed'
+                         and state.get('preview_absence_proof') == 'official_group_history_complete_after_receipt_window_no_exact_match')
+        if not pending and not proved_absent:
             return {'ok': False, 'reason': 'confirmed_pending_preview_required'}
         deliveries = state.get('remaining_deliveries') or {}
         if any(isinstance(entry, dict) and entry.get('status') != 'pending' for entry in deliveries.values()):
             return {'ok': False, 'reason': 'target_delivery_already_started'}
-        state['superseded_preview_message_id'] = str(state.get('preview_message_id') or '')
+        state['superseded_preview_message_id'] = str(state.get('preview_message_id') or state.get('superseded_preview_message_id') or '')
         state['explicit_preview_resend'] = True
         state['preview_attempt_count'] = 0
         state['status'] = 'preview_queued'

@@ -67,6 +67,22 @@ def test_explicit_preview_resend_replaces_one_pending_gate() -> None:
         assert calls[-1][1] == 'ironblood_arsenal_launch_notice_preview_resend'
 
 
+def test_preview_resend_requires_receipt_or_official_absence_proof() -> None:
+    with _sandbox(lambda *_a, **_k: {'success': True, 'message_id': 'one'}) as root:
+        gate.prepare_preview(paths=_paths(root, 'one'), run_id='one', notice='N', added_skus=['sku'])
+        with gate._locked():
+            store = gate._load_store(); state = store['gates']['one']
+            state['status'] = 'failed'; state['preview_delivery']['status'] = 'unknown'
+            gate._save_gate(store, state)
+        assert not gate.queue_preview_resend('one')['ok']
+        with gate._locked():
+            store = gate._load_store(); state = store['gates']['one']
+            state['preview_delivery']['status'] = 'failed'
+            state['preview_absence_proof'] = 'official_group_history_complete_after_receipt_window_no_exact_match'
+            gate._save_gate(store, state)
+        assert gate.queue_preview_resend('one')['status'] == 'preview_queued'
+
+
 def test_runs_are_independent_and_duplicate_prepare_does_not_repeat_preview() -> None:
     calls: list[str] = []
     def send(group_id, *_args, **_kwargs):
