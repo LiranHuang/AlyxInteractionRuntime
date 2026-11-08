@@ -462,7 +462,7 @@ def _reconcile_unknown_previews_locked(store: dict[str, Any], *, requested_reply
             resolution = resolve_group_reply_delivery_absent(
                 PREVIEW_GROUP_ID,
                 preview,
-                source='ironblood_arsenal_launch_notice_preview',
+                source=('ironblood_arsenal_launch_notice_preview_resend' if state.get('explicit_preview_resend') else 'ironblood_arsenal_launch_notice_preview'),
                 context={'run_id': state.get('run_id'), 'group_id': PREVIEW_GROUP_ID},
                 dedupe_ttl_seconds=86400,
                 evidence='official_group_history_complete_after_receipt_window_no_exact_match',
@@ -708,6 +708,7 @@ def queue_preview_resend(run_id: str) -> dict[str, Any]:
             return {'ok': False, 'reason': 'target_delivery_already_started'}
         state['superseded_preview_message_id'] = str(state.get('preview_message_id') or '')
         state['explicit_preview_resend'] = True
+        state['preview_attempt_count'] = 0
         state['status'] = 'preview_queued'
         state['preview_delivery'] = {'group_id': PREVIEW_GROUP_ID, 'status': 'queued', 'updated_at': _now()}
         state['auto_dispatch_enabled'] = False
