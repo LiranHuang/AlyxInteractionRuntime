@@ -472,6 +472,11 @@ def validate_record(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str
     source_category = _source_category(payload.get('source_category'))
     if not source_category:
         return None, 'invalid_source_category'
+    if source_category == PUSH_SOURCE_CATEGORY:
+        countdown = str(payload.get('remaining_delist_time') or '').strip()
+        duration = r'(?:\d+\s*(?:天|日|小时|小時|时|時|分(?:钟|鐘)?|秒|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]))'
+        if not re.fullmatch(rf'\s*(?:{duration}\s*)+|\s*\d{{1,3}}:\d{{2}}(?::\d{{2}})?\s*', countdown, flags=re.I):
+            return None, 'push_visible_countdown_required'
     labels = [
         str(item or '').strip()
         for item in (payload.get('labels') if isinstance(payload.get('labels'), list) else [])

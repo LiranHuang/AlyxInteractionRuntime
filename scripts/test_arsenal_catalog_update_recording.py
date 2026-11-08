@@ -764,7 +764,7 @@ def test_pre_shop_push_recording_needs_no_entry_binding() -> None:
         current['visual_grid'] = {'ok': True, 'grid_json': str(grid)}
         runner._write_json(paths['page_fact'], current)
         facts = {'product_title': '新边界', 'price_text': '$9.99',
-                 'is_family_product': False, 'remaining_delist_time': '',
+                 'is_family_product': False, 'remaining_delist_time': '23时59分',
                  'reason': 'one USD popup offer visible'}
         facts['layout_evidence'] = _recording_layout(facts)
 
@@ -862,6 +862,19 @@ def test_timed_popup_contract_and_native_recording_to_push(tmp_path, monkeypatch
     assert (row['source_category'], row['remaining_delist_time']) == ('push', '23时59分')
 
 
+@pytest.mark.parametrize('value', ['', '就要过期了', '特惠', '30天高级账号'])
+def test_push_recording_rejects_missing_or_non_countdown(value) -> None:
+    record, reason = recording.validate_record({'product_title': 'Blitz礼包', 'price_text': '$1.99',
+        'source_category': 'push', 'remaining_delist_time': value, 'is_family_product': False})
+    assert record is None and reason == 'push_visible_countdown_required'
+
+
+def test_shop_recording_still_accepts_unknown_countdown() -> None:
+    record, reason = recording.validate_record({'product_title': '商品', 'price_text': '$1.99',
+        'source_category': 'hot', 'remaining_delist_time': '', 'is_family_product': False})
+    assert record is not None and not reason
+
+
 @pytest.mark.parametrize('state', [
     {'completed_categories': ['activity_offer']},
     {'current_category': 'discount', 'completed_categories': ['activity_offer']},
@@ -950,7 +963,7 @@ def test_push_recording_aliases_enter_push_shop_front_section() -> None:
                     'contents': ['红色集装箱 x5', '木制集装箱 x1'],
                     'price_text': '$9.99',
                     'is_family_product': False,
-                    'remaining_delist_time': '',
+                    'remaining_delist_time': '23时59分',
                     'source_category': source_category,
                 })
                 assert recorded['ok'] is True
@@ -6743,7 +6756,7 @@ def test_bound_family_control_refresh_and_pre_shop_push_exception_preserve_prove
         runner._save_scan_state(push_paths, {})
         push_payload = {
             'product_title': '推送礼包', 'price_text': '$1.99', 'is_family_product': False,
-            'remaining_delist_time': '', 'reason': 'login popup detail',
+            'remaining_delist_time': '23时59分', 'reason': 'login popup detail',
             'page_type': 'push_product_page',
         }
         push_payload['layout_evidence'] = _recording_layout(push_payload)
@@ -6751,24 +6764,14 @@ def test_bound_family_control_refresh_and_pre_shop_push_exception_preserve_prove
         assert accepted == {'ok': True}
 
 
-def test_push_usd_close_is_blocked_until_same_frame_recorded() -> None:
+def test_untimed_push_can_close_without_ocr_or_recording() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with (
             patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
-            patch.object(runner, '_capture_private_ocr_frame', return_value={
-                'ok': True,
-                'screenshot_path': str(root / 'placeholder.png'),
-                'image_size': [2000, 1600],
-                'words': [
-                    {'text': '史无前例的优惠！', 'left': 720, 'top': 360, 'width': 420, 'height': 70},
-                    {'text': '$6.99', 'left': 940, 'top': 1320, 'width': 120, 'height': 50},
-                ],
-            }) as ledger,
-            patch.object(
-                runner, '_run_windows_store_page_action',
-                side_effect=AssertionError('unrecorded USD push must not execute close'),
-            ),
+            patch.object(runner, '_capture_private_ocr_frame', side_effect=AssertionError('must not use OCR for push close')),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='{"executed": true}', stderr='')),
+            patch.object(runner, '_capture_after_runner_action', side_effect=lambda paths, **_k: _post_action_capture(paths)),
         ):
             paths = runner.artifact_paths('push-close-gate')
             grid = _prime_current_grid(paths)
@@ -6776,24 +6779,15 @@ def test_push_usd_close_is_blocked_until_same_frame_recorded() -> None:
             grid_payload = json.loads(grid.read_text(encoding='utf-8'))
             grid_payload['source_image'] = current['screenshot_path']
             runner._write_json(grid, grid_payload)
-            ledger.return_value['screenshot_path'] = current['screenshot_path']
-
-            blocked = _run_catalog_action('coordinate_click', {
+            result = _run_catalog_action('coordinate_click', {
                 'run_id': 'push-close-gate',
                 'page_type': 'push_product_page',
                 'grid_cell': 'R02C02',
                 'reason': 'close the visible pre-shop offer',
             })
 
-            assert blocked['status'] == 'push_usd_recording_required_before_close'
-            assert blocked['executed'] is False
-            assert blocked['required_action'] == 'recording_product'
-            assert blocked['unresolved_push_observation']['product_facts_owner'] == 'qqma_current_grid_image'
-
-            state = runner._load_scan_state(paths)
-            state['recorded_push_frame_digests'] = [runner._screenshot_digest(current['screenshot_path'])]
-            runner._save_scan_state(paths, state)
-            assert runner._unrecorded_push_usd_observation(paths, state) == {}
+            assert result['status'] == 'store_page_action_executed'
+            assert result['returncode'] == 0
 
 
 

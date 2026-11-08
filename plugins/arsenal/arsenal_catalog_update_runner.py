@@ -687,7 +687,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     facts, _ = source_facts_for_capture(capture)
     lines = [
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
-        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；限时美元弹窗用 recording_product 的 push_product_page、source_category=push 录入，remaining_delist_time 填可见倒计时，推送固定24小时后过期，录入后关闭。窗口优先检查 R01C01 是否命中左上角关闭按钮，必要时使用正确子格。',
+        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；仅当推送画面明确显示商品剩余时间倒计时且价格为美元时，才用 recording_product 的 push_product_page、source_category=push 录入，并在 remaining_delist_time 原样填写该可见倒计时；推送固定24小时后过期，录入后关闭。没有可见倒计时的推送直接关闭，不录入；“即将过期”、特惠标签、权益时长（如高级账号30天）和购买次数均不是倒计时，不能猜测。窗口优先检查 R01C01 是否命中左上角关闭按钮，必要时使用正确子格。',
         '依次扫描活动优惠、当红爆款、优惠、坦克、集装箱。确认栏目标题和入口；活动优惠图标不存在时按契约提交 category_unavailable。每屏先处理当前栏目的美元商品，再滚动；栏目未完成前禁止点击其他栏目标题下方。',
         'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。工具回执按栏目提供 listed_products 在售摘要及本轮录入摘要；本轮录入是较新的证据。当红爆款的美元商品全部打开详情并录入；其他栏目中标题、价格与当前栏目摘要明确匹配的已上架商品跳过详情，仅对未上架或无法确定匹配的商品打开详情，用当前详情调用 recording_product。',
         '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
@@ -1197,42 +1197,6 @@ def _capture_private_ocr_frame(paths: dict[str, Path], capture: dict[str, Any]) 
         frame = {'ok': False, 'screenshot_path': screenshot, 'reason': f'ledger_ocr_failed:{type(exc).__name__}'}
     _write_json(frame_path, frame)
     return frame
-
-
-def _unrecorded_push_usd_observation(
-    paths: dict[str, Path], state: dict[str, Any],
-) -> dict[str, Any]:
-    """Return a passive same-frame USD obligation for a pre-shop push.
-
-    OCR may prevent accidental dismissal, but it cannot supply the product
-    title, price or recording facts. QQMA must still read and submit every
-    authoritative fact from the current grid image.
-    """
-    capture = _load_current_page_fact(paths)
-    screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
-    digest = _screenshot_digest(screenshot)
-    if not screenshot or not digest:
-        return {}
-    recorded = {
-        str(item) for item in (state.get('recorded_push_frame_digests') or []) if str(item)
-    }
-    if digest in recorded:
-        return {}
-    frame = _capture_private_ocr_frame(paths, capture)
-    if not frame.get('ok') or str(frame.get('screenshot_path') or '').strip() != screenshot:
-        return {}
-    usd_groups = [
-        group for group in _ocr_price_groups(frame)
-        if arsenal_catalog_update_recording.usd_price_from_text(group.get('price_text')) is not None
-    ]
-    if not usd_groups:
-        return {}
-    return {
-        'screenshot_path': screenshot,
-        'frame_digest': digest,
-        'usd_group_count': len(usd_groups),
-        'advisory_source': 'private_frame_ocr',
-    }
 
 
 def _ocr_category_headings(frame: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1911,16 +1875,6 @@ def recording_product_tool_result(result: dict[str, Any]) -> dict[str, Any]:
     state = _load_scan_state(paths)
     if enriched.get('recorded'):
         state.pop('active_ledger_product', None)
-        category = _category_key(str(enriched.get('source_category') or ''))
-        if category == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
-            frame_digest = _screenshot_digest(_current_detail_screenshot_path(paths))
-            recorded_push_frames = [
-                str(item) for item in (state.get('recorded_push_frame_digests') or [])
-                if str(item)
-            ]
-            if frame_digest and frame_digest not in recorded_push_frames:
-                recorded_push_frames.append(frame_digest)
-            state['recorded_push_frame_digests'] = recorded_push_frames
         _save_scan_state(paths, state)
         enriched.setdefault('reason', 'Recording succeeded. Close the detail directly and continue the category scan; do not navigate the family again.')
         enriched.setdefault('required_action', 'coordinate_click')
@@ -3044,42 +2998,6 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
         write_runner_status(paths['status'], result)
         return result
-    if action == 'coordinate_click' and page_type == 'push_product_page':
-        unresolved_push = _unrecorded_push_usd_observation(paths, state)
-        if unresolved_push:
-            result = {
-                'ok': False,
-                'status': 'push_usd_recording_required_before_close',
-                'run_id': run_id,
-                'terminal': False,
-                'executed': False,
-                'required_action': 'recording_product',
-                'reason': (
-                    'the current-frame OCR observes a USD price on this pre-shop push; '
-                    'closing or navigating it is blocked until QQMA records the current visible offer'
-                ),
-                'unresolved_push_observation': {
-                    'usd_group_count': unresolved_push['usd_group_count'],
-                    'advisory_only': True,
-                    'product_facts_owner': 'qqma_current_grid_image',
-                },
-                'recovery_hint': (
-                    'Read the current grid image yourself and call recording_product with '
-                    'page_type=push_product_page, the visible title, USD price, contents and remaining time. '
-                    'OCR supplies no product facts. After recorded=true, close the same popup with coordinate_click.'
-                ),
-                '_openclaw_tool_result_bridge': bridge_for_capture(
-                    _load_current_page_fact(paths), state=state,
-                    last_action='push_usd_recording_required_before_close',
-                    source_category=arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY,
-                ),
-            }
-            _append_command_history(
-                paths, {'action': action, 'agent_decision': payload}, result,
-                model_declaration=model_declaration,
-            )
-            write_runner_status(paths['status'], result)
-            return result
     pre_action_capture = capture
     payload = _resolve_catalog_semantics(action, payload, state, capture)
     if action == 'coordinate_click' and payload.get('target_type'):
