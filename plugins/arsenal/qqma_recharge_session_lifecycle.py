@@ -56,6 +56,7 @@ _ORDER_TERMINAL_STATUS_MAP = {
     'cancelled': 'order_cancelled_by_operator',
 }
 _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE = 'qq_master_complete_order_command'
+_OPERATOR_CONFIRMED_LOGOUT_SOURCE = 'operator_confirmed_account_logout'
 SESSION_BACKEND = 'air_mcp'
 _REUSABLE_STATES = frozenset({'CLEANED', 'COMPLETE', 'ABANDONED'})
 
@@ -742,7 +743,7 @@ def _qq_master_logout_evidence(record: dict[str, Any]) -> dict[str, Any]:
         return {}
     if (
         evidence.get('verified') is not True
-        or str(evidence.get('source') or '') != _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE
+        or str(evidence.get('source') or '') not in {_QQ_MASTER_LOGOUT_EVIDENCE_SOURCE, _OPERATOR_CONFIRMED_LOGOUT_SOURCE}
         or str(evidence.get('order_id') or '') != str(record.get('order_id') or '')
         or not str(evidence.get('operator_user_id') or '').strip()
         or not str(evidence.get('recorded_at') or '').strip()
@@ -751,7 +752,7 @@ def _qq_master_logout_evidence(record: dict[str, Any]) -> dict[str, Any]:
     return dict(evidence)
 
 
-def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dict[str, Any]:
+def record_operator_logout_evidence(order_id: str, operator_user_id: str, *, confirmed_logout: bool = False) -> dict[str, Any]:
     """Record the QQ master ``完成订单`` command as explicit logout evidence.
 
     The evidence only applies to the already-bound fixed lane for the same
@@ -772,14 +773,15 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
             'recorded': False,
             'reason': f'completed_order_unavailable:{exc.__class__.__name__}',
         }
-    if str(order.get('status') or '') != 'completed':
+    order_status = str(order.get('status') or '')
+    if order_status != 'completed' and not (order_status == 'cancelled' and confirmed_logout is True):
         return {'ok': False, 'recorded': False, 'reason': 'order_not_completed'}
     if str(order.get('order_type') or '') == 'merit_recharge':
         return {'ok': True, 'recorded': False, 'reason': 'non_qqma_order'}
 
     evidence = {
         'verified': True,
-        'source': _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
+        'source': _OPERATOR_CONFIRMED_LOGOUT_SOURCE if confirmed_logout else _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE,
         'order_id': normalized_order_id,
         'operator_user_id': normalized_operator,
         'recorded_at': _now(),
@@ -793,6 +795,9 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str) -> dic
         if str(record.get('state') or '') == 'CLEANED':
             return {'ok': True, 'recorded': False, 'reason': 'recharge_session_already_cleaned'}
         record['operator_logout_evidence'] = evidence
+        if confirmed_logout and order_status == 'cancelled':
+            _write(record)
+            return {'ok': True, 'recorded': True, 'state': str(record.get('state') or ''), 'requires_sweep': True}
         if str(record.get('state') or '') in {
             'RESERVED', 'RUNNING', 'HOLD_TERMINAL_EVIDENCE', 'TERMINAL_PENDING_DELETE',
         }:
@@ -916,7 +921,7 @@ def _refresh_terminal_from_order(record: dict[str, Any]) -> dict[str, Any]:
         terminal_evidence={
             'status': terminal_status,
             'source': (
-                _QQ_MASTER_LOGOUT_EVIDENCE_SOURCE
+                str(operator_logout_evidence.get('source') or '')
                 if operator_logout_evidence else 'order_state'
             ),
             'order_status': order_status,

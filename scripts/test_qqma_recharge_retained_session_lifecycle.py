@@ -222,6 +222,24 @@ def test_sweep_recovers_only_exact_finished_task_with_safe_business_evidence(
         assert (lifecycle.RUNS_DIR / f"{dispatch['task_id']}.json").exists()
 
 
+@pytest.mark.parametrize('task_state,expected', [('failed', 'COMPLETE'), ('claimed', 'HOLD_TERMINAL_EVIDENCE')])
+def test_cancelled_order_operator_logout_requires_terminal_air_task(monkeypatch, task_state, expected):
+    from alyx_interaction_runtime.app import air_mcp_client
+
+    dispatch = _dispatch()
+    _bind(dispatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda *_args: {'status': 'cancelled'})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': task_state}}
+    ))
+    assert lifecycle.record_operator_logout_evidence('order-1', 'master')['recorded'] is False
+    result = lifecycle.record_operator_logout_evidence('order-1', 'master', confirmed_logout=True)
+    assert result['requires_sweep'] is True
+    assert lifecycle.sweep_once()['state'] == expected
+    assert lifecycle.lane_available() is (expected == 'COMPLETE')
+
+
 def test_coordinator_wakes_queue_only_when_lane_is_reusable(monkeypatch: pytest.MonkeyPatch) -> None:
     from plugins.arsenal import qqma_recharge_queue, runtime
 
