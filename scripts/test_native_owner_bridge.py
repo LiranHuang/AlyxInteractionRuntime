@@ -164,6 +164,10 @@ def test_windows_launcher_releases_only_terminal_turn_without_native_task():
         'accepted': False, 'terminal': True, 'terminal_state': 'HELD_AMBIGUOUS',
     }) is False
     assert launcher._is_terminal_without_native_task({
+        'accepted': False, 'terminal': True, 'terminal_state': 'HELD_AMBIGUOUS',
+        'failure': 'direct_arsenal_non_success_terminal:HELD_AMBIGUOUS',
+    }) is True
+    assert launcher._is_terminal_without_native_task({
         'accepted': True, 'terminal': True, 'terminal_state': 'SUCCEEDED',
     }) is False
 

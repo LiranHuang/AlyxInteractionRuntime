@@ -515,11 +515,13 @@ def _release_terminal_native_submission(
     session_id = str(receipt.get('session_id') or '').strip()
     failure = str(receipt.get('failure') or '').strip()
     output = str(receipt.get('output') or '')
+    terminal_state = str(receipt.get('terminal_state') or '').strip()
+    occupied_preclaim = terminal_state == 'HELD_AMBIGUOUS' and failure == 'direct_arsenal_non_success_terminal:HELD_AMBIGUOUS'
     if (
         not requested or not operator or not session_id or not failure or not output
         or receipt.get('accepted') is not False or receipt.get('terminal') is not True
         or str(receipt.get('task_id') or '').strip() != requested
-        or str(receipt.get('terminal_state') or '').strip() != 'NONE'
+        or (terminal_state != 'NONE' and not occupied_preclaim)
     ):
         raise LifecycleInvariantError('native_no_task_release_receipt_invalid')
     with _locked():
@@ -545,6 +547,8 @@ def _release_terminal_native_submission(
         )
         try:
             native_status = store.status(requested)
+            if occupied_preclaim and (not allow_pristine_queued_task or not native_status or native_status.get('state') != 'QUEUED'):
+                raise LifecycleConflict('native_occupied_release_requires_pristine_queued_task')
             native_terminal_receipt = None
             native_operator_release = None
             native_disposition = 'absent'
@@ -594,7 +598,8 @@ def _release_terminal_native_submission(
                             'reason': failure[:240],
                         },
                         evidence={
-                            'source': 'dsh_terminal_none',
+                            'source': 'dsh_terminal_preclaim',
+                            'dsh_terminal_state': terminal_state,
                             'session_id': session_id,
                             'output_sha256': output_sha256,
                             'output_bytes': len(output_bytes),
@@ -660,8 +665,9 @@ def _release_terminal_native_submission(
             ),
             'task_id': requested,
             'session_id': session_id,
-            'terminal_state': 'NONE',
+            'terminal_state': terminal_state,
             'failure': failure[:240],
+            'receipt_provenance': str(receipt.get('receipt_provenance') or 'direct_dsh_response')[:240],
             'output_sha256': hashlib.sha256(output_bytes).hexdigest(),
             'output_bytes': len(output_bytes),
             'native_task_absent': native_task_absent,

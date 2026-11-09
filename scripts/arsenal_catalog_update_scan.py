@@ -117,7 +117,9 @@ def _is_terminal_without_native_task(result: dict) -> bool:
         isinstance(result, dict)
         and result.get('accepted') is not True
         and result.get('terminal') is True
-        and str(result.get('terminal_state') or '').strip() == 'NONE'
+        and (str(result.get('terminal_state') or '').strip() == 'NONE'
+             or (result.get('terminal_state') == 'HELD_AMBIGUOUS'
+                 and result.get('failure') == 'direct_arsenal_non_success_terminal:HELD_AMBIGUOUS'))
     )
 
 

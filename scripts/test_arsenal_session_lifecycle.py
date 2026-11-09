@@ -179,7 +179,8 @@ def test_terminal_dsh_submission_without_native_task_releases_exact_lease(tmp_pa
     assert lifecycle.acquire_run('run-next')['lifecycle_epoch'] == 2
 
 
-def test_terminal_dsh_submission_cancels_exact_pristine_queued_task_then_releases(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize('terminal_state,failure', [('NONE', 'direct_arsenal_non_success_terminal:none'), ('HELD_AMBIGUOUS', 'direct_arsenal_non_success_terminal:HELD_AMBIGUOUS')])
+def test_terminal_dsh_submission_cancels_exact_pristine_queued_task_then_releases(tmp_path, monkeypatch, terminal_state, failure) -> None:
     from alyx_interaction_runtime.native_owner import enqueue
     from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore
@@ -213,8 +214,8 @@ def test_terminal_dsh_submission_cancels_exact_pristine_queued_task_then_release
     lifecycle.mark_native_submission_pending('run-native', 'arsenal-session-1')
     receipt = {
         'accepted': False, 'terminal': True, 'task_id': 'run-native',
-        'session_id': 'arsenal-session-1', 'terminal_state': 'NONE',
-        'failure': 'direct_arsenal_non_success_terminal:none',
+        'session_id': 'arsenal-session-1', 'terminal_state': terminal_state,
+        'failure': failure,
         'output': 'model ended after native open could not claim the occupied lane',
     }
 
