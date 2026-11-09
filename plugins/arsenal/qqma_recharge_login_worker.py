@@ -2316,20 +2316,6 @@ def _execute_command(
             report = {**report, 'requested_terminal_status': requested_status}
         order_id = str(dispatch.get('source_order_id') or '').strip()
         terminal_reason = str(command.get('reason') or report.get('reason') or status)
-        if status == TERMINAL_OUT_OF_STOCK_STATUS:
-            target = str(dispatch.get('target_product_name') or '')
-            price = str(dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or '')
-            text = (
-                f'QQMA 代充已中断：商品库存为 0\n'
-                f'订单：{order_id}\n'
-                f'商品：{target}\n'
-                f'目标 USD：{price}\n'
-                f'统一标记：out_of_stock_remaining_zero\n'
-                f'证据：{report.get("evidence_text") or "剩余0"}\n'
-                f'截图：{report.get("screenshot_path") or ""}'
-            )
-            sent = _notify_masters(text, order_id=order_id, source='qqma_recharge_out_of_stock')
-            return {'status': status, 'action': action, 'report': report, 'master_notifications': sent}
         order = arsenal_orders.get_order(order_id)
         order_status = str(order.get('status') or '') if isinstance(order, dict) else ''
         report = _sanitize_abort_report_for_terminal(
@@ -2364,24 +2350,15 @@ def _execute_command(
                 'reason': terminal_reason,
                 'order_lifecycle_note': 'source order is not an active QQMA recharge order; suppress stale recharge handoff notification',
             }
-        target = str(dispatch.get('target_product_name') or report.get('target_product_name') or '')
-        price = str(dispatch.get('expected_usd_price') or dispatch.get('max_usd_price') or report.get('target_usd') or '')
-        reason = terminal_reason
-        text = (
-            f'QQMA 代充已登出并转人工接手：{order_id}\n'
-            f'商品：{target}\n'
-            f'目标 USD：{price}\n'
-            f'当前订单状态：{order_status or "unknown"}\n'
-            f'原因：{reason[:300]}\n'
-            '订单未自动取消，等待人工处理。'
-        )
         return {
             'status': status,
             'action': action,
             'report': report,
             'order_status': order_status,
             'manual_handoff_required': True,
-            'master_notifications': _notify_masters(text, order_id=order_id, source='qqma_recharge_manual_handoff_after_abort'),
+            'reason': terminal_reason,
+            'notification_owner': 'air_lifecycle',
+            'master_notifications': [],
         }
     if action in {'retry_login', 'submit_login_controls'}:
         return {

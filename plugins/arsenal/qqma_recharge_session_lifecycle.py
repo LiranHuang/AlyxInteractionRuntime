@@ -9,6 +9,7 @@ safe terminal evidence exists.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -655,6 +656,7 @@ def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[s
         'report_path': str(report_path or ''),
         'recorded_at': _now(),
         'result_terminal': bool(result.get('terminal', True)),
+        'notification_owner': str(result.get('notification_owner') or ''),
     }
 
 
@@ -875,6 +877,7 @@ def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
             'status': status,
             'report_path': str(record.get('terminal_report_path') or ''),
             'recorded_at': _now(),
+            'notification_owner': str((report.get('last_command_result') or {}).get('notification_owner') or ''),
         })
     return record
 
@@ -1248,6 +1251,79 @@ def coordinator_status() -> dict[str, Any]:
     return {'alive': bool(thread and thread.is_alive()), 'state': state().get('state') or 'IDLE'}
 
 
+def _deliver_terminal_notices() -> None:
+    """Deliver newly archived aborts from AIR, fencing every recipient before sending."""
+    from plugins.arsenal import arsenal_orders, qqma_recharge_login_worker as worker
+    from alyx_interaction_runtime.app.outbound_service import send_private_reply
+
+    if not RUNS_DIR.exists():
+        return
+    for archive in RUNS_DIR.glob('*.json'):
+        try:
+            record = json.loads(archive.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        evidence = record.get('terminal_evidence') if isinstance(record, dict) else None
+        if not isinstance(evidence, dict) or evidence.get('notification_owner') != 'air_lifecycle':
+            continue
+        task_id = str(record.get('task_id') or '')
+        order_id = str(record.get('order_id') or '')
+        report = _terminal_report_from_record(record)
+        result = report.get('last_command_result') if isinstance(report.get('last_command_result'), dict) else {}
+        if (not task_id or not order_id or str(report.get('task_id') or '') != task_id
+                or str(report.get('source_order_id') or '') != order_id
+                or result.get('notification_owner') != 'air_lifecycle'
+                or str(result.get('status') or '') not in {'aborted_by_qqma', 'product_out_of_stock'}):
+            continue
+        order = arsenal_orders.get_order(order_id)
+        if not isinstance(order, dict) or arsenal_orders._is_validation_recharge_order(order):
+            continue
+        status = str(order.get('status') or 'unknown')
+        diagnostic = result.get('report') if isinstance(result.get('report'), dict) else {}
+        details = [str(value).strip() for value in (result.get('reason'), diagnostic.get('observed'), diagnostic.get('summary'), diagnostic.get('reason')) if str(value or '').strip()]
+        description = '；'.join(dict.fromkeys(details))[:700] or '任务中止，等待人工核查'
+        product = str(report.get('target_product_name') or '').strip()[:160]
+        text = (f'【铁血军火库代充中止】\n订单：{order_id}\n商品：{product}\n'
+                f'诊断：{description}\n订单状态：{status}\n'
+                + ('账号已登出，订单等待人工处理。' if status == arsenal_orders.QQMA_RECHARGE_ACTIVE_STATUS else '账号已登出，请以当前订单状态为准。'))
+        recipients = set(worker._master_user_ids())
+        if str(order.get('user_id') or '').strip():
+            recipients.add(str(order['user_id']).strip())
+        notice_dir = RUNS_DIR / 'terminal_notice_receipts'
+        notice_dir.mkdir(parents=True, exist_ok=True)
+        for uid in sorted(recipients):
+            key = hashlib.sha256((task_id + '\0' + uid).encode('utf-8')).hexdigest()
+            receipt = notice_dir / (key + '.json')
+            try:
+                with receipt.open('x', encoding='utf-8') as fh:
+                    json.dump({'task_id': task_id, 'order_id': order_id, 'state': 'delivery_unknown', 'claimed_at': _now()}, fh)
+            except FileExistsError:
+                try:
+                    prior = json.loads(receipt.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                if prior.get('state') != 'failed_retryable':
+                    continue
+                tmp = receipt.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'task_id': task_id, 'order_id': order_id, 'state': 'delivery_unknown', 'claimed_at': _now()}), encoding='utf-8')
+                os.replace(tmp, receipt)
+            try:
+                sent = send_private_reply(uid, text, source='qqma_recharge_terminal_notice', context={'order_id': order_id})
+                outcome = dict(sent) if isinstance(sent, dict) else {'success': False, 'delivery_status': 'unknown'}
+            except Exception as exc:
+                outcome = {'success': False, 'delivery_status': 'unknown', 'reason': exc.__class__.__name__}
+            # The initial exclusive receipt survives a crash or an ambiguous send.
+            # Such attempts are deliberately never replayed automatically.
+            tmp = receipt.with_suffix('.tmp')
+            delivery_state = ('deduplicated' if outcome.get('skipped') and outcome.get('success') is True
+                              else 'delivered' if outcome.get('success') is True
+                              else 'failed_retryable' if outcome.get('delivery_status') == 'failed' and not outcome.get('delivery_status_unknown')
+                              else 'failed_or_unknown')
+            receipt_result = {key: outcome.get(key) for key in ('success', 'delivery_status', 'delivery_status_unknown', 'reason', 'message_id') if key in outcome}
+            tmp.write_text(json.dumps({'task_id': task_id, 'order_id': order_id, 'state': delivery_state, 'result': receipt_result, 'finished_at': _now()}, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, receipt)
+
+
 def _dispatch_waiting_order() -> None:
     # Queue ownership remains in the existing queue dispatcher.  Recheck on
     # each coordinator pass so a crash after lease release cannot strand it.
@@ -1267,6 +1343,7 @@ def _loop() -> None:
     while True:
         try:
             sweep_once()
+            _deliver_terminal_notices()
             _dispatch_waiting_order()
         except Exception as exc:
             audit('qqma_recharge_session_lifecycle_sweep_failed', error=f'{exc.__class__.__name__}:{str(exc)[:240]}')

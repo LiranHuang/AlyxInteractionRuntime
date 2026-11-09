@@ -1644,8 +1644,8 @@ def test_login_worker_aborted_by_qqma_keeps_order_for_manual_handoff_after_logou
     assert result['status'] == 'aborted_by_qqma'
     assert result['order_status'] == 'processing'
     assert result['manual_handoff_required'] is True
-    assert notified and notified[0][1] == 'ARMTEST'
-    assert '人工接手' in notified[0][0]
+    assert not notified
+    assert result['notification_owner'] == 'air_lifecycle'
     assert 'next_queue_dispatch' not in result
 
 

@@ -43,6 +43,103 @@ def _bind(dispatch: dict[str, str]) -> None:
     assert lifecycle.state()["state"] == "RUNNING"
 
 
+def test_abort_diagnosis_delivered_once_by_air_after_archive(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import outbound_service
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    dispatch = _dispatch()
+    _bind(dispatch)
+    terminal = {'status': 'aborted_by_qqma', 'action': 'abort_with_report',
+                'notification_owner': 'air_lifecycle', 'report': {'observed': '未找到目标商品'}}
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'status': 'aborted_by_qqma', 'task_id': dispatch['task_id'],
+        'source_order_id': dispatch['source_order_id'], 'target_product_name': '目标礼包',
+        'last_command_result': terminal}), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_: True)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': 'order-1', 'user_id': '100', 'status': 'processing'})
+    monkeypatch.setattr(worker, '_master_user_ids', lambda: ['200', '100'])
+    sent = []
+    monkeypatch.setattr(outbound_service, 'send_private_reply', lambda uid, text, **kw: sent.append((uid, text)) or {'success': True, 'delivery_status': 'delivered'})
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, terminal)['ok']
+    lifecycle._deliver_terminal_notices()
+    lifecycle._deliver_terminal_notices()
+    assert [uid for uid, _ in sent] == ['100', '200']
+    assert all('未找到目标商品' in text and 'processing' in text for _, text in sent)
+    assert all(json.loads(p.read_text(encoding='utf-8'))['state'] == 'delivered' for p in (lifecycle.RUNS_DIR / 'terminal_notice_receipts').glob('*.json'))
+
+
+def test_abort_notice_unknown_outcome_is_not_replayed(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import outbound_service
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    dispatch = _dispatch()
+    _bind(dispatch)
+    terminal = {'status': 'aborted_by_qqma', 'notification_owner': 'air_lifecycle', 'report': {'reason': '缺少目标'}}
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'status': 'aborted_by_qqma', 'task_id': dispatch['task_id'],
+        'source_order_id': dispatch['source_order_id'], 'last_command_result': terminal}), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_: True)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': 'order-1', 'user_id': '100', 'status': 'processing'})
+    monkeypatch.setattr(worker, '_master_user_ids', lambda: [])
+    attempts = []
+    def fail(*args, **kwargs):
+        attempts.append(1)
+        raise TimeoutError()
+    monkeypatch.setattr(outbound_service, 'send_private_reply', fail)
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, terminal)['ok']
+    lifecycle._deliver_terminal_notices()
+    lifecycle._deliver_terminal_notices()
+    assert len(attempts) == 1
+    assert json.loads(next((lifecycle.RUNS_DIR / 'terminal_notice_receipts').glob('*.json')).read_text(encoding='utf-8'))['state'] == 'failed_or_unknown'
+
+
+def test_confirmed_failed_notice_is_retried(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import outbound_service
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    dispatch = _dispatch()
+    _bind(dispatch)
+    terminal = {'status': 'aborted_by_qqma', 'notification_owner': 'air_lifecycle', 'report': {'reason': '未找到商品'}}
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'status': 'aborted_by_qqma', 'task_id': dispatch['task_id'], 'source_order_id': dispatch['source_order_id'], 'last_command_result': terminal}), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_: True)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': 'order-1', 'user_id': '100', 'status': 'processing'})
+    monkeypatch.setattr(worker, '_master_user_ids', lambda: [])
+    outcomes = iter([{'success': False, 'delivery_status': 'failed'}, {'success': True, 'delivery_status': 'success'}])
+    calls = []
+    monkeypatch.setattr(outbound_service, 'send_private_reply', lambda *_a, **_k: calls.append(1) or next(outcomes))
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, terminal)['ok']
+    lifecycle._deliver_terminal_notices()
+    lifecycle._deliver_terminal_notices()
+    lifecycle._deliver_terminal_notices()
+    assert len(calls) == 2
+    assert json.loads(next((lifecycle.RUNS_DIR / 'terminal_notice_receipts').glob('*.json')).read_text(encoding='utf-8'))['state'] == 'delivered'
+
+
+def test_real_abort_result_reaches_air_notice_and_legacy_archive_is_not_replayed(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import outbound_service
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    dispatch = _dispatch()
+    _bind(dispatch)
+    order = {'order_id': 'order-1', 'user_id': '100', 'status': 'processing'}
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: order)
+    monkeypatch.setattr(worker, '_logout_completed', lambda *_: True)
+    monkeypatch.setattr(worker, '_sanitize_abort_report_for_terminal', lambda _p, report, **_kw: report)
+    monkeypatch.setattr(worker, '_master_user_ids', lambda: ['200'])
+    sent = []
+    monkeypatch.setattr(outbound_service, 'send_private_reply', lambda uid, text, **kw: sent.append((uid, text)) or {'success': True})
+    command = {'action': 'abort_with_report', 'reason': '未核实目标商品', 'report': {'observed': '目标不在当前栏目'}}
+    result = worker._execute_command(dispatch, {}, command)
+    assert result['notification_owner'] == 'air_lifecycle' and not sent
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'status': result['status'], 'task_id': dispatch['task_id'],
+        'source_order_id': dispatch['source_order_id'], 'last_command_result': result}), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_: True)
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, result)['ok']
+    legacy = lifecycle.RUNS_DIR / 'legacy.json'
+    legacy.write_text(json.dumps({'task_id': 'legacy', 'order_id': 'old', 'terminal_evidence': {'status': 'aborted_by_qqma'}}), encoding='utf-8')
+    lifecycle._deliver_terminal_notices()
+    assert len(sent) == 2
+    assert all('未核实目标商品' in text and '目标不在当前栏目' in text for _, text in sent)
+
+
 def test_retained_dsh_session_never_calls_openclaw_session_mutations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
