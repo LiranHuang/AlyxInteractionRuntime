@@ -9,6 +9,16 @@ from unittest.mock import patch
 from plugins.arsenal import launch_notice_gate as gate
 
 
+def test_delivery_mirror_maps_windows_host_path_to_runtime_mount(monkeypatch, tmp_path):
+    monkeypatch.setenv('ALYX_ARTIFACT_ROOT_HOST', r'D:\AIRInstances\alyx\artifacts')
+    monkeypatch.setenv('ALYX_ARTIFACT_ROOT', str(tmp_path))
+    target = tmp_path / 'run' / 'launch_notice_delivery.json'
+    target.parent.mkdir()
+    gate._sync_delivery({'run_id': 'run', 'status': 'pending',
+                         'delivery_path': r'D:\AIRInstances\alyx\artifacts\run\launch_notice_delivery.json'})
+    assert json.loads(target.read_text(encoding='utf-8'))['status'] == 'pending'
+
+
 @contextmanager
 def _sandbox(send):
     with tempfile.TemporaryDirectory() as tmp:

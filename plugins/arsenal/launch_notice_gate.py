@@ -20,6 +20,7 @@ from alyx_interaction_runtime.app.audit_logger import audit
 from alyx_interaction_runtime.app.snowluma_account_runtime import read_snowluma_account_state
 from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 from alyx_interaction_runtime.app.outbound_service import (
+    _local_media_candidate_path,
     _split_media_directives,
     resolve_group_reply_delivery_absent,
     send_group_reply,
@@ -203,7 +204,9 @@ def _sync_delivery(state: dict[str, Any]) -> None:
     if not path:
         return
     try:
-        target = Path(path)
+        # The native scanner persists Windows host paths; AIR runs in a
+        # container and must write the corresponding mounted artifact path.
+        target = _local_media_candidate_path(path)
         existing = json.loads(target.read_text(encoding='utf-8')) if target.exists() else {}
     except (OSError, ValueError, TypeError):
         existing = {}
