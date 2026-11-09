@@ -2617,6 +2617,17 @@ def _publish_launch_notice_if_needed(paths: dict[str, Path], run_id: str, apply_
     if not groups:
         return {'ok': True, 'sent': False, 'pending_approval': False, 'skipped': True, 'reason': 'no_notice_groups', 'notification_skus': notification_skus}
     notice = arsenal_catalog.format_launch_notice(groups, include_media=True)
+    try:
+        dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        dispatch = {}
+    if dispatch.get('notification_delivery') == 'held_for_operator':
+        paths['launch_notice'].write_text(notice, encoding='utf-8')
+        payload = {'ok': True, 'run_id': run_id, 'status': 'paused', 'sent': False,
+                   'pending_approval': False, 'reason': 'held_for_operator',
+                   'notice_path': str(paths['launch_notice']), 'notification_skus': notification_skus}
+        _write_json(paths['launch_notice_delivery'], payload)
+        return payload
     payload = prepare_preview(paths=paths, run_id=run_id, notice=notice, added_skus=notification_skus, notice_groups=len(groups))
     payload['notification_skus'] = notification_skus
     payload.setdefault('notice_path', str(paths['launch_notice']))

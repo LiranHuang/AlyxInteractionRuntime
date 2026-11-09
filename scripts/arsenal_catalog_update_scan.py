@@ -141,6 +141,7 @@ def main() -> int:
     parser.add_argument('--dsh-url', default=_discover_dsh_url())
     parser.add_argument('--token-file', type=Path, default=DEFAULT_TOKEN_FILE)
     parser.add_argument('--timeout-seconds', type=int, default=3600)
+    parser.add_argument('--suppress-notifications', action='store_true')
     args = parser.parse_args()
     run_id = args.run_id or f'{runner.utc_run_id()}-{uuid.uuid4().hex}'
     session_id = f'arsenal-{uuid.uuid4()}'
@@ -150,6 +151,8 @@ def main() -> int:
     if runner.active_run_id():
         raise RuntimeError('active_catalog_update_exists')
     dispatch = runner.build_dispatch(run_id=run_id, email=email, password=password, operator_user_id=args.operator_user_id, server=args.server)
+    if args.suppress_notifications:
+        dispatch['notification_delivery'] = 'held_for_operator'
     paths = runner.artifact_paths(run_id)
     # An explicit or concurrent run ID must never erase earlier evidence.
     # Atomic exclusive creation is the admission fence for this artifact root.

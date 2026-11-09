@@ -1461,6 +1461,22 @@ def test_launch_notice_transport_consumes_canonical_notification_skus() -> None:
             assert result['notification_skus'] == ['existing_bundle']
 
 
+def test_run_scoped_notice_hold_never_enqueues_preview() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with (patch.object(runner, 'RUN_ARTIFACT_ROOT', Path(tmp)),
+              patch.object(arsenal_catalog, 'launch_notice_groups_for_skus', return_value=[{'title': 'item'}]),
+              patch.object(arsenal_catalog, 'format_launch_notice', return_value='NOTICE'),
+              patch.object(runner, 'prepare_preview') as preview):
+            paths = runner.artifact_paths('held-run')
+            paths['task_root'].mkdir(parents=True)
+            paths['dispatch'].write_text('{"notification_delivery":"held_for_operator"}', encoding='utf-8')
+            result = runner._publish_launch_notice_if_needed(paths, 'held-run', {'ok': True, 'notification_skus': ['sku']})
+            assert result['status'] == 'paused' and result['sent'] is False
+            assert paths['launch_notice'].read_text(encoding='utf-8') == 'NOTICE'
+            assert json.loads(paths['launch_notice_delivery'].read_text(encoding='utf-8'))['reason'] == 'held_for_operator'
+            preview.assert_not_called()
+
+
 def test_apply_recorded_run_copies_detail_screenshot_to_product_image_paths() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
