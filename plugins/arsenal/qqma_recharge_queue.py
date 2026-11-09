@@ -16,6 +16,7 @@ from alyx_interaction_runtime.app.audit_logger import audit
 AUTONOMOUS_FULL_RECHARGE_FLOW = 'autonomous_full_recharge_flow'
 QQMA_INTERVENTION_RECHARGE_FLOW = 'qqma_intervention_recharge_flow'
 DEFAULT_RECHARGE_FLOW = QQMA_INTERVENTION_RECHARGE_FLOW
+ASYNC_SUBMISSION_ACK_WAIT_SECONDS = 1.0
 
 FLOW_NOTICE_LABELS = {
     AUTONOMOUS_FULL_RECHARGE_FLOW: '完整自主代充流程',
@@ -48,6 +49,7 @@ def _runtime_notice(
     runner_text = (
         f"\nrunner 自主完整代充链路已启动：pid={runner_info.get('pid')}"
         if runner_info.get('started')
+        else '\nrunner 将由原生任务初始化。' if runner_info.get('pending')
         else f"\nrunner 自主完整代充链路启动失败：{runner_info.get('reason')}"
     )
     flow_label = _flow_notice_label(flow_mode)
@@ -56,6 +58,8 @@ def _runtime_notice(
         session_info = session_info or {}
         if session_info.get('submitted'):
             session_text = f"\nQQMA介入会话已提交：{session_info.get('session_key') or session_info.get('run_id') or 'submitted'}"
+        elif session_info.get('pending'):
+            session_text = '\nQQMA介入会话正在提交，等待回执。'
         else:
             session_text = f"\nQQMA介入会话未提交：{session_info.get('reason') or 'submit_failed'}"
     entry_text = (
@@ -84,6 +88,8 @@ def _dispatch_runner(
         return {'runner': runner_info, 'session': {}}
     if submit_session_async:
         session_key = qqma_recharge_dispatcher._recharge_session_key_for_order(str(dispatch.get('source_order_id') or '').strip())
+        completed = threading.Event()
+        outcome: dict[str, Any] = {}
 
         def submit_session() -> None:
             try:
@@ -93,6 +99,9 @@ def _dispatch_runner(
                     runner_info=runner_info,
                 )
             except Exception as exc:
+                outcome.update({'submitted': False, 'pending': False, 'session_key': session_key,
+                                'reason': 'submission_outcome_unknown'})
+                completed.set()
                 audit(
                     'qqma_recharge_async_session_submit_failed',
                     order_id=str(dispatch.get('source_order_id') or ''),
@@ -101,6 +110,8 @@ def _dispatch_runner(
                     error_preview=str(exc)[:300],
                 )
                 return
+            outcome.update(result if isinstance(result, dict) else {'submitted': False, 'reason': 'submission_outcome_unknown'})
+            completed.set()
             audit(
                 'qqma_recharge_async_session_submit_finished',
                 order_id=str(dispatch.get('source_order_id') or ''),
@@ -117,6 +128,8 @@ def _dispatch_runner(
             daemon=True,
         )
         thread.start()
+        if completed.wait(ASYNC_SUBMISSION_ACK_WAIT_SECONDS):
+            return {'runner': runner_info, 'session': dict(outcome)}
         return {
             'runner': runner_info,
             'session': {

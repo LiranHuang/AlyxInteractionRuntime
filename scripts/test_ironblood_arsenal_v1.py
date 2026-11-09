@@ -5420,6 +5420,35 @@ def test_auto_confirmed_order_reports_busy_lane_as_not_started():
     assert '已确认收款，但代充流程尚未拉起' in master_notice
 
 
+def test_auto_confirmed_native_session_uses_receipt_or_pending_not_false_failure():
+    for session, expected in [
+        ({'submitted': True, 'run_id': 'air-accepted'}, '代充任务已拉起，正在等待执行'),
+        ({'submitted': False, 'pending': True}, '代充任务正在提交'),
+        ({'submitted': False, 'reason': 'submission_outcome_unknown'}, '代充提交状态待核对'),
+    ]:
+        calls: dict = {}
+        with tempfile.TemporaryDirectory() as d:
+            reset_paths(Path(d))
+            arsenal_catalog.SHOP_FRONT_PATH.write_text(json.dumps({'version': 1, 'products': [{
+                'sku': 'receipt-test', 'name': '回执测试礼包', 'category': 'discount',
+                'base_price_cny': 36, 'usd_price': 6.99, 'status': 'available', 'order_enabled': True,
+            }]}, ensure_ascii=False), encoding='utf-8')
+            wallet, deduct, grant, send = install_test_wallet_and_notices(calls)
+            dispatch = Patch(ironblood_arsenal.qqma_recharge_queue, 'dispatch_order',
+                             lambda *_a, **_k: {'started': False, 'queued': False, 'session': session, 'notice': ''})
+            with wallet, deduct, grant, send, dispatch, Patch(ironblood_arsenal, '_auto_payment_confirm_window_open', lambda: True):
+                order = arsenal_orders.create_order('10001', 'test', 'receipt-test', 0)
+                arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
+                assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
+                result = route('leon@example.com\nsecret-password', dry_run=False)
+                assert_handled(result, expected)
+                assert 'unknown_dispatch_failure' not in calls['private'][0][1]
+                assert '启动失败' not in calls['private'][0][1]
+                if session.get('submitted'):
+                    assert '【铁血军火库订单已拉起】' in calls['private'][0][1]
+                    assert '代充任务已提交，等待 runner 初始化' in calls['private'][0][1]
+
+
 def test_validation_recharge_never_sends_external_notices(monkeypatch):
     monkeypatch.setattr(qqma_recharge_login_worker, 'send_private_reply', lambda *a, **k: (_ for _ in ()).throw(AssertionError('unexpected send')))
     assert qqma_recharge_login_worker._notify_masters('test', order_id='ARMVALtest', source='test') == []

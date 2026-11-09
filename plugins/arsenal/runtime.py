@@ -1181,11 +1181,12 @@ def _notify_master(
     return {'sent': sent, 'target_count': len(masters)}
 
 
-def _notify_master_launch(order: dict[str, Any], dispatch_text: str, *, dry_run: bool = False) -> dict[str, Any]:
+def _notify_master_launch(order: dict[str, Any], dispatch_text: str, *, dry_run: bool = False,
+                          status_text: str = '订单已拉起，runner 正在自主执行。') -> dict[str, Any]:
     text = (
         '【铁血军火库订单已拉起】\n'
         + _order_detail(order, include_secret=True, include_master_actions=True)
-        + '\n\n状态：订单已拉起，runner 正在自主执行。'
+        + '\n\n状态：' + str(status_text or '').strip()
     )
     dispatch_text = str(dispatch_text or '').strip()
     if dispatch_text:
@@ -1242,14 +1243,19 @@ def _dispatch_confirmed_recharge_order(
 
 def _dispatch_outcome_text(result: dict[str, Any]) -> str:
     notice = str(result.get('notice') or '').strip()
-    if result.get('started'):
+    session = result.get('session') if isinstance(result.get('session'), dict) else {}
+    if result.get('started') or (session.get('submitted') is True and str(session.get('run_id') or '').strip()):
         return f'\n\n{notice}' if notice else ''
-    reason = str(result.get('reason') or 'unknown_dispatch_failure').strip()
+    if session.get('pending'):
+        return '\n\n代充任务正在提交，等待启动回执。'
+    reason = str(result.get('reason') or session.get('reason') or 'submission_outcome_unknown').strip()
     if result.get('queued'):
         summary = (
             'QQMA代充尚未拉起：订单已保持为确认收款并进入等待。\n'
             f'原因：{reason}'
         )
+    elif reason in {'submission_outcome_unknown', 'air_task_submission_unconfirmed'} or (session.get('submitted') is True and not str(session.get('run_id') or '').strip()):
+        summary = 'QQMA代充提交结果待核对，暂不重复提交。'
     else:
         summary = f'QQMA代充启动失败：{reason}'
     rendered = '\n\n'.join(part for part in (summary, notice) if part)
@@ -1685,6 +1691,11 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
             dispatch = auto.get('dispatch') if isinstance(auto.get('dispatch'), dict) else {}
             dispatch_text = str(auto.get('dispatch_text') or '')
             started = bool(dispatch.get('started'))
+            session = dispatch.get('session') if isinstance(dispatch.get('session'), dict) else {}
+            submitted = session.get('submitted') is True and bool(str(session.get('run_id') or '').strip())
+            submitting = session.get('pending') is True
+            uncertain = (str(session.get('reason') or '') in {'submission_outcome_unknown', 'air_task_submission_unconfirmed'}
+                         or (session.get('submitted') is True and not submitted))
             if started:
                 master_notice = _notify_master_launch(
                     launched,
@@ -1692,6 +1703,18 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                     dry_run=bool(ctx.get('dry_run')),
                 )
                 action_name = 'arsenal_credentials_submitted_auto_confirmed'
+            elif submitted:
+                master_notice = _notify_master_launch(
+                    launched, dispatch_text, dry_run=bool(ctx.get('dry_run')),
+                    status_text='代充任务已提交，等待 runner 初始化。',
+                )
+                action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
+            elif submitting or uncertain:
+                master_notice = _notify_master(
+                    launched, dry_run=bool(ctx.get('dry_run')),
+                    status_text=('已确认收款，代充任务正在提交，等待启动回执。' if submitting else '已确认收款，代充提交结果待核对，暂不重复提交。'),
+                )
+                action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             else:
                 master_notice = _notify_master(
                     launched,
@@ -1703,7 +1726,10 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 'handled': True,
                 'reply': (
                     _credentials_received_queue_reply(confirmed)
-                    if started else '登录信息已收到，代充暂未启动，正在等待处理喵。'
+                    if started else '登录信息已收到，代充任务已拉起，正在等待执行喵。' if submitted
+                    else '登录信息已收到，代充任务正在提交，请稍候喵。' if submitting
+                    else '登录信息已收到，代充提交状态待核对喵。' if uncertain
+                    else '登录信息已收到，代充暂未启动，正在等待处理喵。'
                 ),
                 'action': action_name,
                 'order': confirmed,

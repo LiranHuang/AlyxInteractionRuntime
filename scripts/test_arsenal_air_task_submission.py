@@ -170,6 +170,26 @@ def test_container_recharge_never_spawns_a_linux_desktop_runner() -> None:
     assert seen == [{'started': False, 'pending': True, 'mode': 'native_owner_initialize'}]
 
 
+def test_async_native_submission_returns_fast_receipt_and_preserves_pending_on_timeout() -> None:
+    from types import SimpleNamespace
+    from threading import Event
+    from plugins.arsenal import qqma_recharge_queue as queue
+    dispatch = {'source_order_id': 'order-1', 'task_id': 'qqma-recharge-order-1'}
+    with patch.object(queue, 'os', SimpleNamespace(name='posix')), \
+         patch.object(queue, 'audit'), \
+         patch.object(queue.qqma_recharge_dispatcher, 'submit_recharge_dispatch', return_value={'submitted': True, 'run_id': 'air-task-1'}):
+        result = queue._dispatch_runner(dispatch, operator_user_id='op', flow_mode=queue.QQMA_INTERVENTION_RECHARGE_FLOW, submit_session_async=True)
+    assert result['session']['submitted'] is True and result['session']['run_id'] == 'air-task-1'
+    gate = Event()
+    with patch.object(queue, 'os', SimpleNamespace(name='posix')), \
+         patch.object(queue, 'audit'), \
+         patch.object(queue, 'ASYNC_SUBMISSION_ACK_WAIT_SECONDS', 0.01), \
+         patch.object(queue.qqma_recharge_dispatcher, 'submit_recharge_dispatch', side_effect=lambda *_a, **_k: (gate.wait(1), {'submitted': True, 'run_id': 'air-task-2'})[1]):
+        result = queue._dispatch_runner(dispatch, operator_user_id='op', flow_mode=queue.QQMA_INTERVENTION_RECHARGE_FLOW, submit_session_async=True)
+        assert result['session']['pending'] is True and result['session']['submitted'] is False
+        gate.set()
+
+
 def test_native_initialize_flag_reaches_air_task_payload() -> None:
     seen = []
     with patch.object(qqma_recharge_dispatcher, 'submit_air_model_task_via_mcp',
