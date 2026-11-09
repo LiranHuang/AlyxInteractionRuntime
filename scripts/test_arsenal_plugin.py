@@ -33,6 +33,17 @@ def _ctx(content: str = '铁血军火库') -> dict:
     }
 
 
+def test_private_arsenal_image_reply_declares_bundled_delivery(monkeypatch):
+    import plugins.arsenal.plugin as module
+    monkeypatch.setattr(module, 'looks_like_arsenal_command', lambda *_: True)
+    monkeypatch.setattr(module.ironblood_arsenal, 'try_handle', lambda *_: {
+        'handled': True, 'action': 'arsenal_discount', 'reply': '选中商品\nMEDIA:/m/product.png',
+    })
+    ctx = {**_ctx('1'), 'scene': 'private', 'group_id': ''}
+    result = ArsenalPlugin(config={}, services=PluginServices()).on_message(PluginContext.from_legacy('1', ctx)).to_legacy()
+    assert result['reply_delivery']['bundle_text_images'] is True
+
+
 def test_configured_plugin_order_and_legacy_exclusion() -> None:
     host = build_default_plugin_host(services=PluginServices())
     host.load()

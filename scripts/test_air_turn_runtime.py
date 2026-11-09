@@ -368,6 +368,49 @@ def test_media_directives_always_become_their_own_message() -> None:
     assert split_model_reply_segments('MEDIA:C:\\x.png', paragraph_split=False) == ['MEDIA:C:\\x.png']
 
 
+def test_arsenal_private_delivery_bundles_text_and_images_without_changing_model_delivery() -> None:
+    from dataclasses import replace
+    from app.qqma_delivery_projection import skill_reply_delivery_payload
+    reply = 'Alyx 已选中：神秘订阅 喵。\n\n请选择下单方式：\n1. 下单\nMEDIA:/m/offer.png'
+    events = [{'event_type': 'skill_reply_delivery', 'payload': {'bundle_text_images': True}}]
+    runtime, calls = _runtime()
+    runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
+    outcome = runtime.deliver(_request(scene='private'), reply, events, split_reply_on_newlines=True)
+    assert outcome['delivered'] is True
+    assert [x[0][1] for x in calls['private_sends']] == [f'formatted:{reply}']
+    runtime, calls = _runtime()
+    runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
+    runtime.deliver(_request(scene='private'), reply, events, delivery_source='air_task:model', split_reply_on_newlines=False)
+    assert [x[0][1] for x in calls['private_sends']] == [
+        'formatted:Alyx 已选中：神秘订阅 喵。\n\n请选择下单方式：\n1. 下单', 'formatted:MEDIA:/m/offer.png']
+    runtime, calls = _runtime()
+    runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
+    runtime.deliver(_request(scene='private'), '第一段///第二段\nMEDIA:/m/offer.png', events)
+    assert [x[0][1] for x in calls['private_sends']] == ['formatted:第一段', 'formatted:第二段', 'formatted:MEDIA:/m/offer.png']
+
+
+def test_arsenal_bundle_reaches_outbound_as_one_text_image_message(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from app.qqma_delivery_projection import skill_reply_delivery_payload
+    from alyx_interaction_runtime.app import outbound_service as outbound
+    image = tmp_path / 'offer.png'
+    image.write_bytes(b'fake image')
+    sent = []
+    monkeypatch.setattr(outbound, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, 'private_message_access_decision', lambda: (True, ''))
+    monkeypatch.setattr(outbound, '_dedupe_claim_or_suppress', lambda *_a, **_k: (True, 'claim'))
+    monkeypatch.setattr(outbound, '_dedupe_mark_sent', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, 'build_reply_segments', lambda text, **_k: [{'type': 'text', 'data': {'text': text}}])
+    monkeypatch.setattr(outbound, 'send_private_segments', lambda uid, segments, **_k: sent.append((uid, segments)) or {'success': True, 'delivered': True})
+    runtime, _ = _runtime()
+    runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload, send_private_reply=outbound.send_private_reply)
+    events = [{'event_type': 'skill_reply_delivery', 'payload': {'bundle_text_images': True}}]
+    result = runtime.deliver(_request(scene='private'), f'已选中商品\nMEDIA:{image}', events)
+    assert result['delivered'] is True
+    assert len(sent) == 1
+    assert [segment['type'] for segment in sent[0][1]] == ['text', 'image']
+
+
 def test_attachment_directives_are_not_merged_into_a_capped_prose_tail() -> None:
     prose = '///'.join(f's{i}' for i in range(10))
     segments = split_model_reply_segments(f'{prose}\nMEDIA:/m/a.png', paragraph_split=False)

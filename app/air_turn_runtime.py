@@ -340,8 +340,15 @@ class AirTurnRuntime:
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
             return {'terminal': True, 'delivered': False, 'reason': 'empty_reply', 'receipt': {}}
         explicit_segments = reply_segments is not None
+        skill_delivery = deps.skill_reply_delivery(audit_events)
+        bundle_private_images = (
+            request.scene == 'private' and delivery_source == 'router_reply'
+            and skill_delivery.get('bundle_text_images') is True
+            and not _SEGMENT_MARKER_RE.search(raw_reply)
+            and not re.search(r'(?im)^\s*(?:AUDIO|VIDEO|FILE)\s*:', raw_reply)
+        )
         requested_segments = [str(item).strip() for item in (reply_segments or []) if isinstance(item, str) and item.strip()]
-        if not explicit_segments:
+        if not explicit_segments and not bundle_private_images:
             split_segments = split_model_reply_segments(raw_reply, paragraph_split=split_reply_on_newlines)
             if len(split_segments) > 1:
                 requested_segments = split_segments
@@ -377,7 +384,6 @@ class AirTurnRuntime:
         runtime['debug_skip_rate_limit_used'] = bool(request.allow_debug_skip_rate_limit)
         direct_reply = deps.direct_reply_marked(audit_events)
         direct_user_id = deps.direct_reply_user_id(audit_events)
-        skill_delivery = deps.skill_reply_delivery(audit_events)
         delivery_effects = qqma_output_delivery_effects(audit_events)
         reply_target = reply_target_request(
             audit_events, scene=request.scene, group_id=request.group_id,

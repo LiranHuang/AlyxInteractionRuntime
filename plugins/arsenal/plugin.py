@@ -855,6 +855,9 @@ class ArsenalPlugin:
                 if receipt is not None:
                     payload['post_primary_delivery'] = receipt
             payload.setdefault('arsenal_handler', 'ironblood_arsenal')
+            if (str(context.scene or '').strip().lower() == 'private'
+                    and any(line.strip().upper().startswith('MEDIA:') for line in str(payload.get('reply') or '').splitlines())):
+                payload['reply_delivery'] = {**dict(payload.get('reply_delivery') or {}), 'bundle_text_images': True}
             payload['qqma_unread_instruction_interaction'] = _qqma_unread_instruction_interaction(
                 payload.get('action'), scene=context.scene,
             )
