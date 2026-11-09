@@ -83,6 +83,26 @@ def test_windows_launcher_retains_lease_after_ambiguous_post(tmp_path, monkeypat
         launcher.main()
     assert (root / 'dispatch.json').exists()
     assert pending[0][0] == 'new' and pending[0][1].startswith('arsenal-')
+    error = json.loads((root / 'launcher_error.json').read_text(encoding='utf-8'))
+    assert error['stage'] == 'dsh_submission' and error['submission_started'] is True
+    assert error['exception_class'] == 'TimeoutError' and 'lost response' not in str(error)
+
+
+def test_windows_launcher_records_acquire_failure_without_releasing(tmp_path, monkeypatch):
+    from scripts import arsenal_catalog_update_scan as launcher
+    root = tmp_path / 'new'
+    monkeypatch.setattr(launcher.sys, 'argv', ['launcher', '--run-id', 'new'])
+    monkeypatch.setattr(launcher.runner, 'resolve_catalog_update_credentials', lambda: ('account', 'password'))
+    monkeypatch.setattr(launcher.runner, 'active_run_id', lambda: '')
+    monkeypatch.setattr(launcher.runner, 'artifact_paths', lambda _run_id: {'task_root': root, 'dispatch': root / 'dispatch.json'})
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'acquire_run', lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('private detail')))
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'load_record', lambda *_a: {})
+    monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'release_unsubmitted', lambda *_a, **_k: pytest.fail('unowned lease released'))
+    with pytest.raises(RuntimeError, match='private detail'):
+        launcher.main()
+    error = json.loads((root / 'launcher_error.json').read_text(encoding='utf-8'))
+    assert error['stage'] == 'acquire_run' and error['submission_started'] is False
+    assert 'private detail' not in str(error)
 
 
 def test_windows_launcher_releases_connection_refused_before_acceptance(tmp_path, monkeypatch):

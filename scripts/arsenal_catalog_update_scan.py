@@ -153,9 +153,11 @@ def main() -> int:
     # Atomic exclusive creation is the admission fence for this artifact root.
     paths['task_root'].mkdir(parents=True, exist_ok=False)
     runner._write_json(paths['dispatch'], dispatch)
-    arsenal_session_lifecycle.acquire_run(run_id, artifact_root=paths['task_root'], operator_user_id=args.operator_user_id)
     post_started = False
+    stage = 'acquire_run'
     try:
+        arsenal_session_lifecycle.acquire_run(run_id, artifact_root=paths['task_root'], operator_user_id=args.operator_user_id)
+        stage = 'prepare_submission'
         runner._write_runtime_credentials(run_id, email=email, password=password, server=args.server)
         runner.set_active_run(run_id, paths)
         content, _ = runner.dispatch_message(dispatch, {})
@@ -168,6 +170,7 @@ def main() -> int:
         # launcher crash cannot masquerade as an unsubmitted lease.
         arsenal_session_lifecycle.mark_native_submission_pending(run_id, session_id)
         post_started = True
+        stage = 'dsh_submission'
         result = _post(args.dsh_url, token, {'contract': 'arsenal-direct-launch.v1', 'task_id': run_id, 'session_id': session_id, 'content': content, 'payload': payload}, args.timeout_seconds)
         if _is_terminal_without_native_task(result):
             arsenal_session_lifecycle.release_terminal_native_submission(
@@ -178,8 +181,27 @@ def main() -> int:
             runner._clear_runtime_credentials(run_id)
         # Escaped JSON remains valid and printable even under Windows GBK consoles.
         print(json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+        if not result.get('accepted'):
+            runner._write_json(paths['task_root'] / 'launcher_error.json', {
+                'run_id': run_id, 'session_id': session_id, 'stage': 'dsh_terminal',
+                'terminal': result.get('terminal') is True,
+                'terminal_state': str(result.get('terminal_state') or '')[:80],
+            })
         return 0 if result.get('accepted') else 1
     except Exception as exc:
+        # Only bounded, non-secret fields are persisted. The task scheduler
+        # does not retain stderr, and a failed POST is not a terminal receipt.
+        http_error = re.match(r'^dsh_direct_launch_http_(\d{3}):([a-zA-Z0-9_-]{1,100})$', str(exc))
+        try:
+            runner._write_json(paths['task_root'] / 'launcher_error.json', {
+                'run_id': run_id, 'session_id': session_id, 'stage': stage,
+                'exception_class': exc.__class__.__name__,
+                'http_status': int(http_error.group(1)) if http_error else None,
+                'error_code': http_error.group(2) if http_error else '',
+                'submission_started': post_started,
+            })
+        except OSError:
+            pass
         # Only failure before POST begins proves this launcher did not submit.
         # After that point a timeout or error can hide a still-running DSH turn.
         try:
