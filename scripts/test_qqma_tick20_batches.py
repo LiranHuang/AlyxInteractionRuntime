@@ -358,6 +358,15 @@ def test_prior_pending_does_not_lose_next_batch(tmp_path: Path) -> None:
     assert all(row['tick_status'] == 'succeeded' and row['l2_status'] == 'skipped' for row in data['group_tick_batches']['history'])
 
 
+def test_direct_unread_keeps_message_id() -> None:
+    from plugins.interaction_trigger.plugin import _tick_batch_prompt_lines
+    payload = {'task_type': 'chat', 'current_user_message': 'hello', 'current_speaker': {'user_id': '1001', 'group_id': '123'}, 'group': {'group_id': '123'}, 'message_id': '9', 'reply_delivery': {'direct_bot_mention': True}}
+    recent = {'entries': [{'message_id': '-12', 'user_id': '1002', 'username': 'other', 'text': 'earlier'}, {'message_id': '9', 'user_id': '1001', 'text': 'hello'}]}
+    with patch.object(scheduler, 'recent_unread_context_for_message', return_value=recent), patch.object(scheduler, 'fill_member_names'):
+        lines = _tick_batch_prompt_lines(payload)
+    assert lines == ['【未读群聊消息】', '- message_id=-12; uid=1002; username=other; text=earlier']
+
+
 def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it() -> None:
     from plugins.memory.plugin import MemoryPlugin
     group_payload = {'current_speaker': {'user_id': '1001', 'group_id': 'g1'}, 'group': {'group_id': 'g1'}, 'message_id': '9001', 'reply_delivery': {'direct_bot_mention': True}}

@@ -708,6 +708,9 @@ def _build_current_speaker(
     member = group_member_identity if isinstance(group_member_identity, dict) else {}
     card = str(member.get('card') or sender_card or '')[:80]
     nick = str(member.get('nickname') or nickname or '')[:80]
+    if scene == 'group' and not nick:
+        from plugins.interaction_trigger import runtime as interaction_trigger_runtime
+        nick = interaction_trigger_runtime.resolve_member_username(gid, uid)[:80]
     title = str(member.get('title') or member.get('special_title') or sender_title or '')[:80]
     role = str(member.get('role') or sender_role or '')[:40]
     return {

@@ -204,7 +204,7 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     chat_request = build_model_request(chat_payload)
     chat_text = chat_request["content"][0]["text"]
     assert chat_text.startswith("【未读群聊消息】")
-    assert chat_text.strip().endswith("【主动对话消息】\nuid=2;gid=1;role=normal\n当前问题")
+    assert chat_text.strip().endswith("【主动对话消息】\nuid=2;gid=1;username=;role=normal\n当前问题")
     assert chat_request["context_sections"] == []
     assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
 
@@ -216,7 +216,7 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     direct_request = build_model_request(direct_payload)
     direct_text = direct_request["content"][0]["text"]
     assert direct_text.startswith("【未读群聊消息】")
-    assert "【主动对话消息】\nuid=2;gid=1;role=normal\n当前问题" in direct_text
+    assert "【主动对话消息】\nuid=2;gid=1;username=;role=normal\n当前问题" in direct_text
     assert all(section["id"] != "plugin:tick_batch_context" for section in direct_request["context_sections"])
 
     direct_payload["_air_execution_profile"] = {"message_mode": "current_user_message"}

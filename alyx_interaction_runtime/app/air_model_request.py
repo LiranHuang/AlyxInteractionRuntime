@@ -151,7 +151,7 @@ def _mentioned_user_context_lines(payload: dict[str, Any]) -> list[str]:
         source = str(raw.get("source") or "explicit_at").strip()
         matched_alias = str(raw.get("matched_alias") or "").strip()
         confidence = str(raw.get("confidence") or "").strip()
-        parts = [f"user_id={uid}", f"display={display[:80]}", f"source={source[:80]}"]
+        parts = [f"uid={uid}", f"display={display[:80]}", f"source={source[:80]}"]
         if matched_alias:
             parts.append(f"matched_alias={matched_alias[:80]}")
         if confidence:
@@ -278,7 +278,7 @@ def _prompt_plan_for_payload(payload: dict[str, Any]) -> tuple[str, PromptPlan |
         if quoted.get("quoted_message_id"):
             quote_lines.append(f"message_id: {str(quoted.get('quoted_message_id') or '')}")
         if quoted.get("user_id"):
-            quote_lines.append(f"user_id: {str(quoted.get('user_id') or '')}")
+            quote_lines.append(f"uid: {str(quoted.get('user_id') or '')}")
         if quoted.get("image_count"):
             quote_lines.append(f"图片数: {int(quoted.get('image_count') or 0)}")
         if quoted_text:
@@ -298,9 +298,8 @@ def _prompt_plan_for_payload(payload: dict[str, Any]) -> tuple[str, PromptPlan |
             text = str(value or "").strip()
             if text:
                 fields.append(f"{label}={text}")
-    username = str(speaker.get("nickname") or "").strip()
-    if username:
-        fields.append(f"username={username}")
+    username = str(speaker.get("nickname") or speaker.get("username") or payload.get("nickname") or "").strip()
+    fields.append(f"username={username}")
     if group_id:
         roles = speaker.get("roles") if isinstance(speaker.get("roles"), list) else []
         role = "/".join(str(item) for item in roles if str(item).strip())[:120] or "normal"

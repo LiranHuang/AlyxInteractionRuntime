@@ -144,12 +144,8 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
             continue
         if not is_tick and message_id == current_message_id:
             continue
-        identity = f'user_id={user_id}; username={username}' if username else f'user_id={user_id}'
-        rows.append(
-            f'- message_id={message_id}; {identity}; text={text}'
-            if is_tick
-            else f'- {identity}; text={text}'
-        )
+        identity = f'uid={user_id}; username={username}' if username else f'uid={user_id}'
+        rows.append(f'- message_id={message_id}; {identity}; text={text}')
     if not rows or is_tick:
         return []
     return ['【未读群聊消息】', *rows]

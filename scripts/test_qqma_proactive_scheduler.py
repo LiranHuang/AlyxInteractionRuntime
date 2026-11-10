@@ -629,8 +629,8 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'task_type: group_proactive_topic' not in rendered
     assert '【本轮封存消息】' not in rendered
     assert rendered.count('【未读群聊消息】') == 1
-    assert 'message_id=9001; user_id=1001; username=车长甲; text=这车今天又被秒了' in rendered
-    assert 'message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
+    assert 'message_id=9001; uid=1001; username=车长甲; text=这车今天又被秒了' in rendered
+    assert 'message_id=9002; uid=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
     assert '【本轮回复策略】' not in rendered
     # No contributing plugin means no task wrapper: the recent-context batch is
     # the whole message, and the response contract owns reply targeting.
@@ -647,7 +647,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'POKE candidates=' in payload['air_business_instructions']
     assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
     assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
-    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}')
+    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; uid=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}')
 
 
 

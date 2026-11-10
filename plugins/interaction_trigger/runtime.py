@@ -431,14 +431,14 @@ def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> l
         text = ' '.join(str(expanded or '').split())
         text = text[:FORWARD_EXPANDED_TEXT_LIMIT if expanded != raw_text else TEXT_FIELD_LIMIT]
         if message_id and user_id and text:
-            identity = f'user_id={user_id}; username={username}' if username else f'user_id={user_id}'
+            identity = f'uid={user_id}; username={username}' if username else f'uid={user_id}'
             rows.append(f'- message_id={message_id}; {identity}; text={text}')
     if not rows:
         return []
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
     return [
         '【未读群聊消息】',
-        f'batch_id={batch_id} | group_id={group_id} | messages={len(rows)}',
+        f'batch_id={batch_id} | gid={group_id} | messages={len(rows)}',
         *rows,
     ]
 

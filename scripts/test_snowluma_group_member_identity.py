@@ -70,6 +70,18 @@ def test_current_speaker_prefers_snowluma_identity_over_inbound_snapshot() -> No
     assert speaker['member_info_source'] == 'snowluma.get_group_member_info'
 
 
+def test_current_speaker_uses_cached_account_nickname_when_missing(monkeypatch) -> None:
+    from plugins.interaction_trigger import runtime
+    monkeypatch.setattr(runtime, 'resolve_member_username', lambda gid, uid: 'account nickname')
+    speaker = _build_current_speaker('group', '10001', '20002', '', 'group card', '')
+    assert speaker['nickname'] == 'account nickname'
+    assert 'username=account nickname' in message_text_for_payload({'current_speaker': speaker, 'current_user_message': 'hello'})
+    monkeypatch.setattr(runtime, 'resolve_member_username', lambda gid, uid: '')
+    speaker = _build_current_speaker('group', '10001', '20002', '', 'group card', '')
+    assert 'username=' in message_text_for_payload({'current_speaker': speaker, 'current_user_message': 'hello'})
+    assert 'username=group card' not in message_text_for_payload({'current_speaker': speaker, 'current_user_message': 'hello'})
+
+
 def test_recent_identity_uses_enriched_current_speaker() -> None:
     speaker = _build_current_speaker(
         'group',
