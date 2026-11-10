@@ -473,7 +473,7 @@ class NativeBridge:
         reason: str,
         quiescence_evidence: str,
     ) -> dict[str, Any]:
-        """Release one exact terminal hold after external quiescence is proven.
+        """Release one exact quarantined hold after external quiescence is proven.
 
         ``NativeTaskStore.operator_release`` remains the sole state writer.  The
         bridge adds the CLI identity fence and returns only a sanitized receipt;
@@ -495,7 +495,12 @@ class NativeBridge:
             or int(task.get("claim_epoch") or 0) != int(expected_claim_epoch)
             or str(task.get("claim_owner") or "")
             or task.get("lease_expires_at_ms") is not None
-            or not isinstance(task.get("terminal_receipt"), dict)
+            # Expiry quarantine clears the dead owner and lease without a
+            # terminal receipt.  Its epoch and original invocation rows are
+            # preserved in the operator-release transaction instead.
+            or (not isinstance(task.get("terminal_receipt"), dict) and (
+                task.get("state") != "HELD_AMBIGUOUS" or int(task.get("claim_epoch") or 0) < 1
+            ))
         ):
             raise NativeTaskConflict("operator_release_terminal_identity_mismatch")
         receipt = self.store.operator_release(

@@ -911,6 +911,75 @@ def test_operator_release_exposes_only_sanitized_terminal_hold_receipt():
         )
 
 
+@pytest.mark.parametrize('task_type', ['arsenal_catalog_update_dispatch', 'qqma_recharge_dispatch'])
+@pytest.mark.parametrize('pending_action', [False, True])
+def test_expired_quarantine_release_preserves_evidence_and_fences_old_owner(task_type, pending_action):
+    store = NativeTaskStore(sqlite3.connect(':memory:'))
+    for task_id in ('crashed', 'next'):
+        store.enqueue(NativeTaskSpec(task_id=task_id, task_type=task_type,
+            business_id=task_id, dispatch_id=task_id, payload={'test': task_id}), now_ms=1)
+    claimed = store.claim_task('crashed', 'lost-owner', now_ms=10, lease_ms=100)
+    epoch = claimed['claim_epoch']
+    store.start('crashed', 'lost-owner', epoch, now_ms=11, lease_ms=100)
+    if pending_action:
+        store.begin_tool_invocation('crashed', 'lost-owner', epoch, 'call-1', 'desktop_action',
+            {'action': 'coordinate_click'}, invocation_id='invocation-1', now_ms=12)
+    assert store.claim_task('next', 'new-owner', now_ms=200, lease_ms=100) is None
+    held = store.status('crashed')
+    assert held['state'] == 'HELD_AMBIGUOUS' and held['terminal_receipt'] is None
+    bridge = NativeBridge(store)
+    with pytest.raises(ValueError, match='identity_and_evidence'):
+        bridge.operator_release('crashed', expected_claim_epoch=epoch, operator='master', reason='checked', quiescence_evidence='')
+    with pytest.raises(NativeTaskConflict, match='terminal_identity_mismatch'):
+        bridge.operator_release('crashed', expected_claim_epoch=epoch + 1, operator='master', reason='checked', quiescence_evidence='desktop idle')
+    assert store.get_operator_release('crashed', epoch) is None
+    args = dict(expected_claim_epoch=epoch, operator='master', reason='checked outcome', quiescence_evidence='old process stopped and desktop inspected')
+    result = bridge.operator_release('crashed', **args)
+    assert result['released'] and result['prior_state'] == 'HELD_AMBIGUOUS'
+    receipt = store.get_operator_release('crashed', epoch)
+    assert receipt['prior_task']['terminal_receipt_json'] is None
+    assert receipt['quiescence_evidence'] == args['quiescence_evidence']
+    assert len(receipt['prior_invocations']) == int(pending_action)
+    if pending_action:
+        assert receipt['prior_invocations'][0]['state'] == 'STARTED'
+        assert store.unresolved_tool_invocations('crashed', epoch)[0]['invocation_id'] == 'invocation-1'
+    assert bridge.operator_release('crashed', **args) == result
+    assert store.status('crashed')['state'] == 'HELD_AMBIGUOUS'
+    assert store.claim_task('crashed', 'late-owner', now_ms=201, lease_ms=100) is None
+    assert store.claim_task('next', 'new-owner', now_ms=201, lease_ms=100)['task_id'] == 'next'
+    with pytest.raises(NativeTaskConflict):
+        store.heartbeat('crashed', 'lost-owner', epoch, now_ms=202, lease_ms=100)
+
+
+@pytest.mark.parametrize('task_type', ['arsenal_catalog_update_dispatch', 'qqma_recharge_dispatch'])
+def test_expired_quarantine_release_via_cli(tmp_path, task_type):
+    import subprocess
+    import sys
+    db_path = tmp_path / 'native.sqlite3'
+    store = NativeTaskStore.open(str(db_path))
+    store.enqueue(NativeTaskSpec(task_id='crashed', task_type=task_type, business_id='business',
+        dispatch_id='dispatch', payload={'test': True}), now_ms=1)
+    claim = store.claim_task('crashed', 'old-owner', now_ms=10, lease_ms=100)
+    store.start('crashed', 'old-owner', claim['claim_epoch'], now_ms=11, lease_ms=100)
+    store.begin_tool_invocation('crashed', 'old-owner', claim['claim_epoch'], 'call', 'desktop_action',
+        {'action': 'coordinate_click'}, invocation_id='invocation', now_ms=12)
+    assert store.claim_task('missing', 'new-owner', now_ms=200, lease_ms=100) is None
+    store.db.close()
+    proc = subprocess.run([sys.executable, '-m', 'alyx_interaction_runtime.native_owner.bridge', '--db', str(db_path),
+        'operator-release', '--task-id', 'crashed', '--expected-claim-epoch', str(claim['claim_epoch']),
+        '--operator', 'test-operator', '--reason', 'outcome inspected', '--quiescence-evidence', 'process stopped and desktop inspected'],
+        capture_output=True, text=True, encoding='utf-8', check=True)
+    assert json.loads(proc.stdout)['released'] is True
+    reopened = NativeTaskStore.open_readonly(str(db_path))
+    try:
+        assert reopened.status('crashed')['state'] == 'HELD_AMBIGUOUS'
+        receipt = reopened.get_operator_release('crashed', claim['claim_epoch'])
+        assert receipt['prior_invocations'][0]['invocation_id'] == 'invocation'
+        assert receipt['prior_invocations'][0]['state'] == 'STARTED'
+    finally:
+        reopened.db.close()
+
+
 def test_session_archive_authorization_requires_exact_native_and_lifecycle_terminal(monkeypatch):
     store = _store('task-1')
     bridge = NativeBridge(store, lease_ms=100_000)
