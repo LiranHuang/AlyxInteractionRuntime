@@ -371,6 +371,31 @@ def test_split_helper_handles_blank_lines_markers_and_paths() -> None:
     assert capped[-1] == 's7\n\ns8\n\ns9'
 
 
+def test_sentence_boundary_is_the_message_split_and_keeps_the_full_stop() -> None:
+    assert split_model_reply_segments('好哒。主人早。', paragraph_split=False) == ['好哒。', '主人早。']
+    assert split_model_reply_segments('好哒。\n主人早。', paragraph_split=False) == ['好哒。', '主人早。']
+    assert split_model_reply_segments('好哒。', paragraph_split=False) == ['好哒。']
+    assert split_model_reply_segments(
+        '好哒。主人早。', paragraph_split=False, sentence_split=False,
+    ) == ['好哒。主人早。']
+    # Only the full-width stop is a boundary; decimal points stay inside a line.
+    assert split_model_reply_segments('v1.2 加了 3.5 秒', paragraph_split=False) == ['v1.2 加了 3.5 秒']
+    assert split_model_reply_segments(
+        '好哒。MEDIA:/m/a.png', paragraph_split=False,
+    ) == ['好哒。', 'MEDIA:/m/a.png']
+
+
+def test_private_chat_reply_delivers_one_qq_message_per_sentence() -> None:
+    runtime, calls = _runtime()
+    outcome = runtime.deliver(_request(scene='private'), '好哒。主人早。', _delivery_events())
+    assert outcome['delivered'] is True
+    assert [x[0][1] for x in calls['private_sends']] == ['formatted:好哒。', 'formatted:主人早。']
+    assert any(
+        event == 'air_reply_newline_split' and payload.get('split_by') == 'sentence'
+        for event, payload in calls['audits']
+    )
+
+
 def test_media_directives_always_become_their_own_message() -> None:
     assert split_model_reply_segments('喵\nMEDIA:/var/lib/alyx/media/a.png', paragraph_split=False) == [
         '喵', 'MEDIA:/var/lib/alyx/media/a.png',

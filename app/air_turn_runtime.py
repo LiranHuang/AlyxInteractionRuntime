@@ -9,16 +9,22 @@ import threading
 import time
 from typing import Any, Callable
 
-from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects, reply_target_request
+from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects, reply_target_request, skill_reply_delivery_payload
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
 MAX_REPLY_SEGMENTS = 8
 _PARAGRAPH_BREAK_RE = re.compile(r'\n[ \t]*\n[ \t\n]*')
-#: The model forces one extra QQ message with `///`. A `scheme:///` URL or a
-#: `file:///` media path is never a break, so the slash run must not follow `:`
-#: or another slash.
-_SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
+#: The response contract asks the model to end every message with `。`, so the
+#: full stop is the one message boundary AIR cuts on. It stays in the visible
+#: text because it is real punctuation the reader should see.
+_SENTENCE_BREAK_RE = re.compile(r'(?<=。)[ \t]*\n?[ \t]*')
+#: Legacy explicit marker that older prompts, personas and already queued tasks
+#: still emit. A `scheme:///` URL or a `file:///` media path is never a break, so
+#: the slash run must not follow `:` or another slash. It is a transport marker,
+#: never prose, so it is removed instead of kept; retire it once no prompt or
+#: persona instructs `///`.
+_LEGACY_SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
 #: A transport directive (MEDIA/AUDIO/VIDEO/FILE) is an attachment order, never
 #: prose, so each line becomes its own message instead of riding the last
 #: paragraph.
@@ -72,23 +78,26 @@ def split_model_reply_segments(
     text: str,
     *,
     paragraph_split: bool,
+    sentence_split: bool = True,
     max_segments: int = MAX_REPLY_SEGMENTS,
 ) -> list[str]:
     """Split one model reply into the messages it should become.
 
-    `///` always ends a segment because it is an explicit transport marker that
-    must never reach the chat. Blank lines only split when the runtime is
-    configured for it. Both markers are removed from the visible text, and every
+    `。` always ends a segment because it is the boundary the response contract
+    asks the model for, and it is kept in the visible text. The legacy `///`
+    marker also ends a segment but is removed, since it is transport, not prose.
+    Blank lines only split when the runtime is configured for it. Every
     MEDIA/AUDIO/VIDEO/FILE directive becomes a standalone message.
     """
     normalized = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
     paragraphs = _PARAGRAPH_BREAK_RE.split(normalized) if paragraph_split else [normalized]
     segments: list[str] = []
     for paragraph in paragraphs:
-        for part in _SEGMENT_MARKER_RE.split(paragraph):
-            part = part.strip()
-            if part:
-                segments.extend(_isolate_reply_directives(part))
+        for part in _LEGACY_SEGMENT_MARKER_RE.split(paragraph):
+            for chunk in (_SENTENCE_BREAK_RE.split(part) if sentence_split else (part,)):
+                chunk = chunk.strip()
+                if chunk:
+                    segments.extend(_isolate_reply_directives(chunk))
     return _cap_prose_segments(segments, max_segments)
 
 
@@ -343,29 +352,39 @@ class AirTurnRuntime:
             return {'terminal': True, 'delivered': False, 'reason': 'empty_reply', 'receipt': {}}
         explicit_segments = reply_segments is not None
         skill_delivery = deps.skill_reply_delivery(audit_events)
+        # The `。` boundary is the model contract. A reply a plugin already laid
+        # out itself (menus, offers, receipts) keeps its own layout, so it is
+        # only cut by an explicit segment list, exactly as before this rule
+        # replaced `///`.
+        sentence_split = not (explicit_segments or skill_reply_delivery_payload(audit_events))
         bundle_private_images = (
             request.scene == 'private' and delivery_source == 'router_reply'
             and skill_delivery.get('bundle_text_images') is True
-            and not _SEGMENT_MARKER_RE.search(raw_reply)
+            and not _LEGACY_SEGMENT_MARKER_RE.search(raw_reply)
             and not re.search(r'(?im)^\s*(?:AUDIO|VIDEO|FILE)\s*:', raw_reply)
         )
         requested_segments = [str(item).strip() for item in (reply_segments or []) if isinstance(item, str) and item.strip()]
         if not explicit_segments and not bundle_private_images:
-            split_segments = split_model_reply_segments(raw_reply, paragraph_split=split_reply_on_newlines)
+            split_segments = split_model_reply_segments(
+                raw_reply,
+                paragraph_split=split_reply_on_newlines,
+                sentence_split=sentence_split,
+            )
             if len(split_segments) > 1:
                 requested_segments = split_segments
                 deps.audit('air_reply_newline_split', {
                     'scene': request.scene, 'user_id': request.user_id,
                     'group_id': request.group_id, 'message_id': inbound_message_id,
                     'segment_count': len(requested_segments),
-                    'split_by': 'marker' if _SEGMENT_MARKER_RE.search(raw_reply)
+                    'split_by': 'marker' if _LEGACY_SEGMENT_MARKER_RE.search(raw_reply)
+                    else 'sentence' if sentence_split and _SENTENCE_BREAK_RE.search(raw_reply)
                     else 'media' if any(_REPLY_DIRECTIVE_RE.match(item) for item in split_segments)
                     else 'blank_line',
                 })
             else:
                 # Without an explicit marker the reply stays byte-identical: the
                 # flag only decides whether blank lines become messages.
-                if _SEGMENT_MARKER_RE.search(raw_reply):
+                if _LEGACY_SEGMENT_MARKER_RE.search(raw_reply):
                     raw_reply = split_segments[0] if split_segments else ''
         segmented_delivery = bool(requested_segments)
         if requested_segments:
