@@ -1895,7 +1895,10 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 if not direct_admission_id or not direct_entry_id:
                     raise RuntimeError('direct admission identity missing')
                 payload['_air_admission_id'] = direct_admission_id
-                payload['current_speaker']['entry_id'] = direct_entry_id
+                # The canonical speaker block is rebuilt from this local object
+                # below, so the reservation identity has to ride on it instead of
+                # on a payload key that may not exist yet.
+                current_speaker['entry_id'] = direct_entry_id
                 payload['group_recent_context'] = reserved
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
