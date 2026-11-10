@@ -2,12 +2,111 @@ from __future__ import annotations
 
 from typing import Any
 import re
+import time
 
 from alyx_interaction_runtime.app.audit_logger import preview_text
 from alyx_interaction_runtime.app.snowluma_client import get_snowluma_client
 
 
-FORWARD_CARD_ID_RE = re.compile(r'(?:\[合并转发聊天记录卡片:[^\]]*?(?:id=)?|\[CQ:forward,id=)([A-Za-z0-9_-]{6,})')
+FORWARD_CARD_ID_RE = re.compile(r'(?:\[合并转发聊天记录卡片:id=|\[CQ:forward,id=)([A-Za-z0-9_-]+)\]')
+_FORWARD_CARD_RE = re.compile(r'\[合并转发聊天记录卡片:[^\]]*\]|\[CQ:forward,id=[^\]]*\]')
+
+# 卡片文本出现在【近期未读上下文】的每一行里，而提示词一次组装会读多行、
+# 同一张卡片还可能连着几轮反复出现。按 forward_id 缓存展开结果，避免每行都打一次
+# Snowluma；TTL 只用来兜住“卡片内容后来被编辑”这种罕见情况。
+_FORWARD_EXPAND_CACHE: dict[tuple[str, int, int], tuple[float, str]] = {}
+_FORWARD_EXPAND_CACHE_TTL_SECONDS = 300.0
+_FORWARD_EXPAND_CACHE_LIMIT = 64
+
+
+def _expanded_cache_get(cache_key: tuple[str, int, int]) -> str | None:
+    cached = _FORWARD_EXPAND_CACHE.get(cache_key)
+    if not cached:
+        return None
+    stamped_at, value = cached
+    if time.time() - stamped_at > _FORWARD_EXPAND_CACHE_TTL_SECONDS:
+        _FORWARD_EXPAND_CACHE.pop(cache_key, None)
+        return None
+    return value
+
+
+def _expanded_cache_set(cache_key: tuple[str, int, int], value: str) -> None:
+    if cache_key not in _FORWARD_EXPAND_CACHE and len(_FORWARD_EXPAND_CACHE) >= _FORWARD_EXPAND_CACHE_LIMIT:
+        oldest = min(_FORWARD_EXPAND_CACHE, key=lambda key: _FORWARD_EXPAND_CACHE[key][0])
+        _FORWARD_EXPAND_CACHE.pop(oldest, None)
+    _FORWARD_EXPAND_CACHE[cache_key] = (time.time(), value)
+
+
+def _expanded_forward_inline_text(forward_id: str, *, max_chars: int, limit: int) -> str:
+    """One-line rendering of a merged forward, safe to sit inside `text=`."""
+    cache_key = (forward_id, max_chars, limit)
+    cached = _expanded_cache_get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        record = fetch_forward_record(forward_id, limit=limit, max_depth=1)
+    except Exception:
+        return ''
+    if not isinstance(record, dict) or not record.get('ok'):
+        return ''
+    records = record.get('records') if isinstance(record.get('records'), list) else []
+    parts: list[str] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        sender = str(rec.get('sender') or rec.get('user_id') or '未知用户').strip() or '未知用户'
+        uid = str(rec.get('user_id') or '').strip()
+        body = ' '.join(str(rec.get('text') or '').split())
+        if not body:
+            continue
+        who = f'{sender}({uid})' if uid and uid != sender else sender
+        parts.append(f'{who}: {body}')
+    if not parts:
+        return ''
+    text = '【合并转发聊天记录内容】' + ' | '.join(parts)
+    if bool(record.get('truncated')):
+        text += ' | ……（后续记录已截断）'
+    cap = max(0, int(max_chars or 0))
+    if cap and len(text) > cap:
+        text = text[:cap].rstrip() + '…（内容过长已截断）'
+    _expanded_cache_set(cache_key, text)
+    return text
+
+
+def expand_forward_card_text(
+    text: str | None,
+    *,
+    forward_ids: list[Any] | None = None,
+    max_chars: int = 900,
+    limit: int = 20,
+) -> str:
+    """Replace `[合并转发聊天记录卡片:…]` with the merged record body.
+
+    `forward_ids` is the authoritative source because a titled card carries only
+    its title, not the id. Ids are also recovered from the placeholder text when
+    the caller has none. Any failure keeps the original placeholder so a broken
+    fetch can never erase the fact that a forward was sent.
+    """
+    raw = str(text or '')
+    ids = [str(value or '').strip() for value in forward_ids or []]
+    placeholders = list(_FORWARD_CARD_RE.finditer(raw))
+    explicit = [extract_forward_ids_from_text(match.group()) for match in placeholders]
+    # 入队的 ID 已去重；只有数量一致且显式 ID 与顺序相符时，标题卡才能安全按位置配对。
+    ordered = (
+        len(ids) == len(placeholders)
+        and len(set(ids)) == len(ids)
+        and all(ids)
+        and all(not found or found[0] == ids[i] for i, found in enumerate(explicit))
+    )
+    parts: list[str] = []
+    cursor = 0
+    for i, match in enumerate(placeholders):
+        fid = explicit[i][0] if explicit[i] else (ids[i] if ordered else '')
+        expanded = _expanded_forward_inline_text(fid, max_chars=max_chars, limit=limit) if fid else ''
+        parts.extend((raw[cursor:match.start()], expanded or match.group()))
+        cursor = match.end()
+    parts.append(raw[cursor:])
+    return ''.join(parts)
 
 
 def extract_forward_segment_ids(message_segments: list[dict[str, Any]] | None) -> list[str]:
