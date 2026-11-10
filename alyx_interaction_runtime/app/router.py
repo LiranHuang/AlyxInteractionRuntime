@@ -606,7 +606,9 @@ def _record_plugin_instruction_interaction(
     """Ask the sole L1 owner to upgrade an already-recorded command turn."""
     if not isinstance(skill_reply, dict):
         return False
-    if skill_reply.get('qqma_unread_instruction_interaction') is not True:
+    # A claimed turn is an instruction interaction by default; a plugin only
+    # opts out when it owns a secret-bearing flow it must never promote.
+    if skill_reply.get('qqma_unread_instruction_interaction') is False:
         return False
     if not str(group_id or '').strip():
         if account_id and not (message_id or entry_id):
@@ -1702,7 +1704,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             sender_card=recent_identity['sender_card'],
             nickname=recent_identity['nickname'],
         )
-        instruction_reply = skill_reply.get('qqma_unread_instruction_reply') is True
+        instruction_reply = skill_reply.get('qqma_unread_instruction_reply') is not False
         reply_delivery = skill_reply.get('reply_delivery') if isinstance(skill_reply.get('reply_delivery'), dict) else {}
         if reply_delivery:
             audit_events.append({'event_type': 'skill_reply_delivery', 'payload': reply_delivery})

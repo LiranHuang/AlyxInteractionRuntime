@@ -105,11 +105,22 @@ def test_characterize_instruction_missing_or_non_opted_in(harness, monkeypatch):
     assert reply == 'answer' and any(e['event_type'] == 'private_instruction_reply' for e in events)
     outbound._record_private_outbound_delivery('u', reply, body={'data': {'message_id': '100'}}, source='router_reply', context={'private_instruction_reply': True, 'private_instruction_account_id': 'a'})
     assert [(r['role'], r['text']) for r in state.private_unread_instruction_turns('u', account_id='a')] == [('assistant', 'answer')]
+    # A plugin that stays silent about unread memory is still an instruction
+    # interaction; only an explicit opt-out (secret flows) may suppress it.
     monkeypatch.setattr(router, '_route_plugins', lambda *_a, **_k: {'handled': True, 'reply': 'unmarked-answer'})
     reply, events = router.handle_message('private', 'v', '', 'unmarked-command', message_id='101', account_id='a')
-    assert reply == 'unmarked-answer' and not any(e['event_type'] == 'private_instruction_reply' for e in events)
-    outbound._record_private_outbound_delivery('v', reply, body={'data': {'message_id': '102'}}, source='router_reply', context={})
-    assert state.private_unread_instruction_turns('v', account_id='a') == []
+    assert reply == 'unmarked-answer' and any(e['event_type'] == 'private_instruction_reply' for e in events)
+    outbound._record_private_outbound_delivery('v', reply, body={'data': {'message_id': '102'}}, source='router_reply', context={'private_instruction_reply': True, 'private_instruction_account_id': 'a'})
+    assert [(r['role'], r['text']) for r in state.private_unread_instruction_turns('v', account_id='a')] == [
+        ('user', 'unmarked-command'), ('assistant', 'unmarked-answer'),
+    ]
+    monkeypatch.setattr(router, '_route_plugins', lambda *_a, **_k: {
+        'handled': True, 'reply': 'secret-flow',
+        'qqma_unread_instruction_interaction': False, 'qqma_unread_instruction_reply': False,
+    })
+    reply, events = router.handle_message('private', 'w', '', 'account\npassword', message_id='103', account_id='a')
+    assert reply == 'secret-flow' and not any(e['event_type'] == 'private_instruction_reply' for e in events)
+    assert state.private_unread_instruction_turns('w', account_id='a') == []
 
 
 def test_characterize_delivered_but_failed_state_write(harness, monkeypatch, tmp_path):
