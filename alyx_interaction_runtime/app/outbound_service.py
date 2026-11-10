@@ -288,6 +288,35 @@ def _filter_deliverable_media_paths(media_paths: list[str], *, source: str = '',
     return deliverable
 
 
+def _compress_image_for_qq(raw: bytes, name: str) -> tuple[bytes, bool]:
+    """Shrink a large static raster before inline Snowluma delivery."""
+    formats = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.webp': 'WEBP'}
+    expected_format = formats.get(Path(name).suffix.lower())
+    if not expected_format:
+        return raw, False
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(raw)) as image:
+            if (image.format != expected_format or getattr(image, 'is_animated', False)
+                    or 'A' in image.getbands() or 'transparency' in image.info):
+                return raw, False
+            if len(raw) <= 1_500_000 and max(image.size) <= 1600:
+                return raw, False
+            image.load()
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((1024, 1024))
+            if image.mode not in {'RGB', 'L'}:
+                image = image.convert('RGB')
+            output = io.BytesIO()
+            image.save(output, format=expected_format, quality=86, optimize=True)
+            compressed = output.getvalue()
+        if compressed and len(compressed) < len(raw):
+            return compressed, True
+    except Exception:
+        pass
+    return raw, False
+
+
 def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
     """Return an original-byte image payload independent of Snowluma file mounts."""
     resolved = candidate.resolve()
@@ -321,7 +350,12 @@ def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> 
                 if min(image.size) <= 320:
                     raise ValueError('launch_notice_preview_image_too_large')
                 image.thumbnail((int(image.width * 0.8), int(image.height * 0.8)))
-    return _base64_local_media_for_outbound(candidate, source=source)
+    raw = candidate.read_bytes()
+    raw, compressed = _compress_image_for_qq(raw, candidate.name)
+    audit('outbound_local_media_base64_encoded', source=str(source or ''),
+          original_path=preview_text(str(candidate.resolve()), 200),
+          file_size=len(raw), compressed=compressed)
+    return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
 
 
 def _dedupe_key(target_id: str, source: str, text: str) -> str:
@@ -1345,7 +1379,8 @@ def _normalize_outbound_segments(segments: list[dict[str, Any]], *, source: str 
             else:
                 candidate = _local_media_candidate_path(media_input)
                 if candidate.exists() and candidate.is_file():
-                    file_value, file_size = _snowluma_local_media_for_outbound(candidate, source=source or 'outbound_segments')
+                    encoder = _snowluma_local_media_for_outbound if st == 'image' else _base64_local_media_for_outbound
+                    file_value, file_size = encoder(candidate, source=source or 'outbound_segments')
                     media_seg = {'type': st, 'data': {'file': file_value}}
                     audit(
                         'outbound_media_segment_normalized',

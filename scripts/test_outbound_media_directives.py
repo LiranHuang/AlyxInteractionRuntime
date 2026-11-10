@@ -26,7 +26,69 @@ def test_launch_notice_preview_images_fit_bounded_payload(tmp_path):
             assert image.format == 'JPEG'
             assert max(image.size) <= 1400
     original, _ = outbound._snowluma_local_media_for_outbound(source, source='other')
-    assert _decode_base64_media(original) == source.read_bytes()
+    with Image.open(io.BytesIO(_decode_base64_media(original))) as image:
+        assert image.format == 'PNG'
+        assert max(image.size) <= 1024
+
+
+def test_image_compression_preserves_semantics_on_actual_private_send(tmp_path, monkeypatch):
+    class Transport:
+        def __init__(self):
+            self.messages = []
+
+        def perform_action(self, action, **kwargs):
+            self.messages.append((action, kwargs))
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok'}}
+
+    transport = Transport()
+    monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *a, **k: ('snowluma', transport))
+    monkeypatch.setattr(outbound, '_record_private_outbound_delivery', lambda *a, **k: None)
+    monkeypatch.setattr(outbound, 'audit', lambda *a, **k: None)
+    rgb = tmp_path / 'large.png'
+    Image.frombytes('RGB', (1700, 1000), os.urandom(1700 * 1000 * 3)).save(rgb)
+    rgba = tmp_path / 'transparent.png'
+    Image.new('RGBA', (1700, 10), (255, 0, 0, 0)).save(rgba)
+    palette = tmp_path / 'palette.png'
+    im = Image.new('P', (1700, 10))
+    im.save(palette, transparency=0)
+    animation = tmp_path / 'animated.gif'
+    frames = [Image.new('RGB', (1700, 10), color) for color in ('red', 'blue')]
+    frames[0].save(animation, save_all=True, append_images=frames[1:], duration=100, loop=0)
+    small = tmp_path / 'small.png'
+    Image.new('RGB', (10, 10)).save(small)
+    invalid = tmp_path / 'broken.png'
+    invalid.write_bytes(b'not an image')
+    mismatch = tmp_path / 'mismatch.jpg'
+    mismatch.write_bytes(rgb.read_bytes())
+    originals = {p: p.read_bytes() for p in (rgb, rgba, palette, animation, small, invalid, mismatch)}
+    for path in originals:
+        result = outbound.send_private_segments('123', [{'type': 'image', 'data': {'file': str(path)}}])
+        assert result['success']
+        payload = _decode_base64_media(transport.messages[-1][1]['message'][0]['data']['file'])
+        assert path.read_bytes() == originals[path]
+        if path == rgb:
+            assert len(payload) < len(originals[path])
+            with Image.open(io.BytesIO(payload)) as image:
+                assert image.format == 'PNG' and max(image.size) <= 1024
+        else:
+            assert payload == originals[path]
+    outbound.send_private_segments('123', [{'type': 'file', 'data': {'file': str(rgb)}}])
+    assert _decode_base64_media(transport.messages[-1][1]['message'][0]['data']['file']) == originals[rgb]
+    outbound.send_private_file('123', rgb)
+    assert _decode_base64_media(transport.messages[-1][1]['file_ref']) == originals[rgb]
+
+
+def test_compression_formats_and_encode_failure(monkeypatch):
+    for fmt, name in [('JPEG', 'photo.jpg'), ('WEBP', 'photo.webp')]:
+        buf = io.BytesIO()
+        Image.frombytes('RGB', (1700, 1000), os.urandom(1700 * 1000 * 3)).save(buf, format=fmt, quality=95)
+        raw = buf.getvalue()
+        compressed, changed = outbound._compress_image_for_qq(raw, name)
+        assert changed and len(compressed) < len(raw)
+        with Image.open(io.BytesIO(compressed)) as image:
+            assert image.format == fmt and max(image.size) <= 1024
+    monkeypatch.setattr(Image.Image, 'save', lambda *a, **k: (_ for _ in ()).throw(OSError('encode failed')))
+    assert outbound._compress_image_for_qq(raw, name) == (raw, False)
 
 
 def test_native_windows_media_path_is_not_rewritten_to_wsl(tmp_path):
@@ -583,7 +645,7 @@ def test_group_and_private_media_use_same_original_segment_path():
         assert _decode_base64_media(str(group_file)) == image.read_bytes()
 
 
-def test_local_images_are_sent_as_original_file_without_jpeg_conversion():
+def test_large_local_png_is_resized_without_jpeg_conversion():
     with tempfile.TemporaryDirectory() as td:
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR
         source = Path(td) / 'large.png'
@@ -598,10 +660,10 @@ def test_local_images_are_sent_as_original_file_without_jpeg_conversion():
 
         assert segment['type'] == 'image'
         rendered = _decode_base64_media(str(segment['data']['file']))
-        assert rendered == source.read_bytes()
+        assert len(rendered) < source.stat().st_size
         with Image.open(io.BytesIO(rendered)) as out:
-            assert out.size == original_size
-        assert meta['image_payload_type'] == 'base64'
+            assert out.format == 'PNG' and max(out.size) <= 1024
+        assert meta['image_payload_type'] == 'file_uri'
         assert 'image_optimized' not in meta
 
 
@@ -621,8 +683,11 @@ def test_local_image_original_file_uses_base64_media_payload():
             outbound.audit = old_audit
 
         assert segment['type'] == 'image'
-        assert _decode_base64_media(str(segment['data']['file'])) == source.read_bytes()
-        assert meta['image_payload_type'] == 'base64'
+        rendered = _decode_base64_media(str(segment['data']['file']))
+        assert len(rendered) < source.stat().st_size
+        with Image.open(io.BytesIO(rendered)) as out:
+            assert out.format == 'PNG' and max(out.size) <= 1024
+        assert meta['image_payload_type'] == 'file_uri'
         assert 'image_optimized' not in meta
         assert any(name == 'outbound_local_media_base64_encoded' for name, _payload in events)
         assert not any(name == 'outbound_local_image_optimized' for name, _payload in events)
@@ -647,7 +712,7 @@ def test_existing_local_jpeg_is_sent_as_original_file_for_outbound():
         rendered = _decode_base64_media(str(segment['data']['file']))
         assert rendered == source.read_bytes()
         assert len(rendered) == original_size
-        assert meta['image_payload_type'] == 'base64'
+        assert meta['image_payload_type'] == 'file_uri'
         assert 'image_optimized' not in meta
         assert not any(name == 'outbound_local_image_jpeg_passthrough' for name, _payload in events)
         assert not any(name == 'outbound_local_image_optimized' for name, _payload in events)
