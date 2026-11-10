@@ -38,6 +38,100 @@ def _model_response(reply: str, metadata: dict | None = None) -> str:
     return f"{reply}\n{json.dumps(annotation, ensure_ascii=False)}"
 
 
+def test_claimed_media_is_independent_fenced_and_idempotent(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import air_task_runtime
+    import pytest
+    monkeypatch.setattr(air_task_runtime, 'store_outbound_media', lambda _account, media: media or [])
+    runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+    context = {'request': {'scene': 'private', 'envelope': {}}, 'router': {'scene': 'private'}}
+    media = [{'kind': 'image', 'path': '/test/a.png', 'name': 'a.png'}]
+    try:
+        runtime.submit('parent', 'alyx', 'private:1', {'content': 'hello'}, activate=True, delivery_context=context)
+        claim = runtime.claim('alyx', 'dsh')
+        epoch = claim['claim_epoch']
+        runtime.bind_session('parent', 'alyx', 'dsh', 'backend', epoch)
+        first = runtime.send_claimed_media('parent', 'alyx', 'dsh', epoch, 'call-1', media)
+        again = runtime.send_claimed_media('parent', 'alyx', 'dsh', epoch, 'call-1', media)
+        assert first['task_id'] == again['task_id']
+        assert runtime.status('parent', 'alyx')['state'] == 'claimed'
+        with pytest.raises(ValueError):
+            runtime.send_claimed_media('parent', 'alyx', 'dsh', epoch, 'call-1', [{'kind': 'image', 'path': '/test/b.png'}])
+        with pytest.raises(ValueError):
+            runtime.send_claimed_media('parent', 'alyx', 'other', epoch, 'call-2', media)
+        delivery = runtime.claim_delivery('alyx', 'air-outbound')
+        assert delivery['task_id'] == first['task_id']
+        assert delivery['reply']['media'] == media
+        assert delivery['delivery_context']['request']['scene'] == 'private'
+        with pytest.raises(ValueError):
+            runtime.send_message(account='alyx', owner='dsh', message_id='parent:reply',
+                                 session_ref='private:1', backend_session_id='backend',
+                                 reply_to='parent', claim_epoch=epoch, output='', sent_media_calls=['unknown'])
+        runtime.send_message(account='alyx', owner='dsh', message_id='parent:reply',
+                             session_ref='private:1', backend_session_id='backend',
+                             reply_to='parent', claim_epoch=epoch, output='', sent_media_calls=['call-1'])
+        assert runtime.status('parent', 'alyx')['state'] == 'completed'
+        assert runtime.result('parent', 'alyx')['media_already_queued'] is True
+    finally:
+        runtime.close()
+
+
+def test_claimed_media_recovers_without_second_delivery_job(tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import air_task_runtime
+    monkeypatch.setattr(air_task_runtime, 'store_outbound_media', lambda _account, media: media or [])
+    database = tmp_path / 'tasks.sqlite3'
+    media = [{'kind': 'file', 'path': '/test/a.txt'}]
+    runtime = AirTaskRuntime(database, model_output_fields_provider=lambda: [])
+    context = {'request': {'scene': 'private', 'envelope': {}}, 'router': {'scene': 'private'}}
+    try:
+        runtime.submit('parent', 'alyx', 'private:1', {'content': 'hello'}, activate=True, delivery_context=context)
+        epoch = runtime.claim('alyx', 'dsh')['claim_epoch']
+        runtime.bind_session('parent', 'alyx', 'dsh', 'backend', epoch)
+        child = runtime.send_claimed_media('parent', 'alyx', 'dsh', epoch, 'call-1', media)
+        first = runtime.wait_and_claim_delivery('alyx', 'air-outbound-media', wait_seconds=0, lane='media')
+        assert first['task_id'] == child['task_id']
+    finally:
+        runtime.close()
+    recovered = AirTaskRuntime(database, model_output_fields_provider=lambda: [])
+    try:
+        again = recovered.send_claimed_media('parent', 'alyx', 'dsh', epoch, 'call-1', media)
+        assert again['task_id'] == child['task_id']
+        assert recovered.wait_and_claim_delivery('alyx', 'air-outbound-media', wait_seconds=0, lane='media')['task_id'] == child['task_id']
+        assert recovered.wait_and_claim_delivery('alyx', 'other-owner', wait_seconds=0, lane='media') is None
+    finally:
+        recovered.close()
+
+
+def test_mcp_media_tool_validates_and_stores_actual_image(tmp_path, monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    from alyx_interaction_runtime.app import air_mcp
+
+    runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+    monkeypatch.setenv('ALYX_MEDIA_ROOT', str(tmp_path / 'media'))
+    monkeypatch.setattr(air_mcp, '_require_account', lambda account: account)
+    monkeypatch.setattr(air_mcp, 'get_air_task_runtime', lambda: runtime)
+    image = io.BytesIO()
+    Image.new('RGB', (2, 2), (1, 2, 3)).save(image, format='PNG')
+    data = image.getvalue()
+    context = {'request': {'scene': 'private', 'envelope': {}}, 'router': {'scene': 'private'}}
+    try:
+        runtime.submit('parent', 'alyx', 'private:1', {'content': 'hello'}, activate=True, delivery_context=context)
+        epoch = runtime.claim('alyx', 'dsh')['claim_epoch']
+        runtime.bind_session('parent', 'alyx', 'dsh', 'backend', epoch)
+        item = {'kind': 'image', 'mediaType': 'image/png', 'name': 'a.png', 'data': base64.b64encode(data).decode('ascii')}
+        first = air_mcp.message_send_media('parent', 'alyx', 'dsh', epoch, 'call-1', [item])
+        assert air_mcp.message_send_media('parent', 'alyx', 'dsh', epoch, 'call-1', [item])['task_id'] == first['task_id']
+        delivery = runtime.wait_and_claim_delivery('alyx', 'air-outbound-media', wait_seconds=0, lane='media')
+        assert Path(delivery['reply']['media'][0]['path']).read_bytes() == data
+        assert runtime.status('parent', 'alyx')['state'] == 'claimed'
+        air_mcp.message_send('alyx', 'dsh', 'parent:reply', 'private:1', 'backend', '',
+                             reply_to='parent', claim_epoch=epoch, sent_media_calls=['call-1'])
+        assert runtime.result('parent', 'alyx')['media_already_queued'] is True
+    finally:
+        runtime.close()
+
+
 def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
     with tempfile.TemporaryDirectory() as td:
         runtime = AirTaskRuntime(Path(td) / 'tasks.sqlite3', model_output_fields_provider=lambda: [])

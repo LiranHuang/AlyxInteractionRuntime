@@ -134,6 +134,7 @@ def message_send(
     cursor: int = 0,
     reply_to: str = '',
     claim_epoch: int = 0,
+    sent_media_calls: list[str] | None = None,
 ) -> dict[str, Any]:
     """Send a correlated reply or an unsolicited bound-session output to AIR.
 
@@ -153,7 +154,16 @@ def message_send(
         cursor=cursor,
         reply_to=reply_to,
         claim_epoch=claim_epoch,
+        sent_media_calls=sent_media_calls,
     )
+
+
+@mcp.tool(name='air.message.send_media')
+def message_send_media(task_id: str, account_id: str, adapter_id: str, claim_epoch: int,
+                       call_id: str, media: list[dict[str, Any]]) -> dict[str, Any]:
+    """Queue one idempotent media delivery for an active claimed model turn."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().send_claimed_media(task_id, account, adapter_id, claim_epoch, call_id, media)
 
 
 @mcp.tool(name='air.message.ack')

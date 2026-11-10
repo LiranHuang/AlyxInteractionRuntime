@@ -650,6 +650,66 @@ class AirTaskStore:
             raise
         return {'session_ref': session_ref, 'output_cursor': 0}
 
+    def verify_claimed_media_calls(self, task_id: str, account: str, owner: str, call_ids: Any) -> None:
+        if not isinstance(call_ids, list) or not call_ids or len(call_ids) > 32:
+            raise ValueError('invalid media call identities')
+        for call_id in call_ids:
+            call_id = self._identifier(call_id, 'tool call')
+            child_id = 'air-media-' + hashlib.sha256(f'{account}\0{task_id}\0{call_id}'.encode()).hexdigest()[:48]
+            if not self.db.execute('SELECT 1 FROM air_tasks WHERE task_id=? AND account=? AND owner=?',
+                                   (child_id, account, owner)).fetchone():
+                raise TaskConflict('media tool call not queued')
+
+    def publish_claimed_media(self, task_id: str, account: str, owner: str, claim_epoch: int,
+                              call_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Persist an idempotent in-turn media delivery without completing its parent."""
+        task_id = self._identifier(task_id, 'task')
+        account = self._identifier(account, 'account')
+        owner = self._identifier(owner, 'owner')
+        call_id = self._identifier(call_id, 'tool call')
+        claim_epoch = self._claim_epoch(claim_epoch)
+        child_id = 'air-media-' + hashlib.sha256(f'{account}\0{task_id}\0{call_id}'.encode()).hexdigest()[:48]
+        encoded_reply = json.dumps(reply, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            row = self.db.execute(
+                'SELECT session_id,state,owner,backend_session_id,claim_epoch,claim_lease_expires_at_ms,delivery_context FROM air_tasks WHERE task_id=? AND account=?',
+                (task_id, account),
+            ).fetchone()
+            if not row or row[2] != owner or int(row[4] or 0) != claim_epoch:
+                raise TaskConflict('media task ownership mismatch')
+            binding = self.db.execute(
+                'SELECT backend_session_id FROM air_session_bindings WHERE account=? AND session_id=? AND owner=?',
+                (account, row[0], owner),
+            ).fetchone()
+            if not row[3] or not binding or binding[0] != row[3]:
+                raise TaskConflict('media session binding mismatch')
+            existing = self.db.execute('SELECT account,session_id,owner,reply FROM air_tasks WHERE task_id=?', (child_id,)).fetchone()
+            if existing:
+                if existing != (account, row[0], owner, encoded_reply):
+                    raise TaskConflict('media tool call identity collision')
+            else:
+                if row[1] != 'claimed' or int(row[5] or 0) <= self._now_ms():
+                    raise TaskConflict('media task claim expired')
+                context = self._unsolicited_delivery_context(row[6], message_id=child_id, account=account)
+                now = self._now_ms()
+                payload = json.dumps({'task_type': 'backend_proactive', '_air_unsolicited': True,
+                                      'source_task_id': task_id, 'source_call_id': call_id},
+                                     sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+                self.db.execute(
+                    '''INSERT INTO air_tasks(task_id,account,session_id,payload,task_type,state,owner,reply,
+                       backend_session_id,created_at_ms,updated_at_ms,delivery_context,delivery_state,delivery_updated_at_ms,priority)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (child_id, account, row[0], payload, 'in_turn_media', 'completed', owner, encoded_reply,
+                     row[3], now, now, json.dumps(context, sort_keys=True, separators=(',', ':'), ensure_ascii=False),
+                     'pending', now, 0),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self.status(child_id, account)
+
     def publish_backend_output(
         self,
         *,
@@ -1321,25 +1381,26 @@ class AirTaskStore:
             self.db.rollback()
             raise
 
-    def claim_delivery(self, account: str, owner: str) -> dict[str, Any] | None:
+    def claim_delivery(self, account: str, owner: str, *, lane: str = 'all') -> dict[str, Any] | None:
         """Claim or recover one completed result for AIR-owned outbound delivery."""
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'delivery owner')
+        if lane not in {'all', 'media', 'regular'}:
+            raise ValueError('invalid delivery lane')
+        lane_filter = " AND task_type='in_turn_media'" if lane == 'media' else " AND task_type!='in_turn_media'" if lane == 'regular' else ''
         claimed_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                            FROM air_tasks
                           WHERE account=? AND state='completed' AND delivery_state='claimed'
-                            AND delivery_owner=? ORDER BY priority,rowid LIMIT 1"""
+                            AND delivery_owner=?""" + lane_filter + " ORDER BY priority,rowid LIMIT 1"
         pending_sql = """SELECT task_id,session_id,payload,reply,delivery_context,delivery_payload,delivery_attempts
                            FROM air_tasks
-                          WHERE account=? AND state='completed' AND delivery_state='pending'
-                          ORDER BY priority,rowid LIMIT 1"""
+                          WHERE account=? AND state='completed' AND delivery_state='pending'""" + lane_filter + " ORDER BY priority,rowid LIMIT 1"
 
         row = self.db.execute(claimed_sql, (account, owner)).fetchone()
         if row is None:
             pending = self.db.execute(
                 """SELECT 1 FROM air_tasks
-                     WHERE account=? AND state='completed' AND delivery_state='pending'
-                     LIMIT 1""",
+                     WHERE account=? AND state='completed' AND delivery_state='pending'""" + lane_filter + " LIMIT 1",
                 (account,),
             ).fetchone()
             if pending is None:

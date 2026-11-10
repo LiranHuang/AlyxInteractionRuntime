@@ -243,10 +243,16 @@ class AirTaskRuntime:
         with self._lock:
             return self._store.conversation_status(account, conversation_id)
 
-    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str, media: Any = None) -> dict[str, Any]:
+    def complete(self, task_id: str, account: str, owner: str, claim_epoch: int, output: str, media: Any = None,
+                 sent_media_calls: Any = None) -> dict[str, Any]:
         with self._delivery_available:
             response_contract = self._store.completion_response_contract(task_id, account, owner, claim_epoch)
-            result = _validated_model_result(account, output, response_contract, media)
+            if not str(output or '').strip() and not media and sent_media_calls:
+                self._store.verify_claimed_media_calls(task_id, account, owner, sent_media_calls)
+                result = {'contract': MODEL_RESPONSE_CONTRACT, 'safety': 'ok', 'reason': '',
+                          'metadata': {}, 'text': '', 'media_already_queued': True}
+            else:
+                result = _validated_model_result(account, output, response_contract, media)
             result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
             self._store.complete(task_id, account, owner, claim_epoch, result)
             status = self._store.status(task_id, account)
@@ -268,6 +274,7 @@ class AirTaskRuntime:
         cursor: int = 0,
         reply_to: str = '',
         claim_epoch: int = 0,
+        sent_media_calls: Any = None,
     ) -> dict[str, Any]:
         """Accept a correlated reply or an unsolicited output through one contract."""
         if not isinstance(message_id, str) or not message_id.strip():
@@ -285,7 +292,8 @@ class AirTaskRuntime:
                     or int(claimed.get('claim_epoch') or 0) != claim_epoch
                 ):
                     raise ValueError('AIR reply binding mismatch')
-                return self.complete(reply_to, account, owner, claim_epoch, output, media=media)
+                return self.complete(reply_to, account, owner, claim_epoch, output, media=media,
+                                     sent_media_calls=sent_media_calls)
         with self._delivery_available:
             contract = model_response_contract(self._model_output_fields_provider())
             result = _validated_model_result(account, output, contract, media)
@@ -299,6 +307,16 @@ class AirTaskRuntime:
                 cursor=cursor,
                 reply=result,
             )
+            self._delivery_available.notify_all()
+            return status
+
+    def send_claimed_media(self, task_id: str, account: str, owner: str, claim_epoch: int,
+                           call_id: str, media: Any) -> dict[str, Any]:
+        with self._delivery_available:
+            self._store.completion_response_contract(task_id, account, owner, claim_epoch)
+            result = _validated_model_result(account, '', None, media)
+            result['backend_used'] = str(owner or '').partition(':')[0] or 'external'
+            status = self._store.publish_claimed_media(task_id, account, owner, claim_epoch, call_id, result)
             self._delivery_available.notify_all()
             return status
 
@@ -371,13 +389,13 @@ class AirTaskRuntime:
             return self._store.claim_delivery(account, owner)
 
     def wait_and_claim_delivery(
-        self, account: str, owner: str, *, wait_seconds: float = 20.0,
+        self, account: str, owner: str, *, wait_seconds: float = 20.0, lane: str = 'all',
     ) -> dict[str, Any] | None:
         """Claim a completed task immediately after its durable transition."""
         deadline = time.monotonic() + max(0.0, min(float(wait_seconds), 30.0))
         with self._delivery_available:
             while True:
-                claimed = self._store.claim_delivery(account, owner)
+                claimed = self._store.claim_delivery(account, owner, lane=lane)
                 if claimed is not None:
                     return claimed
                 remaining = deadline - time.monotonic()

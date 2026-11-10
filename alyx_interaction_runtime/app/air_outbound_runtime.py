@@ -47,6 +47,8 @@ async def run_air_outbound_delivery(
     wait_seconds: float = 20.0,
     retry_seconds: float = 1.0,
     max_attempts: int | None = None,
+    lane: str = 'all',
+    delivery_owner: str = DELIVERY_OWNER,
 ) -> None:
     """Drain completed results serially; restart recovers the stable claim."""
     task_runtime = runtime or get_air_task_runtime()
@@ -61,7 +63,7 @@ async def run_air_outbound_delivery(
             await _pause(stop, idle_seconds)
             continue
         claimed = await asyncio.to_thread(
-            task_runtime.wait_and_claim_delivery, account, DELIVERY_OWNER,
+            task_runtime.wait_and_claim_delivery, account, delivery_owner, lane=lane,
             wait_seconds=max(0.01, min(float(wait_seconds), 30.0)),
         )
         if claimed is None:
@@ -69,7 +71,7 @@ async def run_air_outbound_delivery(
         task_id = str(claimed.get('task_id') or '')
         delivery_attempt = int(claimed.get('delivery_attempt') or 0)
         claimed['account_id'] = account
-        claimed['delivery_owner'] = DELIVERY_OWNER
+        claimed['delivery_owner'] = delivery_owner
         outcome: dict[str, Any] = {}
         try:
             outcome = await asyncio.to_thread(deliver, claimed)
@@ -82,7 +84,7 @@ async def run_air_outbound_delivery(
                 }
                 await asyncio.to_thread(
                     task_runtime.mark_delivered,
-                    task_id, account, DELIVERY_OWNER, receipt,
+                    task_id, account, delivery_owner, receipt,
                 )
                 audit_event('air_task_delivery_completed', task_id=task_id, account_id=account, delivered=receipt['delivered'], reason=receipt['reason'])
                 continue
@@ -100,7 +102,7 @@ async def run_air_outbound_delivery(
             }
             await asyncio.to_thread(
                 task_runtime.mark_delivered,
-                task_id, account, DELIVERY_OWNER, receipt,
+                task_id, account, delivery_owner, receipt,
             )
             audit_event(
                 'air_task_delivery_exhausted',
@@ -113,7 +115,7 @@ async def run_air_outbound_delivery(
         try:
             await asyncio.to_thread(
                 task_runtime.release_delivery,
-                task_id, account, DELIVERY_OWNER, reason,
+                task_id, account, delivery_owner, reason,
             )
         except Exception as exc:
             audit_event('air_task_delivery_release_failed', task_id=task_id, account_id=account, error_type=exc.__class__.__name__)

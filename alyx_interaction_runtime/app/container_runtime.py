@@ -40,13 +40,18 @@ async def _runtime_lifespan(_: Starlette):
     stop = asyncio.Event()
     account_task: asyncio.Task[None] | None = None
     outbound_task: asyncio.Task[None] | None = None
+    media_task: asyncio.Task[None] | None = None
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(ingress_app.router.lifespan_context(ingress_app))
         await stack.enter_async_context(mcp.session_manager.run())
         account_task = asyncio.create_task(run_account_lifecycle(stop), name="snowluma-account-lifecycle")
         outbound_task = asyncio.create_task(
-            run_air_outbound_delivery(stop, deliver_completed_air_task),
+            run_air_outbound_delivery(stop, deliver_completed_air_task, lane='regular'),
             name="air-outbound-delivery",
+        )
+        media_task = asyncio.create_task(
+            run_air_outbound_delivery(stop, deliver_completed_air_task, lane='media', delivery_owner='air-outbound-media'),
+            name='air-outbound-media',
         )
         try:
             yield
@@ -60,6 +65,10 @@ async def _runtime_lifespan(_: Starlette):
                 outbound_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await outbound_task
+            if media_task is not None:
+                media_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await media_task
 
 
 _lifespan_app = Starlette(lifespan=_runtime_lifespan)

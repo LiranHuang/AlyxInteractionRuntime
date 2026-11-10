@@ -4,7 +4,6 @@ import asyncio
 import tempfile
 from pathlib import Path
 
-from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from alyx_interaction_runtime.app.air_outbound_runtime import run_air_outbound_delivery
 from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
 
@@ -23,14 +22,90 @@ def _completed(
     claim = runtime.claim('alyx', 'dsh')
     assert claim is not None
     runtime.bind_session(task_id, 'alyx', 'dsh', f'dsh-session:{task_id}', claim['claim_epoch'])
-    runtime.complete(task_id, 'alyx', 'dsh', claim['claim_epoch'], {
-        'contract': MODEL_RESPONSE_CONTRACT,
-        'reply': 'answer',
-        'safety': 'ok',
-        'reason': '',
-        'metadata': {},
-        'backend_used': 'dsh',
-    })
+    runtime.complete(task_id, 'alyx', 'dsh', claim['claim_epoch'], 'answer')
+
+
+def test_in_turn_media_reaches_delivery_before_parent_completes(tmp_path, monkeypatch):
+    async def scenario():
+        from alyx_interaction_runtime.app import air_task_runtime
+        monkeypatch.setattr(air_task_runtime, 'store_outbound_media', lambda _account, media: media or [])
+        runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+        stop = asyncio.Event()
+        seen = []
+        try:
+            context = {'request': {'scene': 'private', 'envelope': {}}, 'router': {'scene': 'private'}}
+            runtime.submit('parent', 'alyx', 'private:1', {'content': 'hello'}, activate=True, delivery_context=context)
+            claim = runtime.claim('alyx', 'dsh')
+            runtime.bind_session('parent', 'alyx', 'dsh', 'backend', claim['claim_epoch'])
+            child = runtime.send_claimed_media('parent', 'alyx', 'dsh', claim['claim_epoch'], 'call-1',
+                                               [{'kind': 'image', 'path': '/test/a.png'}])
+
+            def deliver(task):
+                seen.append(task)
+                return {'terminal': True, 'delivered': True, 'reason': 'delivered'}
+
+            async def stop_after_delivery():
+                while not seen:
+                    await asyncio.sleep(.01)
+                stop.set()
+
+            await asyncio.wait_for(asyncio.gather(
+                run_air_outbound_delivery(stop, deliver, runtime=runtime, account_provider=lambda: 'alyx',
+                                          audit_event=lambda *_args, **_kwargs: None, wait_seconds=.05),
+                stop_after_delivery(),
+            ), timeout=3)
+            assert seen[0]['task_id'] == child['task_id']
+            assert runtime.status('parent', 'alyx')['state'] == 'claimed'
+            assert runtime.status(child['task_id'], 'alyx')['delivery_state'] == 'delivered'
+        finally:
+            runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_media_lane_is_not_blocked_by_slow_regular_delivery(tmp_path, monkeypatch):
+    import threading
+
+    async def scenario():
+        from alyx_interaction_runtime.app import air_task_runtime
+        monkeypatch.setattr(air_task_runtime, 'store_outbound_media', lambda _account, media: media or [])
+        runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+        stop = asyncio.Event()
+        regular_started, release_regular, media_sent = threading.Event(), threading.Event(), threading.Event()
+        try:
+            _completed(runtime, task_id='regular')
+            context = {'request': {'scene': 'private', 'envelope': {}}, 'router': {'scene': 'private'}}
+            runtime.submit('parent', 'alyx', 'private:1', {'content': 'hello'}, activate=True, delivery_context=context)
+            claim = runtime.claim('alyx', 'dsh')
+            runtime.bind_session('parent', 'alyx', 'dsh', 'backend', claim['claim_epoch'])
+            child = runtime.send_claimed_media('parent', 'alyx', 'dsh', claim['claim_epoch'], 'call-1',
+                                               [{'kind': 'image', 'path': '/test/a.png'}])
+
+            def deliver(task):
+                if task['task_id'] == 'regular':
+                    regular_started.set()
+                    if not release_regular.wait(3):
+                        raise RuntimeError('regular delivery did not release')
+                elif task['task_id'] == child['task_id']:
+                    media_sent.set()
+                return {'terminal': True, 'delivered': True, 'reason': 'delivered'}
+
+            pumps = [asyncio.create_task(run_air_outbound_delivery(
+                stop, deliver, runtime=runtime, account_provider=lambda: 'alyx',
+                audit_event=lambda *_args, **_kwargs: None, wait_seconds=.05, lane=lane, delivery_owner=owner,
+            )) for lane, owner in [('regular', 'air-outbound'), ('media', 'air-outbound-media')]]
+            try:
+                assert await asyncio.to_thread(regular_started.wait, 2)
+                assert await asyncio.to_thread(media_sent.wait, 2)
+                assert not release_regular.is_set()
+            finally:
+                release_regular.set()
+                stop.set()
+                await asyncio.wait_for(asyncio.gather(*pumps), timeout=4)
+        finally:
+            runtime.close()
+
+    asyncio.run(scenario())
 
 
 def test_outbound_pump_marks_terminal_delivery() -> None:

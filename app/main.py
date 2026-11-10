@@ -463,6 +463,8 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
     router_data = context.get('router') if isinstance(context.get('router'), dict) else {}
     payload = task.get('payload') if isinstance(task.get('payload'), dict) else {}
     result = task.get('reply') if isinstance(task.get('reply'), dict) else {}
+    if result.get('media_already_queued') is True:
+        return {'terminal': True, 'delivered': False, 'reason': 'media_already_queued', 'receipt': {}}
     if not task_id or not account_id or not request_data or not router_data:
         raise ValueError('AIR delivery continuation is incomplete')
     media_items = [
