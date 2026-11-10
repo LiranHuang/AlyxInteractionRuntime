@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -17,6 +18,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TOKEN_FILE = Path(r'D:\AIRInstances\alyx\secrets.env')
+_LAUNCH_STAGE = 'module_import'
+
+
+def _record_launch_failure(exc: Exception, stage: str) -> None:
+    """Persist bounded diagnostics without recording exception text or secrets."""
+    safe_codes = {'missing_arsenal_catalog_update_credentials', 'active_catalog_update_exists'}
+    message = str(exc)
+    frames = traceback.extract_tb(exc.__traceback__)[-8:]
+    record = {
+        'stage': stage,
+        'exception_class': type(exc).__name__,
+        'error_code': message if message in safe_codes else '',
+        'errno': getattr(exc, 'errno', None),
+        'winerror': getattr(exc, 'winerror', None),
+        'frames': [{'file': Path(frame.filename).name, 'line': frame.lineno, 'function': frame.name} for frame in frames],
+    }
+    try:
+        root = PROJECT_ROOT / 'artifacts' / 'arsenal_catalog_launcher_failures'
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / f'{uuid.uuid4().hex}.json').open('x', encoding='utf-8') as fh:
+            json.dump(record, fh, ensure_ascii=True, sort_keys=True)
+    except OSError:
+        pass
 
 
 def _native_root_defaults(token_file: Path = DEFAULT_TOKEN_FILE) -> dict[str, str]:
@@ -33,11 +57,14 @@ def _native_root_defaults(token_file: Path = DEFAULT_TOKEN_FILE) -> dict[str, st
 # These roots are read into module constants while the runner/lifecycle modules
 # import. Bind them before those imports so launcher and DSH cannot create two
 # lifecycle authorities for one run.
-for _root_name, _root_value in _native_root_defaults().items():
-    os.environ.setdefault(_root_name, _root_value)
-
-from plugins.arsenal import arsenal_catalog_update_runner as runner
-from plugins.arsenal import arsenal_session_lifecycle
+try:
+    for _root_name, _root_value in _native_root_defaults().items():
+        os.environ.setdefault(_root_name, _root_value)
+    from plugins.arsenal import arsenal_catalog_update_runner as runner
+    from plugins.arsenal import arsenal_session_lifecycle
+except Exception as exc:
+    _record_launch_failure(exc, _LAUNCH_STAGE)
+    raise
 
 DEFAULT_DSH_URL = 'http://127.0.0.1:60294/internal/arsenal-catalog-launch'
 
@@ -134,6 +161,8 @@ def _is_connection_refused_before_acceptance(exc: BaseException) -> bool:
 
 
 def main() -> int:
+    global _LAUNCH_STAGE
+    _LAUNCH_STAGE = 'argument_defaults_and_dsh_discovery'
     parser = argparse.ArgumentParser(description='Start one Windows-owned arsenal scan in a fresh DSH Session; AIR is not involved.')
     parser.add_argument('--run-id', default='')
     parser.add_argument('--operator-user-id', default=runner.DEFAULT_OPERATOR_USER_ID)
@@ -143,26 +172,33 @@ def main() -> int:
     parser.add_argument('--timeout-seconds', type=int, default=3600)
     parser.add_argument('--suppress-notifications', action='store_true')
     args = parser.parse_args()
+    _LAUNCH_STAGE = 'credentials'
     run_id = args.run_id or f'{runner.utc_run_id()}-{uuid.uuid4().hex}'
     session_id = f'arsenal-{uuid.uuid4()}'
     email, password = runner.resolve_catalog_update_credentials()
     if not email or not password:
         raise RuntimeError('missing_arsenal_catalog_update_credentials')
+    _LAUNCH_STAGE = 'active_run_check'
     if runner.active_run_id():
         raise RuntimeError('active_catalog_update_exists')
+    _LAUNCH_STAGE = 'build_dispatch'
     dispatch = runner.build_dispatch(run_id=run_id, email=email, password=password, operator_user_id=args.operator_user_id, server=args.server)
     if args.suppress_notifications:
         dispatch['notification_delivery'] = 'held_for_operator'
     paths = runner.artifact_paths(run_id)
+    _LAUNCH_STAGE = 'create_artifact_root'
     # An explicit or concurrent run ID must never erase earlier evidence.
     # Atomic exclusive creation is the admission fence for this artifact root.
     paths['task_root'].mkdir(parents=True, exist_ok=False)
+    _LAUNCH_STAGE = 'write_dispatch'
     runner._write_json(paths['dispatch'], dispatch)
     post_started = False
     stage = 'acquire_run'
+    _LAUNCH_STAGE = stage
     try:
         arsenal_session_lifecycle.acquire_run(run_id, artifact_root=paths['task_root'], operator_user_id=args.operator_user_id)
         stage = 'prepare_submission'
+        _LAUNCH_STAGE = stage
         runner._write_runtime_credentials(run_id, email=email, password=password, server=args.server)
         runner.set_active_run(run_id, paths)
         content, _ = runner.dispatch_message(dispatch, {})
@@ -176,6 +212,7 @@ def main() -> int:
         arsenal_session_lifecycle.mark_native_submission_pending(run_id, session_id)
         post_started = True
         stage = 'dsh_submission'
+        _LAUNCH_STAGE = stage
         result = _post(args.dsh_url, token, {'contract': 'arsenal-direct-launch.v1', 'task_id': run_id, 'session_id': session_id, 'content': content, 'payload': payload}, args.timeout_seconds)
         if _is_terminal_without_native_task(result):
             arsenal_session_lifecycle.release_terminal_native_submission(
@@ -227,5 +264,13 @@ def main() -> int:
         raise
 
 
+def _entrypoint() -> int:
+    try:
+        return main()
+    except Exception as exc:
+        _record_launch_failure(exc, _LAUNCH_STAGE)
+        raise
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(_entrypoint())

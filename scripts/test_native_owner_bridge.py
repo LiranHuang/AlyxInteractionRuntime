@@ -32,6 +32,29 @@ def _store(*task_ids: str) -> NativeTaskStore:
     return store
 
 
+@pytest.mark.parametrize('failure_stage', ['argument_defaults_and_dsh_discovery', 'credentials', 'active_run_check', 'build_dispatch'])
+def test_windows_launcher_persists_redacted_initialization_failure(tmp_path, monkeypatch, failure_stage):
+    from scripts import arsenal_catalog_update_scan as launcher
+    monkeypatch.setattr(launcher, 'PROJECT_ROOT', tmp_path)
+    monkeypatch.setattr(launcher.sys, 'argv', ['launcher'])
+    def fail():
+        raise RuntimeError('private-account-password')
+    monkeypatch.setattr(launcher, '_discover_dsh_url', fail if failure_stage == 'argument_defaults_and_dsh_discovery' else lambda: 'http://127.0.0.1')
+    monkeypatch.setattr(launcher.runner, 'resolve_catalog_update_credentials', fail if failure_stage == 'credentials' else lambda: ('account', 'password'))
+    monkeypatch.setattr(launcher.runner, 'active_run_id', fail if failure_stage == 'active_run_check' else lambda: '')
+    if failure_stage == 'build_dispatch':
+        monkeypatch.setattr(launcher.runner, 'build_dispatch', lambda **_kwargs: fail())
+    with pytest.raises(RuntimeError):
+        launcher._entrypoint()
+    files = list((tmp_path / 'artifacts' / 'arsenal_catalog_launcher_failures').glob('*.json'))
+    assert len(files) == 1
+    raw = files[0].read_text(encoding='utf-8')
+    data = json.loads(raw)
+    assert data['stage'] == failure_stage and data['exception_class'] == 'RuntimeError'
+    assert 'private-account-password' not in raw and 'password' not in raw
+    assert data['frames']
+
+
 def test_windows_launcher_refuses_existing_artifact_root(tmp_path, monkeypatch):
     from scripts import arsenal_catalog_update_scan as launcher
     root = tmp_path / 'existing'
