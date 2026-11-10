@@ -64,8 +64,8 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             assert text == 'hello'
             response_instructions = claimed['payload']['model_request']['response_instructions']
             assert 'AIR 模型回复契约' in response_instructions
-            assert '用户可见正文直接输出为纯文本' in response_instructions
-            assert 'JSON 只供 AIR 和插件运算' in response_instructions
+            assert '用户可见正文输出纯文本' in response_instructions
+            assert 'JSON 不转发' in response_instructions
         finally:
             runtime.close()
 

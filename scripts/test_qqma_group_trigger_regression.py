@@ -428,7 +428,7 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     })).to_legacy()['decision']
     fragment = next(item for item in result['fragments'] if item['slot'] == 'tick_batch_context')
     rendered = '\n'.join(fragment['lines'])
-    assert '【近期未读上下文】' in rendered
+    assert '【未读群聊消息】' in rendered
     assert 'user_id=123456789; username=LeonYellow; text=前一条普通群消息' in rendered
     assert '@Alyx 当前问题' not in rendered
     assert 'message_id=' not in rendered

@@ -1683,10 +1683,9 @@ export async function runFlow(caller, req) {
   try {
     const msg = String(req.message || '');
     process.stderr.write(`${JSON.stringify({ event_type: 'qqma_transcript_user_turn_preview', payload: {
-      has_current_speaker_block: msg.includes('【当前发言人】'),
+      has_active_dialogue_message_block: msg.includes('【主动对话消息】'),
       has_user_profile_block: msg.includes('【用户画像】'),
       has_user_affinity_block: msg.includes('【用户好感度】'),
-      has_current_user_message_block: msg.includes('【当前用户消息】'),
       preview: msg.slice(0, 220),
     } })}\n`);
   } catch {}

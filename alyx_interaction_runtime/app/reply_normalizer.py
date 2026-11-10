@@ -13,6 +13,8 @@ INTERNAL_PROMPT_MARKERS = (
     'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.',
     '【QQMA群管上下文】',
     '【近期未读上下文】',
+    '【未读群聊消息】',
+    '【主动对话消息】',
     '【AIR 任务元数据】',
     '【AIR 消息来源】',
 )

@@ -110,7 +110,7 @@ def test_fixed_policy_blocks_are_compact_without_contract_loss() -> None:
     assert len(ordinary) <= 250
     assert len(QQMA_GROUP_MODERATION_CONTEXT_BLOCK) <= 130
     assert 'AGENTS「QQMA Group Moderation Policy」' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
-    assert '`moderation_actions`仅请求，执行层校验' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
+    assert '`moderation_actions`无动作省略' in QQMA_GROUP_MODERATION_CONTEXT_BLOCK
 
 
 def test_story_state_and_unlock_output_contract_remain_complete() -> None:

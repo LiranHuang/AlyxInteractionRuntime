@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from alyx_interaction_runtime.app.audit_logger import audit, safe_group_id, safe_user_id
 from alyx_interaction_runtime.app.message_ids import normalize_decimal_identifier, prompt_message_id
+from alyx_interaction_runtime.app.snowluma_forward_records import expand_forward_card_text
 from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
 from alyx_interaction_runtime.app.config_service import get_state_root
 
@@ -40,17 +41,21 @@ def _name_cache() -> dict[str, dict[str, str]]:
         _NAME_CACHE_PATH = STATE_PATH
     return _NAME_CACHE
 
-PROACTIVE_TICK_WINDOW_SECONDS = 3 * 60
+PROACTIVE_TICK_WINDOW_SECONDS = 5 * 60
 PROACTIVE_TOPIC_REPLY_TTL_SECONDS = 75
 TICK_SECONDS = 15
 GROUP_TICK_BATCH_SIZE = 10
 GROUP_TICK_PARTIAL_TIMEOUT_SECONDS = PROACTIVE_TICK_WINDOW_SECONDS
-GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_3m'
+GROUP_TICK_TIMEOUT_SEAL_REASON = 'timeout_5m'
 GROUP_TICK_BATCH_HISTORY_LIMIT = 100
 GROUP_TICK_RETRY_BASE_SECONDS = 15
 GROUP_TICK_RETRY_MAX_SECONDS = 900
 GROUP_TICK_CLAIM_TTL_SECONDS = 900
 GROUP_TICK_MAX_BATCHES_PER_DRAIN = 4
+# 【未读群聊消息】单行 text 的上限。展开过合并转发的行要装下转发正文，
+# 普通行仍按原来的 420 收着，避免转发内容把整段提示词撑爆。
+TEXT_FIELD_LIMIT = 420
+FORWARD_EXPANDED_TEXT_LIMIT = 900
 _TOPIC_TASK = 'group_proactive_topic'
 
 
@@ -415,7 +420,16 @@ def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> l
         message_id = prompt_message_id(raw.get('message_id'))
         user_id = str(raw.get('user_id') or '').strip()
         username = ' '.join(str(raw.get('username') or '').split())[:120]
-        text = ' '.join(str(raw.get('text') or '').split())[:420]
+        # 合并转发只留下一个卡片占位符时，模型看不到转发的正文。这里先展开再截断，
+        # 让「谁转了什么」直接落在这一行的 text= 里；展开过的行给宽一点的上限，
+        # 否则正文会被 420 砍掉大半。
+        raw_text = str(raw.get('text') or '')
+        expanded = expand_forward_card_text(
+            raw_text,
+            forward_ids=raw.get('forward_ids') if isinstance(raw.get('forward_ids'), list) else None,
+        )
+        text = ' '.join(str(expanded or '').split())
+        text = text[:FORWARD_EXPANDED_TEXT_LIMIT if expanded != raw_text else TEXT_FIELD_LIMIT]
         if message_id and user_id and text:
             identity = f'user_id={user_id}; username={username}' if username else f'user_id={user_id}'
             rows.append(f'- message_id={message_id}; {identity}; text={text}')
@@ -423,7 +437,7 @@ def _recent_context_prompt_lines(group_id: str, recent_ctx: dict[str, Any]) -> l
         return []
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
     return [
-        '【近期未读上下文】',
+        '【未读群聊消息】',
         f'batch_id={batch_id} | group_id={group_id} | messages={len(rows)}',
         *rows,
     ]
@@ -684,7 +698,7 @@ def _seal_due_partial_batches(data: dict[str, Any], now: float) -> list[dict[str
         data['updated_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
     return sealed
 
-def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', username: str = '', source_facts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, text: str = '', username: str = '', source_facts: list[dict[str, Any]] | None = None, forward_ids: list[Any] | None = None) -> dict[str, Any]:
     gid, uid, mid = _safe_id(group_id), normalize_decimal_identifier(user_id), prompt_message_id(message_id)
     self_ids = _self_user_ids()
     if not self_ids: return {'recorded': False, 'reason': 'self_identity_unavailable'}
@@ -706,7 +720,14 @@ def record_group_batch_message(*, group_id: str, user_id: str, message_id: str, 
         sealed.extend(_seal_due_partial_batches(data, now))
         state = _group_batch_state(data); group = state['groups'].setdefault(gid, {})
         pending = group.setdefault('pending', []); seen = group.setdefault('seen_message_ids', [])
-        pending.append({'message_id': mid, 'user_id': uid, 'username': username_text, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'recorded_at': now}); seen.append(mid)
+        # 卡片可能只带标题不带 id，所以入队时就把 forward_ids 记下来，
+        # 渲染【未读群聊消息】时才能把合并转发正文展开进 text。
+        forward_id_list: list[str] = []
+        for value in forward_ids or []:
+            fid = str(value or '').strip()
+            if fid and fid not in forward_id_list:
+                forward_id_list.append(fid)
+        pending.append({'message_id': mid, 'user_id': uid, 'username': username_text, 'text': str(text or '')[:300], 'source_facts': list(source_facts or [])[:4], 'forward_ids': forward_id_list[:4], 'recorded_at': now}); seen.append(mid)
         group['seen_message_ids'] = seen[-(GROUP_TICK_BATCH_SIZE * GROUP_TICK_BATCH_HISTORY_LIMIT):]
         started_at, deadline_at = _pending_window_metadata(group)
         while len(pending) >= GROUP_TICK_BATCH_SIZE:
@@ -746,6 +767,7 @@ def _batch_recent_context(batch: dict[str, Any]) -> dict[str, Any]:
             'role': 'user',
             'text': str(row.get('text') or ''),
             'source_facts': list(row.get('source_facts') or [])[:4],
+            'forward_ids': [str(value) for value in (row.get('forward_ids') or []) if str(value or '').strip()][:4],
             'ts': str(row.get('recorded_at') or ''),
         })
     return {

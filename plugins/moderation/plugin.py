@@ -14,7 +14,7 @@ GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开�
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
-    '`moderation_actions`仅请求，执行层校验；无动作省略；@/tick同规，禁关键词/计数预判。'
+    '`moderation_actions`无动作省略；@/tick同规，禁关键词/计数预判。'
 )
 
 
@@ -202,7 +202,7 @@ class ModerationPlugin:
         role = str(authority.get('role') or 'unknown')
         allowed_actions = ','.join(str(item) for item in authority.get('allowed_actions') or []) or 'none'
         if authority.get('can_manage_group'):
-            permission_line = '当前具备群管权限；只能请求上述动作，执行层仍会复核。'
+            permission_line = '仅请求上述动作；执行层复核。'
         elif authority.get('ok'):
             permission_line = (
                 '当前不是群主或管理员：不得请求 recall/mute/unmute/kick/set_group_card/set_group_special_title/set_essence；'
@@ -215,7 +215,6 @@ class ModerationPlugin:
             )
         lines = [
             *QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
-            '【机器人群权限】',
             f"bot_user_id={str(authority.get('bot_user_id') or 'unknown')}; role={role}; allowed_actions={allowed_actions}",
             permission_line,
         ]

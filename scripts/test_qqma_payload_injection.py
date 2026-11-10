@@ -204,7 +204,7 @@ def test_retired_observed_path_has_no_framework_prompt() -> None:
         'observed_group_chat': {'team_match_keyword_hit': True, 'high_frequency_user_notice': {'enabled': True}},
     }
     message = _message_text_for_payload(payload)
-    assert '【当前用户消息】' in message and 'hello' in message
+    assert '【主动对话消息】' in message and 'hello' in message
     assert '【旁听路径上下文】' not in message
     assert 'team_match_keyword_detected' not in message
     assert 'high_frequency_user_notice' not in message
@@ -454,15 +454,14 @@ def main() -> None:
     assert '关系=' in group_message, 'compact relationship line must be prompt-facing'
     assert '语气=' in group_message, 'relationship tone must be prompt-facing'
     assert '图片生成:' not in group_message, 'ordinary image generation must not be represented in affinity state'
-    assert not group_message.startswith('【当前发言人】'), 'speaker block should not sit at prompt start'
+    assert not group_message.startswith('【主动对话消息】'), 'speaker block should not sit at prompt start'
     assert '【群聊上下文】' not in group_message, 'standalone group chat context block must not be injected'
     assert (
         group_message.index('【QQMA群管上下文】')
         < group_message.index('【稳定记忆】')
         < group_message.index('【长期记忆】')
-        < group_message.index('【当前发言人】')
         < group_message.index('【用户好感度】')
-        < group_message.index('【当前用户消息】')
+        < group_message.index('【主动对话消息】')
     ), 'speaker/affinity blocks should sit after canonical memory context blocks'
     assert '【新三国语录】' not in group_message, 'new three kingdoms quote bank should not be injected into per-turn QQMA prompt'
     assert '【新三国语录】' not in main_group_message, 'main group should rely on AGENTS.md style guidance, not per-turn quote-bank injection'
@@ -560,7 +559,7 @@ def main() -> None:
     _refresh_persona_relationship_fragment(long_payload)
     long_message = _message_text_for_payload(long_payload)
     assert '[中间上下文已由 worker 压缩' not in long_message, 'worker prompt compaction marker must never be injected'
-    assert '【当前用户消息】\n请说明关系；这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
+    assert '请说明关系；这条消息必须保留在尾部' in long_message, 'current message must survive full prompt injection'
     assert long_message.count('【猫娘发言提醒】') == 0, 'stable persona rules must not be duplicated into long prompts'
     assert long_message.rstrip().endswith('这条消息必须保留在尾部'), 'current user message should remain the long prompt tail'
     assert '发言偏好: 喜欢短回复、不要重复解释、偏好带验证证据' not in long_message, 'speech preference should not be injected through user profile block'
@@ -638,7 +637,7 @@ def main() -> None:
     assert '发送人: 引用者A' in group_message, 'quoted context must name the sender'
     assert '【Alyx人设】' not in group_message, 'stable Alyx persona must not be injected into runtime message'
     assert '【规则】' not in group_message, 'stable QQMA rules must not be injected into runtime message'
-    assert group_message.index('【被引用内容】') < group_message.index('【当前用户消息】'), 'quoted context should precede current message'
+    assert group_message.index('【被引用内容】') < group_message.index('【主动对话消息】'), 'quoted context should precede current message'
     observed_payload = build_payload(group_id='987654321')
     observed_payload['task_type'] = 'observed_group_chat'
     observed_payload['observed_group_chat'] = {'team_match_keyword_hit': True, 'high_frequency_user_notice': {'enabled': True}}
@@ -652,7 +651,7 @@ def main() -> None:
     assert '【群组记忆上下文】' not in group_message and '【近期群聊上下文】' not in group_message, 'old split group context blocks should be merged away'
     assert '【已确认记忆/事实标记】' not in group_message, 'hard-coded fact-mark side channel must not be injected into QQMA prompt'
     assert '已确认记忆/事实标记' not in group_system, 'hard-coded fact-mark side channel must not be injected into QQMA system prompt'
-    assert group_message.index('【QQMA群管上下文】') < group_message.index('【被引用内容】') < group_message.index('【当前发言人】'), 'moderation/quoted context should precede speaker/profile blocks'
+    assert group_message.index('【QQMA群管上下文】') < group_message.index('【被引用内容】') < group_message.index('【主动对话消息】'), 'moderation/quoted context should precede speaker/profile blocks'
     assert '别的群友先说了一句' not in group_message and 'Leon 接着回答' not in group_message, 'standalone group recent context must not be injected'
     assert 'role=user; user_id=111; message_id=group-msg-001; text=别的群友先说了一句' not in group_message, 'standalone group context line shape must be removed'
     assert 'role=user; user_id=111; group_id=987654321; text=别的群友先说了一句' not in group_message, 'group context must not route quote candidates by group_id-only line shape'
@@ -666,7 +665,7 @@ def main() -> None:
     token_payload['current_user_message'] = 'LT-432 8000伤 4000抵抗 7杀是不是AI生成的'
     token_payload['content'] = token_payload['current_user_message']
     token_message = _message_text_for_payload(token_payload)
-    assert '【当前发言人】' in token_message and '【群聊上下文】' not in token_message and '【单用户先前对话记录】' not in token_message, 'other-user group prompt should not inject standalone recent context block'
+    assert '【主动对话消息】' in token_message and '【群聊上下文】' not in token_message and '【单用户先前对话记录】' not in token_message, 'other-user group prompt should not inject standalone recent context block'
     assert '【已确认记忆/事实标记】' not in token_message, 'other-user prompt must not get a special hard-coded fact-mark block'
     assert 'group_recent_context' not in worker_req, 'standalone group recent context must remain owned by the memory assembler'
     assert '猫猫士多店库存: 小鱼干×2' in group_message, 'cat-feeding inventory missing from user affinity block'
@@ -680,7 +679,7 @@ def main() -> None:
     assert '使用说明:' not in group_message, 'static cat-feeding usage guide must not be injected into runtime message'
     assert '不要虚空投喂、不要虚构消耗或好感变化' not in group_message, 'static virtual feeding guard must not be injected into runtime message'
     assert '提示先去猫猫士多店购买对应道具' not in group_message, 'static cat-store fallback guidance must not be injected into runtime message'
-    cat_block = group_message.split('【用户好感度】', 1)[1].split('【当前用户消息】', 1)[0]
+    cat_block = group_message.split('【用户好感度】', 1)[1].split('【主动对话消息】', 1)[0]
     assert cat_block.count('使用说明:') == 0, 'cat-feeding usage guidance should not be in runtime inventory block'
     assert cat_block.count('V3说明:') == 0, 'cat-feeding V3 guidance should not be in runtime inventory block'
     assert cat_block.count('V3章节进度:') == 0, 'cat-feeding V3 chapter guidance should not be in runtime inventory block'
@@ -993,7 +992,7 @@ def test_prompt_plan_scene_contracts() -> None:
         assert private_message.count(heading) == 1
     assert '【临时记忆】' not in private_message
     assert '【猫娘道具库存】' not in private_message, 'private cat inventory must stay folded into the relationship block'
-    for forbidden in ('gid=', 'card=', 'title=', 'grole='):
+    for forbidden in ('gid=', 'card=', 'title=', 'groler='):
         assert forbidden not in private_message
 
     tick = {

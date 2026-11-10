@@ -290,7 +290,7 @@ def test_persistent_backend_submits_image_generation_to_qqma_llm(monkeypatch):
     assert result['backend_used'] == 'fake_worker'
     assert result['reason'] == 'submitted_to_qqma_session'
     assert '【用户好感度】' in captured['message']
-    assert '【当前用户消息】\n帮我画一张Alyx' in captured['message']
+    assert '帮我画一张Alyx' in captured['message']
     assert 'qqma_injected_affinity_image_generation_gate' not in str(result)
 
 

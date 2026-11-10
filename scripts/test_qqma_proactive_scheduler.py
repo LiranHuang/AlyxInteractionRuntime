@@ -149,10 +149,10 @@ def _user_recent(user_id: str = '534612161', *, now: float = 10_000.0) -> dict:
     }
 
 
-def test_proactive_tick_uses_single_3_minute_window() -> None:
-    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 180
-    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 180
-    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_3m'
+def test_proactive_tick_uses_single_5_minute_window() -> None:
+    assert scheduler.PROACTIVE_TICK_WINDOW_SECONDS == 300
+    assert scheduler.GROUP_TICK_PARTIAL_TIMEOUT_SECONDS == 300
+    assert scheduler.GROUP_TICK_TIMEOUT_SEAL_REASON == 'timeout_5m'
     assert memory_runtime.BUILD_DRAIN_STEP_SECONDS == 60
     assert memory_runtime.BUILD_WAKE_WINDOW_SECONDS == 300
     assert memory_runtime.INGRESS_TRIGGER_MESSAGES == 5
@@ -628,18 +628,18 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert '【AIR主动协作任务】' not in rendered
     assert 'task_type: group_proactive_topic' not in rendered
     assert '【本轮封存消息】' not in rendered
-    assert rendered.count('【近期未读上下文】') == 1
+    assert rendered.count('【未读群聊消息】') == 1
     assert 'message_id=9001; user_id=1001; username=车长甲; text=这车今天又被秒了' in rendered
     assert 'message_id=9002; user_id=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
     assert '【本轮回复策略】' not in rendered
     # No contributing plugin means no task wrapper: the recent-context batch is
     # the whole message, and the response contract owns reply targeting.
-    assert rendered.startswith('【近期未读上下文】')
+    assert rendered.startswith('【未读群聊消息】')
     model_text = build_model_request(payload)['content'][0]['text']
-    assert model_text.startswith('【近期未读上下文】')
+    assert model_text.startswith('【未读群聊消息】')
     assert '【当前任务消息】' not in model_text
     task_text = payload['current_user_message']
-    assert task_text.startswith('【近期未读上下文】')
+    assert task_text.startswith('【未读群聊消息】')
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
     assert '仅根据末尾未读上下文' not in task_text
     assert 'POKE candidates=' not in task_text
@@ -863,8 +863,8 @@ def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> N
     )
     from alyx_interaction_runtime.app.air_model_request import build_model_request
     prompt = build_model_request({'task_type': 'chat', 'current_user_message': '你好'})['response_instructions']
-    assert '普通回复都留空' in prompt
-    assert '二者不得同时非空' in prompt
+    assert '普通回复不填' in prompt
+    assert '二者互斥' in prompt
 
 
 def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:

@@ -1,6 +1,7 @@
 """Focused regression checks for QQMA-owned group moderation dispatch."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +23,7 @@ _RUNTIME_ROOT = Path(_TEST_ENV.name)
 (_RUNTIME_ROOT / 'openclaw').write_text('', encoding='utf-8')
 os.environ.update({
     'ALYX_RUNTIME_ROOT': str(_RUNTIME_ROOT),
+    'ALYX_STATE_ROOT': str(_RUNTIME_ROOT / 'state'),
     'OPENCLAW_CONFIG_PATH': str(_RUNTIME_ROOT / 'openclaw.json'),
     'OPENCLAW_BIN': str(_RUNTIME_ROOT / 'openclaw'),
 })
@@ -47,7 +49,6 @@ def _topic_payload() -> dict:
             'slot': 'group_moderation', 'priority': 20,
             'lines': [
                 *QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines(),
-                '【机器人群权限】',
                 'bot_user_id=unknown; role=unknown; allowed_actions=niuniu_penalty,poke',
                 '当前群权限不可确认，按无群管权限处理；不得请求任何需要群主或管理员权限的动作。',
             ],
@@ -86,8 +87,8 @@ def test_direct_group_carries_manifest_moderation_fragment_once() -> None:
     assert len(moderation_fragments) == 1
     assert moderation_fragments[0]['priority'] == 10
     assert moderation_fragments[0]['lines'][:3] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
-    assert moderation_fragments[0]['lines'][3] == '【机器人群权限】'
-    assert 'role=unknown' in moderation_fragments[0]['lines'][4]
+    assert 'role=unknown' in moderation_fragments[0]['lines'][3]
+    assert '【机器人群权限】' not in moderation_fragments[0]['lines']
     assert _message_text_for_payload(payload).count('【QQMA群管上下文】') == 1
 
 
@@ -112,7 +113,7 @@ def test_tick_carries_plugin_moderation_fragment_and_queues_air_task() -> None:
     assert moderation_fragments[0]['owner'] == 'moderation'
     assert moderation_fragments[0]['manifest_position'] == _moderation_prompt_manifest_position()
     assert moderation_fragments[0]['lines'][:3] == QQMA_GROUP_MODERATION_CONTEXT_BLOCK.splitlines()
-    assert 'role=unknown' in moderation_fragments[0]['lines'][4]
+    assert 'role=unknown' in moderation_fragments[0]['lines'][3]
     rendered = _message_text_for_payload(payload)
     assert rendered.count("【QQMA群管上下文】") == 1
     assert payload["quoted_context"]["present"] is False
@@ -185,7 +186,10 @@ def test_moderation_declares_and_consumes_its_model_action_field() -> None:
             'duration_seconds': 600, 'reason': 'test',
         }]},
     }
-    validate_model_response(response, model_response_contract(host.qqma_model_output_fields()))
+    annotation = {key: value for key, value in response.items() if key != 'reply'}
+    validated = validate_model_response(response['reply'] + '\n' + json.dumps(annotation, ensure_ascii=False), model_response_contract(host.qqma_model_output_fields()))
+    assert validated['text'] == response['reply']
+    assert validated['metadata'] == response['metadata']
     plugin = ModerationPlugin(services=PluginServices())
     observed = []
     plugin.apply_actions = lambda value, **kwargs: observed.append((value, kwargs)) or [{'success': True}]
@@ -229,7 +233,8 @@ def test_prompt_exposes_real_bot_group_role_and_available_actions() -> None:
     })
     lines = decision['fragments'][0]['lines']
     assert 'bot_user_id=2267236706; role=admin; allowed_actions=mute,poke,recall' in lines
-    assert any('当前具备群管权限' in line for line in lines)
+    assert '仅请求上述动作；执行层复核。' in lines
+    assert '【机器人群权限】' not in lines
 
 
 def test_executor_blocks_privileged_action_when_bot_is_only_a_member() -> None:

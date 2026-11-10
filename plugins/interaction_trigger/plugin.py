@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
+from alyx_interaction_runtime.app.snowluma_forward_records import expand_forward_card_text
+from alyx_interaction_runtime.app import snowluma_forward_records
 from plugins.interaction_trigger import runtime as proactive_runtime
 from plugins.interaction_trigger import image_context, image_sources
 from alyx_interaction_runtime.app.mention_rendering import (
@@ -98,51 +100,6 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _current_speaker_prompt_lines(payload: dict[str, Any]) -> list[str]:
-    """Render the identity for the one user who triggered this interaction."""
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    user_id = str(speaker.get('user_id') or '').strip()
-    if not user_id:
-        return []
-    group_id = str(speaker.get('group_id') or payload.get('group_id') or '').strip()
-    if group_id.lower() == 'private':
-        group_id = ''
-    roles = speaker.get('roles') if isinstance(speaker.get('roles'), list) else []
-    role_text = '/'.join(str(item) for item in roles if str(item).strip())[:120] or 'normal'
-    fields = [f'uid={user_id}']
-    message_id = str(speaker.get('message_id') or '').strip()
-    if message_id:
-        fields.append(f'message_id={message_id}')
-    if group_id:
-        fields.append(f'gid={group_id}')
-        for label, value in (
-            ('card', speaker.get('card')),
-            ('title', speaker.get('title') or speaker.get('special_title')),
-            ('grole', speaker.get('group_role')),
-        ):
-            text = str(value or '').strip()
-            if text:
-                fields.append(f'{label}={text}')
-    username = str(speaker.get('nickname') or '').strip()
-    if username:
-        fields.append(f'username={username}')
-    # 私聊里没有群角色可言，`role=普通成员` 只会误导模型把主人当成陌生群友。
-    # 只在群里输出 role；私聊一律不给这个字段。
-    if group_id:
-        fields.append(f'role={role_text}')
-    # 主人身份必须显式标注：模型只有拿到这个字段，才能把 uid 和「主人」对应起来。
-    # 否则私聊里所有账号长得一模一样（uid + 昵称），无法区分亲疏。
-    # 判定复用 ACL 的 is_system_master，不在这里另立一套主人名单。
-    try:
-        from alyx_interaction_runtime.app.acl import is_system_master
-
-        fields.append(f'is_owner={"true" if is_system_master(user_id) else "false"}')
-    except Exception:
-        # ACL 不可用时宁可不说，也不要给出错误的亲疏判断
-        pass
-    return ['【当前发言人】', ';'.join(fields)]
-
-
 def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
     """Render the trigger-owned unread batch without depending on Memory."""
     task_type = str(payload.get('task_type') or '').strip()
@@ -175,7 +132,14 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
         message_id = str(raw.get('message_id') or '').strip()
         user_id = str(raw.get('user_id') or '').strip()
         username = ' '.join(str(raw.get('username') or '').split())[:120]
-        text = ' '.join(str(raw.get('text') or '').split())[:420]
+        # 合并转发卡片只有占位符，正文要展开进 text=，否则模型看不懂转了什么。
+        raw_text = str(raw.get('text') or '')
+        expanded = expand_forward_card_text(
+            raw_text,
+            forward_ids=raw.get('forward_ids') if isinstance(raw.get('forward_ids'), list) else None,
+        )
+        text = ' '.join(str(expanded or '').split())
+        text = text[:proactive_runtime.FORWARD_EXPANDED_TEXT_LIMIT if expanded != raw_text else proactive_runtime.TEXT_FIELD_LIMIT]
         if not message_id or not user_id or not text:
             continue
         if not is_tick and message_id == current_message_id:
@@ -188,7 +152,7 @@ def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
         )
     if not rows or is_tick:
         return []
-    return ['【近期未读上下文】', *rows]
+    return ['【未读群聊消息】', *rows]
 
 
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
@@ -328,7 +292,15 @@ class InteractionTriggerPlugin:
                     # name so the batch line keeps its identity.  A cold miss is
                     # resolved later on the trigger thread, never here.
                     username = proactive_runtime.cached_member_username(group_id, user_id)
-                result = self.record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=text, username=username, source_facts=sources)
+                # 卡片标题可能不带 id，入队时就把卡片 id 一起存下来，
+                # 渲染【未读群聊消息】时才能据此展开转发正文。
+                forward_ids = snowluma_forward_records.extract_forward_segment_ids(segments)
+                forward_ids.extend(
+                    fid
+                    for fid in snowluma_forward_records.extract_forward_ids_from_text(text)
+                    if fid not in forward_ids
+                )
+                result = self.record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=text, username=username, source_facts=sources, forward_ids=forward_ids)
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:
@@ -381,9 +353,6 @@ class InteractionTriggerPlugin:
             # Reply-target routing is owned once by the AIR response contract;
             # this fragment used to restate it in every turn message.
             fragments = []
-            speaker_lines = _current_speaker_prompt_lines(payload)
-            if speaker_lines:
-                fragments.append({'slot': 'speaker_identity', 'priority': 65, 'lines': speaker_lines})
             batch_lines = _tick_batch_prompt_lines(payload)
             if batch_lines:
                 fragments.append({'slot': 'tick_batch_context', 'priority': 99, 'lines': batch_lines})
@@ -424,6 +393,11 @@ class InteractionTriggerPlugin:
                     text=str(record.get('text') or ''),
                     username=str(record.get('username') or record.get('nickname') or ''),
                     source_facts=list(record['source_facts']),
+                    forward_ids=(
+                        list(record.get('forward_ids'))
+                        if isinstance(record.get('forward_ids'), list)
+                        else snowluma_forward_records.extract_forward_ids_from_text(str(record.get('text') or ''))
+                    ),
                 )
             except Exception as exc:
                 return PluginResult.reply_('', plugin=self.name, payload={

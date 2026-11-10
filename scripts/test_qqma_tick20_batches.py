@@ -80,69 +80,43 @@ def _seal_due(path: Path, now: float) -> list[dict]:
         return sealed
 
 
-def test_disabled_memory_does_not_starve_tick_or_build_l2() -> None:
-    old = [
-        {'batch_id': f'old-{i}', 'group_id': 'g1', 'tick_status': 'succeeded',
-         'l2_status': 'pending', 'message_ids': [str(i)], 'messages': []}
-        for i in range(6)
-    ]
-    new = {'batch_id': 'new', 'group_id': 'g1', 'tick_status': 'pending',
-           'l2_status': 'pending', 'message_ids': ['9'], 'messages': []}
+def test_retired_memory_does_not_starve_tick() -> None:
+    old = [{'batch_id': f'old-{i}', 'group_id': 'g1', 'tick_status': 'succeeded', 'l2_status': 'pending', 'message_ids': [str(i)], 'messages': []} for i in range(6)]
+    new = {'batch_id': 'new', 'group_id': 'g1', 'tick_status': 'pending', 'l2_status': 'pending', 'message_ids': ['9'], 'messages': []}
     data = {'group_tick_batches': {'history': [*old, new], 'groups': {}}}
-    with patch.object(scheduler, '_topic_payload', return_value={}), \
-         patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit, \
-         patch.object(scheduler, '_run_group_batch_l2') as l2, \
-         patch.object(scheduler, 'audit'):
-        scheduler._process_group_tick_batches(data, 100, memory_state='disabled')
-    assert submit.call_count == 1
-    l2.assert_not_called()
-    assert new['tick_status'] == 'succeeded'
-    assert all(row['l2_status'] == 'skipped' for row in [*old, new])
-    assert all(row['l2_result']['reason'] == 'memory_plugin_disabled' for row in [*old, new])
+    with patch.object(scheduler, '_topic_payload', return_value={}), patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit, patch.object(scheduler, 'audit'):
+        scheduler._process_group_tick_batches(data, 100)
+    assert submit.call_count == 1 and new['tick_status'] == 'succeeded'
+    assert all(row['l2_status'] == 'skipped' and row['l2_result']['reason'] == 'memory_plugin_retired' for row in [*old, new])
 
 
-def test_unavailable_memory_preserves_l2_retry_and_does_not_starve_tick() -> None:
-    old = [
-        {'batch_id': f'old-{i}', 'group_id': 'g1', 'tick_status': 'succeeded',
-         'l2_status': 'pending', 'message_ids': [str(i)], 'messages': []}
-        for i in range(6)
-    ]
-    new = {'batch_id': 'new', 'group_id': 'g1', 'tick_status': 'pending',
-           'l2_status': 'pending', 'message_ids': ['9'], 'messages': []}
-    data = {'group_tick_batches': {'history': [*old, new], 'groups': {}}}
-    with patch.object(scheduler, '_topic_payload', return_value={}), \
-         patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit, \
-         patch.object(scheduler, '_run_group_batch_l2', return_value={'ok': True}) as l2, \
-         patch.object(scheduler, 'audit'):
-        scheduler._process_group_tick_batches(data, 100, memory_state='unavailable')
-        assert submit.call_count == 1
-        l2.assert_not_called()
-        assert all(row['l2_status'] == 'pending' for row in [*old, new])
-        scheduler._process_group_tick_batches(data, 101, memory_state='available')
-        assert l2.call_count == scheduler.GROUP_TICK_MAX_BATCHES_PER_DRAIN
+def test_retired_memory_clears_stale_retry_metadata() -> None:
+    batch = {'batch_id': 'b', 'tick_status': 'succeeded', 'l2_status': 'failed', 'next_l2_attempt_at': 500, 'l2_claim_expires_at': 50}
+    scheduler._process_group_tick_batches({'group_tick_batches': {'history': [batch], 'groups': {}}}, 100)
+    assert batch['l2_status'] == 'skipped'
+    assert batch['l2_result']['reason'] == 'memory_plugin_retired'
+    assert 'next_l2_attempt_at' not in batch and 'l2_claim_expires_at' not in batch
 
 
-def test_disabled_memory_leaves_active_l2_claim_untouched() -> None:
-    batch = {'batch_id': 'active', 'group_id': 'g1', 'tick_status': 'succeeded',
-             'l2_status': 'running', 'l2_claim_expires_at': 200, 'message_ids': ['1'], 'messages': []}
+def test_retired_memory_leaves_active_l2_claim_untouched() -> None:
+    batch = {'batch_id': 'active', 'group_id': 'g1', 'tick_status': 'succeeded', 'l2_status': 'running', 'l2_claim_expires_at': 200, 'message_ids': ['1'], 'messages': []}
     data = {'group_tick_batches': {'history': [batch], 'groups': {}}}
-    scheduler._process_group_tick_batches(data, 100, memory_state='disabled')
+    scheduler._process_group_tick_batches(data, 100)
     assert batch['l2_status'] == 'running'
-    scheduler._process_group_tick_batches(data, 201, memory_state='disabled')
+    scheduler._process_group_tick_batches(data, 200)
     assert batch['l2_status'] == 'skipped'
 
 
-def test_disabled_memory_skip_is_durable_and_not_replayed(tmp_path: Path) -> None:
+def test_retired_memory_skip_is_durable_and_not_replayed(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'
-    batch = {'batch_id': 'b1', 'group_id': 'g1', 'tick_status': 'succeeded',
-             'l2_status': 'pending', 'message_ids': ['1'], 'messages': []}
+    batch = {'batch_id': 'b1', 'group_id': 'g1', 'tick_status': 'succeeded', 'l2_status': 'pending', 'message_ids': ['1'], 'messages': []}
     state_path.write_text(json.dumps({'group_tick_batches': {'history': [batch], 'groups': {}}}), encoding='utf-8')
-    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_run_group_batch_l2') as l2:
-        scheduler._process_group_tick_batches(scheduler._read_state(), 100, claim_sides=True, memory_state='disabled')
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_submit_payload') as submit:
+        scheduler._process_group_tick_batches(scheduler._read_state(), 100, claim_sides=True)
         saved = scheduler._read_state()
-        assert saved['group_tick_batches']['history'][0]['l2_status'] == 'skipped'
-        scheduler._process_group_tick_batches(saved, 101, claim_sides=True, memory_state='available')
-        l2.assert_not_called()
+        assert saved['group_tick_batches']['history'][0]['l2_result']['reason'] == 'memory_plugin_retired'
+        scheduler._process_group_tick_batches(saved, 101, claim_sides=True)
+        submit.assert_not_called()
 
 
 def test_skipped_memory_batches_follow_completed_history_retention() -> None:
@@ -161,7 +135,6 @@ def test_interaction_trigger_scheduler_never_runs_memory_maintenance(tmp_path: P
     original = {'memory_build': {'queue': {'held': {'subject_user_id': '1001'}}}}
     state_path.write_text(json.dumps(original), encoding='utf-8')
     with patch.object(scheduler, 'STATE_PATH', state_path), \
-         patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', lambda: None), \
          patch.object(scheduler, '_process_group_tick_batches', return_value={'processed': 0}):
         result = scheduler.run_once()
     assert set(result) == {'group_tick_batches'}
@@ -174,13 +147,13 @@ def test_zero_one_nine_and_timeout_boundary(tmp_path: Path) -> None:
     assert _state(state_path) == {}
 
     _record_at(state_path, 'g1', '1', 100)
-    assert _seal_due(state_path, 100 + 3 * 60 - 1) == []
+    assert _seal_due(state_path, 100 + 5 * 60 - 1) == []
     assert len(_state(state_path)['group_tick_batches']['groups']['g1']['pending']) == 1
-    sealed = _seal_due(state_path, 100 + 3 * 60)
+    sealed = _seal_due(state_path, 100 + 5 * 60)
     assert [batch['message_ids'] for batch in sealed] == [['1']]
-    assert sealed[0]['seal_reason'] == 'timeout_3m'
+    assert sealed[0]['seal_reason'] == 'timeout_5m'
     assert sealed[0]['window_started_at'] == 100
-    assert sealed[0]['window_deadline_at'] == 280
+    assert sealed[0]['window_deadline_at'] == 400
     group = _state(state_path)['group_tick_batches']['groups']['g1']
     assert group['pending'] == []
     assert 'pending_deadline_at' not in group
@@ -188,7 +161,8 @@ def test_zero_one_nine_and_timeout_boundary(tmp_path: Path) -> None:
     for i in range(2, 11):
         _record_at(state_path, 'g1', str(i), 2000 + i)
     assert len(_state(state_path)['group_tick_batches']['groups']['g1']['pending']) == 9
-    partial = _seal_due(state_path, 2002 + 3 * 60)
+    assert _seal_due(state_path, 2002 + 5 * 60 - 1) == []
+    partial = _seal_due(state_path, 2002 + 5 * 60)
     assert partial[0]['message_ids'] == list(map(str, range(2, 11)))
 
 
@@ -196,9 +170,9 @@ def test_group_deadlines_are_isolated_and_reset_after_full_and_timeout(tmp_path:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     _record_at(state_path, 'g1', '1', 100)
     _record_at(state_path, 'g2', '1', 200)
-    assert [batch['group_id'] for batch in _seal_due(state_path, 280)] == ['g1']
+    assert [batch['group_id'] for batch in _seal_due(state_path, 400)] == ['g1']
     data = _state(state_path)['group_tick_batches']
-    assert data['groups']['g2']['pending_deadline_at'] == 380
+    assert data['groups']['g2']['pending_deadline_at'] == 500
 
     for mid in range(2, 11):
         _record_at(state_path, 'g2', str(mid), 200 + mid)
@@ -211,9 +185,9 @@ def test_group_deadlines_are_isolated_and_reset_after_full_and_timeout(tmp_path:
     assert 'pending_deadline_at' not in data['groups']['g2']
 
     _record_at(state_path, 'g2', '11', 3000)
-    assert _state(state_path)['group_tick_batches']['groups']['g2']['pending_deadline_at'] == 3180
-    assert _seal_due(state_path, 3179) == []
-    assert _seal_due(state_path, 3180)[0]['message_ids'] == ['11']
+    assert _state(state_path)['group_tick_batches']['groups']['g2']['pending_deadline_at'] == 3300
+    assert _seal_due(state_path, 3299) == []
+    assert _seal_due(state_path, 3300)[0]['message_ids'] == ['11']
 
 
 def test_restart_migrates_overdue_pending_from_recorded_at_without_reset(tmp_path: Path) -> None:
@@ -223,14 +197,14 @@ def test_restart_migrates_overdue_pending_from_recorded_at_without_reset(tmp_pat
         for i in range(1, 4)
     ]
     state_path.write_text(json.dumps({'group_tick_batches': {'groups': {'g1': {'pending': pending, 'seen_message_ids': ['1', '2', '3']}}, 'history': []}}), encoding='utf-8')
-    sealed = _seal_due(state_path, 281)
+    sealed = _seal_due(state_path, 401)
     assert sealed[0]['message_ids'] == ['1', '2', '3']
     assert sealed[0]['window_started_at'] == 101
-    assert sealed[0]['window_deadline_at'] == 281
-    assert sealed[0]['seal_reason'] == 'timeout_3m'
+    assert sealed[0]['window_deadline_at'] == 401
+    assert sealed[0]['seal_reason'] == 'timeout_5m'
 
 
-def test_restart_clamps_persisted_longer_deadline_to_3_minutes(tmp_path: Path) -> None:
+def test_restart_clamps_persisted_longer_deadline_to_5_minutes(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'
     pending = [{'message_id': '1', 'user_id': '1001', 'text': 'one', 'recorded_at': 100}]
     state_path.write_text(json.dumps({'group_tick_batches': {'groups': {'g1': {
@@ -245,12 +219,12 @@ def test_restart_clamps_persisted_longer_deadline_to_3_minutes(tmp_path: Path) -
         scheduler._write_state(data)
     persisted = _state(state_path)['group_tick_batches']['groups']['g1']
     assert persisted['pending_started_at'] == 100
-    assert persisted['pending_deadline_at'] == 280
-    assert _seal_due(state_path, 279) == []
-    sealed = _seal_due(state_path, 280)
+    assert persisted['pending_deadline_at'] == 400
+    assert _seal_due(state_path, 399) == []
+    sealed = _seal_due(state_path, 400)
     assert sealed[0]['message_ids'] == ['1']
-    assert sealed[0]['window_deadline_at'] == 280
-    assert sealed[0]['seal_reason'] == 'timeout_3m'
+    assert sealed[0]['window_deadline_at'] == 400
+    assert sealed[0]['seal_reason'] == 'timeout_5m'
 
 
 def test_restart_preserves_persisted_earlier_deadline(tmp_path: Path) -> None:
@@ -271,17 +245,39 @@ def test_restart_preserves_persisted_earlier_deadline(tmp_path: Path) -> None:
     assert _seal_due(state_path, 240)[0]['message_ids'] == ['1']
 
 
+def test_run_once_persists_restart_migration_and_seals_once(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.json'
+    pending = [{'message_id': '1', 'user_id': '1001', 'text': 'one', 'recorded_at': 100}]
+    state_path.write_text(json.dumps({'group_tick_batches': {'groups': {'g1': {
+        'pending': pending, 'seen_message_ids': ['1'], 'pending_started_at': 100,
+        'pending_deadline_at': 1900,
+    }}, 'history': []}}), encoding='utf-8')
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_now', return_value=399), patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit:
+        result = scheduler.run_once()
+        assert result['group_tick_batches']['migrated_pending_deadlines'] == 1
+        assert _state(state_path)['group_tick_batches']['groups']['g1']['pending_deadline_at'] == 400
+        submit.assert_not_called()
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_now', return_value=400), patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit:
+        result = scheduler.run_once()
+        assert result['group_tick_batches']['sealed_timeout_batches'] == 1
+        scheduler.run_once()
+        assert submit.call_count == 1
+    history = _state(state_path)['group_tick_batches']['history']
+    assert len(history) == 1 and history[0]['message_ids'] == ['1']
+    assert history[0]['window_deadline_at'] == 400 and history[0]['seal_reason'] == 'timeout_5m'
+
+
 def test_late_ingress_seals_expired_window_before_starting_next(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     _record_at(state_path, 'g1', '1', 100)
-    result = _record_at(state_path, 'g1', '2', 280)
+    result = _record_at(state_path, 'g1', '2', 400)
     data = _state(state_path)['group_tick_batches']
     assert result['sealed_batch_ids'] == [data['history'][0]['batch_id']]
     assert len(data['history']) == 1
     assert data['history'][0]['message_ids'] == ['1']
-    assert data['history'][0]['seal_reason'] == 'timeout_3m'
+    assert data['history'][0]['seal_reason'] == 'timeout_5m'
     assert [row['message_id'] for row in data['groups']['g1']['pending']] == ['2']
-    assert data['groups']['g1']['pending_deadline_at'] == 460
+    assert data['groups']['g1']['pending_deadline_at'] == 700
 
 
 def test_9_10_20_boundaries_ordered_and_restart_safe(tmp_path: Path) -> None:
@@ -351,31 +347,15 @@ def test_duplicate_alyx_and_cross_group_are_isolated(tmp_path: Path) -> None:
     assert len(data['groups']['g2']['pending']) == 2
 
 
-def test_prior_pending_does_not_lose_next_batch_and_sides_retry_independently(tmp_path: Path) -> None:
+def test_prior_pending_does_not_lose_next_batch(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'; state_path.write_text('{}', encoding='utf-8')
     _record(state_path, 'g1', 20)
     data = _state(state_path)
-    calls: list[str] = []
-    def submit(*args, **kwargs):
-        calls.append('tick'); return {'submitted': True, 'run_id': 'r1'}
-    failed_once = {'value': False}
-    def l2(batch):
-        calls.append(f"l2:{batch['batch_id']}")
-        if not failed_once['value']:
-            failed_once['value'] = True
-            return {'ok': False, 'reason': 'first l2 failure'}
-        return {'ok': True}
-    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2', l2):
-        data = scheduler._read_state()
+    with patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit:
         scheduler._process_group_tick_batches(data, 1000)
-        assert calls == ['tick', f"l2:{data['group_tick_batches']['history'][0]['batch_id']}", 'tick', f"l2:{data['group_tick_batches']['history'][1]['batch_id']}"]
-        first, second = data['group_tick_batches']['history']
-        assert first['tick_status'] == 'succeeded' and first['l2_status'] == 'failed'
-        assert second['tick_status'] == 'succeeded' and second['l2_status'] == 'succeeded'
-        # A later drain retries only the failed L2 side; successful tick is not resubmitted.
-        calls.clear(); scheduler._process_group_tick_batches(data, 1015)
-        assert calls == [f"l2:{first['batch_id']}"]
-        assert first['l2_status'] == 'succeeded'
+        scheduler._process_group_tick_batches(data, 1015)
+    assert submit.call_count == 2
+    assert all(row['tick_status'] == 'succeeded' and row['l2_status'] == 'skipped' for row in data['group_tick_batches']['history'])
 
 
 def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it() -> None:
@@ -417,10 +397,10 @@ def test_legacy_g20_count20_batch_remains_processable_and_idempotent() -> None:
         submitted.append((source, payload['idempotency_key']))
         return {'submitted': True}
 
-    with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2', lambda item: {'ok': True}):
+    with patch.object(scheduler, '_submit_payload', submit):
         scheduler._process_group_tick_batches(data, 100)
 
-    assert batch['tick_status'] == batch['l2_status'] == 'succeeded'
+    assert batch['tick_status'] == 'succeeded' and batch['l2_status'] == 'skipped'
     assert submitted == [('qqma_group_tick10_batch', 'qqma-group-tick:qqma-g20-g1-legacy')]
     assert batch['batch_id'] == 'qqma-g20-g1-legacy'
     assert batch['seal_reason'] == 'count_20'
@@ -522,68 +502,47 @@ def test_tick_failure_retries_only_tick_side() -> None:
         if len(calls) == 1:
             return {'submitted': False, 'reason': 'temporary'}
         return {'submitted': True}
-    with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2') as l2:
+    with patch.object(scheduler, '_submit_payload', submit):
         scheduler._process_group_tick_batches(data, 1)
         assert batch['tick_status'] == 'failed' and batch['tick_attempts'] == 1
         scheduler._process_group_tick_batches(data, 16)
     assert calls == ['tick', 'tick']
     assert batch['tick_status'] == 'succeeded' and batch['l2_status'] == 'succeeded'
-    l2.assert_not_called()
 
 
-def test_tick_success_is_durable_before_l2_crash_and_restart_skips_tick(tmp_path: Path) -> None:
+def test_tick_success_is_durable_and_restart_skips_tick(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.json'
-    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 11)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': ['1'], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
     state_path.write_text(json.dumps({'group_tick_batches': {'groups': {}, 'history': [batch]}}), encoding='utf-8')
-    tick_calls = []
-    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_topic_payload', lambda *args: {}), patch.object(scheduler, '_submit_payload', lambda *args, **kwargs: tick_calls.append(1) or {'submitted': True}), patch.object(scheduler, '_run_group_batch_l2', side_effect=SystemExit('crash')):
-        try:
-            scheduler._process_group_tick_batches(scheduler._read_state(), 1000, claim_sides=True)
-        except SystemExit:
-            pass
-        durable = _state(state_path)['group_tick_batches']['history'][0]
-        assert durable['tick_status'] == 'succeeded'
-        assert durable['l2_status'] == 'running'
-        with patch.object(scheduler, '_run_group_batch_l2', return_value={'ok': True}):
-            scheduler._process_group_tick_batches(scheduler._read_state(), 2000, claim_sides=True)
-    assert tick_calls == [1]
-    assert _state(state_path)['group_tick_batches']['history'][0]['l2_status'] == 'succeeded'
+    with patch.object(scheduler, 'STATE_PATH', state_path), patch.object(scheduler, '_topic_payload', return_value={}), patch.object(scheduler, '_submit_payload', return_value={'submitted': True}) as submit:
+        scheduler._process_group_tick_batches(scheduler._read_state(), 1000, claim_sides=True)
+        durable = scheduler._read_state()['group_tick_batches']['history'][0]
+        assert durable['tick_status'] == 'succeeded' and durable['l2_status'] == 'skipped'
+        scheduler._process_group_tick_batches(scheduler._read_state(), 2000, claim_sides=True)
+        assert submit.call_count == 1
 
 
-def test_tick_failure_still_attempts_l2_and_retry_metadata_is_persisted() -> None:
-    assert scheduler.GROUP_TICK_CLAIM_TTL_SECONDS >= 4 * 120
-    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': [str(i) for i in range(1, 11)], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
+def test_tick_failure_skips_retired_l2_and_schedules_retry() -> None:
+    batch = {'batch_id': 'b', 'group_id': 'g1', 'message_ids': ['1'], 'messages': [], 'tick_status': 'pending', 'l2_status': 'pending'}
     data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
-    with patch.object(scheduler, '_submit_payload', lambda *args, **kwargs: {'submitted': False, 'reason': 'temporary'}), patch.object(scheduler, '_run_group_batch_l2', lambda batch: {'ok': True}):
+    with patch.object(scheduler, '_submit_payload', return_value={'submitted': False, 'reason': 'temporary'}):
         scheduler._process_group_tick_batches(data, 100)
-    assert batch['tick_status'] == 'failed'
-    assert batch['l2_status'] == 'succeeded'
-    assert batch['next_tick_attempt_at'] == 115
-    assert batch['l2_attempts'] == 1
+    assert batch['tick_status'] == 'failed' and batch['next_tick_attempt_at'] == 115
+    assert batch['l2_status'] == 'skipped' and batch['l2_result']['reason'] == 'memory_plugin_retired'
 
 
-def test_timeout_batch_side_failures_retry_independently_with_stable_idempotency() -> None:
-    batch = {
-        'batch_id': 'timeout-batch', 'group_id': 'g1', 'message_ids': ['1'],
-        'messages': [{'message_id': '1', 'user_id': '1001', 'text': 'one'}],
-        'seal_reason': 'timeout_3m', 'window_started_at': 100, 'window_deadline_at': 280,
-        'sealed_at': 280, 'tick_status': 'pending', 'l2_status': 'pending',
-    }
+def test_timeout_batch_tick_retry_has_stable_idempotency() -> None:
+    batch = {'batch_id': 'timeout-batch', 'group_id': 'g1', 'message_ids': ['1'], 'messages': [{'message_id': '1', 'user_id': '1001', 'text': 'one'}], 'seal_reason': 'timeout_5m', 'window_started_at': 100, 'window_deadline_at': 400, 'sealed_at': 400, 'tick_status': 'pending', 'l2_status': 'pending'}
     data = {'group_tick_batches': {'groups': {}, 'history': [batch]}}
-    tick_keys = []
-    attempts = {'tick': 0, 'l2': 0}
+    keys = []
     def submit(payload, **kwargs):
-        attempts['tick'] += 1; tick_keys.append(payload['idempotency_key'])
-        return {'submitted': attempts['tick'] > 1, 'reason': 'temporary'}
-    def l2(_batch):
-        attempts['l2'] += 1
-        return {'ok': attempts['l2'] > 1, 'reason': 'temporary'}
-    with patch.object(scheduler, '_submit_payload', submit), patch.object(scheduler, '_run_group_batch_l2', l2):
-        scheduler._process_group_tick_batches(data, 280)
-        scheduler._process_group_tick_batches(data, 715)
-    assert batch['tick_status'] == batch['l2_status'] == 'succeeded'
-    assert tick_keys == ['qqma-group-tick:timeout-batch'] * 2
-    assert attempts == {'tick': 2, 'l2': 2}
+        keys.append(payload['idempotency_key'])
+        return {'submitted': len(keys) > 1, 'reason': 'temporary'}
+    with patch.object(scheduler, '_submit_payload', submit):
+        scheduler._process_group_tick_batches(data, 400)
+        scheduler._process_group_tick_batches(data, 415)
+    assert batch['tick_status'] == 'succeeded' and batch['l2_status'] == 'skipped'
+    assert keys == ['qqma-group-tick:timeout-batch'] * 2
 
 
 def test_l2_exact_batch_passes_exact_ordered_records_to_summarizer(tmp_path: Path) -> None:
@@ -613,32 +572,21 @@ def test_prompt_exact_10_bypasses_old_limit_ttl_and_injected_skip() -> None:
     assert '【短期记忆】' not in packet['prompt_text']
 
 
-def test_full_and_partial_batches_have_exact_prompt_l2_order_parity() -> None:
-    for size, reason in ((10, 'count_10'), (3, 'timeout_3m')):
+def test_full_and_partial_batches_preserve_prompt_order() -> None:
+    for size, reason in ((10, 'count_10'), (3, 'timeout_5m')):
         ids = [str(i) for i in range(1, size + 1)]
         messages = [{'message_id': mid, 'user_id': '1001', 'text': f'turn {mid}', 'recorded_at': i} for i, mid in enumerate(ids)]
         batch = {
             'batch_id': f'b-{size}', 'group_id': 'g1', 'message_ids': ids, 'messages': messages,
-            'seal_reason': reason, 'window_started_at': 100, 'window_deadline_at': 1900, 'sealed_at': 1900,
+            'seal_reason': reason, 'window_started_at': 100, 'window_deadline_at': 400, 'sealed_at': 400,
         }
-        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', side_effect=AssertionError('batch context must not read live memory')):
-            context = scheduler._batch_recent_context(batch)
+        context = scheduler._batch_recent_context(batch)
         payload = scheduler._topic_payload('g1', context)
         assert payload['batch_message_ids'] == ids
         assert [row['message_id'] for row in context['entries']] == ids
         assert [row['text'] for row in context['entries']] == [f'turn {mid}' for mid in ids]
         assert payload['batch_seal']['seal_reason'] == reason
-        assert payload['batch_seal']['window_deadline_at'] == 1900
-        captured = {}
-        def fake_build_l2(**kwargs):
-            captured.update(kwargs); return {'ok': True}
-        from plugins.memory.service import MemoryPluginService
-        with patch.object(scheduler, '_MEMORY_SERVICE_PROVIDER', MemoryPluginService), patch('plugins.memory.build_l2_memory.build_l2_memory', fake_build_l2):
-            scheduler._run_group_batch_l2(batch)
-        assert captured['source_message_ids'] == ids
-        assert [row['message_id'] for row in captured['source_records']] == ids
-        assert [row['text'] for row in captured['source_records']] == [f'turn {mid}' for mid in ids]
-
+        assert payload['batch_seal']['window_deadline_at'] == 400
         ctx = {'entries': [{**row, 'role': 'user', 'qqma_prompt_injected_at': 'old'} for row in messages]}
         with patch.object(assembler, 'recall_l2_for_front_prompt', lambda **kwargs: {'items': []}), patch.object(assembler, 'recall_l3_group_profile', lambda **kwargs: []), patch.object(assembler, 'recall_l3_user_profile', lambda **kwargs: []):
             packet = assembler.assemble_qqma_tick_memory_prompt(group_id='g1', group_recent_context=ctx, batch_message_ids=ids)
@@ -834,9 +782,9 @@ def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path)
     _record_at(state_path, 'g1', '1', 100)
     with patch.object(scheduler, 'STATE_PATH', state_path), scheduler._LOCK:
         work = scheduler._read_state()
-        assert scheduler._seal_due_partial_batches(work, 280)
+        assert scheduler._seal_due_partial_batches(work, 400)
         scheduler._write_state(work)
-    _record_at(state_path, 'g1', '2', 281)
+    _record_at(state_path, 'g1', '2', 401)
     work['group_tick_batches']['history'][0]['tick_status'] = 'succeeded'
     work['group_tick_batches']['history'][0]['l2_status'] = 'succeeded'
     with patch.object(scheduler, 'STATE_PATH', state_path), scheduler._LOCK:
@@ -844,7 +792,7 @@ def test_timeout_snapshot_merge_preserves_concurrent_new_ingress(tmp_path: Path)
         scheduler._write_state(merged)
     data = _state(state_path)['group_tick_batches']
     assert [row['message_id'] for row in data['groups']['g1']['pending']] == ['2']
-    assert data['groups']['g1']['pending_deadline_at'] == 461
+    assert data['groups']['g1']['pending_deadline_at'] == 701
     assert data['history'][0]['tick_status'] == data['history'][0]['l2_status'] == 'succeeded'
 
 

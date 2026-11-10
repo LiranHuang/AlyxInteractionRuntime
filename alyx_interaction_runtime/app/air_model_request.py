@@ -284,7 +284,28 @@ def _prompt_plan_for_payload(payload: dict[str, Any]) -> tuple[str, PromptPlan |
         if quoted_text:
             quote_lines.append(f"内容: {quoted_text}")
         plan.add("quoted_context", quote_lines, source="payload.quoted_context", priority=50, selected_reason="quoted_context_present")
-    plan.add("current_message", ["【当前用户消息】", base], source="payload.current_user_message", priority=100)
+    fields = [f"uid={str(speaker.get('user_id') or '').strip()}"]
+    message_id = str(speaker.get("message_id") or payload.get("message_id") or "").strip()
+    if message_id:
+        fields.append(f"message_id={message_id}")
+    if group_id:
+        fields.append(f"gid={group_id}")
+        for label, value in (
+            ("card", speaker.get("card")),
+            ("title", speaker.get("title") or speaker.get("special_title")),
+            ("groler", speaker.get("group_role")),
+        ):
+            text = str(value or "").strip()
+            if text:
+                fields.append(f"{label}={text}")
+    username = str(speaker.get("nickname") or "").strip()
+    if username:
+        fields.append(f"username={username}")
+    if group_id:
+        roles = speaker.get("roles") if isinstance(speaker.get("roles"), list) else []
+        role = "/".join(str(item) for item in roles if str(item).strip())[:120] or "normal"
+        fields.append(f"role={role}")
+    plan.add("current_message", ["【主动对话消息】", ";".join(fields), base], source="payload.current_speaker+current_user_message", priority=100)
     payload["_prompt_plan"] = plan.audit()
     return base, plan
 
@@ -600,18 +621,22 @@ def prompt_schema_shape(value: Any) -> str:
 def model_response_system_prompt(response_contract: dict[str, Any] | None = None) -> str:
     contract = response_contract or model_response_contract()
     shape = prompt_schema_shape(contract["schema"])
+    fields = contract["schema"]["properties"]["metadata"]["properties"]
+    moderation_rules = (
+        "群管 group_id/target_user_id 填 QQ 数字号；动作 reason≤160、category/card≤80、"
+        "title/target_name≤40、evidence_message_id≤120。\n"
+        if "moderation_actions" in fields else ""
+    )
     return (
         "【AIR 模型回复契约】\n"
-        "用户可见正文直接输出为纯文本，不得放进 JSON。需要回传安全理由、@目标、群管动作或其他字段时，"
-        "在正文后另起一行写单行 JSON（严格匹配下方结构），不加代码块、缩进、说明或标签；"
-        "JSON 只供 AIR 和插件运算，不转发给用户，无结构化数据时省略。\n"
-        "用 `///` 拆分多条消息（不会出现在正文里）；图片、语音、视频、文件各自成条，不必为它们加分隔。"
-        "NO_REPLY、POKE 等控制词写在正文位置；发媒体在正文末行写 `MEDIA:<绝对路径>`"
-        "（同类 `AUDIO:`/`VIDEO:`/`FILE:`），路径必须存在，不要放进 JSON。\n"
-        "metadata.user_id 与 metadata.message_id：普通回复都留空；明确 @ 填 user_id，明确引用填 message_id，"
-        "二者不得同时非空；POKE 只填 user_id。\n"
-        "moderation_actions ≤8 条，group_id/target_user_id 填 QQ 数字号；"
-        "动作内 reason≤160、category/card≤80、title/target_name≤40、evidence_message_id≤120；外层 reason≤2000。\n"
+        "用户可见正文输出纯文本；有结构化数据时，末尾另起一行输出匹配下方结构的单行 JSON，"
+        "不加代码块或说明；JSON 不转发，无数据则省略。\n"
+        "多条消息用 `///` 分隔；媒体各自成条，末行写 `MEDIA:<绝对路径>`"
+        "（或 `AUDIO:`/`VIDEO:`/`FILE:`），路径须存在，勿写入 JSON。"
+        "NO_REPLY、POKE 等控制词写正文。\n"
+        "普通回复不填 metadata.user_id/message_id；@填 user_id，引用填 message_id，"
+        "二者互斥；POKE 只填 user_id。外层 reason≤2000。\n"
+        f"{moderation_rules}"
         f"结构（*=必填，\"str\"=字符串，| 为枚举）：{shape}"
     )
 

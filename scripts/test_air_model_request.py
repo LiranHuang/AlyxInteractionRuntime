@@ -16,7 +16,7 @@ from alyx_interaction_runtime.app.air_model_request import (
     validate_model_response,
 )
 from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
-from plugins.interaction_trigger.plugin import InteractionTriggerPlugin, _current_speaker_prompt_lines
+from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
 from alyx_interaction_runtime.app.plugin_dispatch import collect_qqma_prompt_fragments
 from alyx_plugin_runtime import PluginHost, PluginRuntime, load_plugin_manifests
 from alyx_plugin_sdk import PluginContext, PluginManifest, PluginServices
@@ -85,13 +85,6 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
                 "owner": "memory",
                 "manifest_position": 1,
             },
-            {
-                "slot": "speaker_identity",
-                "priority": 65,
-                "lines": _current_speaker_prompt_lines({"current_speaker": speaker}),
-                "owner": "interaction_trigger",
-                "manifest_position": 2,
-            },
         ],
         "_air_execution_profile": {"extra_system_prompt": "只输出最终回复"},
     }
@@ -109,13 +102,22 @@ def test_model_request_compiles_plugin_blocks_identity_quote_and_system_prompt()
     assert [block["type"] for block in request["content"]] == ["text"]
     text = request["content"][0]["text"]
     assert text.startswith("【记忆】\n蓝色的猫")
-    assert "【当前发言人】\nuid=42;gid=100;username=tester;role=member" in text
+    assert "【主动对话消息】\nuid=42;gid=100;username=tester;role=member\n回答当前问题" in text
     assert "被引用文本" in text
-    assert text.endswith("【当前用户消息】\n回答当前问题")
+    assert text.endswith("回答当前问题")
     assert request["context_sections"] == []
     assert [block["block_id"] for block in request["prompt_plan"]["blocks"]] == [
-        "plugin:memory", "quoted_context", "plugin:speaker_identity", "current_message",
+        "plugin:memory", "quoted_context", "current_message",
     ]
+
+
+def test_active_dialogue_group_and_private_fields() -> None:
+    speaker = {"user_id": "534612161", "message_id": "123", "group_id": "456", "card": "名片", "title": "头衔", "group_role": "admin", "nickname": "昵称", "roles": ["member"]}
+    group = build_model_request({"current_speaker": speaker, "current_user_message": "正文"})["content"][0]["text"]
+    assert group == "【主动对话消息】\nuid=534612161;message_id=123;gid=456;card=名片;title=头衔;groler=admin;username=昵称;role=member\n正文"
+    private = build_model_request({"current_speaker": {**speaker, "group_id": "private"}, "current_user_message": "私聊"})["content"][0]["text"]
+    assert private == "【主动对话消息】\nuid=534612161;message_id=123;username=昵称\n私聊"
+    assert "is_owner=" not in group and "is_owner=" not in private
 
 
 def test_model_request_exposes_business_task_identity() -> None:
@@ -127,7 +129,7 @@ def test_model_request_exposes_business_task_identity() -> None:
     assert request["task_id"] == "catalog-run-1"
 
 
-def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
+def test_active_dialogue_message_is_compiled_once() -> None:
     plugin = InteractionTriggerPlugin()
 
     class Runtime:
@@ -152,24 +154,19 @@ def test_current_speaker_fragment_is_owned_by_interaction_trigger() -> None:
     }
     fragments = collect_qqma_prompt_fragments(payload, runtime=Runtime())
     by_slot = {fragment["slot"]: fragment for fragment in fragments}
-    assert by_slot["speaker_identity"] == {
-        "slot": "speaker_identity",
-        "priority": 65,
-        "lines": ["【当前发言人】", "uid=42;gid=100;username=tester;role=member"],
-        "owner": "interaction_trigger",
-        "manifest_position": 0,
-    }
+    assert "speaker_identity" not in by_slot
     assert "reply_target_contract" not in by_slot, "reply-target routing has one owner: the response contract"
     payload["plugin_prompt_fragments"] = fragments
     request = build_model_request(payload)
     # Every declared block travels inside the visible message: the deployed
     # adapter does not inject context_sections, so nothing may rely on them.
     visible_text = request["content"][0]["text"]
-    assert visible_text.count("【当前发言人】") == 1
+    assert visible_text.count("【主动对话消息】") == 1
     assert "uid=42;gid=100;username=tester;role=member" in visible_text
-    assert visible_text.index("【当前发言人】") < visible_text.index("【当前用户消息】")
+    assert "【当前发言人】" not in visible_text
+    assert "is_owner=" not in visible_text
     assert "JSON目标字段" not in visible_text
-    assert "普通回复都留空" in request["response_instructions"]
+    assert "普通回复不填" in request["response_instructions"]
     assert request["context_sections"] == []
 
 
@@ -177,13 +174,13 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     tail = {
         "slot": "recent_unread_context",
         "priority": 99,
-        "lines": ["【近期未读上下文】", "- message_id=1; user_id=2; text=未读消息"],
+        "lines": ["【未读群聊消息】", "- message_id=1; user_id=2; text=未读消息"],
         "owner": "interaction_trigger",
         "manifest_position": 1,
     }
     task_payload = {
         "task_type": "group_proactive_topic",
-        "current_user_message": "【近期未读上下文】\n- message_id=1; user_id=2; text=未读消息",
+        "current_user_message": "【未读群聊消息】\n- message_id=1; user_id=2; text=未读消息",
         "air_business_instructions": "压缩后的任务说明",
         "current_speaker": {},
         "plugin_prompt_fragments": [],
@@ -191,7 +188,7 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     }
     task_request = build_model_request(task_payload)
     task_text = task_request["content"][0]["text"]
-    assert task_text.startswith("【近期未读上下文】")
+    assert task_text.startswith("【未读群聊消息】")
     assert "未读消息" in task_text
     assert "压缩后的任务说明" not in task_text
     assert task_request["context_sections"] == []
@@ -206,8 +203,8 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     }
     chat_request = build_model_request(chat_payload)
     chat_text = chat_request["content"][0]["text"]
-    assert chat_text.startswith("【近期未读上下文】")
-    assert chat_text.strip().endswith("【当前用户消息】\n当前问题")
+    assert chat_text.startswith("【未读群聊消息】")
+    assert chat_text.strip().endswith("【主动对话消息】\nuid=2;gid=1;role=normal\n当前问题")
     assert chat_request["context_sections"] == []
     assert chat_request["prompt_plan"]["blocks"][-1]["block_id"] == "current_message"
 
@@ -218,8 +215,8 @@ def test_task_business_rules_are_implicit_while_recent_context_is_visible() -> N
     }
     direct_request = build_model_request(direct_payload)
     direct_text = direct_request["content"][0]["text"]
-    assert direct_text.startswith("【近期未读上下文】")
-    assert "【当前用户消息】\n当前问题" in direct_text
+    assert direct_text.startswith("【未读群聊消息】")
+    assert "【主动对话消息】\nuid=2;gid=1;role=normal\n当前问题" in direct_text
     assert all(section["id"] != "plugin:tick_batch_context" for section in direct_request["context_sections"])
 
     direct_payload["_air_execution_profile"] = {"message_mode": "current_user_message"}
@@ -641,8 +638,8 @@ def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
     prompt = model_response_system_prompt(contract)
 
     assert prompt.startswith("【AIR 模型回复契约】")
-    assert "用户可见正文直接输出为纯文本" in prompt
-    assert "JSON 只供 AIR 和插件运算" in prompt
+    assert "用户可见正文输出纯文本" in prompt
+    assert "JSON 不转发" in prompt
     assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
 
     shown = prompt[prompt.rindex("结构"):]
