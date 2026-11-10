@@ -14,6 +14,7 @@ from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 from plugins.arsenal import qqma_output
 from plugins.arsenal import (
     arsenal_catalog,
+    arsenal_orders,
     arsenal_catalog_update_recording,
     arsenal_catalog_update_runner,
     maintenance as arsenal_maintenance,
@@ -35,6 +36,7 @@ from plugins.arsenal import runtime as ironblood_arsenal
 
 
 ARSENAL_HANDLER_KEY = 'plugins.arsenal.runtime.try_handle'
+ARSENAL_INPUT_SENSITIVITY_OPERATION = 'arsenal.input_sensitivity.v1'
 ARSENAL_EXPLICIT_PRODUCT_MATCH_OPERATION = 'arsenal.explicit_product_match.v1'
 ARSENAL_QQMA_PROMPT_FRAGMENTS_OPERATION = 'arsenal.qqma_prompt_fragments.v1'
 ARSENAL_QQMA_EXECUTION_PROFILE_OPERATION = 'arsenal.qqma_execution_profile.v1'
@@ -154,6 +156,38 @@ class ArsenalRouteService:
 
     def _audit(self, event_type: str, **payload: Any) -> None:
         self.services.audit(event_type, **payload)
+
+    def input_sensitivity(self, scene: Any, user_id: Any) -> str:
+        """Classify a point-in-time session snapshot; unknown must be protected.
+
+        The shared session store is keyed only by user_id, not bot or platform.
+        This read cannot reserve the session against concurrent state changes.
+        """
+        if scene not in ('private', 'group') or not isinstance(user_id, str) or not user_id.strip():
+            return 'unknown'
+        if scene == 'group':
+            return 'non_sensitive'
+        try:
+            # get_session/load_sessions writes and silently tolerates bad JSON;
+            # read the same atomically replaced file without mutation instead.
+            data = json.loads(arsenal_orders.SESSIONS_PATH.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or not isinstance(data.get('sessions'), dict):
+                return 'unknown'
+            sessions = data['sessions']
+            uid = user_id.strip()
+            if uid not in sessions:
+                return 'non_sensitive'
+            session = sessions[uid]
+            if not isinstance(session, dict) or not isinstance(session.get('step'), str) or not session['step'].strip():
+                return 'unknown'
+            step = session['step'].strip()
+            if step not in ARSENAL_PRIVATE_SESSION_STEPS | {'qqma_chat'}:
+                return 'unknown'
+            if arsenal_orders.session_is_expired(session):
+                return 'non_sensitive'
+            return 'sensitive' if step == 'collect_credentials' else 'non_sensitive'
+        except (OSError, ValueError, TypeError, RecursionError):
+            return 'unknown'
 
     def match_explicit_product_names(self, text: str, user_id: str) -> list[dict[str, Any]]:
         return ironblood_arsenal.match_explicit_product_names(text, user_id)
@@ -629,6 +663,12 @@ class ArsenalPlugin:
         payload = context.extras.get('_alyx_internal_payload')
         payload = payload if isinstance(payload, dict) else {}
         user_id = str(payload.get('user_id') or '')
+        if operation == ARSENAL_INPUT_SENSITIVITY_OPERATION:
+            # Do not accept or emit message content at this boundary.
+            return PluginResult.reply_('', plugin=self.name, payload={
+                'arsenal_operation': operation,
+                'decision': {'sensitivity': self.service.input_sensitivity(payload.get('scene'), payload.get('user_id'))},
+            })
         if operation == ARSENAL_LIFECYCLE_STATUS_OPERATION:
             try:
                 result = self.service.health_projection(ensure=payload.get('ensure') is True)
@@ -842,6 +882,15 @@ class ArsenalPlugin:
         text = _strip(context.content)
         if not looks_like_arsenal_command(text, context.user_id):
             return PluginResult.pass_(plugin=self.name, reason='not_arsenal')
+        # Snapshot before the handler changes or clears the collection session.
+        collecting_credentials = False
+        if str(context.scene or '').strip().lower() == 'private' and context.user_id:
+            try:
+                session = ironblood_arsenal._session(context.user_id)  # noqa: SLF001
+                collecting_credentials = str((session or {}).get('step') or '') == 'collect_credentials'
+            except Exception:
+                # An unavailable session cannot establish that the input is safe.
+                collecting_credentials = True
         result = ironblood_arsenal.try_handle(context.content, legacy_context)
         if isinstance(result, dict) and result.get('handled'):
             payload = dict(result)
@@ -858,33 +907,34 @@ class ArsenalPlugin:
             if (str(context.scene or '').strip().lower() == 'private'
                     and any(line.strip().upper().startswith('MEDIA:') for line in str(payload.get('reply') or '').splitlines())):
                 payload['reply_delivery'] = {**dict(payload.get('reply_delivery') or {}), 'bundle_text_images': True}
-            payload['qqma_unread_instruction_interaction'] = _qqma_unread_instruction_interaction(
+            payload['qqma_unread_instruction_interaction'] = not collecting_credentials and _qqma_unread_instruction_interaction(
                 payload.get('action'), scene=context.scene,
             )
             # Replies are filtered again by the canonical sensitive-text gate.
             # This lets a safe "order is processing" reply survive even when
             # the triggering user turn contained credentials and stays untagged.
             payload['qqma_unread_instruction_reply'] = str(context.scene or '').strip().lower() == 'private'
-            self._audit_claim(context, text)
+            sensitive = collecting_credentials or 'credential' in str(payload.get('action') or '').lower()
+            self._audit_claim(context, text, sensitive=sensitive)
             return PluginResult.from_legacy(payload, plugin=self.name)
         if isinstance(result, str) and result.strip():
-            self._audit_claim(context, text)
+            self._audit_claim(context, text, sensitive=collecting_credentials)
             return PluginResult.reply_(result, plugin=self.name, payload={
                 'handled': True,
                 'reply': result,
                 'arsenal_handler': 'ironblood_arsenal',
-                'qqma_unread_instruction_interaction': str(context.scene or '').strip().lower() == 'private',
+                'qqma_unread_instruction_interaction': not collecting_credentials and str(context.scene or '').strip().lower() == 'private',
                 'qqma_unread_instruction_reply': str(context.scene or '').strip().lower() == 'private',
             })
         return PluginResult.pass_(plugin=self.name, reason='no_arsenal_handler_matched')
 
-    def _audit_claim(self, context: PluginContext, text: str) -> None:
+    def _audit_claim(self, context: PluginContext, text: str, *, sensitive: bool = False) -> None:
         self.services.audit(
             'arsenal_plugin_claimed',
             message_id=context.message_id,
             group_id=context.group_id,
             user_id=context.user_id,
-            command=text[:80],
+            command='[redacted]' if sensitive else text[:80],
         )
 
     def _defer_private_menu_followup(self, context: PluginContext, content: str) -> dict[str, Any] | None:

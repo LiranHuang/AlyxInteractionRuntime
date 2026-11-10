@@ -77,6 +77,31 @@ class AirTaskRuntime:
         with self._lock:
             self._db.close()
 
+    def open_admission(self, account: str, admission_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.open_admission(account, admission_id)
+
+    def admission_task(self, account: str, admission_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._store.admission_task(account, admission_id)
+
+    def cancel_admission(self, account: str, admission_id: str) -> dict[str, Any]:
+        with self._lock:
+            return self._store.cancel_admission(account, admission_id)
+
+    def recover_admission(self, account: str, admission_id: str) -> dict[str, Any]:
+        """Fence an uncommitted admission or recover its durable staged task."""
+        with self._task_available:
+            receipt = self._store.cancel_admission(account, admission_id)
+            if receipt['state'] == 'committed':
+                task = self._store.status(receipt['task_id'], account)
+                if task is None:
+                    raise RuntimeError('committed admission task is missing')
+                if task['state'] == 'staged':
+                    self._store.activate(receipt['task_id'], account, task['session_id'])
+                    self._task_available.notify_all()
+            return receipt
+
     def submit(
         self,
         task_id: str,
@@ -86,14 +111,13 @@ class AirTaskRuntime:
         *,
         activate: bool,
         delivery_context: dict[str, Any] | None = None,
+        admission_id: str | None = None,
     ) -> dict[str, Any]:
         with self._task_available:
             self._store.submit(
                 task_id, account, session_id, payload,
-                delivery_context=delivery_context,
+                delivery_context=delivery_context, admission_id=admission_id, activate=activate,
             )
-            if activate:
-                self._store.activate(task_id, account, session_id)
             status = self._store.status(task_id, account)
             if status is None:
                 raise RuntimeError('AIR task disappeared after submission')
@@ -393,6 +417,8 @@ class AirTaskRuntime:
         self,
         payload: dict[str, Any],
         delivery_context: dict[str, Any],
+        *,
+        admission_id: str | None = None,
     ) -> dict[str, Any]:
         """Create the one durable AIR-owned task represented by a routed turn."""
         if not isinstance(payload, dict) or not isinstance(delivery_context, dict):
@@ -400,6 +426,7 @@ class AirTaskRuntime:
         adapter_payload = dict(payload)
         session_id = str(adapter_payload.pop('_air_session_id', '') or '').strip()
         adapter_payload.pop('_air_delivery_context', None)
+        adapter_payload.pop('_air_admission_id', None)
         ingress = adapter_payload.get('_openclaw_ingress')
         ingress = ingress if isinstance(ingress, dict) else {}
         account = str(ingress.get('account_id') or '').strip()
@@ -416,7 +443,7 @@ class AirTaskRuntime:
         task_id = f'air-{digest[:48]}'
         status = self.submit(
             task_id, account, session_id, adapter_payload,
-            activate=True, delivery_context=delivery_context,
+            activate=True, delivery_context=delivery_context, admission_id=admission_id,
         )
         return {
             'task_id': task_id, 'session_id': session_id,

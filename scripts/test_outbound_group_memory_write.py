@@ -65,6 +65,8 @@ def test_successful_group_text_emits_plugin_owned_memory_event():
     assert len(calls) == 1
     event_type, payload = calls[0]
     assert event_type == 'air.outbound_delivered.v1'
+    delivery_id = payload.pop('delivery_id', '')
+    assert delivery_id and isinstance(delivery_id, str)
     assert payload == {
         'scene': 'group', 'group_id': '111840729', 'user_id': '2267236706',
         'text': '功勋余额不足喵，解锁本轮 5 次对话需要1功勋。', 'message_id': '4242',

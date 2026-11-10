@@ -68,7 +68,7 @@ def test_webhook_non_at_records_memory_without_immediate_qqma_dispatch() -> None
         main.audit = originals['audit']
 
 
-def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -> None:
+def test_handled_non_at_plugin_command_is_observed_before_delivery() -> None:
     main = _load_main()
     captured: list[dict] = []
     sent: list[str] = []
@@ -121,7 +121,8 @@ def test_handled_non_at_session_and_plugin_commands_skip_observation_capture() -
             'sender': {'nickname': 'Leon', 'card': 'Leon', 'role': 'owner'},
         })
         assert response.json()['handled'] is True
-        assert captured == []
+        assert len(captured) == 1
+        assert captured[0]['payload']['raw_text'] == '我的农场'
         assert sent == ['已重置', '农场已打开']
     finally:
         main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(originals['auth'])

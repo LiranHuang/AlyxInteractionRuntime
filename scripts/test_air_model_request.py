@@ -27,7 +27,7 @@ def test_private_instruction_history_reaches_model_without_credentials(tmp_path,
     from alyx_interaction_runtime.app import router
     monkeypatch.setattr(state, 'STATE_PATH', tmp_path / 'conversation.json')
     monkeypatch.setattr(router, 'shared_dispatch_configured_admitted_message_action', lambda *_: False)
-    router._append_conversation_turn('42', '', 'user', '13')
+    router._append_conversation_turn('42', '', 'user', '13', message_id='123')
     router._record_plugin_instruction_interaction({'qqma_unread_instruction_interaction': True},
         user_id='42', group_id='', user_text='13', message_id='123')
     router._append_conversation_turn('42', '', 'assistant', 'Alyx 已选中：Lion，原价 ¥196', instruction_interaction=True)
@@ -39,13 +39,44 @@ def test_private_instruction_history_reaches_model_without_credentials(tmp_path,
                'private_instruction_context': rows, 'plugin_prompt_fragments': [], '_air_execution_profile': {}}
     request = build_model_request(payload)
     text = request['content'][0]['text']
-    assert '用户：13' in text and 'Alyx 已选中：Lion' in text
+    assert '【未读消息】\ngid=private' in text
+    assert 'uid=42; role=user; text_json="13"' in text and 'role=assistant; text_json="Alyx 已选中：Lion' in text
+    assert '【近期未读指令交互】' not in text
     assert 'secret-account-123' not in text and '密码' not in text
     assert state.private_unread_instruction_turns('99') == []
     state.consume_private_instruction_turns('42', [x['id'] for x in rows])
     assert state.private_unread_instruction_turns('42') == []
     group_text = build_model_request({**payload, 'current_speaker': {'user_id': '42', 'group_id': '12345'}})['content'][0]['text']
     assert '【近期未读指令交互】' not in group_text
+    assert '【未读消息】' not in group_text
+    empty_text = build_model_request({**payload, 'private_instruction_context': [{'role': 'system', 'text': '  '}]})['content'][0]['text']
+    assert '【未读消息】' not in empty_text
+
+
+def test_private_instruction_history_renders_every_supplied_turn():
+    rows = [{'id': str(i), 'role': 'user' if i % 2 else 'assistant', 'text': f'turn-{i:02d}'} for i in range(15)]
+    rows[1]['role'] = 'system'
+    payload = {'current_user_message': '当前消息', 'current_speaker': {'user_id': '42'},
+               'private_instruction_context': rows}
+    text = build_model_request(payload)['content'][0]['text']
+    assert all(f'text_json="turn-{i:02d}"' in text for i in range(15))
+    assert 'role=other; text_json="turn-01"' in text
+    assert text.index('text_json="turn-00"') < text.index('text_json="turn-14"')
+
+
+def test_current_message_profile_preserves_private_history_only_for_private_speaker():
+    payload = {
+        'current_user_message': '当前消息',
+        'current_speaker': {'user_id': '42'},
+        'private_instruction_context': [{'id': '1', 'role': 'user', 'text': '先前消息'}],
+        '_air_execution_profile': {'message_mode': 'current_user_message'},
+    }
+    text = build_model_request(payload)['content'][0]['text']
+    assert 'text_json="先前消息"' in text and '【主动对话消息】' in text
+    for speaker in ({}, {'group_id': 'private'}, {'user_id': '42', 'group_id': '123'}):
+        request = build_model_request({**payload, 'current_speaker': speaker})
+        assert request['content'][0]['text'] == '当前消息'
+    assert build_model_request({**payload, 'private_instruction_context': []})['content'][0]['text'] == '当前消息'
 
 
 def _affinity_output_field() -> dict:

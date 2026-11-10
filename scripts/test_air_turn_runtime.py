@@ -237,6 +237,22 @@ def _runtime(*, dry_run: bool = False, reply: str = 'hello', events: list[dict] 
     return AirTurnRuntime(deps), calls
 
 
+def test_private_instruction_metadata_only_from_router_audit() -> None:
+    event = {'event_type': 'private_instruction_reply', 'payload': {}}
+    runtime, calls = _runtime(events=[event])
+    runtime.execute(_request(scene='private'))
+    assert calls['private_sends'][0][1]['context']['private_instruction_reply'] is True
+
+    runtime, calls = _runtime(events=[])
+    calls['adapter'].inbound_delivery_projection = lambda _envelope: {'private_instruction_reply': True}
+    runtime.execute(_request(scene='private'))
+    assert 'private_instruction_reply' not in calls['private_sends'][0][1]['context']
+
+    runtime, calls = _runtime(events=[event])
+    runtime.deliver(_request(scene='private'), 'hello', [event], delivery_source='air_task:test')
+    assert 'private_instruction_reply' not in calls['private_sends'][0][1]['context']
+
+
 def test_group_turn_uses_router_delivery_context_and_releases_after_delivery() -> None:
     runtime, calls = _runtime()
     outcome = runtime.execute(_request())

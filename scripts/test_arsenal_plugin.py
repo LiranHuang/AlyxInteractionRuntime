@@ -274,6 +274,95 @@ def test_arsenal_plugin_claims_private_credentials_session_text() -> None:
                 setattr(arsenal_orders, name, value)
 
 
+def test_arsenal_claim_audit_redacts_credentials_and_keeps_commands(monkeypatch) -> None:
+    events = []
+    session = {'step': 'collect_credentials'}
+    monkeypatch.setattr(ironblood_arsenal, '_session', lambda _user_id: dict(session))
+    monkeypatch.setattr(ironblood_arsenal, 'try_handle', lambda *_: {
+        'handled': True, 'reply': 'ok', 'action': 'arsenal_credentials_submitted_auto_confirmed',
+    })
+    plugin = ArsenalPlugin(services=PluginServices(logger=lambda event, data: events.append((event, data))))
+    secret = 'unlabelled-account\nDummyPassword123!'
+    context = PluginContext.from_legacy(secret, {**_ctx(secret), 'scene': 'private', 'group_id': ''})
+    plugin.on_message(context)
+    assert events[-1][0] == 'arsenal_plugin_claimed'
+    assert events[-1][1]['command'] == '[redacted]'
+    assert 'DummyPassword123!' not in repr(events)
+
+    # Collection can return a different action (or a legacy string), and the
+    # handler may change the session before the audit is written.
+    def switch_session(*_):
+        session['step'] = 'collect_server'
+        return {'handled': True, 'reply': 'ok', 'action': 'arsenal_collect_server'}
+    monkeypatch.setattr(ironblood_arsenal, 'try_handle', switch_session)
+    result = plugin.on_message(context)
+    assert events[-1][1]['command'] == '[redacted]'
+    assert result.payload['qqma_unread_instruction_interaction'] is False
+    session['step'] = 'collect_credentials'
+    monkeypatch.setattr(ironblood_arsenal, 'try_handle', lambda *_: 'ok')
+    result = plugin.on_message(context)
+    assert events[-1][1]['command'] == '[redacted]'
+    assert result.payload['qqma_unread_instruction_interaction'] is False
+    assert result.payload['qqma_unread_instruction_reply'] is True
+
+    # Action classification still protects a credential result if the session
+    # snapshot is missing, while ordinary commands retain their preview.
+    session['step'] = 'payment'
+    monkeypatch.setattr(ironblood_arsenal, 'try_handle', lambda *_: {
+        'handled': True, 'reply': 'ok', 'action': 'arsenal_collect_credentials',
+    })
+    command_context = PluginContext.from_legacy('军火库', {**_ctx('军火库'), 'scene': 'private', 'group_id': ''})
+    plugin.on_message(command_context)
+    assert events[-1][1]['command'] == '[redacted]'
+    monkeypatch.setattr(ironblood_arsenal, 'try_handle', lambda *_: {
+        'handled': True, 'reply': 'ok', 'action': 'arsenal_menu',
+    })
+    plugin.on_message(command_context)
+    assert events[-1][1]['command'] == '军火库'
+
+
+def test_arsenal_input_sensitivity_read_only_operation(tmp_path, monkeypatch) -> None:
+    import json
+    from plugins.arsenal.plugin import ARSENAL_INPUT_SENSITIVITY_OPERATION
+
+    path = tmp_path / 'sessions.json'
+    monkeypatch.setattr(arsenal_orders, 'SESSIONS_PATH', path)
+    events = []
+    plugin = ArsenalPlugin(services=PluginServices(logger=lambda event, data: events.append((event, data))))
+
+    def classify(scene, user_id):
+        context = PluginContext.from_legacy('', {
+            **_ctx(''), '_alyx_internal_operation': ARSENAL_INPUT_SENSITIVITY_OPERATION,
+            '_alyx_internal_payload': {'scene': scene, 'user_id': user_id},
+        })
+        result = plugin.on_message(context)
+        assert result.payload['arsenal_operation'] == ARSENAL_INPUT_SENSITIVITY_OPERATION
+        return result.payload['decision']['sensitivity']
+
+    assert classify('private', 'alice') == 'unknown'  # Missing store is not proof of safety.
+    assert not path.exists()
+    path.write_text(json.dumps({'sessions': {
+        'alice': {'step': 'collect_credentials'},
+        'bob': {'step': 'payment'},
+        'bad': {'step': 'future_unknown_step'},
+    }}), encoding='utf-8')
+    before = path.read_bytes()
+    assert classify('private', 'alice') == 'sensitive'
+    assert classify('private', 'bob') == 'non_sensitive'
+    assert classify('private', 'other') == 'non_sensitive'
+    assert classify('private', 'bad') == 'unknown'
+    assert classify('private', '') == 'unknown'
+    assert classify('unexpected', 'alice') == 'unknown'
+    assert classify('group', 'alice') == 'non_sensitive'
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
+    assert events == []
+    path.write_text('{broken', encoding='utf-8')
+    assert classify('private', 'alice') == 'unknown'
+    path.write_text('{"sessions": {"alice": null}}', encoding='utf-8')
+    assert classify('private', 'alice') == 'unknown'
+
+
 def test_arsenal_admin_schema() -> None:
     plugin = ArsenalPlugin(config={'catalog': {'mode': 'custom'}, 'orders': {'review_mode': 'manual'}}, services=PluginServices())
     schema = plugin.admin_schema()

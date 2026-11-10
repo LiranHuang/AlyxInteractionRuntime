@@ -14,6 +14,15 @@ SERVICE_ROOT = ROOT / 'alyx_interaction_runtime'
 sys.path[:0] = [str(ROOT), str(SERVICE_ROOT)]
 from fastapi.testclient import TestClient
 from plugins.interaction_trigger.plugin import classify_conversation_trigger
+import pytest
+from alyx_interaction_runtime.app import air_task_runtime
+
+@pytest.fixture
+def admission_db(tmp_path, monkeypatch):
+    instance = air_task_runtime.AirTaskRuntime(tmp_path / 'admissions.sqlite3')
+    monkeypatch.setattr(air_task_runtime, 'get_air_task_runtime', lambda: instance)
+    yield instance
+    instance.close()
 
 
 def test_plugin_owns_private_mentions_and_replies() -> None:
@@ -54,9 +63,11 @@ def test_trigger_plugin_loads_without_business_plugins(monkeypatch) -> None:
     monkeypatch.setattr(trigger_plugin.proactive_runtime, 'configure', lambda *args, **kwargs: configured.append(kwargs))
     instance = trigger_plugin.InteractionTriggerPlugin()
     instance.setup(PluginServices(service_lookup=lambda _name: None))
-    assert configured and all(configured[0][key] is None for key in (
-        'economy_service', 'farm_service', 'pocket_palou_service', 'arsenal_catalog_service',
-    ))
+    assert configured and set(configured[0]) == {
+        'prompt_fragment_collector', 'self_user_ids_provider',
+        'model_task_submitter', 'member_name_resolver',
+    }
+    assert all(value is None for value in configured[0].values())
     assert trigger_plugin.classify_conversation_trigger({'scene': 'private', 'content': 'hi'})['triggered']
 
 
@@ -262,6 +273,7 @@ def test_router_bot_identity_uses_active_or_configured_account_only(monkeypatch,
 def test_empty_bot_identity_does_not_trigger_empty_at_segment(monkeypatch) -> None:
     from alyx_interaction_runtime.app import router
     monkeypatch.setattr(router, '_bot_self_id', lambda: '')
+    monkeypatch.setattr(router, '_resolve_router_capability', lambda name, payload: classify_conversation_trigger(payload) if name == 'conversation-trigger' else None)
     reply, events = router.handle_message('group', 'u1', 'g1', '普通聊天', message_segments=[{'type': 'at', 'data': {}}])
     assert reply == '__NO_REPLY__'
     assert any(event['event_type'] == 'non_at_group_router_tick_owned' for event in events)
@@ -331,7 +343,7 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
                 message_segments=segments, reply_to_bot_mention=reply_to_bot_mention,
                 account_id='2267236706',
             )
-        assert reply == '__NO_REPLY__', (reply, events)
+        assert reply == '__NO_REPLY__', (reply, repr(events))
         assert submitted[-1]['payload']['content'] == f'{label} 铁血 hello'
         assert submitted[-1]['payload']['task_type'] == 'knowledge_native'
         assert submitted[-1]['payload']['_air_session_id'] == 'group:g1'
@@ -342,12 +354,8 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
             'user_id': 'u1', 'message_id': inbound_id,
         }]
         assert prompt_contexts[-1]['current_speaker']['message_id'] == inbound_id
-        speaker_fragment = next(
-            item for item in submitted[-1]['payload']['plugin_prompt_fragments']
-            if item['slot'] == 'speaker_identity'
-        )
-        assert f'message_id={inbound_id}' in '\n'.join(speaker_fragment['lines'])
-        assert any(f['slot'] == 'speaker_identity' for f in submitted[-1]['payload']['plugin_prompt_fragments'])
+        from alyx_interaction_runtime.app.air_model_request import message_text_for_payload
+        assert f'message_id={inbound_id}' in message_text_for_payload(submitted[-1]['payload'])
         assert observations[-1][0] == 'observed-conversation-message'
         assert observations[-1][1]['message_id'] == inbound_id
 
@@ -358,7 +366,9 @@ def test_router_assembles_qqma_payload_for_at_and_reply_to_bot() -> None:
         stack.enter_context(patch.object(router, '_route_plugins', return_value={'handled': True, 'reply': 'plugin reply'}))
         reply, _ = router.handle_message('group', 'u1', 'g1', '@Alyx help', message_id='-660845155',
                                          message_segments=[{'type': 'at', 'data': {'qq': '2267236706'}}])
-    assert reply == 'plugin reply' and len(observations) == count
+    assert reply == 'plugin reply' and len(observations) == count + 1
+    assert observations[-1][0] == 'observed-conversation-message'
+    assert observations[-1][1]['message_id'] == '-660845155'
 
 
 def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> None:
@@ -396,7 +406,7 @@ def test_trigger_observes_group_messages_without_memory_plugin(monkeypatch) -> N
     assert result['decision']['wrote'] is False and len(rows) == 2
 
 
-def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatch, tmp_path) -> None:
+def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatch, tmp_path, admission_db) -> None:
     from alyx_plugin_sdk import PluginContext
     from plugins.interaction_trigger import runtime as trigger_runtime
     from plugins.interaction_trigger.plugin import InteractionTriggerPlugin
@@ -412,7 +422,7 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     )['recorded'] is True
 
     projection = trigger_runtime.recent_unread_context_for_message(
-        group_id='1149589927', message_id='-1002',
+        group_id='1149589927', message_id='-1002', account_id='test-account',
     )
     assert [row['message_id'] for row in projection['entries']] == ['-1001', '-1002']
 
@@ -424,14 +434,20 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
             'group': {'group_id': '1149589927'},
             'current_speaker': {'group_id': '1149589927', 'message_id': '-1002'},
             'reply_delivery': {'direct_bot_mention': True},
+            'group_recent_context': projection,
         },
     })).to_legacy()['decision']
-    fragment = next(item for item in result['fragments'] if item['slot'] == 'tick_batch_context')
-    rendered = '\n'.join(fragment['lines'])
-    assert '【未读群聊消息】' in rendered
-    assert 'user_id=123456789; username=LeonYellow; text=前一条普通群消息' in rendered
-    assert '@Alyx 当前问题' not in rendered
-    assert 'message_id=' not in rendered
+    assert not any(item['slot'] == 'tick_batch_context' for item in result['fragments'])
+    from alyx_interaction_runtime.app.air_model_request import message_text_for_payload
+    rendered = message_text_for_payload({
+        'current_user_message': '@Alyx 当前问题', 'message_id': '-1002',
+        'current_speaker': {'user_id': '987654321', 'group_id': '1149589927'},
+        'reply_delivery': {'direct_bot_mention': True}, 'group_recent_context': projection,
+    })
+    assert '【未读消息】' in rendered
+    assert 'uid=123456789; username=LeonYellow; role=user; text_json="前一条普通群消息"' in rendered
+    assert rendered.count('@Alyx 当前问题') == 1
+    assert 'message_id=-1001' in rendered
 
     non_direct = InteractionTriggerPlugin().on_message(PluginContext(content='', extras={
         '_alyx_internal_operation': 'interaction_trigger.qqma_prompt_fragments.v1',
@@ -445,7 +461,7 @@ def test_direct_mention_projects_prior_trigger_batch_as_recent_unread(monkeypatc
     assert all(item['slot'] != 'tick_batch_context' for item in non_direct['fragments'])
 
 
-def test_direct_turn_consumes_unread_prefix_after_admission(monkeypatch, tmp_path) -> None:
+def test_direct_turn_consumes_unread_prefix_after_admission(monkeypatch, tmp_path, admission_db) -> None:
     from plugins.interaction_trigger import runtime as trigger_runtime
 
     monkeypatch.setattr(trigger_runtime, 'STATE_PATH', tmp_path / 'consumed-trigger-state.json')
@@ -455,21 +471,25 @@ def test_direct_turn_consumes_unread_prefix_after_admission(monkeypatch, tmp_pat
             group_id='1149589927', user_id='123456789', message_id=message_id, text=text,
         )['recorded'] is True
 
-    consumed = trigger_runtime.consume_recent_unread_through_message(
-        group_id='1149589927', message_id='-3002',
-    )
-    assert consumed['consumed'] is True
-    assert consumed['message_ids'] == ['-3001', '-3002']
-    assert trigger_runtime.recent_unread_context_for_message(
-        group_id='1149589927', message_id='-3002',
-    ) == {}
+    projection = trigger_runtime.recent_unread_context_for_message(group_id='1149589927', message_id='-3002', account_id='test-account')
+    admission = projection['_air_admission_id']
+    admission_db.submit('direct-test', 'test-account', 'session', {}, activate=True, admission_id=admission)
+    consumed = trigger_runtime.finish_direct_reservation(group_id='1149589927', message_id='-3002', admission_id=admission)
+    assert consumed['state'] == 'committed'
+    # The old message is no longer in the unread queue. A later pending row
+    # makes an untracked direct request ambiguous, so it must not bypass it.
+    import pytest
+    with pytest.raises(RuntimeError, match='earlier group batch not submitted'):
+        trigger_runtime.recent_unread_context_for_message(
+            group_id='1149589927', message_id='-3002',
+        )
     projection = trigger_runtime.recent_unread_context_for_message(
-        group_id='1149589927', message_id='-3003',
+        group_id='1149589927', message_id='-3003', account_id='test-account',
     )
     assert [row['message_id'] for row in projection['entries']] == ['-3003']
 
 
-def test_direct_mention_projection_survives_count_seal(monkeypatch, tmp_path) -> None:
+def test_direct_mention_projection_survives_count_seal(monkeypatch, tmp_path, admission_db) -> None:
     from plugins.interaction_trigger import runtime as trigger_runtime
 
     monkeypatch.setattr(trigger_runtime, 'STATE_PATH', tmp_path / 'sealed-trigger-state.json')
@@ -484,7 +504,7 @@ def test_direct_mention_projection_survives_count_seal(monkeypatch, tmp_path) ->
         assert result['recorded'] is True
 
     projection = trigger_runtime.recent_unread_context_for_message(
-        group_id='1149589927', message_id='-2009',
+        group_id='1149589927', message_id='-2009', account_id='test-account',
     )
     assert len(projection['entries']) == 10
     assert projection['entries'][-1]['message_id'] == '-2009'

@@ -885,14 +885,65 @@ async def _adapter_webhook(request: Request):
     if isinstance(session_control, dict) and session_control.get('outcome') in {'handled', 'failed'}:
         session_reply = str(session_control.get('reply') or '会话控制暂不可用，请稍后重试喵。')
         slash_context = {
-            'inbound_message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or ''),
+            'inbound_message_id': str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or ''),
             'sender_user_id': str(user_id or ''),
             **{key: value for key, value in QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).items() if key not in {'raw_message_id', 'quote_message_id'}},
         }
+        projection = session_control.get('unread_projection')
+        raw_input = body.get('raw_message')
+        exact_command = projection.get('command') if isinstance(projection, dict) else None
+        # The parser receives stripped text. Never infer exactness from that value:
+        # the original raw input and every normalized segment must agree.
+        plain_segments = isinstance(message_segments, list) and all(
+            isinstance(seg, dict) and seg.get('type') == 'text'
+            and isinstance(seg.get('data'), dict) and isinstance(seg['data'].get('text'), str)
+            for seg in message_segments
+        )
+        segment_text = ''.join(seg['data']['text'] for seg in message_segments) if plain_segments else None
+        safe_projection = (
+            exact_command in {'/status', '/new'} and raw_text == exact_command
+            and raw_input == exact_command and segment_text == exact_command
+            and not any(media.values())
+        )
+        if safe_projection:
+            slash_context.update({
+                'native_control_projection': projection,
+                'defer_native_control_recording': True,
+                'native_control_account_id': str(envelope.get('account_ref', {}).get('account_id') or self_id or ''),
+                'private_instruction_reply': True,
+                'plugin_event_metadata': {'interaction_trigger': {'instruction_interaction': True}, 'memory': {'instruction_interaction': True}},
+            })
+        source = f'qqma_session_control_{scene}'
         if scene == 'group':
-            send_group_text(str(group_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context, mention_sender=False)
+            receipt = send_group_text(str(group_id or ''), session_reply, source=source, context=slash_context, mention_sender=False)
         else:
-            send_private_text(str(user_id or ''), session_reply, source='qqma_session_control_non_at', context=slash_context)
+            receipt = send_private_text(str(user_id or ''), session_reply, source=source, context=slash_context)
+        if (safe_projection and isinstance(receipt, dict) and receipt.get('success') is True
+                and receipt.get('delivery_status') == 'success' and receipt.get('delivery_status_unknown') is False
+                and not receipt.get('skipped')):
+            try:
+                if scene == 'group':
+                    from plugins.interaction_trigger.runtime import record_group_instruction_pair
+                    inbound_id = slash_context['inbound_message_id']
+                    if not inbound_id:
+                        raise ValueError('native group message identity unavailable')
+                    record_group_instruction_pair(
+                        group_id=str(group_id or ''), user_id=str(user_id or ''), message_id=inbound_id,
+                        user_text=exact_command, assistant_text=projection['reply'],
+                        delivery_id=f'native-control:{inbound_id}',
+                    )
+                elif scene == 'private':
+                    from alyx_interaction_runtime.app.state import append_private_instruction_pair
+                    account_id = slash_context['native_control_account_id']
+                    if not account_id:
+                        raise ValueError('native control account unavailable')
+                    append_private_instruction_pair(
+                        account_id=account_id, user_id=str(user_id or ''), user_text=exact_command,
+                        assistant_text=projection['reply'], inbound_message_id=slash_context['inbound_message_id'] or None,
+                        outbound_message_id=receipt.get('message_id') or None,
+                    )
+            except Exception as exc:
+                audit('qqma_session_control_projection_failed', {'error_type': exc.__class__.__name__})
         return JSONResponse({'accepted': True, 'handled': True, 'reason': 'qqma_session_control'})
 
     trigger_facts = {
@@ -1007,6 +1058,18 @@ async def _adapter_webhook(request: Request):
     if not mentioned:
         if scene == 'group':
             media = envelope.get('media') if isinstance(envelope.get('media'), dict) else {}
+            if str(user_id or '') != str(self_id or ''):
+                try:
+                    group_context_message_id = str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or '')
+                    plugin_runtime().dispatch_configured_admitted_message_observers('observed-group-message', {
+                        'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
+                        'ingress_event_id': inbound_reservation_id,
+                        'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
+                        'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
+                        'media': dict(media or {}),
+                    })
+                except Exception as exc:
+                    audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
             try:
                 ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
                 if isinstance(ingress_decision, dict):
@@ -1027,10 +1090,12 @@ async def _adapter_webhook(request: Request):
                         })
                         if mode == 'group_text':
                             reply_context = _observed_quote_reply_context(envelope, user_id=str(user_id or ''), display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''), ingress_started_at=ingress_started_at, source=source)
+                            reply_context['plugin_event_metadata'] = {'interaction_trigger': {'instruction_interaction': True}}
                             send_group_text(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False)
                         else:
                             reply_context = _local_group_reply_context({'media_first': delivery.get('media_first') is True}, envelope=envelope, user_id=str(user_id or ''), handler_name=plugin_name, ingress_started_at=ingress_started_at, display_name=str(display_name or ''), sender_card=str(sender_card or ''), nickname=str(nickname or ''))
                             reply_context.update(QQ_ADAPTER_RUNTIME.observed_reply_delivery_projection(envelope))
+                            reply_context['plugin_event_metadata'] = {'interaction_trigger': {'instruction_interaction': True}}
                             send_group_reply(str(group_id or ''), reply_text, source=source, context=reply_context, mention_sender=False, mention_user_ids=[])
                     for event in ingress_decision.get('audit_events') or []:
                         if isinstance(event, dict) and isinstance(event.get('event_type'), str) and isinstance(event.get('payload'), dict):
@@ -1046,17 +1111,6 @@ async def _adapter_webhook(request: Request):
                     return JSONResponse({'accepted': True, 'handled': True, 'reason': 'admitted_message_ingress_router'})
             except Exception as exc:
                 audit('admitted_message_ingress_router_failed', {'group_id': tm_ctx['group_id'], 'user_id': tm_ctx['user_id'], 'error': str(exc)[:300]})
-            if str(user_id or '') != str(self_id or ''):
-                try:
-                    group_context_message_id = str(QQ_ADAPTER_RUNTIME.inbound_delivery_projection(envelope).get('quote_message_id') or envelope.get('message_id', '') or '')
-                    plugin_runtime().dispatch_configured_admitted_message_observers('observed-group-message', {
-                        'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': group_context_message_id,
-                        'raw_text': str(raw_text or ''), 'message_segments': list(message_segments or []), 'self_id': str(self_id or ''),
-                        'sender_card': str(sender_card or ''), 'display_name': str(display_name or ''), 'nickname': str(nickname or ''),
-                        'media': dict(media or {}),
-                    })
-                except Exception as exc:
-                    audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
         return JSONResponse({'accepted': True, 'ignored': True, 'reason': 'non_at_tick_owned'})
     body_debug_skip_rate_limit = bool(body.get('debug_skip_rate_limit', False))
     header_debug = str(request.headers.get('X-AlyxInteractionRuntime-Debug', '') or '').lower() == 'true'
@@ -1085,6 +1139,7 @@ async def _adapter_webhook(request: Request):
         sender_role=str(sender_role or ''),
         ingress_started_at=ingress_started_at,
         reply_to_bot_mention=bool(reply_to_bot_mention),
+        ingress_event_id=inbound_reservation_id,
     )
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
     # test/debug calls synchronous, but decouple real adapter ingress from the

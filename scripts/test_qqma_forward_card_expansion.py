@@ -130,7 +130,7 @@ def test_recent_context_rows_carry_expanded_forward(monkeypatch) -> None:
         ],
     })
     joined = '\n'.join(lines)
-    assert joined.startswith('【未读群聊消息】')
+    assert joined.startswith('【未读消息】')
     assert '第一条内容' in joined
     assert '[合并转发聊天记录卡片' not in joined
 

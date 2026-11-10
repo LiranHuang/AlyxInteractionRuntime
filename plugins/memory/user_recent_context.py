@@ -170,7 +170,7 @@ def record_user_recent_context(
         item.update(_identity_fields(user_name=user_name, nickname=nickname, display_name=display_name, sender_card=sender_card))
     if instruction_interaction:
         item['instruction_interaction'] = True
-    if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')):
+    if entries and all(str(entries[-1].get(k, '')) == str(item.get(k, '')) for k in ('user_id', 'scope', 'group_id', 'role', 'text')) and (upgrade_only or (mid and _normalize_message_id(entries[-1].get('message_id')) == mid)):
         if upgrade_only and (not mid or _normalize_message_id(entries[-1].get('message_id')) != mid):
             return False
         changed = False

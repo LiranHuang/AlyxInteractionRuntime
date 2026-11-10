@@ -619,7 +619,7 @@ def _render_entry(entry: dict[str, Any], *, include_user_id: bool, include_group
     text = str(entry.get('text') or '')
     meta = '; '.join(item for item in (
         f'role={role}',
-        f'user_id={uid}' if include_user_id and uid else '',
+        f'uid={uid}' if include_user_id and uid else '',
         f'user_name={_display_user_name(entry)}' if _display_user_name(entry) else '',
         f'group_id={gid}' if include_group_id and gid else '',
         f'message_id={mid}' if mid else '',

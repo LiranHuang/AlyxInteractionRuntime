@@ -359,12 +359,21 @@ def test_prior_pending_does_not_lose_next_batch(tmp_path: Path) -> None:
 
 
 def test_direct_unread_keeps_message_id() -> None:
-    from plugins.interaction_trigger.plugin import _tick_batch_prompt_lines
-    payload = {'task_type': 'chat', 'current_user_message': 'hello', 'current_speaker': {'user_id': '1001', 'group_id': '123'}, 'group': {'group_id': '123'}, 'message_id': '9', 'reply_delivery': {'direct_bot_mention': True}}
-    recent = {'entries': [{'message_id': '-12', 'user_id': '1002', 'username': 'other', 'text': 'earlier'}, {'message_id': '9', 'user_id': '1001', 'text': 'hello'}]}
-    with patch.object(scheduler, 'recent_unread_context_for_message', return_value=recent), patch.object(scheduler, 'fill_member_names'):
-        lines = _tick_batch_prompt_lines(payload)
-    assert lines == ['【未读群聊消息】', '- message_id=-12; uid=1002; username=other; text=earlier']
+    from alyx_interaction_runtime.app.air_model_request import build_model_request
+    payload = {
+        'task_type': 'chat', 'current_user_message': 'hello',
+        'current_speaker': {'user_id': '1001', 'group_id': '123', 'message_id': '9'},
+        'group': {'group_id': '123'}, 'message_id': '9',
+        'reply_delivery': {'direct_bot_mention': True},
+        'group_recent_context': {'group_id': '123', 'entries': [
+            {'message_id': '-12', 'user_id': '1002', 'username': 'other', 'role': 'user', 'text': 'earlier'},
+            {'message_id': '9', 'user_id': '1001', 'role': 'user', 'text': 'hello'},
+        ]},
+    }
+    text = build_model_request(payload)['content'][0]['text']
+    assert '【未读消息】' in text and 'gid=123' in text
+    assert '- message_id=-12; uid=1002; username=other; role=user; text_json="earlier"' in text
+    assert text.count('hello') == 1
 
 
 def test_group_direct_mention_has_no_memory_evidence_contract_private_retains_it() -> None:
@@ -450,11 +459,11 @@ def test_tick_adapter_contract_accepts_batch_ids() -> None:
     assert captured['batch_message_ids'] == ['9001', '9002']
 
 
-def test_main_capture_hook_runs_only_after_non_at_local_dispatch() -> None:
+def test_main_capture_hook_runs_before_non_at_local_dispatch() -> None:
     source = (ROOT / 'app' / 'main.py').read_text(encoding='utf-8')
     observer = "dispatch_configured_admitted_message_observers('observed-group-message'"
     assert source.index('session_control = handle_qqma_session_control(') < source.index(observer)
-    assert source.index('resolve_configured_admitted_message_ingress_router(tm_ctx)') < source.index(observer)
+    assert source.index(observer) < source.index('resolve_configured_admitted_message_ingress_router(tm_ctx)')
     assert "if str(user_id or '') != str(self_id or ''):" in source
 
 

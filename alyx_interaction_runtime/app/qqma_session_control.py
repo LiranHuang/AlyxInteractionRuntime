@@ -31,6 +31,10 @@ RESET_ALIASES = {
     '重置我的私聊上下文': 'private',
 }
 STATUS_ALIASES = frozenset({'查看系统状态'})
+NATIVE_UNREAD_REPLIES = {
+    '/status': '系统状态：动态信息 [redacted]',
+    '/new': '已轮换会话：旧 [redacted]，新 [redacted]',
+}
 
 
 def _log(event_type: str, payload: dict[str, Any]) -> None:
@@ -303,7 +307,7 @@ def handle_qqma_session_control(
     content: str,
     message_id: str,
     transport: str,
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     """Handle native QQMA control input before ordinary model routing.
 
     This is the single framework boundary for command grammar and the opaque
@@ -352,7 +356,13 @@ def handle_qqma_session_control(
         if reserved_input:
             control_reservations.clear_matching(content, **reservation_identity)
             control_reservations.clear_matching(content, **legacy_reservation_identity)
-        return {'outcome': 'handled', 'reply': reply, 'reason': reason}
+        result = {'outcome': 'handled', 'reply': reply, 'reason': reason}
+        # Only exact native commands receive a source-generated, fixed projection.
+        # In particular, the command parser accepts arguments and @ suffixes, but
+        # those inputs are never safe to project. No reply text is parsed here.
+        if content in NATIVE_UNREAD_REPLIES and reason == content[1:]:
+            result['unread_projection'] = {'command': content, 'reply': NATIVE_UNREAD_REPLIES[content]}
+        return result
 
     if handled:
         return {'outcome': 'failed', 'error': 'session_control_unavailable'}

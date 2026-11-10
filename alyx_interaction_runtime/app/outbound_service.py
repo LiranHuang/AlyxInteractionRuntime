@@ -9,11 +9,12 @@ import re
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from app.adapter_runtime import active_qq_adapter_runtime
-from alyx_interaction_runtime.app.audit_logger import audit, preview_text, safe_group_id, safe_user_id
+from alyx_interaction_runtime.app.audit_logger import audit, preview_text as _audit_preview_text, safe_group_id, safe_user_id
 from alyx_interaction_runtime.app.config_service import get_bot_identity, get_state_root, group_message_access_decision, private_message_access_decision
 from alyx_interaction_runtime.app.qqbot_transport import message_transport, qqbot_reply_to_id
 from alyx_interaction_runtime.app.qq_at_mentions import QQ_AT_RE
@@ -36,6 +37,12 @@ OUTBOUND_DIRECTIVE_RE = re.compile(r'^\s*(MEDIA|AUDIO|VIDEO|FILE)\s*:\s*(.+?)\s*
 OUTBOUND_DIRECTIVE_KINDS = {'MEDIA': 'image', 'AUDIO': 'audio', 'VIDEO': 'video', 'FILE': 'file'}
 WINDOWS_DRIVE_PATH_RE = re.compile(r'^(?P<drive>[A-Za-z]):[\\/](?P<rest>.*)$')
 PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS = ('密码', 'token', 'auth-profile', 'cookie', '密钥', 'apikey', 'api key', '登录码', '登录凭据', '2fa', '私钥')
+
+
+def preview_text(text: Any, max_len: int = 120) -> str:
+    if any(marker.lower() in str(text or '').lower() for marker in PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS):
+        return '[REDACTED]'
+    return _audit_preview_text(text, max_len)
 
 
 def emit_plugin_event(event_type: str, payload: dict[str, Any]):
@@ -1001,7 +1008,15 @@ def _plugin_event_metadata(context: dict[str, Any] | None) -> dict[str, Any]:
 
 def _emit_group_outbound_delivery(group_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
     gid = str(group_id or '').strip()
-    clean = ' '.join(str(text or '').split()).strip()
+    ctx = context or {}
+    if str(source or '').startswith('qqma_session_control_'):
+        projection = ctx.get('native_control_projection')
+        if not isinstance(projection, dict) or projection.get('command') not in {'/status', '/new'}:
+            return
+        from alyx_interaction_runtime.app.qqma_session_control import NATIVE_UNREAD_REPLIES
+        clean = NATIVE_UNREAD_REPLIES[projection['command']]
+    else:
+        clean = ' '.join(str(text or '').split()).strip()
     if not gid or not clean:
         return
     ctx = context or {}
@@ -1012,9 +1027,13 @@ def _emit_group_outbound_delivery(group_id: str, text: str, *, body: dict[str, A
         audit('group_memory_outbound_write_skipped_no_bot_id', source=str(source or ''), group_id=safe_group_id(gid), message_preview=preview_text(clean, 120))
         return
     try:
+        outbound_mid = _outbound_message_id(body)
+        # No durable per-send attempt id exists yet, so a synthetic key derived
+        # from the reply text would silently drop genuinely repeated replies.
+        delivery_id = uuid.uuid4().hex
         event_payload = {
             'scene': 'group', 'group_id': gid, 'user_id': bot_user_id, 'text': clean,
-            'message_id': _outbound_message_id(body), 'display_name': bot_name,
+            'message_id': outbound_mid, 'delivery_id': delivery_id, 'display_name': bot_name,
             'sender_card': bot_name, 'nickname': bot_name, 'source': str(source or ''),
         }
         plugin_metadata = _plugin_event_metadata(ctx)
@@ -1028,17 +1047,50 @@ def _emit_group_outbound_delivery(group_id: str, text: str, *, body: dict[str, A
 
 def _record_private_outbound_delivery(user_id: str, text: str, *, body: dict[str, Any], source: str, context: dict[str, Any] | None) -> None:
     uid = str(user_id or '').strip()
-    clean = ' '.join(str(text or '').split()).strip()
+    ctx = context or {}
+    if str(source or '').startswith('qqma_session_control_'):
+        projection = ctx.get('native_control_projection')
+        if not isinstance(projection, dict) or projection.get('command') not in {'/status', '/new'}:
+            return
+        from alyx_interaction_runtime.app.qqma_session_control import NATIVE_UNREAD_REPLIES
+        clean = NATIVE_UNREAD_REPLIES[projection['command']]
+    else:
+        clean = ' '.join(str(text or '').split()).strip()
     if not uid or not clean:
         return
     lowered = clean.lower()
     if any(marker.lower() in lowered for marker in PRIVATE_OUTBOUND_CONTEXT_SENSITIVE_MARKERS):
-        audit('private_outbound_context_write_skipped_sensitive', source=str(source or ''), user_id=safe_user_id(uid), message_preview=preview_text(clean, 120))
+        audit('private_outbound_context_write_skipped_sensitive', source=str(source or ''), user_id=safe_user_id(uid))
         return
     ctx = context or {}
     message_id = _outbound_message_id(body)
     try:
-        append_turn(uid, '', 'assistant', clean)
+        if ctx.get('private_instruction_reply') is True:
+            if str(source or '').startswith('qqma_session_control_'):
+                account_id = str(ctx.get('native_control_account_id') or '').strip()
+                if not account_id:
+                    raise ValueError('native control account unavailable')
+            else:
+                account_id = str(ctx.get('private_instruction_account_id') or '').strip()
+                if not account_id:
+                    raise ValueError('private instruction account unavailable')
+            from alyx_interaction_runtime.app.state import append_private_outbound_once
+
+            if message_id:
+                # A real adapter delivery id makes the append idempotent, so a
+                # retried bookkeeping step cannot duplicate the assistant row.
+                recorded = append_private_outbound_once(
+                    account_id, uid, f'message:{message_id}', clean,
+                    message_id=message_id, instruction_interaction=True,
+                )
+                audit('private_instruction_outbound_recorded', source=str(source or ''), user_id=safe_user_id(uid),
+                      duplicate=bool(recorded.get('duplicate')), message_id=message_id)
+            else:
+                append_turn(uid, '', 'assistant', clean, instruction_interaction=True, account_id=account_id,
+                            message_id=None)
+                audit('private_instruction_outbound_unkeyed', source=str(source or ''), user_id=safe_user_id(uid))
+        else:
+            append_turn(uid, '', 'assistant', clean)
     except Exception as exc:
         audit('private_conversation_outbound_write_failed', source=str(source or ''), user_id=safe_user_id(uid), error_type=exc.__class__.__name__, message_preview=preview_text(clean, 120))
     try:
@@ -1417,14 +1469,17 @@ def send_private_segments(user_id: str, segments: list[dict[str, Any]], *, sourc
         temp_payload['transport'] = transport_name
         temp_payload['delivery_route'] = 'temporary_private'
         temp_payload['direct_private_failed_requires_friend'] = True
+        if temp_res.get('skipped'):
+            temp_payload['skipped'] = True
         temp_ok = bool(temp_payload.get('success'))
         audit('outbound_temporary_private_segments_result' if temp_ok else 'outbound_temporary_private_segments_failed', **temp_payload)
         if temp_ok:
-            _record_private_outbound_delivery(user_id, _segments_text(normalized), body=temp_body, source=source, context=context)
+            if temp_payload.get('delivery_status') == 'success' and not temp_payload.get('delivery_status_unknown') and not temp_res.get('skipped'):
+                _record_private_outbound_delivery(user_id, _segments_text(normalized), body=temp_body, source=source, context=context)
             return temp_payload
         temp_payload['direct_private_failure'] = payload
         return temp_payload
-    if ok:
+    if ok and payload.get('delivery_status') == 'success' and not payload.get('delivery_status_unknown') and not res.get('skipped'):
         _record_private_outbound_delivery(user_id, _segments_text(normalized), body=body, source=source, context=context)
     return payload
 
@@ -1676,11 +1731,14 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(group_id or ''), True, prepared, context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
+    if res.get('skipped'):
+        payload['skipped'] = True
     ok = bool(payload.get('success'))
     audit(('outbound_segments_send_result' if use_segments else 'outbound_send_result') if ok else 'outbound_send_failed', **payload)
     if ok:
         _dedupe_mark_sent(str(group_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=True)
-        _emit_group_outbound_delivery(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
+        if payload.get('delivery_status') == 'success' and not payload.get('delivery_status_unknown') and not res.get('skipped') and not (str(source).startswith('qqma_session_control_') and (context or {}).get('defer_native_control_recording') is True):
+            _emit_group_outbound_delivery(group_id, _segments_text(segments) if use_segments else prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(group_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=True)
     return payload
@@ -1717,6 +1775,8 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
     payload = _normalize_delivery_payload(_result_payload(source, bool(res.get('ok')), body, status_code, str(user_id or ''), False, prepared, context=context, transport=transport_name, outbound_elapsed_ms=outbound_elapsed_ms, transport_duration_ms=int(res.get('duration_ms') or 0)))
+    if res.get('skipped'):
+        payload['skipped'] = True
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
     if not ok and transport_name != 'qqbot' and _private_send_requires_friend(payload):
@@ -1727,17 +1787,21 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
         temp_payload = _normalize_delivery_payload(_result_payload(source, bool(temp_res.get('ok')), temp_body, int(temp_res.get('status_code') or 0), str(user_id or ''), False, prepared, context=context, transport=transport_name, outbound_elapsed_ms=temp_elapsed_ms, transport_duration_ms=int(temp_res.get('duration_ms') or 0)))
         temp_payload['delivery_route'] = 'temporary_private'
         temp_payload['direct_private_failed_requires_friend'] = True
+        if temp_res.get('skipped'):
+            temp_payload['skipped'] = True
         temp_ok = bool(temp_payload.get('success'))
         audit('outbound_temporary_private_result' if temp_ok else 'outbound_temporary_private_failed', **temp_payload)
         if temp_ok:
             _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(temp_body), is_group=False)
-            _record_private_outbound_delivery(user_id, prepared, body=temp_body, source=source, context=context)
+            if temp_payload.get('delivery_status') == 'success' and not temp_payload.get('delivery_status_unknown') and not temp_res.get('skipped') and not (str(source).startswith('qqma_session_control_') and (context or {}).get('defer_native_control_recording') is True):
+                _record_private_outbound_delivery(user_id, prepared, body=temp_body, source=source, context=context)
             return temp_payload
         temp_payload['direct_private_failure'] = payload
         payload = temp_payload
     if ok:
         _dedupe_mark_sent(str(user_id or ''), str(source or ''), dedupe_prepared, ttl_seconds=dedupe_ttl_seconds, message_id=_outbound_message_id(body), is_group=False)
-        _record_private_outbound_delivery(user_id, prepared, body=body, source=source, context=context)
+        if payload.get('delivery_status') == 'success' and not payload.get('delivery_status_unknown') and not res.get('skipped') and not (str(source).startswith('qqma_session_control_') and (context or {}).get('defer_native_control_recording') is True):
+            _record_private_outbound_delivery(user_id, prepared, body=body, source=source, context=context)
     else:
         payload = _finalize_dedupe_after_failed_send(payload, str(user_id or ''), str(source or ''), dedupe_prepared, key, ttl_seconds=dedupe_ttl_seconds, is_group=False)
     return payload
@@ -1783,7 +1847,7 @@ def send_group_segments(group_id: str, segments: list[dict[str, Any]], *, source
         )
     ok = bool(payload.get('success'))
     audit('outbound_send_result' if ok else 'outbound_send_failed', **payload)
-    if ok:
+    if ok and payload.get('delivery_status') == 'success' and not payload.get('delivery_status_unknown') and not res.get('skipped'):
         _emit_group_outbound_delivery(group_id, _segments_text(segments), body=body, source=source, context=context)
     return payload
 

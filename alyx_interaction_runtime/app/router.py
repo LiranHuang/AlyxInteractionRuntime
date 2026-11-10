@@ -22,7 +22,7 @@ from alyx_interaction_runtime.app.model_backend import generate_reply as generat
 from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT as QQMA_IMAGE_TOOL_SOURCE_LIMIT
 from alyx_interaction_runtime.app.audit_logger import audit as plugin_audit
 from alyx_interaction_runtime.app.state import (append_turn, check_rate_limit, get_recent,
-    mark_private_instruction_turn, private_unread_instruction_turns, consume_private_instruction_turns)
+    mark_private_instruction_turn, reserve_private_instruction_turns, finish_private_instruction_reservation)
 from alyx_interaction_runtime.app.reply_normalizer import final_outbound_text_guard
 from alyx_interaction_runtime.app.message_ids import prompt_message_id
 from alyx_interaction_runtime.app.plugin_dispatch import (
@@ -565,9 +565,11 @@ def _append_conversation_turn(
     sender_card: str | None = '',
     nickname: str | None = '',
     instruction_interaction: bool = False,
+    account_id: str | None = None,
+    entry_id: str | None = None,
 ) -> None:
-    if instruction_interaction:
-        append_turn(user_id, group_id, role, text, instruction_interaction=True)
+    if instruction_interaction or account_id or message_id or alyx_message_id or entry_id:
+        append_turn(user_id, group_id, role, text, instruction_interaction=instruction_interaction, account_id=account_id, message_id=prompt_message_id(alyx_message_id) or prompt_message_id(message_id) or None, entry_id=entry_id)
     else:
         append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(alyx_message_id) or prompt_message_id(message_id)
@@ -598,6 +600,8 @@ def _record_plugin_instruction_interaction(
     display_name: str = '',
     sender_card: str = '',
     nickname: str = '',
+    account_id: str | None = None,
+    entry_id: str | None = None,
 ) -> bool:
     """Ask the sole L1 owner to upgrade an already-recorded command turn."""
     if not isinstance(skill_reply, dict):
@@ -605,7 +609,9 @@ def _record_plugin_instruction_interaction(
     if skill_reply.get('qqma_unread_instruction_interaction') is not True:
         return False
     if not str(group_id or '').strip():
-        mark_private_instruction_turn(user_id, user_text)
+        if account_id and not (message_id or entry_id):
+            return False
+        mark_private_instruction_turn(user_id, user_text, account_id=account_id, message_id=message_id or None, entry_id=entry_id or None)
     try:
         return shared_dispatch_configured_admitted_message_action('router-instruction-interaction', {
             'user_id': user_id,
@@ -1395,7 +1401,7 @@ def _append_forward_records_context(content: str, raw_text: str, message_segment
     forward_image_segments = snowluma_forward_records.image_segments_from_forward_results(results, limit=FORWARD_RECORD_IMAGE_SOURCE_LIMIT)
     return next_content, next_raw_text, forward_text, forward_image_segments
 
-def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'snowluma', reply_to_bot_mention: bool = False, account_id: str = '') -> tuple[str, list[dict]]:
+def handle_message(scene: str, user_id: str | None, group_id: str | None, content: str, message_id: str = '', debug_backend: str = '', debug_sync: bool = False, debug_skip_cache: bool = False, display_name: str = '', raw_text: str = '', media: dict | None = None, message_segments: list[dict] | None = None, timestamp: str = '', debug_force_persistent_fail: bool = False, debug_skip_rate_limit: bool = False, dry_run: bool = False, sender_card: str = '', nickname: str = '', sender_title: str = '', sender_role: str = '', raw_message_id: str = '', ingress_started_at: float = 0.0, trusted_identity: bool = False, transport: str = 'snowluma', reply_to_bot_mention: bool = False, account_id: str = '', ingress_event_id: str = '') -> tuple[str, list[dict]]:
     audit_events: list[dict] = []
     inbound_transport = str(transport or 'snowluma').strip().lower()
     if inbound_transport not in {'snowluma', 'qqbot'}:
@@ -1578,7 +1584,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'qqma_turn_policy_rate_limit_exempt', 'payload': {'group_id': str(group_id or ''), 'user_id': str(user_id or '')}})
 
     recent = get_recent(user_id, group_id, limit=3)
-    private_instruction_context = private_unread_instruction_turns(user_id) if scene == 'private' else []
+    private_instruction_context = []
     user_context_text = _text_with_non_bot_at_mentions(str(raw_text or content or ''), message_segments, bot_self_id) or str(content or '')
     group_member_identity = _read_group_member_identity_for_prompt(
         scene=scene, group_id=group_id, user_id=user_id, audit_events=audit_events,
@@ -1600,6 +1606,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         user_context_text,
         message_id=str(message_id or ''),
         alyx_message_id=str(raw_message_id or ''),
+        account_id=str(account_id or '') or None,
+        entry_id=str(ingress_event_id or '') or None,
         display_name=recent_identity['display_name'],
         sender_card=recent_identity['sender_card'],
         nickname=recent_identity['nickname'],
@@ -1669,14 +1677,26 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'pre_qqma_terminal_command_handled', 'payload': {'phase': 'late'}})
         _append_conversation_turn(user_id, group_id, 'assistant', terminal_reply)
         return terminal_reply, audit_events
+    if scene == 'group' and not dry_run:
+        plugin_runtime().dispatch_configured_admitted_message_observers('observed-conversation-message', {
+            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
+            'message_id': _current_inbound_qq_message_id(message_id, raw_message_id),
+            'ingress_event_id': str(ingress_event_id or ''),
+            'raw_text': str(raw_text or content or ''), 'message_segments': list(message_segments or []),
+            'self_id': str(bot_self_id or ''), 'media': dict(media or {}), 'nickname': nickname,
+        })
     skill_reply = _route_plugins(content, {'recent': recent, 'scene': scene, 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'bot_self_id': bot_self_id, 'display_name': display_name, 'sender_card': sender_card, 'nickname': nickname, 'sender_title': sender_title, 'sender_role': sender_role, 'raw_text': raw_text, 'media': media or {}, 'message_segments': message_segments or [], 'message_id': message_id, 'timestamp': timestamp, 'content': content, 'dry_run': dry_run, 'transport': inbound_transport, 'identity_trusted': bool(trusted_identity)})
     if isinstance(skill_reply, dict) and skill_reply.get('handled'):
+        if scene == 'group':
+            audit_events.append({'event_type': 'group_instruction_reply', 'payload': {}})
         reply_text = str(skill_reply.get('reply') or '')
         _record_plugin_instruction_interaction(
             skill_reply,
             user_id=user_id,
             group_id=group_id,
             user_text=user_context_text,
+            account_id=str(account_id or '') or None,
+            entry_id=str(ingress_event_id or '') or None,
             message_id=prompt_message_id(str(raw_message_id or '')) or prompt_message_id(str(message_id or '')),
             display_name=recent_identity['display_name'],
             sender_card=recent_identity['sender_card'],
@@ -1686,7 +1706,9 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         reply_delivery = skill_reply.get('reply_delivery') if isinstance(skill_reply.get('reply_delivery'), dict) else {}
         if reply_delivery:
             audit_events.append({'event_type': 'skill_reply_delivery', 'payload': reply_delivery})
-        if reply_text:
+        if scene == 'private' and instruction_reply:
+            audit_events.append({'event_type': 'private_instruction_reply', 'payload': {}})
+        if reply_text and scene != 'private':
             _append_conversation_turn(user_id, group_id, 'assistant', reply_text, instruction_interaction=instruction_reply)
         _append_post_primary_delivery_receipt(
             audit_events,
@@ -1729,13 +1751,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         return post_plugin_terminal['reply'], audit_events
 
 
-    if scene == 'group' and not dry_run:
-        plugin_runtime().dispatch_configured_admitted_message_observers('observed-conversation-message', {
-            'group_id': str(group_id or ''), 'user_id': str(user_id or ''),
-            'message_id': _current_inbound_qq_message_id(message_id, raw_message_id),
-            'raw_text': str(raw_text or content or ''), 'message_segments': list(message_segments or []),
-            'self_id': str(bot_self_id or ''), 'media': dict(media or {}),
-        })
     _append_ingress_perf(audit_events, stage='qqma_local_routes_done', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id)
     async_enabled, task_type, conversation_id, cache_hit = should_async(scene, content, user_id, group_id, skip_cache=debug_skip_cache)
     quota_checked = False
@@ -1791,6 +1806,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if debug_skip_cache:
             audit_events.append({'event_type': 'cache_bypassed_for_debug', 'payload': {'message_id': message_id}})
     acquired_sync_lock = False
+    direct_reservation_id = ''
+    direct_admission_id = ''
+    direct_entry_id = ''
+    private_admission_id = ''
+    private_entry_id = ''
     audit_events.append({'event_type': 'before_any_chat_route', 'payload': {'content': str(content or '')[:160], 'reason': 'pre_persistent_dispatch', 'about_to_route_chat': True, 'task_type': task_type}})
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_wait_start', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     if not try_acquire(conversation_id):
@@ -1799,6 +1819,12 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
     acquired_sync_lock = True
     _append_ingress_perf(audit_events, stage='qqma_sync_lock_acquired', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, conversation_id=conversation_id)
     try:
+        # Reserve before building the prompt; durable admission settles the exact snapshot.
+        if scene == 'private' and not dry_run:
+            if not uses_air_task_runtime():
+                raise RuntimeError('private unread requires AIR task runtime')
+            private_admission_id = 'private-' + uuid.uuid4().hex
+            private_instruction_context = reserve_private_instruction_turns(str(account_id or ''), str(user_id or ''), private_admission_id)
         if scene == 'group' and not (direct_turn and direct_turn['bypass_entitlement']):
             quota_allowed, quota_reply, _quota_info = _handle_group_turn_entitlement(
                 group_id, user_id, content, message_id, audit_events,
@@ -1846,6 +1872,22 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                     'message_id': inbound_qq_message_id,
                 }] if inbound_qq_message_id else []),
             }
+        if scene == 'group' and has_bot_mention and not dry_run:
+            from plugins.interaction_trigger.runtime import recent_unread_context_for_message
+            reserved = recent_unread_context_for_message(
+                group_id=str(group_id or ''), message_id=str(payload.get('message_id') or message_id or ''),
+                ingress_event_id=str(ingress_event_id or ''),
+                account_id=str(account_id or ''),
+            )
+            if reserved:
+                direct_reservation_id = str(payload.get('message_id') or message_id or '')
+                direct_admission_id = str(reserved.pop('_air_admission_id', '') or '')
+                direct_entry_id = str(reserved.pop('_air_current_entry_id', '') or '')
+                if not direct_admission_id or not direct_entry_id:
+                    raise RuntimeError('direct admission identity missing')
+                payload['_air_admission_id'] = direct_admission_id
+                payload['current_speaker']['entry_id'] = direct_entry_id
+                payload['group_recent_context'] = reserved
         payload, payload_context = _build_qqma_prompt_payload(
             base_payload=payload,
             task_type=task_type,
@@ -1911,6 +1953,11 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             payload['turn_prompt_context'] = qqma_delivery_state.get('prompt_context', {})
             payload['delivery_effect'] = qqma_delivery_state.get('delivery_effect')
         _append_ingress_perf(audit_events, stage='qqma_attachments_ready', ingress_started_at=ingress_started_at, message_id=message_id, scene=scene, user_id=user_id, group_id=group_id, image_source_count=len(image_tool_sources))
+        if direct_reservation_id:
+            from alyx_interaction_runtime.app.air_model_request import message_text_for_payload
+            if payload.get('group_recent_context') != reserved:
+                raise RuntimeError('reserved unread projection changed')
+            message_text_for_payload(payload)
         if dry_run:
             audit_events.append({'event_type': 'persistent_dispatch_dry_run_skipped', 'payload': {'task_type': str(payload.get('task_type', '') or ''), 'user_id': str(user_id or ''), 'group_id': str(group_id or ''), 'message_id': str(message_id or '')}})
             return '__NO_REPLY__', audit_events
@@ -1925,6 +1972,8 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
             session_state = get_air_task_runtime().resolve_conversation(str(account_id or ''), conversation_id)
             payload['message_id'] = str(payload.get('message_id') or message_id or raw_message_id or trace_id)
             payload['_air_session_id'] = str(session_state['session_id'])
+            if private_admission_id:
+                payload['_air_admission_id'] = private_admission_id
             model_override = str(session_state.get('model_override') or '').strip()
             if model_override:
                 payload['model'] = model_override
@@ -1946,8 +1995,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         if bool(result.get('reply_suppressed', False)):
             reply = '__NO_REPLY__'
             suppressed_event = 'air_task_queued' if str(result.get('reason') or '') == 'air_task_pending' else 'model_reply_deferred'
-            if str(result.get('reason') or '') == 'air_task_pending' and private_instruction_context:
-                consume_private_instruction_turns(user_id, [row['id'] for row in private_instruction_context])
             audit_events.append({'event_type': suppressed_event, 'payload': {
                 'message_id': str(message_id or ''),
                 'session_key': str(result.get('session_key') or ''),
@@ -1955,18 +2002,6 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
                 'task_id': str(result.get('task_id') or ''),
                 'reason': str(result.get('reason', '') or ''),
             }})
-            if (
-                str(result.get('reason') or '') == 'air_task_pending'
-                and scene == 'group'
-                and bool((payload.get('reply_delivery') or {}).get('direct_bot_mention'))
-            ):
-                from plugins.interaction_trigger.runtime import consume_recent_unread_through_message
-
-                consumed = consume_recent_unread_through_message(
-                    group_id=str(group_id or ''),
-                    message_id=str(payload.get('message_id') or message_id or ''),
-                )
-                audit_events.append({'event_type': 'direct_turn_recent_unread_consumed', 'payload': consumed})
             audit_events.append({'event_type': 'backend_used', 'payload': {'backend_used': result.get('backend_used', ''), 'fallback_used': bool(result.get('fallback_used', False)), 'reply_suppressed': True, 'debug_backend': debug_backend or 'persistent'}})
             return reply, audit_events
         return finalize_model_result(
@@ -1979,5 +2014,16 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         audit_events.append({'event_type': 'persistent_dispatch_failed', 'payload': {'content': content, 'exception_type': exc.__class__.__name__, 'error_preview': str(exc)[:500]}})
         return 'NO_REPLY', audit_events
     finally:
+        if private_admission_id:
+            try:
+                finish_private_instruction_reservation(str(account_id or ''), str(user_id or ''), private_admission_id)
+            except Exception as exc:
+                audit_events.append({'event_type': 'private_unread_recovery_deferred', 'payload': {'exception_type': exc.__class__.__name__}})
+        if direct_reservation_id and direct_admission_id:
+            from plugins.interaction_trigger.runtime import finish_direct_reservation
+            try:
+                finish_direct_reservation(group_id=str(group_id or ''), message_id=direct_reservation_id, admission_id=direct_admission_id, entry_id=direct_entry_id)
+            except Exception as exc:
+                audit_events.append({'event_type': 'direct_unread_recovery_deferred', 'payload': {'exception_type': exc.__class__.__name__}})
         if acquired_sync_lock:
             release(conversation_id)

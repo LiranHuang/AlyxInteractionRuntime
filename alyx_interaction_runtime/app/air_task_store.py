@@ -93,6 +93,10 @@ class AirTaskStore:
                  ON air_tasks(account, state, task_type, priority)'''
         )
         self.db.execute(
+            '''CREATE INDEX IF NOT EXISTS air_tasks_session_queue_idx
+                 ON air_tasks(account, session_id, state)'''
+        )
+        self.db.execute(
             '''CREATE INDEX IF NOT EXISTS air_tasks_delivery_owner_idx
                  ON air_tasks(account, state, delivery_state, delivery_owner, priority)'''
         )
@@ -100,6 +104,14 @@ class AirTaskStore:
             '''CREATE INDEX IF NOT EXISTS air_tasks_delivery_pending_idx
                  ON air_tasks(account, state, delivery_state, priority)'''
         )
+        # Admission tombstones and receipts are deliberately retained: deleting one
+        # would permit a delayed submit to cross a recovered/cancelled reservation.
+        self.db.execute('''CREATE TABLE IF NOT EXISTS air_task_admissions (
+            account TEXT NOT NULL, admission_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('open','cancelled','committed')),
+            task_id TEXT UNIQUE,
+            PRIMARY KEY(account, admission_id)
+        )''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS air_session_bindings (
             account TEXT NOT NULL, session_id TEXT NOT NULL, owner TEXT NOT NULL,
             backend_session_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL,
@@ -749,6 +761,68 @@ class AirTaskStore:
             raise RuntimeError('AIR message disappeared after publication')
         return status
 
+    def open_admission(self, account: str, admission_id: str) -> dict[str, Any]:
+        """Create once, never reopen a cancelled or committed admission."""
+        account = self._identifier(account, 'account')
+        admission_id = self._identifier(admission_id, 'admission')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.db.execute(
+                "INSERT OR IGNORE INTO air_task_admissions(account,admission_id,state) VALUES(?,?,'open')",
+                (account, admission_id),
+            )
+            row = self.db.execute(
+                'SELECT state,task_id FROM air_task_admissions WHERE account=? AND admission_id=?',
+                (account, admission_id),
+            ).fetchone()
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return {'state': row[0], 'task_id': row[1]}
+
+    def admission_task(self, account: str, admission_id: str) -> dict[str, Any] | None:
+        """Read a committed admission and its exact durable task as one snapshot."""
+        account = self._identifier(account, 'account')
+        admission_id = self._identifier(admission_id, 'admission')
+        row = self.db.execute(
+            '''SELECT a.state,a.task_id,t.account,t.payload FROM air_task_admissions AS a
+               LEFT JOIN air_tasks AS t ON t.task_id=a.task_id
+               WHERE a.account=? AND a.admission_id=?''', (account, admission_id),
+        ).fetchone()
+        if row is None or row[0] in ('open', 'cancelled'):
+            return None
+        if row[0] != 'committed' or not row[1] or row[2] != account or not row[3]:
+            raise RuntimeError('invalid committed admission task')
+        payload = json.loads(row[3])
+        if not isinstance(payload, dict):
+            raise RuntimeError('invalid committed admission payload')
+        return {'state': 'committed', 'task_id': row[1], 'payload': payload}
+
+    def cancel_admission(self, account: str, admission_id: str) -> dict[str, Any]:
+        """Fence late submits or return the receipt of the submit that won."""
+        account = self._identifier(account, 'account')
+        admission_id = self._identifier(admission_id, 'admission')
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.db.execute(
+                "INSERT OR IGNORE INTO air_task_admissions(account,admission_id,state) VALUES(?,?,'cancelled')",
+                (account, admission_id),
+            )
+            self.db.execute(
+                "UPDATE air_task_admissions SET state='cancelled' WHERE account=? AND admission_id=? AND state='open'",
+                (account, admission_id),
+            )
+            row = self.db.execute(
+                'SELECT state,task_id FROM air_task_admissions WHERE account=? AND admission_id=?',
+                (account, admission_id),
+            ).fetchone()
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return {'state': row[0], 'task_id': row[1]}
+
     def submit(
         self,
         task_id: str,
@@ -757,6 +831,8 @@ class AirTaskStore:
         payload: dict[str, Any],
         *,
         delivery_context: dict[str, Any] | None = None,
+        admission_id: str | None = None,
+        activate: bool = False,
     ) -> None:
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
@@ -767,8 +843,32 @@ class AirTaskStore:
             raise ValueError('invalid delivery context')
         encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         encoded_delivery = json.dumps(delivery_context or {}, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        admission_id = self._identifier(admission_id, 'admission') if admission_id is not None else None
         now_ms = self._now_ms()
-        with self.db:
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            if admission_id is not None:
+                admission = self.db.execute(
+                    'SELECT state,task_id FROM air_task_admissions WHERE account=? AND admission_id=?',
+                    (account, admission_id),
+                ).fetchone()
+                if admission is None or admission[0] == 'cancelled':
+                    raise TaskConflict('admission is not open')
+                if admission[0] == 'committed' and admission[1] != task_id:
+                    raise TaskConflict('admission identity collision')
+                owner = self.db.execute(
+                    'SELECT account,admission_id FROM air_task_admissions WHERE task_id=?', (task_id,),
+                ).fetchone()
+                if owner is not None and owner != (account, admission_id):
+                    raise TaskConflict('task admission collision')
+                # Do not attach a new reservation to an independently existing task.
+                existing_task = self.db.execute(
+                    'SELECT 1 FROM air_tasks WHERE task_id=?', (task_id,),
+                ).fetchone()
+                if admission[0] == 'open' and existing_task is not None:
+                    raise TaskConflict('task admission collision')
+                if admission[0] == 'committed' and existing_task is None:
+                    raise TaskConflict('committed admission task is missing')
             self.db.execute('''INSERT OR IGNORE INTO air_tasks(
                 task_id,account,session_id,payload,task_type,state,created_at_ms,updated_at_ms,
                 delivery_context,delivery_updated_at_ms,priority
@@ -782,6 +882,21 @@ class AirTaskStore:
             ).fetchone()
             if row != (account, session_id, encoded, encoded_delivery):
                 raise TaskConflict('task identity collision')
+            if activate:
+                task_state = self.db.execute('SELECT state FROM air_tasks WHERE task_id=?', (task_id,)).fetchone()
+                if task_state[0] not in ('staged', 'pending', 'claimed', 'completed'):
+                    raise TaskConflict('task binding mismatch')
+                if task_state[0] == 'staged':
+                    self.db.execute("UPDATE air_tasks SET state='pending',updated_at_ms=? WHERE task_id=?", (now_ms, task_id))
+            if admission_id is not None and admission[0] == 'open':
+                self.db.execute(
+                    "UPDATE air_task_admissions SET state='committed',task_id=? WHERE account=? AND admission_id=? AND state='open'",
+                    (task_id, account, admission_id),
+                )
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def activate(self, task_id: str, account: str, session_id: str) -> None:
         """Make a task claimable only after its AIR delivery route is durable."""
@@ -899,8 +1014,16 @@ class AirTaskStore:
             else:
                 row = self.db.execute(
                     """SELECT task_id,session_id,payload,backend_session_id,claim_epoch,claim_attempts
-                         FROM air_tasks WHERE account=? AND state='pending'"""
-                    + exclusion_sql + " ORDER BY priority,rowid LIMIT 1",
+                         FROM air_tasks AS candidate WHERE account=? AND state='pending'"""
+                    + exclusion_sql + """
+                          AND NOT EXISTS (
+                              SELECT 1 FROM air_tasks AS blocker
+                               WHERE blocker.account=candidate.account
+                                 AND blocker.session_id=candidate.session_id
+                                 AND (blocker.state='claimed'
+                                      OR (blocker.state IN ('staged','pending')
+                                          AND blocker.rowid<candidate.rowid))
+                          ) ORDER BY priority,rowid LIMIT 1""",
                     (account, *excluded),
                 ).fetchone()
                 if row:

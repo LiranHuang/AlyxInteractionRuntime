@@ -2,6 +2,8 @@ import sqlite3
 import tempfile
 import json
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,65 @@ import pytest
 from alyx_interaction_runtime.app.air_task_store import AirTaskStore, TaskConflict
 from alyx_interaction_runtime.app.air_model_request import MODEL_RESPONSE_CONTRACT
 from alyx_interaction_runtime.app.air_task_runtime import AirTaskRuntime
+
+
+def test_admission_persistence_fence_and_identity(tmp_path):
+    path = tmp_path / 'tasks.sqlite3'
+    runtime = AirTaskRuntime(path)
+    assert runtime.open_admission('a', 'one') == {'state': 'open', 'task_id': None}
+    assert runtime.open_admission('a', 'one')['state'] == 'open'
+    runtime.submit('task', 'a', 's', {'text': 'x'}, activate=False, admission_id='one')
+    runtime.close()
+    runtime = AirTaskRuntime(path)
+    assert runtime.recover_admission('a', 'one') == {'state': 'committed', 'task_id': 'task'}
+    assert runtime.status('task', 'a')['state'] == 'pending'
+    assert runtime.recover_admission('a', 'one')['state'] == 'committed'
+    runtime.submit('task', 'a', 's', {'text': 'x'}, activate=False, admission_id='one')
+    with pytest.raises(TaskConflict):
+        runtime.submit('task', 'a', 's', {'text': 'different'}, activate=False, admission_id='one')
+    with pytest.raises(TaskConflict):
+        runtime.submit('other', 'a', 's', {}, activate=False, admission_id='one')
+    assert runtime.recover_admission('a', 'late')['state'] == 'cancelled'
+    assert runtime.open_admission('a', 'late')['state'] == 'cancelled'
+    with pytest.raises(TaskConflict):
+        runtime.submit('late-task', 'a', 's', {}, activate=False, admission_id='late')
+    with pytest.raises(TaskConflict):
+        runtime.submit('missing', 'a', 's', {}, activate=False, admission_id='missing')
+    runtime.open_admission('a', 'two')
+    with pytest.raises(TaskConflict):
+        runtime.submit('task', 'a', 's', {'text': 'x'}, activate=False, admission_id='two')
+    assert runtime.cancel_admission('a', 'two')['state'] == 'cancelled'
+    assert runtime.status('late-task', 'a') is None
+    runtime.close()
+
+
+def test_admission_submit_cancel_race(tmp_path):
+    path = tmp_path / 'tasks.sqlite3'
+    first = AirTaskRuntime(path)
+    second = AirTaskRuntime(path)
+    for i in range(30):
+        admission = f'a{i}'
+        task = f't{i}'
+        first.open_admission('account', admission)
+        barrier = threading.Barrier(2)
+        def submit():
+            barrier.wait()
+            try:
+                first.submit(task, 'account', 'session', {}, activate=False, admission_id=admission)
+                return True
+            except TaskConflict:
+                return False
+        def cancel():
+            barrier.wait()
+            return second.cancel_admission('account', admission)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submitted = pool.submit(submit)
+            cancelled = pool.submit(cancel)
+            won, receipt = submitted.result(), cancelled.result()
+        assert receipt == ({'state': 'committed', 'task_id': task} if won else {'state': 'cancelled', 'task_id': None})
+        assert (first.status(task, 'account') is not None) == won
+    first.close()
+    second.close()
 
 
 def _model_response(reply: str) -> dict:

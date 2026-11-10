@@ -157,9 +157,9 @@ def main() -> None:
         assert '【稳定记忆】' not in rendered.split('【稳定记忆】', 1)[0], 'L1 should neutralize v2 stable-memory markers in recent text'
         assert '【长期记忆】' not in rendered.split('【长期记忆】', 1)[0], 'L1 should neutralize v2 long-term markers in recent text'
         assert '稳定记忆(历史发言)' in rendered, 'L1 should preserve marker meaning after neutralizing label syntax'
-        assert 'user_id=534612161' in rendered, 'group L1 prompt should keep the current speaker stable user_id when a readable name is shown'
+        assert 'uid=534612161' in rendered, 'group L1 prompt should keep the current speaker stable user_id when a readable name is shown'
         assert 'group_id=1072756612' not in rendered, 'L1 prompt should not repeat current group_id per message'
-        assert 'user_id=998877' in rendered, 'group recent prompt must still identify non-current mixed speakers'
+        assert 'uid=998877' in rendered, 'group recent prompt must still identify non-current mixed speakers'
         assert 'user_name=LeonNick' in rendered, 'L1 prompt should render the nickname-preferred readable user_name while preserving stable user_id'
 
         captured: dict[str, str] = {}

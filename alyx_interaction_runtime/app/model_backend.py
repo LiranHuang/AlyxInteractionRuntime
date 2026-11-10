@@ -64,7 +64,11 @@ def generate_reply(payload: dict, timeout_seconds: int) -> dict:
     if not isinstance(delivery_context, dict):
         return _air_failure('air_delivery_context_missing')
     try:
-        submission = get_air_task_runtime().submit_model_task(payload, delivery_context)
+        admission_id = str(payload.get('_air_admission_id') or '').strip()
+        if admission_id:
+            submission = get_air_task_runtime().submit_model_task(payload, delivery_context, admission_id=admission_id)
+        else:
+            submission = get_air_task_runtime().submit_model_task(payload, delivery_context)
     except Exception as exc:
         _log('air_task_submit_failed', {
             'task_type': task_type, 'error_type': exc.__class__.__name__,

@@ -185,6 +185,7 @@ class AdapterTurnRequest:
     sender_role: str
     ingress_started_at: float
     reply_to_bot_mention: bool = False
+    ingress_event_id: str = ''
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +238,7 @@ class AirTurnRuntime:
             trusted_identity=bool(metadata.get('identity_trusted', False)),
             transport=str(delivery_context.get('transport') or ''),
             reply_to_bot_mention=request.reply_to_bot_mention,
+            ingress_event_id=request.ingress_event_id,
             account_id=str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or ''),
         )
         deps.audit('perf_marker', {'stage': 'router_done', 'message_id': inbound_message_id, 'elapsed_ms': int((time.time() - request.ingress_started_at) * 1000), 'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id})
@@ -423,6 +425,13 @@ class AirTurnRuntime:
             return {'terminal': True, 'delivered': False, 'reason': 'dry_run', 'receipt': {}}
         reply_context = {'inbound_message_id': inbound_message_id, 'sender_user_id': request.user_id, 'display_name': request.display_name, 'sender_card': request.sender_card, 'nickname': request.nickname}
         reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
+        # Never trust inbound context to assert a router classification.
+        reply_context.pop('private_instruction_reply', None)
+        if request.scene == 'group' and any(isinstance(event, dict) and event.get('event_type') == 'group_instruction_reply' for event in audit_events):
+            reply_context['plugin_event_metadata'] = {'interaction_trigger': {'instruction_interaction': True}}
+        if request.scene == 'private' and delivery_source == 'router_reply' and any(isinstance(event, dict) and event.get('event_type') == 'private_instruction_reply' for event in audit_events):
+            reply_context['private_instruction_reply'] = True
+            reply_context['private_instruction_account_id'] = str(((envelope.get('account_ref') or {}) if isinstance(envelope.get('account_ref'), dict) else {}).get('account_id') or metadata.get('account_id') or metadata.get('native_account_id') or '')
         if quoted_message_id:
             reply_context['quote_message_id'] = quoted_message_id
         elif request.scene == 'group':

@@ -68,6 +68,17 @@ def test_group_outbound_reply_is_written_to_recent_context() -> None:
     }]
 
 
+def test_group_delivery_without_qq_id_has_unique_internal_identity(monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(outbound_service, 'emit_plugin_event', lambda _type, payload: events.append(payload))
+    monkeypatch.setattr(outbound_service, 'get_bot_identity', lambda: {'self_id': '2267236706', 'name': 'Alyx'})
+    for _ in range(2):
+        outbound_service._emit_group_outbound_delivery('111840729', '相同回复', body={}, source='test', context={})
+    assert len(events) == 2
+    assert all(not event['message_id'] and event['delivery_id'] for event in events)
+    assert events[0]['delivery_id'] != events[1]['delivery_id']
+
+
 def test_router_turn_dispatches_to_memory_plugin_with_original_role_split() -> None:
     recent_calls: list[dict] = []
     user_recent_calls: list[dict] = []
@@ -85,14 +96,13 @@ def test_router_turn_dispatches_to_memory_plugin_with_original_role_split() -> N
 
     memory = memory_plugin.MemoryPlugin(services=PluginServices())
 
-    def dispatch_memory_plugin(name, content, context):
-        assert name == 'memory'
-        result = memory.on_message(PluginContext.from_legacy(content, context))
-        return result.to_legacy()
+    def dispatch_memory_plugin(operation, payload):
+        assert operation == 'router-turn-context'
+        return memory.record_router_turn_context(payload)
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(Patch(router, 'append_turn', lambda user_id, group_id, role, text: conversation_calls.append({'user_id': user_id, 'group_id': group_id, 'role': role, 'text': text})))
-        stack.enter_context(Patch(router, '_route_named_plugin', dispatch_memory_plugin))
+        stack.enter_context(Patch(router, 'append_turn', lambda user_id, group_id, role, text, **_kwargs: conversation_calls.append({'user_id': user_id, 'group_id': group_id, 'role': role, 'text': text})))
+        stack.enter_context(Patch(router, 'shared_dispatch_configured_admitted_message_action', dispatch_memory_plugin))
         stack.enter_context(Patch(memory_plugin, 'record_user_recent_context', fake_user_recent))
         stack.enter_context(Patch(memory_plugin, 'record_group_recent_context', fake_group_recent))
         stack.enter_context(Patch(memory_plugin, 'append_user_memory', fake_user_memory))

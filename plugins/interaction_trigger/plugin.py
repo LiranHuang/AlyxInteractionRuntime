@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from typing import Any
 from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
-from alyx_interaction_runtime.app.snowluma_forward_records import expand_forward_card_text
 from alyx_interaction_runtime.app import snowluma_forward_records
 from plugins.interaction_trigger import runtime as proactive_runtime
 from plugins.interaction_trigger import image_context, image_sources
@@ -98,57 +97,6 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
         'reply_to_bot': bool(reply_hit), 'suppress_auto_reply': suppress_auto_reply,
         'needs_reply_lookup': bool(scene == 'group' and not triggered and any(isinstance(seg, dict) and seg.get('type') == 'reply' for seg in segments)),
     }
-
-
-def _tick_batch_prompt_lines(payload: dict[str, Any]) -> list[str]:
-    """Render the trigger-owned unread batch without depending on Memory."""
-    task_type = str(payload.get('task_type') or '').strip()
-    is_tick = task_type == 'group_proactive_topic'
-    delivery = payload.get('reply_delivery') if isinstance(payload.get('reply_delivery'), dict) else {}
-    is_direct_group_turn = bool(delivery.get('direct_bot_mention') is True)
-    if not is_tick and not is_direct_group_turn:
-        return []
-
-    group = payload.get('group') if isinstance(payload.get('group'), dict) else {}
-    speaker = payload.get('current_speaker') if isinstance(payload.get('current_speaker'), dict) else {}
-    group_id = str(group.get('group_id') or speaker.get('group_id') or payload.get('group_id') or '').strip()
-    current_message_id = str(payload.get('message_id') or speaker.get('message_id') or '').strip()
-    recent = (
-        payload.get('group_recent_context')
-        if is_tick and isinstance(payload.get('group_recent_context'), dict)
-        else proactive_runtime.recent_unread_context_for_message(
-            group_id=group_id,
-            message_id=current_message_id,
-        )
-        if is_direct_group_turn and group_id and current_message_id
-        else {}
-    )
-    entries = recent.get('entries') if isinstance(recent.get('entries'), list) else []
-    proactive_runtime.fill_member_names(group_id, entries)
-    rows: list[str] = []
-    for raw in entries[:10]:
-        if not isinstance(raw, dict):
-            continue
-        message_id = str(raw.get('message_id') or '').strip()
-        user_id = str(raw.get('user_id') or '').strip()
-        username = ' '.join(str(raw.get('username') or '').split())[:120]
-        # 合并转发卡片只有占位符，正文要展开进 text=，否则模型看不懂转了什么。
-        raw_text = str(raw.get('text') or '')
-        expanded = expand_forward_card_text(
-            raw_text,
-            forward_ids=raw.get('forward_ids') if isinstance(raw.get('forward_ids'), list) else None,
-        )
-        text = ' '.join(str(expanded or '').split())
-        text = text[:proactive_runtime.FORWARD_EXPANDED_TEXT_LIMIT if expanded != raw_text else proactive_runtime.TEXT_FIELD_LIMIT]
-        if not message_id or not user_id or not text:
-            continue
-        if not is_tick and message_id == current_message_id:
-            continue
-        identity = f'uid={user_id}; username={username}' if username else f'uid={user_id}'
-        rows.append(f'- message_id={message_id}; {identity}; text={text}')
-    if not rows or is_tick:
-        return []
-    return ['【未读群聊消息】', *rows]
 
 
 def _proactive_poke_decision(text: str, metadata: dict[str, Any] | None, turn: dict[str, Any] | None) -> dict[str, Any]:
@@ -256,6 +204,25 @@ class InteractionTriggerPlugin:
             ),
         )
 
+    def on_event(self, event: dict[str, Any]) -> PluginResult:
+        if event.get('event_type') != 'air.outbound_delivered.v1':
+            return PluginResult.pass_(plugin=self.name, reason='event_not_owned')
+        payload = event.get('payload') if isinstance(event.get('payload'), dict) else {}
+        metadata = payload.get('plugin_metadata') if isinstance(payload.get('plugin_metadata'), dict) else {}
+        trigger = metadata.get('interaction_trigger') if isinstance(metadata.get('interaction_trigger'), dict) else {}
+        group_id = str(payload.get('group_id') or '').strip()
+        text = str(payload.get('text') or '').strip()
+        if (payload.get('scene') != 'group' or trigger.get('instruction_interaction') is not True
+                or not self._scope_enabled(group_id) or not text or group_observation_contains_sensitive_text(text)):
+            return PluginResult.pass_(plugin=self.name, reason='not_group_instruction_delivery')
+        result = self.record_group_batch_message(
+            group_id=group_id, user_id=str(payload.get('user_id') or ''),
+            message_id=str(payload.get('message_id') or ''), text=text,
+            username=str(payload.get('nickname') or ''), role='assistant',
+            delivery_id=str(payload.get('delivery_id') or ''),
+        )
+        return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': bool(result.get('recorded'))}})
+
     def on_message(self, context: PluginContext) -> PluginResult:
         operation = str(context.extras.get('_alyx_internal_operation') or '').strip()
         if operation == GROUP_OBSERVATION_OPERATION:
@@ -296,7 +263,7 @@ class InteractionTriggerPlugin:
                     for fid in snowluma_forward_records.extract_forward_ids_from_text(text)
                     if fid not in forward_ids
                 )
-                result = self.record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=text, username=username, source_facts=sources, forward_ids=forward_ids)
+                result = self.record_group_batch_message(group_id=group_id, user_id=user_id, message_id=message_id, text=text, username=username, source_facts=sources, forward_ids=forward_ids, ingress_event_id=str(payload.get('ingress_event_id') or ''))
                 wrote = bool(isinstance(result, dict) and result.get('recorded'))
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'success', 'wrote': wrote}})
         if operation == IMAGE_CONTEXT_OPERATION:
@@ -349,9 +316,6 @@ class InteractionTriggerPlugin:
             # Reply-target routing is owned once by the AIR response contract;
             # this fragment used to restate it in every turn message.
             fragments = []
-            batch_lines = _tick_batch_prompt_lines(payload)
-            if batch_lines:
-                fragments.append({'slot': 'tick_batch_context', 'priority': 99, 'lines': batch_lines})
             return PluginResult.reply_('', plugin=self.name, payload={'decision': {'outcome': 'available', 'fragments': fragments}})
         if operation == CONVERSATION_TRIGGER_OPERATION:
             payload = context.extras.get('_alyx_internal_payload')

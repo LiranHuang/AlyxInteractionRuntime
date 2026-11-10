@@ -628,18 +628,18 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert '【AIR主动协作任务】' not in rendered
     assert 'task_type: group_proactive_topic' not in rendered
     assert '【本轮封存消息】' not in rendered
-    assert rendered.count('【未读群聊消息】') == 1
-    assert 'message_id=9001; uid=1001; username=车长甲; text=这车今天又被秒了' in rendered
-    assert 'message_id=9002; uid=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}' in rendered
+    assert rendered.count('【未读消息】') == 1
+    assert 'message_id=9001; uid=1001; username=车长甲; role=user; text_json="这车今天又被秒了"' in rendered
+    assert 'message_id=9002; uid=1002; username=车长乙; role=user; text_json="刚才那个话题还没说完 {sticker}"' in rendered
     assert '【本轮回复策略】' not in rendered
     # No contributing plugin means no task wrapper: the recent-context batch is
     # the whole message, and the response contract owns reply targeting.
-    assert rendered.startswith('【未读群聊消息】')
+    assert rendered.startswith('【未读消息】')
     model_text = build_model_request(payload)['content'][0]['text']
-    assert model_text.startswith('【未读群聊消息】')
+    assert model_text.startswith('【未读消息】')
     assert '【当前任务消息】' not in model_text
     task_text = payload['current_user_message']
-    assert task_text.startswith('【未读群聊消息】')
+    assert task_text.startswith('【未读消息】')
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
     assert '仅根据末尾未读上下文' not in task_text
     assert 'POKE candidates=' not in task_text
@@ -647,7 +647,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert 'POKE candidates=' in payload['air_business_instructions']
     assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
     assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
-    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; uid=1002; username=车长乙; text=刚才那个话题还没说完 {sticker}')
+    assert payload['current_user_message'].rstrip().endswith('- message_id=9002; uid=1002; username=车长乙; role=user; text_json="刚才那个话题还没说完 {sticker}"')
 
 
 
@@ -877,7 +877,7 @@ def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:
             'confidence': 0.91,
             'reason': '用户表达了稳定偏好',
         },
-    })
+    }, plugin_keys={'memory_build_evidence'})
     evidence = normalized['metadata']['memory_build_evidence']
     assert evidence['subject_user_id'] == '343282863'
     assert evidence['group_id'] == '1072756612'
@@ -1099,19 +1099,17 @@ def test_memory_builds_do_not_bypass_disabled_memory_plugin() -> None:
 
     services = PluginServices(service_lookup=lambda _name: None)
     calls = []
-    with Patch(scheduler, '_MEMORY_SERVICE_PROVIDER', services.memory_service), \
-         Patch(memory_runtime, '_SERVICE_PROVIDER', services.memory_service), \
+    # L2 building is owned by the memory plugin; the trigger scheduler must no
+    # longer carry a build path that could bypass a disabled memory plugin.
+    assert not hasattr(scheduler, '_run_group_batch_l2')
+    with Patch(memory_runtime, '_SERVICE_PROVIDER', services.memory_service), \
          Patch(l2_builder, 'build_l2_memory', lambda **kwargs: calls.append(kwargs)):
-        for build in (
-            lambda: scheduler._run_group_batch_l2({'group_id': 'g1', 'message_ids': ['1'], 'messages': []}),
-            lambda: memory_runtime._run_triggered_build({'subject_user_id': '1001', 'group_id': 'g1'}),
-        ):
-            try:
-                build()
-            except RuntimeError:
-                pass
-            else:
-                raise AssertionError('disabled memory must make the build unavailable')
+        try:
+            memory_runtime._run_triggered_build({'subject_user_id': '1001', 'group_id': 'g1'})
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('disabled memory must make the build unavailable')
     assert calls == []
 
 
