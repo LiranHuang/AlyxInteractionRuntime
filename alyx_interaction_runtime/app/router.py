@@ -569,7 +569,10 @@ def _append_conversation_turn(
     entry_id: str | None = None,
 ) -> None:
     if instruction_interaction or account_id or message_id or alyx_message_id or entry_id:
-        append_turn(user_id, group_id, role, text, instruction_interaction=instruction_interaction, account_id=account_id, message_id=prompt_message_id(alyx_message_id) or prompt_message_id(message_id) or None, entry_id=entry_id)
+        # An internal entry identity is only meaningful inside one account's
+        # private history; group batches carry their own per-batch identities.
+        scoped_entry = entry_id if (account_id and not str(group_id or '').strip()) else None
+        append_turn(user_id, group_id, role, text, instruction_interaction=instruction_interaction, account_id=account_id, message_id=prompt_message_id(alyx_message_id) or prompt_message_id(message_id) or None, entry_id=scoped_entry)
     else:
         append_turn(user_id, group_id, role, text)
     recent_message_id = prompt_message_id(alyx_message_id) or prompt_message_id(message_id)
@@ -611,9 +614,13 @@ def _record_plugin_instruction_interaction(
     if skill_reply.get('qqma_unread_instruction_interaction') is False:
         return False
     if not str(group_id or '').strip():
-        if account_id and not (message_id or entry_id):
+        scoped_entry = entry_id if account_id else None
+        if account_id and not (message_id or scoped_entry):
             return False
-        mark_private_instruction_turn(user_id, user_text, account_id=account_id, message_id=message_id or None, entry_id=entry_id or None)
+        try:
+            mark_private_instruction_turn(user_id, user_text, account_id=account_id, message_id=message_id or None, entry_id=scoped_entry or None)
+        except Exception:
+            return False
     try:
         return shared_dispatch_configured_admitted_message_action('router-instruction-interaction', {
             'user_id': user_id,
@@ -1609,7 +1616,7 @@ def handle_message(scene: str, user_id: str | None, group_id: str | None, conten
         message_id=str(message_id or ''),
         alyx_message_id=str(raw_message_id or ''),
         account_id=str(account_id or '') or None,
-        entry_id=str(ingress_event_id or '') or None,
+        entry_id=(str(ingress_event_id or '') or None) if not str(group_id or '').strip() else None,
         display_name=recent_identity['display_name'],
         sender_card=recent_identity['sender_card'],
         nickname=recent_identity['nickname'],

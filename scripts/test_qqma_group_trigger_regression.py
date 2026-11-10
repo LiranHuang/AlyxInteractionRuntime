@@ -563,3 +563,19 @@ if __name__ == '__main__':
     test_bot_mention_bypasses_observation_capture_and_keeps_qqma_route()
     test_router_assembles_qqma_payload_for_at_and_reply_to_bot()
     print('OK: group @ and reply-to-bot enter QQMA dispatch')
+
+def test_group_turn_without_account_ignores_internal_entry_identity(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.app import router, state
+    monkeypatch.setattr(state, 'STATE_PATH', tmp_path / 'state.json')
+    monkeypatch.setattr(router, 'shared_dispatch_configured_admitted_message_action', lambda *_a, **_k: False)
+    # Group turns have no account-scoped private history: an ingress identity
+    # must never make the group turn fail closed.
+    router._append_conversation_turn(
+        '1001', '1072756612', 'user', '@Alyx 测试', message_id='525381007',
+        alyx_message_id='525381007', account_id='', entry_id='ingress-probe', display_name='tester',
+    )
+    assert state.get_recent('1001', '1072756612')[-1]['content'] == '@Alyx 测试'
+    assert router._record_plugin_instruction_interaction(
+        {'qqma_unread_instruction_interaction': True}, user_id='1001', group_id='',
+        user_text='probe', message_id=None, account_id=None, entry_id='ingress-probe',
+    ) is False

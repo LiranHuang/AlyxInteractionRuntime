@@ -81,6 +81,10 @@ def append_turn(user_id: str | None, group_id: str | None, role: str, content: s
     data = _load()
     rows = data.get(key) if isinstance(data.get(key), list) else []
     row = {'role': str(role or 'user'), 'content': str(content or '')}
+    # Callers commonly forward an empty account string for unscoped turns.
+    account_id = account_id if str(account_id or '').strip() else None
+    message_id = message_id if str(message_id or '').strip() else None
+    entry_id = entry_id if str(entry_id or '').strip() else None
     if account_id is not None:
         row['account_id'] = _private_identity(account_id, 'account')
     if message_id is not None:
