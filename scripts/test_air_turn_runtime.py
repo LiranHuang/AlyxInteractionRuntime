@@ -23,6 +23,46 @@ DELIVERY_KEY_A = 'a' * 64
 DELIVERY_KEY_B = 'b' * 64
 
 
+def test_blocking_adapter_admission_does_not_stall_event_loop() -> None:
+    import asyncio
+    import ast
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    entered, release = threading.Event(), threading.Event()
+    class Request:
+        headers = {}
+        query_params = {}
+        client = None
+        async def json(self):
+            return {}
+    def admit(*_args, **_kwargs):
+        entered.set()
+        release.wait(1)
+        return SimpleNamespace(outcome='ignored', reason='test', transport='test',
+                               effective_runtime='', diagnostics={}, account_generation=0)
+    runtime = SimpleNamespace(auth=SimpleNamespace(header_name='token'),
+                              inbound_request_authorized=lambda *_: True,
+                              admit_inbound=admit)
+    source = Path(__file__).resolve().parents[1] / 'app' / 'main.py'
+    tree = ast.parse(source.read_text(encoding='utf-8'))
+    functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and node.name in {'_adapter_webhook', '_adapter_webhook_sync'}]
+    namespace = {'asyncio': asyncio, 'time': time, 'Request': object,
+                 'QQ_ADAPTER_RUNTIME': runtime, 'audit': Mock(), 'JSONResponse': lambda data: data}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])), str(source), 'exec'), namespace)
+    async def exercise():
+        task = asyncio.create_task(namespace['_adapter_webhook'](Request()))
+        await asyncio.to_thread(entered.wait, 2)
+        try:
+            assert not task.done(), 'blocking ingress stalled the event loop'
+        finally:
+            release.set()
+        await task
+    asyncio.run(exercise())
+
+
 def test_graceful_shutdown_drains_accepted_turns() -> None:
     tracker = AsyncTurnTracker()
     started, release, finished = threading.Event(), threading.Event(), threading.Event()

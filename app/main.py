@@ -711,6 +711,10 @@ async def qqbot_webhook(request: Request):
 async def _adapter_webhook(request: Request):
     ingress_started_at = time.time()
     body = await request.json()
+    return await asyncio.to_thread(_adapter_webhook_sync, request, body, ingress_started_at)
+
+
+def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: float):
     header_token = request.headers.get(QQ_ADAPTER_RUNTIME.auth.header_name, '')
     query_token = request.query_params.get('token', '')
     if not QQ_ADAPTER_RUNTIME.inbound_request_authorized(header_token, query_token):
@@ -1179,7 +1183,7 @@ async def _adapter_webhook(request: Request):
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
     if local_request and ingress_transport != 'snowluma_history':
-        await asyncio.to_thread(_run_adapter_turn_guarded, turn_request)
+        _run_adapter_turn_guarded(turn_request)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
     submit_error = ''
     try:

@@ -667,7 +667,9 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
     return (
         "【AIR 模型回复契约】 air-model-response.v1\n"
         "需要向当前会话发文字时调用 AIR_message_send；直接输出的文本不会发给用户。"
-        "每次调用是一条消息，标点不会触发分条；无需发言时不调用该工具。\n"
+        "日常聊天每次调用只说一句；想说多句话就分别调用，每次只传其中一句。"
+        "例如依次调用 text=\"刚在想你喵\"、text=\"主人在干嘛呀？\"，不要合并进同一次调用。"
+        "解释复杂问题时可以完整表达，不限制工具的文本长度。标点不会触发分条；无需发言时不调用该工具。\n"
         "text 为正文；uid 和 message_id 默认都留空。仅点名时填 uid，仅引用消息时填 message_id，"
         "同时需要 @ 和引用时两者都填，使用输入中明确给出的真实编号。\n"
         "需要戳一戳或群管理操作时调用 AIR_moderation_action；媒体继续使用 air_send_file。"
