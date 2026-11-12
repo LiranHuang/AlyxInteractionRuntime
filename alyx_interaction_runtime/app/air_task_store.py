@@ -661,14 +661,16 @@ class AirTaskStore:
                 raise TaskConflict('media tool call not queued')
 
     def publish_claimed_media(self, task_id: str, account: str, owner: str, claim_epoch: int,
-                              call_id: str, reply: dict[str, Any]) -> dict[str, Any]:
-        """Persist an idempotent in-turn media delivery without completing its parent."""
+                              call_id: str, reply: dict[str, Any], *, tool_kind: str = 'media') -> dict[str, Any]:
+        """Persist an idempotent in-turn delivery without completing its parent."""
+        if tool_kind not in {'media', 'message', 'moderation'}:
+            raise ValueError('invalid in-turn delivery kind')
         task_id = self._identifier(task_id, 'task')
         account = self._identifier(account, 'account')
         owner = self._identifier(owner, 'owner')
         call_id = self._identifier(call_id, 'tool call')
         claim_epoch = self._claim_epoch(claim_epoch)
-        child_id = 'air-media-' + hashlib.sha256(f'{account}\0{task_id}\0{call_id}'.encode()).hexdigest()[:48]
+        child_id = ('air-media-' if tool_kind == 'media' else 'air-tool-') + hashlib.sha256(f'{account}\0{task_id}\0{call_id}'.encode()).hexdigest()[:48]
         encoded_reply = json.dumps(reply, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -693,14 +695,19 @@ class AirTaskStore:
                     raise TaskConflict('media task claim expired')
                 context = self._unsolicited_delivery_context(row[6], message_id=child_id, account=account)
                 now = self._now_ms()
+                sequence = self.db.execute(
+                    "SELECT COUNT(*) FROM air_tasks WHERE account=? AND task_type='in_turn_tool' AND json_extract(payload,'$.source_task_id')=? AND json_extract(payload,'$.tool_kind')='message'",
+                    (account, task_id),
+                ).fetchone()[0] if tool_kind != 'media' else 0
                 payload = json.dumps({'task_type': 'backend_proactive', '_air_unsolicited': True,
-                                      'source_task_id': task_id, 'source_call_id': call_id},
+                                      'source_task_id': task_id, 'source_call_id': call_id,
+                                      'tool_kind': tool_kind, 'tool_sequence': sequence},
                                      sort_keys=True, separators=(',', ':'), ensure_ascii=False)
                 self.db.execute(
                     '''INSERT INTO air_tasks(task_id,account,session_id,payload,task_type,state,owner,reply,
                        backend_session_id,created_at_ms,updated_at_ms,delivery_context,delivery_state,delivery_updated_at_ms,priority)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                    (child_id, account, row[0], payload, 'in_turn_media', 'completed', owner, encoded_reply,
+                    (child_id, account, row[0], payload, 'in_turn_media' if tool_kind == 'media' else 'in_turn_tool', 'completed', owner, encoded_reply,
                      row[3], now, now, json.dumps(context, sort_keys=True, separators=(',', ':'), ensure_ascii=False),
                      'pending', now, 0),
                 )

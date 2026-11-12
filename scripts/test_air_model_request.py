@@ -197,7 +197,7 @@ def test_active_dialogue_message_is_compiled_once() -> None:
     assert "【当前发言人】" not in visible_text
     assert "is_owner=" not in visible_text
     assert "JSON目标字段" not in visible_text
-    assert "普通回复不填" in request["response_instructions"]
+    assert "uid 和 message_id 默认都留空" in request["response_instructions"]
     assert request["context_sections"] == []
 
 
@@ -641,8 +641,8 @@ def test_task_runtime_persists_the_compiled_request_for_external_adapters(tmp_pa
     assert request["prompt_plan"] == {}
 
 
-def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
-    """The model sees shape, closed enums and bounds; validation keeps the schema."""
+def test_prompt_contract_uses_tools_while_preserving_internal_schema() -> None:
+    """The model uses tools; the legacy internal envelope remains available."""
     action_enum = ["recall", "mute", "unmute", "kick", "set_group_card",
                    "set_group_special_title", "set_essence", "poke", "niuniu_penalty"]
     field = {
@@ -669,22 +669,11 @@ def test_prompt_contract_keeps_structure_while_dropping_documentation() -> None:
     prompt = model_response_system_prompt(contract)
 
     assert prompt.startswith("【AIR 模型回复契约】")
-    assert "用户可见正文输出纯文本" in prompt
-    assert "JSON 不转发" in prompt
+    assert "AIR_message_send" in prompt and "AIR_moderation_action" in prompt
+    assert "直接输出的文本不会发给用户" in prompt
+    assert "不用输出 JSON" in prompt
     assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
-
-    shown = prompt[prompt.rindex("结构"):]
-    assert '*"contract":"air-model-response.v1"' in shown
-    assert '"safety":"ok"|"refused"' in shown
-    assert '*"reason":"str"' in shown
-    assert '"metadata":{' in shown
-    assert '"reply":' not in shown
-    assert '"moderation_actions":[{' in shown and "}]≤8" in shown
-    assert '*"action":"' + '"|"'.join(action_enum) + '"' in shown
-    assert '"duration_seconds":int -1~259200' in shown
-    assert not set(prompt.split()) & {
-        "$schema", "$id", "title", "description", "default", "maxLength", "minLength", "pattern", "maxItems",
-    }
+    assert 'moderation_actions' not in prompt
 
     # Validation still owns the complete schema and its limits.
     kept = contract["schema"]["properties"]["metadata"]["properties"]["moderation_actions"]

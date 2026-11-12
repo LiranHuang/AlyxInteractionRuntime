@@ -14,8 +14,6 @@ from app.qqma_delivery_projection import adapter_action_requests, post_primary_d
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
 _PARAGRAPH_BREAK_RE = re.compile(r'\n[ \t]*\n[ \t\n]*')
-#: Sentence-ending punctuation separates prose; paired punctuation stays together.
-_SEGMENT_MARKER_RE = re.compile(r'(?:。|？|！|…{2,}|～)+')
 #: A transport directive (MEDIA/AUDIO/VIDEO/FILE) is an attachment order, never
 #: prose, so each line becomes its own message instead of riding the last
 #: paragraph.
@@ -48,10 +46,7 @@ def split_model_reply_segments(
     *,
     paragraph_split: bool,
 ) -> list[str]:
-    """Split prose on sentence punctuation, preserving all marks except 。.
-
-    Attachment directives remain intact and blank-line splitting is optional.
-    """
+    """Keep punctuation intact; isolate attachment directives if present."""
     normalized = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
     segments: list[str] = []
     for item in _isolate_reply_directives(normalized):
@@ -60,13 +55,7 @@ def split_model_reply_segments(
             continue
         paragraphs = _PARAGRAPH_BREAK_RE.split(item) if paragraph_split else [item]
         for paragraph in paragraphs:
-            start = 0
-            for match in _SEGMENT_MARKER_RE.finditer(paragraph):
-                segment = (paragraph[start:match.start()] + match.group().replace('。', ' ')).lstrip()
-                if segment.strip():
-                    segments.append(segment)
-                start = match.end()
-            tail = paragraph[start:].strip()
+            tail = paragraph.strip()
             if tail:
                 segments.append(tail)
     return segments
@@ -236,6 +225,8 @@ class AirTurnRuntime:
         model_output_correlation: dict[str, str] | None = None,
         reply_segments: list[str] | None = None,
         split_reply_on_newlines: bool = False,
+        literal_tool_message: bool = False,
+        literal_tool_message_id: str = '',
     ) -> dict[str, Any]:
         """Run the one AIR-owned outbound path for a completed local or MCP turn."""
         deps = self._deps
@@ -311,12 +302,14 @@ class AirTurnRuntime:
                 'receipt': dict(result) if isinstance(result, dict) else {},
             }
 
-        normalized_reply = deps.normalize_reply(reply)
+        normalized_reply = {'reply': reply, 'no_reply': False} if literal_tool_message else deps.normalize_reply(reply)
         if bool(normalized_reply.get('no_reply', False)):
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})
             return {'terminal': True, 'delivered': False, 'reason': 'no_reply', 'receipt': {}}
-        raw_reply = str(normalized_reply.get('reply', '') or '').strip()
+        raw_reply = str(normalized_reply.get('reply', '') or '')
+        if not literal_tool_message:
+            raw_reply = raw_reply.strip()
         if not raw_reply:
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'empty_normalized_reply'})
@@ -328,22 +321,18 @@ class AirTurnRuntime:
             and skill_delivery.get('bundle_text_images') is True
             and not re.search(r'(?im)^\s*(?:AUDIO|VIDEO|FILE)\s*:', raw_reply)
         )
-        requested_segments = [part for item in (reply_segments or []) if isinstance(item, str) and item.strip() for part in split_model_reply_segments(item, paragraph_split=split_reply_on_newlines)]
-        if not explicit_segments and not bundle_private_images:
+        requested_segments = [] if literal_tool_message else [part for item in (reply_segments or []) if isinstance(item, str) and item.strip() for part in split_model_reply_segments(item, paragraph_split=split_reply_on_newlines)]
+        if not literal_tool_message and not explicit_segments and not bundle_private_images:
             split_segments = split_model_reply_segments(raw_reply, paragraph_split=split_reply_on_newlines)
-            if len(split_segments) > 1 or (split_segments and _SEGMENT_MARKER_RE.search(raw_reply)):
+            if len(split_segments) > 1:
                 requested_segments = split_segments
                 deps.audit('air_reply_newline_split', {
                     'scene': request.scene, 'user_id': request.user_id,
                     'group_id': request.group_id, 'message_id': inbound_message_id,
                     'segment_count': len(requested_segments),
-                    'split_by': 'marker' if _SEGMENT_MARKER_RE.search(raw_reply)
-                    else 'media' if any(_REPLY_DIRECTIVE_RE.match(item) for item in split_segments)
+                    'split_by': 'media' if any(_REPLY_DIRECTIVE_RE.match(item) for item in split_segments)
                     else 'blank_line',
                 })
-            else:
-                if _SEGMENT_MARKER_RE.search(raw_reply):
-                    raw_reply = split_segments[0] if split_segments else ''
         segmented_delivery = bool(requested_segments)
         if requested_segments:
             if explicit_segments and (len(reply_segments) > 8 or any(len(item) > 12_000 for item in reply_segments if isinstance(item, str))):
@@ -357,7 +346,7 @@ class AirTurnRuntime:
             if not final_replies:
                 raise ValueError('AIR reply segments are empty after formatting')
         else:
-            final_replies = [deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。']
+            final_replies = [raw_reply if literal_tool_message else deps.adapter_runtime.format_group_reply(raw_reply, request.user_id, request.scene, delivery_context).strip() or '这个我现在不太确定喵。']
         final_reply = final_replies[0]
         outbound_target_id = str(request.group_id or request.user_id)
         runtime = deps.runtime_from_events(audit_events, request.scene, deps.dry_run())
@@ -373,6 +362,8 @@ class AirTurnRuntime:
             if request.scene == 'group'
             else str(envelope.get('quoted_message_id') or delivery_context.get('raw_message_id') or '')
         )
+        if literal_tool_message and request.scene == 'private':
+            quoted_message_id = str(literal_tool_message_id or '')
         allow_send, dedupe_key = _should_send_outbound_once(
             request.scene,
             outbound_target_id,
@@ -406,6 +397,9 @@ class AirTurnRuntime:
         # Never trust inbound context to assert a router classification.
         reply_context.pop('private_instruction_reply', None)
         reply_context.pop('_air_sentence_final_spaces', None)
+        reply_context.pop('_air_literal_tool_text', None)
+        if literal_tool_message:
+            reply_context['_air_literal_tool_text'] = True
         if request.scene == 'group' and any(isinstance(event, dict) and event.get('event_type') == 'group_instruction_reply' for event in audit_events):
             reply_context['plugin_event_metadata'] = {'interaction_trigger': {'instruction_interaction': True}}
         if request.scene == 'private' and delivery_source == 'router_reply' and any(isinstance(event, dict) and event.get('event_type') == 'private_instruction_reply' for event in audit_events):
@@ -433,7 +427,7 @@ class AirTurnRuntime:
         try:
             for index, segment in enumerate(final_replies):
                 segment_kwargs = dict(send_kwargs)
-                segment_kwargs['context'] = {**reply_context, '_air_sentence_final_spaces': len(segment) - len(segment.rstrip(' '))}
+                segment_kwargs['context'] = {**reply_context, '_air_sentence_final_spaces': 0 if literal_tool_message else len(segment) - len(segment.rstrip(' '))}
                 if segmented_delivery:
                     segment_kwargs['source'] = f"{send_kwargs['source']}:segment:{index + 1}"
                     if index > 0:

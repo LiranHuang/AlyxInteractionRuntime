@@ -361,15 +361,13 @@ def test_single_newline_stays_in_one_qq_message_when_enabled() -> None:
 def test_split_helper_handles_punctuation_blank_lines_and_paths() -> None:
     assert split_model_reply_segments('a\n\nb', paragraph_split=True) == ['a', 'b']
     assert split_model_reply_segments('a\n\nb', paragraph_split=False) == ['a\n\nb']
-    assert split_model_reply_segments('一。二？三！四……五～六，七', paragraph_split=False) == [
-        '一 ', '二？', '三！', '四……', '五～', '六，七',
-    ]
-    assert split_model_reply_segments('真的吗？！当然！', paragraph_split=False) == ['真的吗？！', '当然！']
+    assert split_model_reply_segments('一。二？三！四……五～六，七', paragraph_split=False) == ['一。二？三！四……五～六，七']
+    assert split_model_reply_segments('真的吗？！当然！', paragraph_split=False) == ['真的吗？！当然！']
     assert split_model_reply_segments(' a /// b ', paragraph_split=False) == ['a /// b']
     assert split_model_reply_segments('一个…符号', paragraph_split=False) == ['一个…符号']
     assert split_model_reply_segments('https://x.test 和 MEDIA:file:///mnt/d/x.jpg', paragraph_split=False) == [
         'https://x.test 和 MEDIA:file:///mnt/d/x.jpg']
-    assert len(split_model_reply_segments('。'.join(f's{i}' for i in range(10)), paragraph_split=False)) == 10
+    assert len(split_model_reply_segments('。'.join(f's{i}' for i in range(10)), paragraph_split=False)) == 1
 
 
 def test_media_directives_always_become_their_own_message() -> None:
@@ -380,7 +378,7 @@ def test_media_directives_always_become_their_own_message() -> None:
         '第一段\n\n第二段\nMEDIA:/m/a.png\nAUDIO:/m/b.opus', paragraph_split=True,
     ) == ['第一段', '第二段', 'MEDIA:/m/a.png', 'AUDIO:/m/b.opus']
     assert split_model_reply_segments('好的。\nFILE:/m/c.pdf|x.pdf', paragraph_split=True) == [
-        '好的 ', 'FILE:/m/c.pdf|x.pdf',
+        '好的。', 'FILE:/m/c.pdf|x.pdf',
     ]
     assert split_model_reply_segments('MEDIA:C:\\x.png', paragraph_split=False) == ['MEDIA:C:\\x.png']
 
@@ -399,7 +397,7 @@ def test_arsenal_private_delivery_bundles_text_and_images_without_changing_model
     runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
     runtime.deliver(_request(scene='private'), reply, events, delivery_source='air_task:model', split_reply_on_newlines=False)
     assert [x[0][1] for x in calls['private_sends']] == [
-        'formatted:Alyx 已选中：神秘订阅 喵 ', 'formatted:请选择下单方式：\n1. 下单', 'formatted:MEDIA:/m/offer.png']
+        'formatted:Alyx 已选中：神秘订阅 喵。\n\n请选择下单方式：\n1. 下单', 'formatted:MEDIA:/m/offer.png']
     runtime, calls = _runtime()
     runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
     runtime.deliver(_request(scene='private'), '第一段。第二段\nMEDIA:/m/offer.png', events)
@@ -432,11 +430,11 @@ def test_attachment_directives_are_not_merged_with_prose() -> None:
     prose = '。'.join(f's{i}' for i in range(10))
     segments = split_model_reply_segments(f'{prose}\nMEDIA:/m/a.png', paragraph_split=False)
     assert segments[-1] == 'MEDIA:/m/a.png'
-    assert len(segments) == 11
+    assert len(segments) == 2
     assert [item for item in segments if item.startswith('MEDIA:')] == ['MEDIA:/m/a.png']
 
 
-def test_punctuation_splits_one_paragraph_into_separate_messages() -> None:
+def test_punctuation_does_not_split_one_paragraph() -> None:
     runtime, calls = _runtime()
     outcome = runtime.deliver(
         _request(), '尾巴都快被你弄乱了……要不要把手指伸进来听水声？', _delivery_events(),
@@ -446,27 +444,23 @@ def test_punctuation_splits_one_paragraph_into_separate_messages() -> None:
     )
 
     assert [entry[0][1] for entry in calls['group_sends']] == [
-        'formatted:尾巴都快被你弄乱了……',
-        'formatted:要不要把手指伸进来听水声？',
+        'formatted:尾巴都快被你弄乱了……要不要把手指伸进来听水声？',
     ]
     assert [entry[1]['source'] for entry in calls['group_sends']] == [
-        'air_task:task-marker:segment:1',
-        'air_task:task-marker:segment:2',
+        'air_task:task-marker',
     ]
-    split_event = next(payload for event, payload in calls['audits'] if event == 'air_reply_newline_split')
-    assert split_event['split_by'] == 'marker'
-    assert split_event['segment_count'] == 2
+    assert not any(event == 'air_reply_newline_split' for event, _payload in calls['audits'])
     assert outcome['terminal'] is True and outcome['delivered'] is True
 
 
-def test_punctuation_splits_even_with_blank_line_splitting_disabled() -> None:
+def test_punctuation_does_not_split_when_blank_line_splitting_disabled() -> None:
     runtime, calls = _runtime()
     runtime.deliver(
         _request(), 'first。second', _delivery_events(),
         delivery_source='air_task:marker-off',
         split_reply_on_newlines=False,
     )
-    assert [entry[0][1] for entry in calls['group_sends']] == ['formatted:first ', 'formatted:second']
+    assert [entry[0][1] for entry in calls['group_sends']] == ['formatted:first。second']
 
 
 def test_slash_marker_inside_a_url_stays_visible_text() -> None:
@@ -505,7 +499,7 @@ def test_follow_up_segments_wait_for_the_configured_gap_only() -> None:
         sleep=sleeps.append,
     )
     runtime.deliver(
-        _request(), '喵。今天也要加油哦', _delivery_events(),
+        _request(), 'unused', _delivery_events(), reply_segments=['喵', '今天也要加油哦'],
         delivery_source='air_task:pacing',
         split_reply_on_newlines=True,
     )
@@ -824,7 +818,7 @@ def test_real_outbound_pipeline_preserves_punctuation_without_network(monkeypatc
                                 outbound_result_confirms_delivery=outbound_result_confirms_delivery)
         outcome = runtime.deliver(_request(scene=scene), '一。。二？三！四……五～', _delivery_events())
         assert outcome['delivered'] is True
-    assert [message for _action, message in delivered] == ['一  ', '二？', '三！', '四……', '五～'] * 2
+    assert [message for _action, message in delivered] == ['一。。二？三！四……五～'] * 2
 
 
 if __name__ == '__main__':
@@ -845,6 +839,73 @@ def test_delivery_preserves_punctuation_and_splits_explicit_segments() -> None:
     outcome = runtime.deliver(_request(), 'unused', _delivery_events(),
         reply_segments=['你好。怎么了？！', '原样……继续～', '末句。'])
     assert [entry[0][1] for entry in calls['group_sends']] == [
-        'formatted:你好 ', 'formatted:怎么了？！', 'formatted:原样……', 'formatted:继续～', 'formatted:末句 ',
+        'formatted:你好。怎么了？！', 'formatted:原样……继续～', 'formatted:末句。',
     ]
     assert outcome['delivered'] is True
+
+
+def test_tool_message_keeps_punctuation_and_applies_explicit_group_target() -> None:
+    text = '一。二？！三……四～' + '长' * 20000
+    for uid, mid in [('', ''), ('123456', ''), ('', '789'), ('123456', '789')]:
+        runtime, calls = _runtime(suppress_quote=False)
+        events = [] if not (uid or mid) else [{'event_type': 'air_reply_target_requested', 'payload': {
+            'group_id': 'group-2', 'user_id': uid, 'message_id': mid, 'mention_user': bool(uid),
+        }}]
+        result = runtime.deliver(_request(), text, events, literal_tool_message=True)
+        assert result['delivered'] is True
+        assert len(calls['group_sends']) == 1
+        args, kwargs = calls['group_sends'][0]
+        assert args[1] == text
+        assert kwargs['mention_user_ids'] == ([uid] if uid else [])
+        assert kwargs['context'].get('quote_message_id', '') == mid
+
+
+def test_tool_message_private_explicit_reply_does_not_default_to_inbound() -> None:
+    for message_id in ('', '789'):
+        runtime, calls = _runtime(suppress_quote=False)
+        runtime.deliver(_request(scene='private'), 'NO_REPLY', [], literal_tool_message=True,
+                        literal_tool_message_id=message_id)
+        assert calls['private_sends'][0][0][1] == 'NO_REPLY'
+        assert calls['private_sends'][0][1]['context'].get('quote_message_id', '') == message_id
+
+
+def test_literal_tool_text_reaches_snowluma_with_explicit_targets(monkeypatch) -> None:
+    from dataclasses import replace
+    from app.qqma_delivery_projection import outbound_result_confirms_delivery
+    from alyx_interaction_runtime.app import outbound_service as outbound
+    sent = []
+    class FakeTransport:
+        def perform_action(self, action, **kwargs):
+            sent.append((action, kwargs['message']))
+            return {'ok': True, 'status_code': 200, 'body': {'status': 'ok', 'retcode': 0}}
+    monkeypatch.setattr(outbound, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, 'group_message_access_decision', lambda *_a: (True, ''))
+    monkeypatch.setattr(outbound, 'private_message_access_decision', lambda: (True, ''))
+    monkeypatch.setattr(outbound, '_dedupe_claim_or_suppress', lambda *_a, **_k: (True, 'key'))
+    monkeypatch.setattr(outbound, '_dedupe_mark_sent', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, '_emit_group_outbound_delivery', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, '_record_private_outbound_delivery', lambda *_a, **_k: None)
+    monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *_a, **_k: ('snowluma', FakeTransport()))
+    text = 'NO_REPLY。？！……～ [object Object] ' + '长' * 20000
+    for uid, mid in [('', ''), ('123456', ''), ('', '789'), ('123456', '789')]:
+        runtime, _ = _runtime(suppress_quote=False)
+        runtime._deps = replace(runtime._deps, send_group_reply=outbound.send_group_reply,
+                                outbound_result_confirms_delivery=outbound_result_confirms_delivery)
+        event = [] if not (uid or mid) else [{'event_type': 'air_reply_target_requested', 'payload': {
+            'group_id': 'group-2', 'user_id': uid, 'message_id': mid, 'mention_user': bool(uid),
+        }}]
+        assert runtime.deliver(_request(), text, event, literal_tool_message=True)['delivered']
+        action, data = sent[-1]
+        if not uid and not mid:
+            assert (action, data) == ('send_group_text', text)
+        else:
+            assert action == 'send_group_segments'
+            assert [segment['type'] for segment in data] == (['reply'] if mid else []) + (['at', 'text'] if uid else []) + ['text']
+            assert data[-1]['data']['text'] == text
+    runtime, _ = _runtime(suppress_quote=False)
+    runtime._deps = replace(runtime._deps, send_private_reply=outbound.send_private_reply,
+                            outbound_result_confirms_delivery=outbound_result_confirms_delivery)
+    assert runtime.deliver(_request(scene='private'), text, [], literal_tool_message=True,
+                           literal_tool_message_id='789')['delivered']
+    assert sent[-1] == ('send_private_segments', [{'type': 'reply', 'data': {'id': '789'}},
+                                                   {'type': 'text', 'data': {'text': text}}])

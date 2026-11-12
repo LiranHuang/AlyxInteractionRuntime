@@ -166,6 +166,15 @@ def message_send_media(task_id: str, account_id: str, adapter_id: str, claim_epo
     return get_air_task_runtime().send_claimed_media(task_id, account, adapter_id, claim_epoch, call_id, media)
 
 
+@mcp.tool(name='air.message.send_tool')
+def message_send_tool(task_id: str, account_id: str, adapter_id: str, claim_epoch: int,
+                      call_id: str, tool_kind: str, value: dict[str, Any]) -> dict[str, Any]:
+    """Queue one idempotent message or moderation call for the claimed turn."""
+    account = _require_account(account_id)
+    return get_air_task_runtime().send_claimed_tool(task_id, account, adapter_id, claim_epoch,
+                                                    call_id, tool_kind, value)
+
+
 @mcp.tool(name='air.message.ack')
 def message_ack(
     account_id: str,

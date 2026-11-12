@@ -664,25 +664,14 @@ def prompt_schema_shape(value: Any) -> str:
 
 
 def model_response_system_prompt(response_contract: dict[str, Any] | None = None) -> str:
-    contract = response_contract or model_response_contract()
-    shape = prompt_schema_shape(contract["schema"])
-    fields = contract["schema"]["properties"]["metadata"]["properties"]
-    moderation_rules = (
-        "群管 group_id/target_user_id 填 QQ 数字号；动作 reason≤160、category/card≤80、"
-        "title/target_name≤40、evidence_message_id≤120。\n"
-        if "moderation_actions" in fields else ""
-    )
     return (
-        "【AIR 模型回复契约】\n"
-        "用户可见正文输出纯文本；有结构化数据时，末尾另起一行输出匹配下方结构的单行 JSON，"
-        "不加代码块或说明；JSON 不转发，无数据则省略。\n"
-        "按自然句子使用。？！……～，AIR 会在这些标点处分条发送，句号转换为空格；不要使用 `///`；媒体各自成条，末行写 `MEDIA:<绝对路径>`"
-        "（或 `AUDIO:`/`VIDEO:`/`FILE:`），路径须存在，勿写入 JSON。"
-        "NO_REPLY、POKE 等控制词写正文。\n"
-        "普通回复不填 metadata.user_id/message_id；@填 user_id，引用填 message_id，"
-        "二者互斥；POKE 只填 user_id。外层 reason≤2000。\n"
-        f"{moderation_rules}"
-        f"结构（*=必填，\"str\"=字符串，| 为枚举）：{shape}"
+        "【AIR 模型回复契约】 air-model-response.v1\n"
+        "需要向当前会话发文字时调用 AIR_message_send；直接输出的文本不会发给用户。"
+        "每次调用是一条消息，标点不会触发分条；无需发言时不调用该工具。\n"
+        "text 为正文；uid 和 message_id 默认都留空。仅点名时填 uid，仅引用消息时填 message_id，"
+        "同时需要 @ 和引用时两者都填，使用输入中明确给出的真实编号。\n"
+        "需要戳一戳或群管理操作时调用 AIR_moderation_action；媒体继续使用 air_send_file。"
+        "不用输出 JSON，也不要把工具调用要求写成用户可见消息。"
     )
 
 

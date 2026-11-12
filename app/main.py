@@ -463,6 +463,7 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
     router_data = context.get('router') if isinstance(context.get('router'), dict) else {}
     payload = task.get('payload') if isinstance(task.get('payload'), dict) else {}
     result = task.get('reply') if isinstance(task.get('reply'), dict) else {}
+    tool_kind = str(payload.get('tool_kind') or '')
     if result.get('media_already_queued') is True:
         return {'terminal': True, 'delivered': False, 'reason': 'media_already_queued', 'receipt': {}}
     if not task_id or not account_id or not request_data or not router_data:
@@ -478,8 +479,35 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         'backend_session_id': str(task.get('backend_session_id') or ''),
         'source_run_id': str(payload.get('run_id') or ''),
     }
+    if tool_kind == 'moderation':
+        if prepared is not None:
+            # An interrupted external action has an ambiguous outcome. Do not
+            # repeat a potentially destructive action after process recovery.
+            return {'terminal': True, 'delivered': False, 'reason': 'moderation_outcome_unknown', 'receipt': {}}
+        get_air_task_runtime().prepare_delivery(task_id, account_id, owner,
+            {'reply': 'NO_REPLY', 'audit_events': [], 'moderation_started': True})
+        finalize_model_result(
+            payload=payload, result=result, scene=str(router_data.get('scene') or ''),
+            user_id=str(router_data.get('user_id') or ''), group_id=str(router_data.get('group_id') or ''),
+            content=str(router_data.get('content') or ''), message_id=str(router_data.get('message_id') or ''),
+            current_text=str(router_data.get('current_text') or ''),
+            delivery_state=dict(router_data.get('delivery_state') or {}), audit_events=[],
+            model_final_origin='air_mcp', model_final_correlation=model_correlation,
+        )
+        return {'terminal': True, 'delivered': False, 'reason': 'moderation_processed', 'receipt': {}}
     if prepared is None:
-        if not str(result.get('text') or '').strip() and media_items:
+        if tool_kind == 'message':
+            reply = result.get('text', '')
+            audit_events = []
+            uid = str(result.get('uid') or '')
+            message_id = str(result.get('message_id') or '')
+            group_id = str(router_data.get('group_id') or '')
+            if (uid or message_id) and str(router_data.get('scene') or '') == 'group':
+                audit_events.append({'event_type': 'air_reply_target_requested', 'payload': {
+                    'group_id': group_id, 'user_id': uid, 'message_id': message_id,
+                    'mention_user': bool(uid),
+                }})
+        elif not str(result.get('text') or '').strip() and media_items:
             # An image-only reply must not acquire the empty-text fallback copy.
             reply = append_media_directives('', media_items)
             audit_events = []
@@ -512,6 +540,8 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
             'reply': append_media_directives(str(prepared.get('reply') or ''), media_items),
         }
     request = AdapterTurnRequest(**request_data)
+    if tool_kind == 'message' and int(payload.get('tool_sequence') or 0) > 0:
+        time.sleep(reply_segment_gap(str(result.get('text') or '')))
     return AirTurnRuntime(_air_turn_dependencies()).deliver(
         request,
         str(prepared.get('reply') or ''),
@@ -525,6 +555,8 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
         dedupe_ttl_seconds=7 * 24 * 60 * 60,
         model_output_task_type=str(router_data.get('task_type') or ''),
         model_output_correlation=model_correlation,
+        literal_tool_message=tool_kind == 'message',
+        literal_tool_message_id=str(result.get('message_id') or '') if tool_kind == 'message' else '',
     )
 
 

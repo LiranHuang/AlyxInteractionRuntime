@@ -474,11 +474,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
     action_instructions = '\n'.join([
-        '仅凭末尾未读上下文自行选择一个动作：接续话题 / 新话题 / POKE / NO_REPLY，不要等更多信息；'
-        '是否回应、回应哪个话题、用哪种动作均由你根据上下文判断，实际回复模态遵循上方策略。',
-        f'POKE：reply 只写 POKE、message_id 留空，POKE candidates={poke_candidate_text}'
-        f'（preferred={preferred_poke_user_id or "none"}，仅建议）；'
-        'NO_REPLY 不带任何字段；reply 内不得内嵌字段。',
+        '仅凭末尾未读上下文自行选择接续话题、新话题、戳一戳或保持沉默，不要等更多信息；'
+        '发送文字调用 AIR_message_send，戳一戳调用 AIR_moderation_action，沉默时不调用发送工具。',
+        f'戳一戳候选用户={poke_candidate_text}（建议={preferred_poke_user_id or "none"}，仅供参考）。',
     ])
     message = '\n'.join(_recent_context_prompt_lines(group_id, recent_ctx)).strip()
     source_facts: list[dict[str, Any]] = []
@@ -535,8 +533,8 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
             'poke_candidates': poke_candidates,
             'preferred_poke_user_id': preferred_poke_user_id,
             'latest_poke_user_id': latest_poke_user_id,
-            'poke_rule': 'decide from context whether POKE is appropriate; if choosing POKE, prefer preferred_poke_user_id unless context suggests another candidate; set reply exactly to POKE and user_id to one user from poke_candidates; AIR sends only the adapter poke action, no text',
-            'quote_rule': 'user_id or message_id may select a target from the current sealed batch, but never both; ordinary replies leave both empty; AIR rejects historical or unavailable targets',
+            'poke_rule': 'decide from context whether to poke; call AIR_moderation_action with action=poke and target_user_id from poke_candidates; the preferred candidate is only a suggestion',
+            'quote_rule': 'AIR_message_send uid and message_id default to empty; use uid to mention, message_id to quote, or both for a mention and quote',
             'silence_token': 'NO_REPLY',
         },
         'reply_delivery': {

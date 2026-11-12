@@ -320,6 +320,27 @@ class AirTaskRuntime:
             self._delivery_available.notify_all()
             return status
 
+    def send_claimed_tool(self, task_id: str, account: str, owner: str, claim_epoch: int,
+                          call_id: str, tool_kind: str, value: Any) -> dict[str, Any]:
+        """Durably enqueue an individual message or moderation tool call."""
+        if tool_kind == 'message':
+            if not isinstance(value, dict) or not isinstance(value.get('text'), str):
+                raise ValueError('message text must be a string')
+            result = {'text': value['text'], 'uid': str(value.get('uid') or ''),
+                      'message_id': str(value.get('message_id') or '')}
+        elif tool_kind == 'moderation':
+            if not isinstance(value, dict):
+                raise ValueError('moderation action must be an object')
+            result = {'text': 'NO_REPLY', 'metadata': {'moderation_actions': [value]}}
+        else:
+            raise ValueError('unknown in-turn tool')
+        with self._delivery_available:
+            self._store.completion_response_contract(task_id, account, owner, claim_epoch)
+            status = self._store.publish_claimed_media(task_id, account, owner, claim_epoch,
+                                                       call_id, result, tool_kind=tool_kind)
+            self._delivery_available.notify_all()
+            return status
+
     def acknowledge_backend_cursor(
         self,
         *,

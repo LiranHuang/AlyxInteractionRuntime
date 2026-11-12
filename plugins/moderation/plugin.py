@@ -14,7 +14,7 @@ GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开�
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
     '【QQMA群管上下文】\n'
     'AGENTS「QQMA Group Moderation Policy」；仅看当前+近期明确证据，不足/普通争执不动作。\n'
-    '`moderation_actions`无动作省略；@/tick同规，禁关键词/计数预判。'
+    '需要执行动作时调用 AIR_moderation_action，无动作不调用；@/tick同规，禁关键词/计数预判。'
 )
 
 

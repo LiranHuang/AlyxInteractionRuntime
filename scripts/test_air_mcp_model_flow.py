@@ -13,7 +13,7 @@ _RUNTIME = Path(_ENV.name)
     encoding='utf-8',
 )
 (_RUNTIME / 'alyx-runtime.bridge.yaml').write_text('trigger: {self_id: ""}\n', encoding='utf-8')
-(_RUNTIME / 'snowluma.yaml').write_text('snowluma: {}\n', encoding='utf-8')
+(_RUNTIME / 'snowluma.yaml').write_text('snowluma: {auth: {enabled: false, header_name: X-Test-Token, token: ""}}\n', encoding='utf-8')
 (_RUNTIME / 'plugins.yaml').write_text('plugins: []\n', encoding='utf-8')
 _OPENCLAW = _RUNTIME / 'openclaw.json'
 _OPENCLAW.write_text('{}\n', encoding='utf-8')
@@ -36,6 +36,87 @@ def _model_response(reply: str, metadata: dict | None = None) -> str:
         'metadata': dict(metadata or {}),
     }
     return f"{reply}\n{json.dumps(annotation, ensure_ascii=False)}"
+
+
+def test_claimed_message_and_moderation_calls_are_ordered_fenced_and_idempotent(tmp_path):
+    import pytest
+    runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+    context = {'request': {'scene': 'group', 'envelope': {}}, 'router': {'scene': 'group', 'group_id': '99999'}}
+    try:
+        runtime.submit('parent', 'alyx', 'g:99999', {'content': 'hello'}, activate=True, delivery_context=context)
+        epoch = runtime.claim('alyx', 'dsh')['claim_epoch']
+        runtime.bind_session('parent', 'alyx', 'dsh', 'backend', epoch)
+        value = {'text': '一。二？！三……四～' + '长' * 20000, 'uid': '123456', 'message_id': '789'}
+        first = runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-1', 'message', value)
+        again = runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-1', 'message', value)
+        assert first['task_id'] == again['task_id']
+        with pytest.raises(ValueError):
+            runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-1', 'message', {'text': 'changed'})
+        runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-2', 'moderation', {'action': 'poke', 'target_user_id': '123456'})
+        runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-3', 'message', {'text': '第二条'})
+        assert runtime.status('parent', 'alyx')['state'] == 'claimed'
+        for expected_kind, expected_sequence in [('message', 0), ('moderation', 1), ('message', 1)]:
+            child = runtime.wait_and_claim_delivery('alyx', 'worker', wait_seconds=0, lane='regular')
+            assert child['payload']['tool_kind'] == expected_kind
+            assert child['payload']['tool_sequence'] == expected_sequence
+            if expected_sequence == 0:
+                assert child['reply'] == value
+            runtime.mark_delivered(child['task_id'], 'alyx', 'worker', {'delivered': True})
+    finally:
+        runtime.close()
+
+
+def test_tool_delivery_uses_gap_and_keeps_each_target(monkeypatch):
+    from app import main
+    from scripts.test_air_turn_runtime import _request, _runtime
+    from dataclasses import asdict
+    runtime, calls = _runtime(suppress_quote=False)
+    sleeps = []
+    class Store:
+        def prepare_delivery(self, _task, _account, _owner, value):
+            return value
+    monkeypatch.setattr(main, 'get_air_task_runtime', lambda: Store())
+    monkeypatch.setattr(main, '_air_turn_dependencies', lambda: runtime._deps)
+    monkeypatch.setattr(main, 'reply_segment_gap', lambda text: 2 + len(text) * 0.1)
+    monkeypatch.setattr(main.time, 'sleep', sleeps.append)
+    task = {
+        'task_id': 'child-1', 'account_id': 'alyx', 'delivery_owner': 'worker',
+        'backend_session_id': 'backend',
+        'payload': {'tool_kind': 'message', 'tool_sequence': 1},
+        'reply': {'text': '喵。？！……～', 'uid': '123456', 'message_id': '789'},
+        'delivery_context': {'request': asdict(_request()), 'router': {'scene': 'group', 'group_id': 'group-2'}},
+    }
+    result = main.deliver_completed_air_task(task)
+    assert result['delivered'] is True
+    assert sleeps == [2 + len('喵。？！……～') * 0.1]
+    assert calls['group_sends'][0][0][1] == task['reply']['text']
+    assert calls['group_sends'][0][1]['mention_user_ids'] == ['123456']
+    assert calls['group_sends'][0][1]['context']['quote_message_id'] == '789'
+
+
+def test_tool_moderation_uses_existing_action_pipeline_once(monkeypatch):
+    from app import main
+    seen = []
+    prepared = []
+    class Store:
+        def prepare_delivery(self, _task, _account, _owner, value):
+            prepared.append(value)
+            return value
+    monkeypatch.setattr(main, 'get_air_task_runtime', lambda: Store())
+    monkeypatch.setattr(main, 'finalize_model_result', lambda **kwargs: seen.append(kwargs) or ('NO_REPLY', []))
+    task = {
+        'task_id': 'action-1', 'account_id': 'alyx', 'delivery_owner': 'worker',
+        'payload': {'tool_kind': 'moderation'},
+        'reply': {'text': 'NO_REPLY', 'metadata': {'moderation_actions': [{'action': 'poke', 'target_user_id': '123456'}]}},
+        'delivery_context': {'request': {'scene': 'group'}, 'router': {'scene': 'group', 'group_id': '99999'}},
+    }
+    assert main.deliver_completed_air_task(task)['reason'] == 'moderation_processed'
+    assert prepared[0]['moderation_started'] is True
+    assert seen[0]['result']['metadata']['moderation_actions'][0]['action'] == 'poke'
+    assert seen[0]['group_id'] == '99999'
+    task['prepared_delivery'] = prepared[0]
+    assert main.deliver_completed_air_task(task)['reason'] == 'moderation_outcome_unknown'
+    assert len(seen) == 1
 
 
 def test_claimed_media_is_independent_fenced_and_idempotent(tmp_path, monkeypatch):
@@ -158,8 +239,9 @@ def test_air_mcp_backend_submits_one_clean_adapter_task() -> None:
             assert text == 'hello'
             response_instructions = claimed['payload']['model_request']['response_instructions']
             assert 'AIR 模型回复契约' in response_instructions
-            assert '用户可见正文输出纯文本' in response_instructions
-            assert 'JSON 不转发' in response_instructions
+            assert 'AIR_message_send' in response_instructions
+            assert 'AIR_moderation_action' in response_instructions
+            assert '直接输出的文本不会发给用户' in response_instructions
         finally:
             runtime.close()
 

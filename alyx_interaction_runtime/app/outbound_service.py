@@ -1300,6 +1300,9 @@ def _send_private_generic_attachments(
 
 
 def send_group_reply(group_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS, mention_user_ids: list[str] | None = None, mention_sender: bool = False) -> dict[str, Any]:
+    if (context or {}).get('_air_literal_tool_text') is True:
+        return send_group_text(group_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds,
+                               mention_user_ids=mention_user_ids, mention_sender=mention_sender)
     prepared = _prepare_text(str(text or ''), source)
     if not prepared:
         return {'success': False, 'skipped': True, 'reason': 'empty'}
@@ -1569,6 +1572,8 @@ def send_private_forward_text(user_id: str, title: str, text: str, *, source: st
 
 
 def send_private_reply(user_id: str, text: str, *, source: str = '', context: dict[str, Any] | None = None, dedupe_ttl_seconds: int = DEFAULT_TTL_SECONDS) -> dict[str, Any]:
+    if (context or {}).get('_air_literal_tool_text') is True:
+        return send_private_text(user_id, text, source=source, context=context, dedupe_ttl_seconds=dedupe_ttl_seconds)
     allowed, deny_reason = private_message_access_decision()
     if not allowed:
         audit('outbound_private_message_access_denied', source=str(source or ''), user_id=safe_user_id(user_id), reason=deny_reason)
@@ -1670,11 +1675,12 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), group_id=safe_group_id(group_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
-    if '[object Object]' in text:
+    literal = (context or {}).get('_air_literal_tool_text') is True
+    if not literal and '[object Object]' in text:
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
-    prepared = _prepare_text(text, source)
-    if '[object Object]' in str(prepared or ''):
+    prepared = text if literal else _prepare_text(text, source)
+    if not literal and '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), group_id=safe_group_id(group_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     resolved_mentions = _resolve_mentions(context, mention_user_ids, mention_sender)
@@ -1690,7 +1696,7 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         current_speaker.get('card'),
         current_speaker.get('nickname'),
     ])
-    prepared, stripped = strip_leading_plain_at_prefix(prepared, display_names=display_names)
+    prepared, stripped = (prepared, False) if literal else strip_leading_plain_at_prefix(prepared, display_names=display_names)
     if prepared and isinstance((context or {}).get('_air_sentence_final_spaces'), int):
         prepared += ' ' * max(0, (context or {})['_air_sentence_final_spaces'])
     dedupe_prepared = prepared
@@ -1711,7 +1717,10 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         segments.append({'type': 'text', 'data': {'text': ' '}})
     text_mentions: list[str] = []
     if prepared:
-        text_mentions = _append_text_with_group_at_directives(segments, prepared, seen_mentions)
+        if literal:
+            segments.append({'type': 'text', 'data': {'text': prepared}})
+        else:
+            text_mentions = _append_text_with_group_at_directives(segments, prepared, seen_mentions)
     use_segments = len(resolved_mentions) > 0 or len(text_mentions) > 0
     quote_id = _quote_message_id_from_context(context)
     if quote_id and not use_segments:
@@ -1754,11 +1763,12 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     if not isinstance(text, str):
         audit('outbound_non_string_text_blocked', source=str(source or ''), user_id=safe_user_id(user_id), text_type=type(text).__name__)
         return {'success': False, 'skipped': True, 'reason': 'non_string_text'}
-    if '[object Object]' in text:
+    literal = (context or {}).get('_air_literal_tool_text') is True
+    if not literal and '[object Object]' in text:
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(text, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
-    prepared = _prepare_text(text, source)
-    if '[object Object]' in str(prepared or ''):
+    prepared = text if literal else _prepare_text(text, source)
+    if not literal and '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
     if prepared and isinstance((context or {}).get('_air_sentence_final_spaces'), int):
@@ -1774,7 +1784,11 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     audit('outbound_send_attempt', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120), message_chars=len(prepared), inbound_message_id=str((context or {}).get('inbound_message_id') or ''), elapsed_since_ingress_ms=_elapsed_since_ingress_ms(context))
     outbound_started_at = time.time()
     transport_name, client = _outbound_message_transport(user_id, is_group=False, context=context)
-    res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.perform_action('send_private_text', target_id=user_id, message=prepared, delivery_context=context or {})
+    if literal and transport_name != 'qqbot' and _quote_message_id_from_context(context):
+        segments = _prepend_quote_segment_if_needed([{'type': 'text', 'data': {'text': prepared}}], context)
+        res = client.perform_action('send_private_segments', target_id=user_id, message=segments, delivery_context=context or {})
+    else:
+        res = client.send_private_msg(user_id, prepared, reply_to_id=qqbot_reply_to_id(context)) if transport_name == 'qqbot' else client.perform_action('send_private_text', target_id=user_id, message=prepared, delivery_context=context or {})
     outbound_elapsed_ms = int((time.time() - outbound_started_at) * 1000)
     body = res.get('body') if isinstance(res.get('body'), dict) else {}
     status_code = int(res.get('status_code') or 0)
