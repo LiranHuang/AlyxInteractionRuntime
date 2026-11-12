@@ -358,17 +358,18 @@ def test_single_newline_stays_in_one_qq_message_when_enabled() -> None:
     assert not any(event == 'air_reply_newline_split' for event, _payload in calls['audits'])
 
 
-def test_split_helper_handles_blank_lines_markers_and_paths() -> None:
+def test_split_helper_handles_punctuation_blank_lines_and_paths() -> None:
     assert split_model_reply_segments('a\n\nb', paragraph_split=True) == ['a', 'b']
     assert split_model_reply_segments('a\n\nb', paragraph_split=False) == ['a\n\nb']
-    assert split_model_reply_segments(' a /// b ', paragraph_split=False) == ['a', 'b']
-    assert split_model_reply_segments(
-        'https://x.test 和 MEDIA:file:///mnt/d/x.jpg', paragraph_split=False,
-    ) == ['https://x.test 和 MEDIA:file:///mnt/d/x.jpg']
-    assert split_model_reply_segments('\n\n///\n\n', paragraph_split=True) == []
-    capped = split_model_reply_segments('///'.join(f's{i}' for i in range(10)), paragraph_split=False)
-    assert len(capped) == 8
-    assert capped[-1] == 's7\n\ns8\n\ns9'
+    assert split_model_reply_segments('一。二？三！四……五～六，七', paragraph_split=False) == [
+        '一 ', '二？', '三！', '四……', '五～', '六，七',
+    ]
+    assert split_model_reply_segments('真的吗？！当然！', paragraph_split=False) == ['真的吗？！', '当然！']
+    assert split_model_reply_segments(' a /// b ', paragraph_split=False) == ['a /// b']
+    assert split_model_reply_segments('一个…符号', paragraph_split=False) == ['一个…符号']
+    assert split_model_reply_segments('https://x.test 和 MEDIA:file:///mnt/d/x.jpg', paragraph_split=False) == [
+        'https://x.test 和 MEDIA:file:///mnt/d/x.jpg']
+    assert len(split_model_reply_segments('。'.join(f's{i}' for i in range(10)), paragraph_split=False)) == 10
 
 
 def test_media_directives_always_become_their_own_message() -> None:
@@ -378,8 +379,8 @@ def test_media_directives_always_become_their_own_message() -> None:
     assert split_model_reply_segments(
         '第一段\n\n第二段\nMEDIA:/m/a.png\nAUDIO:/m/b.opus', paragraph_split=True,
     ) == ['第一段', '第二段', 'MEDIA:/m/a.png', 'AUDIO:/m/b.opus']
-    assert split_model_reply_segments('好的///FILE:/m/c.pdf|x.pdf', paragraph_split=True) == [
-        '好的', 'FILE:/m/c.pdf|x.pdf',
+    assert split_model_reply_segments('好的。\nFILE:/m/c.pdf|x.pdf', paragraph_split=True) == [
+        '好的 ', 'FILE:/m/c.pdf|x.pdf',
     ]
     assert split_model_reply_segments('MEDIA:C:\\x.png', paragraph_split=False) == ['MEDIA:C:\\x.png']
 
@@ -398,11 +399,11 @@ def test_arsenal_private_delivery_bundles_text_and_images_without_changing_model
     runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
     runtime.deliver(_request(scene='private'), reply, events, delivery_source='air_task:model', split_reply_on_newlines=False)
     assert [x[0][1] for x in calls['private_sends']] == [
-        'formatted:Alyx 已选中：神秘订阅 喵。\n\n请选择下单方式：\n1. 下单', 'formatted:MEDIA:/m/offer.png']
+        'formatted:Alyx 已选中：神秘订阅 喵 ', 'formatted:请选择下单方式：\n1. 下单', 'formatted:MEDIA:/m/offer.png']
     runtime, calls = _runtime()
     runtime._deps = replace(runtime._deps, skill_reply_delivery=skill_reply_delivery_payload)
-    runtime.deliver(_request(scene='private'), '第一段///第二段\nMEDIA:/m/offer.png', events)
-    assert [x[0][1] for x in calls['private_sends']] == ['formatted:第一段', 'formatted:第二段', 'formatted:MEDIA:/m/offer.png']
+    runtime.deliver(_request(scene='private'), '第一段。第二段\nMEDIA:/m/offer.png', events)
+    assert [x[0][1] for x in calls['private_sends']] == ['formatted:第一段。第二段\nMEDIA:/m/offer.png']
 
 
 def test_arsenal_bundle_reaches_outbound_as_one_text_image_message(tmp_path, monkeypatch):
@@ -427,18 +428,18 @@ def test_arsenal_bundle_reaches_outbound_as_one_text_image_message(tmp_path, mon
     assert [segment['type'] for segment in sent[0][1]] == ['text', 'image']
 
 
-def test_attachment_directives_are_not_merged_into_a_capped_prose_tail() -> None:
-    prose = '///'.join(f's{i}' for i in range(10))
+def test_attachment_directives_are_not_merged_with_prose() -> None:
+    prose = '。'.join(f's{i}' for i in range(10))
     segments = split_model_reply_segments(f'{prose}\nMEDIA:/m/a.png', paragraph_split=False)
     assert segments[-1] == 'MEDIA:/m/a.png'
-    assert len(segments) == 9
+    assert len(segments) == 11
     assert [item for item in segments if item.startswith('MEDIA:')] == ['MEDIA:/m/a.png']
 
 
-def test_slash_marker_splits_one_paragraph_into_separate_messages() -> None:
+def test_punctuation_splits_one_paragraph_into_separate_messages() -> None:
     runtime, calls = _runtime()
     outcome = runtime.deliver(
-        _request(), '尾巴都快被你弄乱了……///要不要把手指伸进来听水声？', _delivery_events(),
+        _request(), '尾巴都快被你弄乱了……要不要把手指伸进来听水声？', _delivery_events(),
         delivery_source='air_task:task-marker',
         model_output_task_type='chat',
         split_reply_on_newlines=True,
@@ -448,7 +449,6 @@ def test_slash_marker_splits_one_paragraph_into_separate_messages() -> None:
         'formatted:尾巴都快被你弄乱了……',
         'formatted:要不要把手指伸进来听水声？',
     ]
-    assert all('///' not in entry[0][1] for entry in calls['group_sends'])
     assert [entry[1]['source'] for entry in calls['group_sends']] == [
         'air_task:task-marker:segment:1',
         'air_task:task-marker:segment:2',
@@ -459,14 +459,14 @@ def test_slash_marker_splits_one_paragraph_into_separate_messages() -> None:
     assert outcome['terminal'] is True and outcome['delivered'] is True
 
 
-def test_slash_marker_splits_even_with_blank_line_splitting_disabled() -> None:
+def test_punctuation_splits_even_with_blank_line_splitting_disabled() -> None:
     runtime, calls = _runtime()
     runtime.deliver(
-        _request(), 'first///second', _delivery_events(),
+        _request(), 'first。second', _delivery_events(),
         delivery_source='air_task:marker-off',
         split_reply_on_newlines=False,
     )
-    assert [entry[0][1] for entry in calls['group_sends']] == ['formatted:first', 'formatted:second']
+    assert [entry[0][1] for entry in calls['group_sends']] == ['formatted:first ', 'formatted:second']
 
 
 def test_slash_marker_inside_a_url_stays_visible_text() -> None:
@@ -505,7 +505,7 @@ def test_follow_up_segments_wait_for_the_configured_gap_only() -> None:
         sleep=sleeps.append,
     )
     runtime.deliver(
-        _request(), '喵///今天也要加油哦', _delivery_events(),
+        _request(), '喵。今天也要加油哦', _delivery_events(),
         delivery_source='air_task:pacing',
         split_reply_on_newlines=True,
     )
@@ -786,6 +786,47 @@ def test_delivery_projection_rejects_malformed_or_duplicate_events() -> None:
     })) == []
 
 
+def test_explicit_input_length_limit_applies_before_splitting() -> None:
+    import pytest
+    runtime, calls = _runtime()
+    with pytest.raises(ValueError, match='AIR reply segments are invalid'):
+        runtime.deliver(_request(), 'unused', _delivery_events(), reply_segments=['a。' * 6001])
+    assert calls['group_sends'] == []
+
+
+def test_real_outbound_pipeline_preserves_punctuation_without_network(monkeypatch) -> None:
+    from dataclasses import replace
+    from app.adapters.snowluma_inbound import format_group_reply
+    from app.qqma_delivery_projection import outbound_result_confirms_delivery
+    from alyx_interaction_runtime.app import outbound_service as outbound
+
+    delivered = []
+    class FakeTransport:
+        def perform_action(self, action, **kwargs):
+            delivered.append((action, kwargs['message']))
+            return {'ok': True, 'status_code': 200, 'body': {'status': 'ok', 'retcode': 0}}
+
+    monkeypatch.setattr(outbound, 'audit', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(outbound, 'reply_has_sticker_tokens', lambda _text: False)
+    monkeypatch.setattr(outbound, 'group_message_access_decision', lambda *_args: (True, ''))
+    monkeypatch.setattr(outbound, 'private_message_access_decision', lambda: (True, ''))
+    monkeypatch.setattr(outbound, '_dedupe_claim_or_suppress', lambda *_args, **_kwargs: (True, 'test'))
+    monkeypatch.setattr(outbound, '_dedupe_mark_sent', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(outbound, '_emit_group_outbound_delivery', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(outbound, '_record_private_outbound_delivery', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *_args, **_kwargs: ('snowluma', FakeTransport()))
+
+    for scene in ('group', 'private'):
+        runtime, _ = _runtime()
+        runtime._deps.adapter_runtime.format_group_reply = format_group_reply
+        runtime._deps = replace(runtime._deps, send_group_reply=outbound.send_group_reply,
+                                send_private_reply=outbound.send_private_reply,
+                                outbound_result_confirms_delivery=outbound_result_confirms_delivery)
+        outcome = runtime.deliver(_request(scene=scene), '一。。二？三！四……五～', _delivery_events())
+        assert outcome['delivered'] is True
+    assert [message for _action, message in delivered] == ['一  ', '二？', '三！', '四……', '五～'] * 2
+
+
 if __name__ == '__main__':
     test_group_turn_uses_router_delivery_context_and_releases_after_delivery()
     test_private_dry_run_keeps_quote_and_never_sends()
@@ -797,3 +838,13 @@ if __name__ == '__main__':
     test_delivery_effect_send_failure_is_isolated_after_primary()
     test_delivery_projection_rejects_malformed_or_duplicate_events()
     print('OK: AIR turn runtime dispatch and delivery contracts verified')
+
+
+def test_delivery_preserves_punctuation_and_splits_explicit_segments() -> None:
+    runtime, calls = _runtime()
+    outcome = runtime.deliver(_request(), 'unused', _delivery_events(),
+        reply_segments=['你好。怎么了？！', '原样……继续～', '末句。'])
+    assert [entry[0][1] for entry in calls['group_sends']] == [
+        'formatted:你好 ', 'formatted:怎么了？！', 'formatted:原样……', 'formatted:继续～', 'formatted:末句 ',
+    ]
+    assert outcome['delivered'] is True

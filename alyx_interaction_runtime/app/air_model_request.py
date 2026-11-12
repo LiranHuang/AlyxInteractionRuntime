@@ -676,7 +676,7 @@ def model_response_system_prompt(response_contract: dict[str, Any] | None = None
         "【AIR 模型回复契约】\n"
         "用户可见正文输出纯文本；有结构化数据时，末尾另起一行输出匹配下方结构的单行 JSON，"
         "不加代码块或说明；JSON 不转发，无数据则省略。\n"
-        "多条消息用 `///` 分隔；媒体各自成条，末行写 `MEDIA:<绝对路径>`"
+        "按自然句子使用。？！……～，AIR 会在这些标点处分条发送，句号转换为空格；不要使用 `///`；媒体各自成条，末行写 `MEDIA:<绝对路径>`"
         "（或 `AUDIO:`/`VIDEO:`/`FILE:`），路径须存在，勿写入 JSON。"
         "NO_REPLY、POKE 等控制词写正文。\n"
         "普通回复不填 metadata.user_id/message_id；@填 user_id，引用填 message_id，"

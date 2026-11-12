@@ -1691,6 +1691,8 @@ def send_group_text(group_id: str, text: str, *, source: str = '', context: dict
         current_speaker.get('nickname'),
     ])
     prepared, stripped = strip_leading_plain_at_prefix(prepared, display_names=display_names)
+    if prepared and isinstance((context or {}).get('_air_sentence_final_spaces'), int):
+        prepared += ' ' * max(0, (context or {})['_air_sentence_final_spaces'])
     dedupe_prepared = prepared
     if stripped:
         audit('outbound_plain_at_prefix_stripped', source=str(source or ''), group_id=safe_group_id(group_id), plain_at_prefix_stripped=True, text_preview=preview_text(prepared, 120))
@@ -1759,6 +1761,8 @@ def send_private_text(user_id: str, text: str, *, source: str = '', context: dic
     if '[object Object]' in str(prepared or ''):
         audit('outbound_object_object_blocked', source=str(source or ''), user_id=safe_user_id(user_id), message_preview=preview_text(prepared, 120))
         return {'success': False, 'skipped': True, 'reason': 'object_object_blocked'}
+    if prepared and isinstance((context or {}).get('_air_sentence_final_spaces'), int):
+        prepared += ' ' * max(0, (context or {})['_air_sentence_final_spaces'])
     dedupe_prepared = prepared
     if not str(prepared or '').strip():
         audit('outbound_empty_skipped', source=str(source or ''), user_id=safe_user_id(user_id))

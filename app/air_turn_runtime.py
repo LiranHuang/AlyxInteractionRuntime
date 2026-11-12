@@ -13,12 +13,9 @@ from app.qqma_delivery_projection import adapter_action_requests, post_primary_d
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
-MAX_REPLY_SEGMENTS = 8
 _PARAGRAPH_BREAK_RE = re.compile(r'\n[ \t]*\n[ \t\n]*')
-#: The model forces one extra QQ message with `///`. A `scheme:///` URL or a
-#: `file:///` media path is never a break, so the slash run must not follow `:`
-#: or another slash.
-_SEGMENT_MARKER_RE = re.compile(r'(?<![:/])\s*///\s*')
+#: Sentence-ending punctuation separates prose; paired punctuation stays together.
+_SEGMENT_MARKER_RE = re.compile(r'(?:。|？|！|…{2,}|～)+')
 #: A transport directive (MEDIA/AUDIO/VIDEO/FILE) is an attachment order, never
 #: prose, so each line becomes its own message instead of riding the last
 #: paragraph.
@@ -46,50 +43,33 @@ def _isolate_reply_directives(part: str) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
-def _cap_prose_segments(segments: list[str], max_segments: int) -> list[str]:
-    """Bound the prose messages; attachment directives always keep their own."""
-    limit = max(1, int(max_segments))
-    prose = [index for index, segment in enumerate(segments) if not _REPLY_DIRECTIVE_RE.match(segment)]
-    if len(prose) <= limit:
-        return segments
-    keep = prose[: max(1, limit - 1)]
-    overflow = prose[len(keep):]
-    if not overflow:
-        return segments
-    merged = '\n\n'.join(segments[index] for index in overflow)
-    result: list[str] = []
-    for index, segment in enumerate(segments):
-        if index == overflow[0]:
-            result.append(merged)
-        elif index in overflow:
-            continue
-        else:
-            result.append(segment)
-    return result
-
-
 def split_model_reply_segments(
     text: str,
     *,
     paragraph_split: bool,
-    max_segments: int = MAX_REPLY_SEGMENTS,
 ) -> list[str]:
-    """Split one model reply into the messages it should become.
+    """Split prose on sentence punctuation, preserving all marks except 。.
 
-    `///` always ends a segment because it is an explicit transport marker that
-    must never reach the chat. Blank lines only split when the runtime is
-    configured for it. Both markers are removed from the visible text, and every
-    MEDIA/AUDIO/VIDEO/FILE directive becomes a standalone message.
+    Attachment directives remain intact and blank-line splitting is optional.
     """
     normalized = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
-    paragraphs = _PARAGRAPH_BREAK_RE.split(normalized) if paragraph_split else [normalized]
     segments: list[str] = []
-    for paragraph in paragraphs:
-        for part in _SEGMENT_MARKER_RE.split(paragraph):
-            part = part.strip()
-            if part:
-                segments.extend(_isolate_reply_directives(part))
-    return _cap_prose_segments(segments, max_segments)
+    for item in _isolate_reply_directives(normalized):
+        if reply_segment_is_attachment(item):
+            segments.append(item)
+            continue
+        paragraphs = _PARAGRAPH_BREAK_RE.split(item) if paragraph_split else [item]
+        for paragraph in paragraphs:
+            start = 0
+            for match in _SEGMENT_MARKER_RE.finditer(paragraph):
+                segment = (paragraph[start:match.start()] + match.group().replace('。', ' ')).lstrip()
+                if segment.strip():
+                    segments.append(segment)
+                start = match.end()
+            tail = paragraph[start:].strip()
+            if tail:
+                segments.append(tail)
+    return segments
 
 
 def _zero_segment_gap(_segment: str) -> float:
@@ -346,13 +326,12 @@ class AirTurnRuntime:
         bundle_private_images = (
             request.scene == 'private' and delivery_source == 'router_reply'
             and skill_delivery.get('bundle_text_images') is True
-            and not _SEGMENT_MARKER_RE.search(raw_reply)
             and not re.search(r'(?im)^\s*(?:AUDIO|VIDEO|FILE)\s*:', raw_reply)
         )
-        requested_segments = [str(item).strip() for item in (reply_segments or []) if isinstance(item, str) and item.strip()]
+        requested_segments = [part for item in (reply_segments or []) if isinstance(item, str) and item.strip() for part in split_model_reply_segments(item, paragraph_split=split_reply_on_newlines)]
         if not explicit_segments and not bundle_private_images:
             split_segments = split_model_reply_segments(raw_reply, paragraph_split=split_reply_on_newlines)
-            if len(split_segments) > 1:
+            if len(split_segments) > 1 or (split_segments and _SEGMENT_MARKER_RE.search(raw_reply)):
                 requested_segments = split_segments
                 deps.audit('air_reply_newline_split', {
                     'scene': request.scene, 'user_id': request.user_id,
@@ -363,16 +342,15 @@ class AirTurnRuntime:
                     else 'blank_line',
                 })
             else:
-                # Without an explicit marker the reply stays byte-identical: the
-                # flag only decides whether blank lines become messages.
                 if _SEGMENT_MARKER_RE.search(raw_reply):
                     raw_reply = split_segments[0] if split_segments else ''
         segmented_delivery = bool(requested_segments)
         if requested_segments:
-            if explicit_segments and (len(requested_segments) > 8 or any(len(item) > 12_000 for item in requested_segments)):
+            if explicit_segments and (len(reply_segments) > 8 or any(len(item) > 12_000 for item in reply_segments if isinstance(item, str))):
                 raise ValueError('AIR reply segments are invalid')
             final_replies = [
                 deps.adapter_runtime.format_group_reply(item, request.user_id, request.scene, delivery_context).strip()
+                + (' ' * (len(item) - len(item.rstrip(' '))))
                 for item in requested_segments
             ]
             final_replies = [item for item in final_replies if item]
@@ -427,6 +405,7 @@ class AirTurnRuntime:
         reply_context.update({key: value for key, value in delivery_context.items() if key not in {'raw_message_id', 'quote_message_id'}})
         # Never trust inbound context to assert a router classification.
         reply_context.pop('private_instruction_reply', None)
+        reply_context.pop('_air_sentence_final_spaces', None)
         if request.scene == 'group' and any(isinstance(event, dict) and event.get('event_type') == 'group_instruction_reply' for event in audit_events):
             reply_context['plugin_event_metadata'] = {'interaction_trigger': {'instruction_interaction': True}}
         if request.scene == 'private' and delivery_source == 'router_reply' and any(isinstance(event, dict) and event.get('event_type') == 'private_instruction_reply' for event in audit_events):
@@ -454,10 +433,11 @@ class AirTurnRuntime:
         try:
             for index, segment in enumerate(final_replies):
                 segment_kwargs = dict(send_kwargs)
+                segment_kwargs['context'] = {**reply_context, '_air_sentence_final_spaces': len(segment) - len(segment.rstrip(' '))}
                 if segmented_delivery:
                     segment_kwargs['source'] = f"{send_kwargs['source']}:segment:{index + 1}"
                     if index > 0:
-                        segment_kwargs['context'] = {**reply_context, 'suppress_quote': True}
+                        segment_kwargs['context']['suppress_quote'] = True
                         # A follow-up segment waits like a person typing: fixed
                         # thinking time plus typing time for its own characters.
                         gap_seconds = max(0.0, float(deps.segment_gap(segment) or 0.0))
