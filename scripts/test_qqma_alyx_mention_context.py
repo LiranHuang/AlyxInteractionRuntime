@@ -48,7 +48,7 @@ def main() -> None:
     )
     turn = build_inbound_turn(envelope, {'message': segments}, {'trigger': {'self_id': bot_id}})
     assert turn['mentioned'] is True
-    assert turn['clean_content'] == rendered, turn['clean_content']
+    assert turn['clean_content'] == '@2267236706 帮我问问 @123456789 今天来不来', turn['clean_content']
 
     textual_turn = build_inbound_turn(
         {
@@ -86,10 +86,45 @@ def main() -> None:
     )
     leon_turn = build_inbound_turn(leon_envelope, {'message': leon_segments}, {'trigger': {'self_id': leon_id}})
     assert leon_turn['mentioned'] is True
-    assert leon_turn['raw_text'] == '@LeonYellow JSON验收-L', leon_turn['raw_text']
+    assert leon_turn['raw_text'] == '@534612161 JSON验收-L', leon_turn['raw_text']
     assert leon_turn['clean_content'] == leon_turn['raw_text'], leon_turn['clean_content']
     assert leon_turn['message_segments'] == leon_segments, leon_turn['message_segments']
     assert '@Alyx' not in leon_turn['clean_content'], leon_turn['clean_content']
+
+
+def test_mentions_keep_real_ids_in_active_message_and_unread_text():
+    from app.adapters.snowluma_adapter import snowluma_message_to_text
+    from alyx_interaction_runtime.app.air_model_request import message_text_for_payload
+    from alyx_interaction_runtime.app.mention_rendering import render_group_observation_text
+
+    segments = [
+        {'type': 'at', 'data': {'qq': '2267236706', 'name': '机器人'}},
+        {'type': 'text', 'data': {'text': ' 帮我问问 '}},
+        {'type': 'at', 'data': {'qq': '123456789', 'display': '目标用户'}},
+        {'type': 'text', 'data': {'text': ' 今天来不来'}},
+    ]
+    expected = '@2267236706 帮我问问 @123456789 今天来不来'
+    for message in [
+        segments,
+        '[CQ:at,qq=2267236706,name=机器人] 帮我问问 [CQ:at,name=目标用户,qq=123456789] 今天来不来',
+        expected,
+    ]:
+        envelope = normalize_snowluma_event({
+            'post_type': 'message', 'message_type': 'group', 'group_id': 1072756612,
+            'user_id': 534612161, 'self_id': 2267236706, 'message_id': 42,
+            'message': message, 'sender': {'nickname': 'Leon'},
+        }, 'group')
+        turn = build_inbound_turn(envelope, {'message': message}, {'trigger': {'self_id': '2267236706'}})
+        assert turn['raw_text'] == turn['clean_content'] == expected
+        prompt = message_text_for_payload({
+            'current_user_message': turn['clean_content'],
+            'current_speaker': {'user_id': '534612161', 'group_id': '1072756612', 'message_id': '42'},
+        })
+        assert prompt.split('【主动对话消息】')[1].endswith(expected)
+        assert render_group_observation_text(turn['raw_text'], turn['message_segments'],
+                                             '2267236706', [], include_stickers=False, message_id='42') == expected
+    assert snowluma_message_to_text('[CQ:at,qq=all] 来看看') == '@all 来看看'
+    assert snowluma_message_to_text('[CQ:at,name=未知号码] 来看看') == '@未知号码 来看看'
 
 
 if __name__ == '__main__':

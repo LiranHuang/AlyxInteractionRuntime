@@ -124,9 +124,8 @@ def snowluma_message_to_text(message: Any) -> str:
             if item.get('type') == 'text':
                 parts.append(str(data.get('text', '')))
             elif item.get('type') == 'at':
-                qq = data.get('qq')
-                name = data.get('name') or data.get('display') or qq
-                parts.append(f"@{name}")
+                target = data.get('qq') or data.get('name') or data.get('display') or ''
+                parts.append(f"@{target}")
             elif item.get('type') == 'forward':
                 title = data.get('title') or data.get('summary') or data.get('desc') or data.get('text') or ''
                 fid = data.get('id') or data.get('resid') or data.get('message_id') or ''
@@ -138,8 +137,8 @@ def snowluma_message_to_text(message: Any) -> str:
     else:
         text = str(message or '')
 
-    text = re.sub(r"\[CQ:at,[^\]]*name=([^,\]]+)[^\]]*\]", r"@\1", text)
     text = re.sub(r"\[CQ:at,[^\]]*qq=([^,\]]+)[^\]]*\]", r"@\1", text)
+    text = re.sub(r"\[CQ:at,[^\]]*name=([^,\]]+)[^\]]*\]", r"@\1", text)
     text = re.sub(r"\[CQ:[^\]]+\]", '', text)
     return text.strip()
 
