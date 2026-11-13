@@ -277,6 +277,52 @@ def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Pa
     assert base64.b64decode(attachment["data"]) == raw
 
 
+def test_unread_images_reach_the_model_for_mentions_replies_and_ticks(tmp_path: Path) -> None:
+    images = []
+    for name in ('current', 'quoted', 'unread'):
+        path = tmp_path / f'{name}.png'
+        raw = b'\x89PNG\r\n\x1a\n' + name.encode()
+        path.write_bytes(raw)
+        images.append(({'type': 'qq_chat_image_path', 'path': str(path), 'media_ref': name}, raw))
+    current, quoted, unread = [item[0] for item in images]
+    recent = {'group_id': '100', 'entries': [
+        {'message_id': '11', 'user_id': '43', 'role': 'user', 'text': '图片', 'source_facts': [unread]},
+        {'message_id': '12', 'user_id': '42', 'role': 'user', 'text': '看看未读图片', 'source_facts': []},
+    ]}
+    for trigger in ('mention', 'reply', 'tick'):
+        payload = {
+            'task_type': 'chat', 'current_user_message': '看看未读图片', 'message_id': '12',
+            'current_speaker': {'user_id': '42', 'group_id': '100', 'message_id': '12'},
+            'source_facts': [current, quoted] + ([unread] if trigger == 'tick' else []),
+            'attachments': [current], 'group_recent_context': recent,
+            'reply_delivery': {'direct_bot_mention': trigger != 'tick'},
+            'plugin_prompt_fragments': [],
+        }
+        if trigger == 'reply':
+            payload['quoted_message'] = {'message_id': '10', 'text': '机器人先前的回复'}
+        request = build_model_request(payload)
+        actual = [base64.b64decode(block['data']) for block in request['content'] if block['type'] == 'image']
+        assert actual == [raw for _, raw in images], trigger
+        assert payload['group_recent_context'] is recent
+
+
+def test_unread_images_are_inlined_when_the_trigger_message_has_no_image(tmp_path: Path) -> None:
+    path = tmp_path / 'unread-only.png'
+    raw = b'\x89PNG\r\n\x1a\nunread-only'
+    path.write_bytes(raw)
+    payload = {
+        'task_type': 'chat', 'current_user_message': '这张图是什么',
+        'current_speaker': {'user_id': '42', 'group_id': '100'},
+        'group_recent_context': {'group_id': '100', 'entries': [
+            {'message_id': '11', 'user_id': '43', 'role': 'user', 'text': '图片',
+             'source_facts': [{'type': 'qq_chat_image_path', 'path': str(path)}]},
+        ]},
+    }
+    request = build_model_request(payload)
+    assert [block['type'] for block in request['content']] == ['text', 'image']
+    assert base64.b64decode(request['content'][1]['data']) == raw
+
+
 def test_model_request_resolves_windows_artifact_path_inside_air_container(tmp_path: Path) -> None:
     artifact = tmp_path / "artifacts"
     image = artifact / "run" / "probe.png"

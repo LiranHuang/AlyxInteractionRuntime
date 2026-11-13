@@ -388,10 +388,14 @@ def model_context_for_payload(payload: dict[str, Any]) -> tuple[str, list[dict[s
 def image_facts_for_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
     source_facts = payload.get("source_facts") if isinstance(payload.get("source_facts"), list) else []
     attachment_facts = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
+    recent = payload.get("group_recent_context")
+    entries = recent.get("entries") if isinstance(recent, dict) else None
+    unread_facts = [fact for row in entries or [] if isinstance(row, dict)
+                    and isinstance(row.get("source_facts"), list) for fact in row["source_facts"]]
     image_source_role = str(execution_profile_for_payload(payload).get("image_source_role") or "").strip()
     facts: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for item in [*source_facts, *attachment_facts]:
+    for item in [*source_facts, *attachment_facts, *unread_facts]:
         if not isinstance(item, dict) or not str(item.get("path") or "").strip():
             continue
         fact_type = str(item.get("type") or "").strip()
