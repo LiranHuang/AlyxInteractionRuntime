@@ -55,18 +55,18 @@ def test_claimed_message_and_moderation_calls_are_ordered_fenced_and_idempotent(
         runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-2', 'moderation', {'action': 'poke', 'target_user_id': '123456'})
         runtime.send_claimed_tool('parent', 'alyx', 'dsh', epoch, 'call-3', 'message', {'text': '第二条'})
         assert runtime.status('parent', 'alyx')['state'] == 'claimed'
-        for expected_kind, expected_sequence in [('message', 0), ('moderation', 1), ('message', 1)]:
+        for index, expected_kind in enumerate(['message', 'moderation', 'message']):
             child = runtime.wait_and_claim_delivery('alyx', 'worker', wait_seconds=0, lane='regular')
             assert child['payload']['tool_kind'] == expected_kind
-            assert child['payload']['tool_sequence'] == expected_sequence
-            if expected_sequence == 0:
+            assert 'tool_sequence' not in child['payload']
+            if index == 0:
                 assert child['reply'] == value
             runtime.mark_delivered(child['task_id'], 'alyx', 'worker', {'delivered': True})
     finally:
         runtime.close()
 
 
-def test_tool_delivery_uses_gap_and_keeps_each_target(monkeypatch):
+def test_tool_delivery_has_no_artificial_wait_and_keeps_each_target(monkeypatch):
     from app import main
     from scripts.test_air_turn_runtime import _request, _runtime
     from dataclasses import asdict
@@ -88,7 +88,7 @@ def test_tool_delivery_uses_gap_and_keeps_each_target(monkeypatch):
     }
     result = main.deliver_completed_air_task(task)
     assert result['delivered'] is True
-    assert sleeps == [2 + len('喵。？！……～') * 0.1]
+    assert sleeps == []
     assert calls['group_sends'][0][0][1] == task['reply']['text']
     assert calls['group_sends'][0][1]['mention_user_ids'] == ['123456']
     assert calls['group_sends'][0][1]['context']['quote_message_id'] == '789'

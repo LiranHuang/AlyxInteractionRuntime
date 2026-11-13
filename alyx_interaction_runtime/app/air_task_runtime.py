@@ -335,7 +335,6 @@ class AirTaskRuntime:
         else:
             raise ValueError('unknown in-turn tool')
         with self._delivery_available:
-            self._store.completion_response_contract(task_id, account, owner, claim_epoch)
             status = self._store.publish_claimed_media(task_id, account, owner, claim_epoch,
                                                        call_id, result, tool_kind=tool_kind)
             self._delivery_available.notify_all()

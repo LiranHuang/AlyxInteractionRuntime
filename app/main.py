@@ -540,8 +540,6 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
             'reply': append_media_directives(str(prepared.get('reply') or ''), media_items),
         }
     request = AdapterTurnRequest(**request_data)
-    if tool_kind == 'message' and int(payload.get('tool_sequence') or 0) > 0:
-        time.sleep(reply_segment_gap(str(result.get('text') or '')))
     return AirTurnRuntime(_air_turn_dependencies()).deliver(
         request,
         str(prepared.get('reply') or ''),

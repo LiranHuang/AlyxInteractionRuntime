@@ -695,13 +695,9 @@ class AirTaskStore:
                     raise TaskConflict('media task claim expired')
                 context = self._unsolicited_delivery_context(row[6], message_id=child_id, account=account)
                 now = self._now_ms()
-                sequence = self.db.execute(
-                    "SELECT COUNT(*) FROM air_tasks WHERE account=? AND task_type='in_turn_tool' AND json_extract(payload,'$.source_task_id')=? AND json_extract(payload,'$.tool_kind')='message'",
-                    (account, task_id),
-                ).fetchone()[0] if tool_kind != 'media' else 0
                 payload = json.dumps({'task_type': 'backend_proactive', '_air_unsolicited': True,
                                       'source_task_id': task_id, 'source_call_id': call_id,
-                                      'tool_kind': tool_kind, 'tool_sequence': sequence},
+                                      'tool_kind': tool_kind},
                                      sort_keys=True, separators=(',', ':'), ensure_ascii=False)
                 self.db.execute(
                     '''INSERT INTO air_tasks(task_id,account,session_id,payload,task_type,state,owner,reply,
