@@ -22,6 +22,16 @@ from alyx_plugin_runtime import PluginHost, PluginRuntime, load_plugin_manifests
 from alyx_plugin_sdk import PluginContext, PluginManifest, PluginServices
 
 
+def test_news_review_uses_its_json_prompt_without_chat_send_instructions():
+    from plugins.wotb.news_watcher import _qqma_prompt
+    prompt = _qqma_prompt({'id': 'test-news', 'title': '活动更新'}, min_confidence=0.75)
+    request = build_model_request({'task_type': 'wotb_news_review', 'current_user_message': prompt})
+    assert request['extra_system_prompt'] == request['response_instructions'] == ''
+    assert '输出必须是严格 JSON' in request['content'][0]['text']
+    chat = build_model_request({'task_type': 'chat', 'current_user_message': '你好'})
+    assert '调用 AIR_message_send' in chat['extra_system_prompt']
+
+
 def test_private_instruction_history_reaches_model_without_credentials(tmp_path, monkeypatch):
     from alyx_interaction_runtime.app import state
     from alyx_interaction_runtime.app import router

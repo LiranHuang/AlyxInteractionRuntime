@@ -1010,7 +1010,8 @@ def build_model_request(
     } for item in inbound_file_attachments(prompt_payload))
     response_contract = model_response_contract(plugin_output_fields)
     business_instructions = extra_system_prompt_for_payload(prompt_payload).strip()
-    response_instructions = model_response_system_prompt(response_contract)
+    # News reviews return JSON to the watcher, which owns filtering and delivery.
+    response_instructions = "" if payload.get("task_type") == "wotb_news_review" else model_response_system_prompt(response_contract)
     return {
         "contract": MODEL_REQUEST_CONTRACT,
         "task_type": str(payload.get("task_type") or "chat"),
