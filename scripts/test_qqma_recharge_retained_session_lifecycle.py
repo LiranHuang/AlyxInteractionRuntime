@@ -267,7 +267,7 @@ def test_legacy_unknown_hold_requires_operator_rejection_evidence_before_termina
     assert lifecycle.state()["state"] == "COMPLETE"
 
 
-def test_master_completion_releases_retained_session_lane(
+def test_master_completion_waits_for_model_and_native_release(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dispatch = _dispatch()
@@ -282,9 +282,38 @@ def test_master_completion_releases_retained_session_lane(
     result = lifecycle.record_operator_logout_evidence(dispatch["source_order_id"], "master")
 
     assert result["ok"] is True and result["recorded"] is True
-    assert result["state"] == "COMPLETE"
-    assert lifecycle.lane_available() is True
+    assert result["state"] == "HOLD_TERMINAL_EVIDENCE"
+    assert lifecycle.lane_available() is False
     assert delete_calls == []
+
+    from alyx_interaction_runtime.app import air_mcp_client
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': 'failed',
+                  'failure_reason': 'operator_completed_native_released'}}
+    ))
+    assert lifecycle.sweep_once()['state'] == 'COMPLETE'
+    assert lifecycle.lane_available() is True
+
+
+def test_master_completion_rechecks_previously_complete_lane(monkeypatch):
+    from alyx_interaction_runtime.app import air_mcp_client
+    dispatch = _dispatch()
+    _bind(dispatch)
+    with lifecycle._lock():
+        record = lifecycle._read()
+        record['state'] = 'COMPLETE'
+        lifecycle._write(record)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda *_: {'status': 'completed'})
+    state = {'value': 'claimed'}
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': state['value']}}
+    ))
+    lifecycle.record_operator_logout_evidence('order-1', 'master')
+    assert lifecycle.sweep_once()['state'] == 'HOLD_TERMINAL_EVIDENCE'
+    state['value'] = 'completed'
+    assert lifecycle.sweep_once()['state'] == 'COMPLETE'
 
 
 @pytest.mark.parametrize('task_state,logout,expected', [

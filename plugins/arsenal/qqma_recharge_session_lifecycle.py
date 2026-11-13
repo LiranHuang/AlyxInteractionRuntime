@@ -689,7 +689,10 @@ def mark_terminal(dispatch: dict[str, Any], paths: dict[str, Path], result: dict
             record.update(state='HOLD_TERMINAL_EVIDENCE', terminal_evidence=evidence, last_error=f'unsafe_terminal_status:{status}')
             _write(record)
             return {'ok': False, 'reason': 'terminal_evidence_not_safe', 'record': record}
-        if _retained_session_backend(record):
+        if _retained_session_backend(record) and record.get('operator_completion_request'):
+            record.update(state='HOLD_TERMINAL_EVIDENCE', terminal_evidence=evidence,
+                          last_error='waiting_for_model_stop')
+        elif _retained_session_backend(record):
             record.update(state='COMPLETE', terminal_evidence=evidence, cleanup={
                 'confirmed_by': 'business_terminal_air_mcp_session_retained', 'at': _now(),
             })
@@ -796,6 +799,19 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str, *, con
             return {'ok': True, 'recorded': False, 'reason': 'different_recharge_session_order'}
         if str(record.get('state') or '') == 'CLEANED':
             return {'ok': True, 'recorded': False, 'reason': 'recharge_session_already_cleaned'}
+        if not confirmed_logout and _retained_session_backend(record):
+            # The master completed the order; request the exact model turn to
+            # stop. Its native lease must be released before the lane is reused.
+            record['operator_completion_request'] = {
+                'order_id': normalized_order_id, 'operator_user_id': normalized_operator,
+                'recorded_at': _now(),
+            }
+            if record.get('state') == 'RESERVED' and not record.get('submission_run_id'):
+                record.update(state='COMPLETE', last_error='')
+            elif record.get('submission_run_id'):
+                record.update(state='HOLD_TERMINAL_EVIDENCE', last_error='waiting_for_model_stop')
+            _write(record)
+            return {'ok': True, 'recorded': True, 'state': record.get('state'), 'requires_sweep': True}
         record['operator_logout_evidence'] = evidence
         if confirmed_logout and order_status == 'cancelled':
             _write(record)
@@ -1029,6 +1045,27 @@ def sweep_once() -> dict[str, Any]:
             # rather than leave a safely finished lease RUNNING indefinitely.
             if str(record.get('state') or '') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
                 before = json.dumps(record, ensure_ascii=False, sort_keys=True)
+                if record.get('operator_completion_request'):
+                    try:
+                        from alyx_interaction_runtime.app import air_mcp_client
+                        account = air_mcp_client.call_tool('air.runtime_status', {})
+                        task_id = str(record.get('submission_run_id') or '')
+                        response = air_mcp_client.call_tool('air.task.status', {
+                            'account_id': str(account.get('account_id') or ''), 'task_id': task_id,
+                        })
+                        task = response.get('task') if isinstance(response.get('task'), dict) else {}
+                        released = (task.get('state') == 'completed' or
+                                    (task.get('state') == 'failed' and
+                                     task.get('failure_reason') == 'operator_completed_native_released'))
+                        if task_id and task.get('task_id') == task_id and released:
+                            record.update(state='COMPLETE', last_error='', cleanup={
+                                'confirmed_by': 'model_terminal_and_native_release', 'at': _now(),
+                            })
+                            with _lock():
+                                _write(record)
+                    except Exception:
+                        pass
+                    return {'state': str(record.get('state') or 'IDLE'), 'deleted': False, 'session_retained': True}
                 record = _refresh_terminal_from_artifact(record)
                 record = _refresh_terminal_from_order(record)
                 if str(record.get('state') or '') == 'TERMINAL_PENDING_DELETE':
