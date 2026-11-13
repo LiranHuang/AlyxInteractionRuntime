@@ -3696,12 +3696,12 @@ def test_shop_front_menu_is_curated_and_series_expandable():
 
 def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.FIXED_USD_PRICE_FORMULA_CEILING == 20.0
-    assert arsenal_catalog.FIXED_USD_PRICE_K == 106 / 19
-    assert arsenal_catalog.FIXED_USD_PRICE_D == 8 / 19
-    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.6
+    assert arsenal_catalog.FIXED_USD_PRICE_K == 110 / 19
+    assert arsenal_catalog.FIXED_USD_PRICE_D == 4 / 19
+    assert arsenal_catalog.FIXED_USD_RATE_ABOVE_CEILING == 5.8
     assert arsenal_catalog.EUR_TO_USD_PRICE_DIVISOR == 1.20
     assert arsenal_catalog.EBAY_LISTING_EUR_DISCOUNT_RATE == 0.75
-    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v11'
+    assert arsenal_catalog.FIXED_USD_RATE_PRICING_ANCHOR == 'direct_usd_price_formula_v12'
     assert arsenal_catalog.usd_price_from_standard_cny(6) == 0.99
     assert arsenal_catalog.usd_price_from_standard_cny(30) == 4.99
     assert arsenal_catalog.usd_price_from_standard_cny(37.43) == 5.99
@@ -3716,27 +3716,27 @@ def test_fixed_usd_rate_formula_pricing_anchor():
     assert arsenal_catalog.usd_price_from_standard_cny(518) == 79.99
     assert arsenal_catalog.usd_price_from_standard_cny(644.28) == 99.99
     # USD 20 and above continue the effective rate reached by the linear
-    # portion at the ceiling; for the current anchors that rate is 5.6.
+    # portion at the ceiling; for the current anchors that rate is 5.8.
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(1) == 6
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 40
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 46
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 112
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 112
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 113
-    assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 5.6
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7) == 41
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(8) == 47
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(19.99) == 116
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20) == 116
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(20.01) == 117
+    assert arsenal_catalog.fixed_usd_rate_from_usd(20) == 5.8
     # Any fractional CNY result rounds upward; exact integers remain unchanged.
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == 41
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 57
-    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == 140
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(7.1) == 42
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(9.99) == 59
+    assert arsenal_catalog.fixed_recharge_price_cny_from_usd(24.99) == 145
     assert arsenal_catalog.fixed_recharge_price_cny_from_usd(None) is None
     repriced = arsenal_catalog.apply_fixed_usd_pricing({'usd_price': 9.99})
-    assert repriced['base_price_cny'] == 57
-    assert repriced['pricing_anchor'] == 'direct_usd_price_formula_v11'
+    assert repriced['base_price_cny'] == 59
+    assert repriced['pricing_anchor'] == 'direct_usd_price_formula_v12'
     assert arsenal_catalog.usd_price_from_eur(6.99) == 5.99
-    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 34
+    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(6.99) == 35
     assert arsenal_catalog.usd_price_from_eur(8.99) == 7.49
     assert arsenal_catalog.usd_price_from_eur(23.99) == 19.99
-    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 112
+    assert arsenal_catalog.fixed_recharge_price_cny_from_eur(23.99) == 116
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(23.99) == 17.99
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(32.99) == 24.74
     assert arsenal_catalog.ebay_listing_price_eur_from_screenshot_eur(None) is None
