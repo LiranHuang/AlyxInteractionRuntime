@@ -41,6 +41,7 @@ SUBMISSION_RECOVERY_GRACE_SECONDS = 180.0
 _THREAD_LOCK = threading.RLock()
 _EXECUTION_THREAD_LOCK = threading.Lock()
 _COORDINATOR_STOP = threading.Event()
+_COORDINATOR_WAKE = threading.Event()
 _COORDINATOR_THREAD: threading.Thread | None = None
 _SAFE_TERMINAL_STATUSES = frozenset({
     'purchase_completed',
@@ -811,6 +812,7 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str, *, con
             elif record.get('submission_run_id'):
                 record.update(state='HOLD_TERMINAL_EVIDENCE', last_error='waiting_for_model_stop')
             _write(record)
+            _COORDINATOR_WAKE.set()
             return {'ok': True, 'recorded': True, 'state': record.get('state'), 'requires_sweep': True}
         record['operator_logout_evidence'] = evidence
         if confirmed_logout and order_status == 'cancelled':
@@ -1402,13 +1404,20 @@ def _dispatch_waiting_order() -> None:
 
 def _loop() -> None:
     while True:
+        interval = SWEEP_INTERVAL_SECONDS
         try:
             sweep_once()
             _deliver_terminal_notices()
             _dispatch_waiting_order()
+            pending_completion = state()
+            if (pending_completion.get('operator_completion_request')
+                    and str(pending_completion.get('state') or '') not in _REUSABLE_STATES):
+                interval = 3.0
         except Exception as exc:
             audit('qqma_recharge_session_lifecycle_sweep_failed', error=f'{exc.__class__.__name__}:{str(exc)[:240]}')
-        if _COORDINATOR_STOP.wait(SWEEP_INTERVAL_SECONDS):
+        _COORDINATOR_WAKE.wait(interval)
+        _COORDINATOR_WAKE.clear()
+        if _COORDINATOR_STOP.is_set():
             return
 
 
@@ -1417,6 +1426,7 @@ def start_coordinator() -> None:
     if _COORDINATOR_THREAD and _COORDINATOR_THREAD.is_alive():
         return
     _COORDINATOR_STOP.clear()
+    _COORDINATOR_WAKE.clear()
     _COORDINATOR_THREAD = threading.Thread(target=_loop, name='qqma-recharge-session-lifecycle', daemon=True)
     _COORDINATOR_THREAD.start()
 
@@ -1424,6 +1434,7 @@ def start_coordinator() -> None:
 def stop_coordinator() -> None:
     global _COORDINATOR_THREAD
     _COORDINATOR_STOP.set()
+    _COORDINATOR_WAKE.set()
     thread = _COORDINATOR_THREAD
     _COORDINATOR_THREAD = None
     if thread and thread.is_alive():

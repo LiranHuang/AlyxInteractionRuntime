@@ -749,6 +749,10 @@ def update_order(order: dict[str, Any], event_type: str, payload: dict[str, Any]
     order = dict(order)
     order['updated_at'] = beijing_iso()
     with ArsenalLock():
+        existing = (_read_json(ORDERS_PATH, _empty_orders()).get('orders') or {}).get(str(order.get('order_id') or ''))
+        if (isinstance(existing, dict) and existing.get('status') == 'completed'
+                and order.get('status') != 'completed'):
+            raise ArsenalOrderError('completed order cannot be reopened')
         saved = _save_order_unlocked(order)
     audit_payload = {'order_id': str(saved.get('order_id') or ''), 'status': str(saved.get('status') or '')}
     if payload:

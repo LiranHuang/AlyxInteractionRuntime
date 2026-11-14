@@ -279,10 +279,12 @@ def test_master_completion_waits_for_model_and_native_release(
     delete_calls: list[object] = []
     monkeypatch.setattr(lifecycle.session_cli, "delete_session", lambda *_args, **_kwargs: delete_calls.append(True))
 
+    lifecycle._COORDINATOR_WAKE.clear()
     result = lifecycle.record_operator_logout_evidence(dispatch["source_order_id"], "master")
 
     assert result["ok"] is True and result["recorded"] is True
     assert result["state"] == "HOLD_TERMINAL_EVIDENCE"
+    assert lifecycle._COORDINATOR_WAKE.is_set()
     assert lifecycle.lane_available() is False
     assert delete_calls == []
 
@@ -338,6 +340,23 @@ def test_interrupted_completion_accepts_only_bound_native_release(monkeypatch):
     path.write_text(json.dumps(receipt), encoding='utf-8')
     assert lifecycle.sweep_once()['state'] == 'COMPLETE'
     assert lifecycle.lane_available()
+
+
+def test_completed_order_cannot_be_reopened_by_stale_login_worker(tmp_path, monkeypatch):
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    monkeypatch.setattr(arsenal_orders, 'ORDERS_PATH', tmp_path / 'orders.json')
+    monkeypatch.setattr(arsenal_orders, 'LOCK_PATH', tmp_path / 'orders.lock')
+    monkeypatch.setattr(arsenal_orders, '_append_audit', lambda *_args, **_kwargs: None)
+    order = {'order_id': 'order-1', 'status': 'processing', 'user_id': 'user-1', 'wotb_account': {}}
+    arsenal_orders.update_order(order, 'test_created')
+    stale = dict(order, status='collecting_login_account')
+    arsenal_orders.update_order(dict(order, status='completed'), 'test_completed')
+    with pytest.raises(arsenal_orders.ArsenalOrderError, match='cannot be reopened'):
+        arsenal_orders.update_order(stale, 'stale_worker')
+    monkeypatch.setattr(worker, '_notify_order_user', lambda *_args, **_kwargs: pytest.fail('must not notify'))
+    result = worker._return_order_to_credential_collection_after_login_failure(order, {}, {'status': tmp_path / 'status.json'})
+    assert result['success'] is False
+    assert arsenal_orders.get_order('order-1')['status'] == 'completed'
 
 
 @pytest.mark.parametrize('task_state,logout,expected', [

@@ -820,7 +820,8 @@ def _return_order_to_credential_collection_after_login_failure(
                 note='login failed after runner retries; requesting refreshed credentials',
             )
         except Exception as exc:
-            release_result = {'released': False, 'reason': f'{exc.__class__.__name__}: {exc}'}
+            return {'success': False, 'reason': 'order_credential_collection_not_updated',
+                    'order_release': {'released': False, 'reason': f'{exc.__class__.__name__}: {exc}'}}
     marker = _login_failure_notice_marker(paths)
     credential_owner = str((order.get('credential_resolution') or {}).get('owner') or '')
     if order.get('suppress_login_failure_user_notification') is True or credential_owner == 'validation_runtime_encrypted':
