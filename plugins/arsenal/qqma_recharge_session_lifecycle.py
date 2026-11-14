@@ -1046,6 +1046,30 @@ def sweep_once() -> dict[str, Any]:
             if str(record.get('state') or '') in {'RUNNING', 'HOLD_TERMINAL_EVIDENCE'}:
                 before = json.dumps(record, ensure_ascii=False, sort_keys=True)
                 if record.get('operator_completion_request'):
+                    request = record['operator_completion_request']
+                    task_id = str(record.get('task_id') or '')
+                    valid_task_id = (task_id == f"qqma-recharge-{record.get('order_id')}"
+                                     and all(c.isascii() and (c.isalnum() or c in '-_') for c in task_id))
+                    receipt_path = RUNS_DIR / f'{task_id}.operator-release.json' if valid_task_id else None
+                    try:
+                        receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if receipt_path else {}
+                    except (OSError, ValueError):
+                        receipt = {}
+                    if (valid_task_id and isinstance(receipt, dict)
+                            and receipt.get('task_id') == task_id
+                            and receipt.get('order_id') == record.get('order_id')
+                            and receipt.get('submission_run_id') == record.get('submission_run_id')
+                            and receipt.get('request_recorded_at') == request.get('recorded_at')
+                            and isinstance(receipt.get('claim_epoch'), int)
+                            and not isinstance(receipt.get('claim_epoch'), bool)
+                            and receipt['claim_epoch'] > 0 and receipt.get('released') is True):
+                        record.update(state='COMPLETE', last_error='', cleanup={
+                            'confirmed_by': 'interrupted_model_native_release',
+                            'claim_epoch': receipt['claim_epoch'], 'at': _now(),
+                        })
+                        with _lock():
+                            _write(record)
+                        return {'state': 'COMPLETE', 'deleted': False, 'session_retained': True}
                     try:
                         from alyx_interaction_runtime.app import air_mcp_client
                         account = air_mcp_client.call_tool('air.runtime_status', {})

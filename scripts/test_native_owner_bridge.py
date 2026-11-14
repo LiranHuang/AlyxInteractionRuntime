@@ -928,6 +928,9 @@ def test_expired_quarantine_release_preserves_evidence_and_fences_old_owner(task
     held = store.status('crashed')
     assert held['state'] == 'HELD_AMBIGUOUS' and held['terminal_receipt'] is None
     bridge = NativeBridge(store)
+    recovery_status = bridge.status(task_id='crashed')
+    assert recovery_status['unresolved_tool_invocations'] == (['invocation-1'] if pending_action else [])
+    assert recovery_status['operator_released'] is False
     with pytest.raises(ValueError, match='identity_and_evidence'):
         bridge.operator_release('crashed', expected_claim_epoch=epoch, operator='master', reason='checked', quiescence_evidence='')
     with pytest.raises(NativeTaskConflict, match='terminal_identity_mismatch'):
@@ -936,6 +939,7 @@ def test_expired_quarantine_release_preserves_evidence_and_fences_old_owner(task
     args = dict(expected_claim_epoch=epoch, operator='master', reason='checked outcome', quiescence_evidence='old process stopped and desktop inspected')
     result = bridge.operator_release('crashed', **args)
     assert result['released'] and result['prior_state'] == 'HELD_AMBIGUOUS'
+    assert bridge.status(task_id='crashed')['operator_released'] is True
     receipt = store.get_operator_release('crashed', epoch)
     assert receipt['prior_task']['terminal_receipt_json'] is None
     assert receipt['quiescence_evidence'] == args['quiescence_evidence']

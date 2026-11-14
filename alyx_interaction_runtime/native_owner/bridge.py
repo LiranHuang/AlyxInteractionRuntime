@@ -526,7 +526,14 @@ class NativeBridge:
             return task
         if not task_id:
             raise ValueError("token_or_task_id_required")
-        return self.store.status(str(task_id))
+        task = self.store.status(str(task_id))
+        if task:
+            epoch = int(task.get('claim_epoch') or 0)
+            task['unresolved_tool_invocations'] = [
+                item['invocation_id'] for item in self.store.unresolved_tool_invocations(str(task_id), epoch)
+            ]
+            task['operator_released'] = self.store.get_operator_release(str(task_id), epoch) is not None
+        return task
 
 
 def _read_json(raw: str, name: str) -> dict[str, Any]:

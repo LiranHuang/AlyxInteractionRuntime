@@ -316,6 +316,30 @@ def test_master_completion_rechecks_previously_complete_lane(monkeypatch):
     assert lifecycle.sweep_once()['state'] == 'COMPLETE'
 
 
+def test_interrupted_completion_accepts_only_bound_native_release(monkeypatch):
+    from alyx_interaction_runtime.app import air_mcp_client
+    dispatch = _dispatch('qqma-recharge-order-1', 'order-1')
+    _bind(dispatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda *_: {'status': 'completed'})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': 'failed', 'failure_reason': 'dsh_turn_aborted'}}
+    ))
+    lifecycle.record_operator_logout_evidence('order-1', 'master')
+    record = lifecycle.state()
+    receipt = {'task_id': record['task_id'], 'order_id': record['order_id'],
+               'submission_run_id': record['submission_run_id'],
+               'request_recorded_at': 'stale', 'claim_epoch': 1, 'released': True}
+    lifecycle.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    path = lifecycle.RUNS_DIR / f"{record['task_id']}.operator-release.json"
+    path.write_text(json.dumps(receipt), encoding='utf-8')
+    assert lifecycle.sweep_once()['state'] == 'HOLD_TERMINAL_EVIDENCE'
+    receipt['request_recorded_at'] = record['operator_completion_request']['recorded_at']
+    path.write_text(json.dumps(receipt), encoding='utf-8')
+    assert lifecycle.sweep_once()['state'] == 'COMPLETE'
+    assert lifecycle.lane_available()
+
+
 @pytest.mark.parametrize('task_state,logout,expected', [
     ('completed', True, 'COMPLETE'),
     ('claimed', True, 'HOLD_TERMINAL_EVIDENCE'),
