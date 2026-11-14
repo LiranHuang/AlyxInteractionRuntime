@@ -911,6 +911,34 @@ def test_operator_release_exposes_only_sanitized_terminal_hold_receipt():
         )
 
 
+def test_cancel_queued_recharge_keeps_exact_identity_and_terminal_receipt():
+    store = NativeTaskStore(sqlite3.connect(':memory:'))
+    task_id = 'qqma-recharge-order-1'
+    store.enqueue(NativeTaskSpec(task_id=task_id, task_type='qqma_recharge_dispatch',
+        business_id='order-1', dispatch_id='dispatch-1', payload={'test': 1}))
+    bridge = NativeBridge(store)
+    with pytest.raises(NativeTaskConflict, match='identity'):
+        bridge.cancel_queued_recharge(task_id, 'wrong-order', 'master')
+    receipt = bridge.cancel_queued_recharge(task_id, 'order-1', 'master')
+    assert receipt['terminal_state'] == 'CANCELLED' and receipt['claim_epoch'] == 0
+    assert bridge.cancel_queued_recharge(task_id, 'order-1', 'master') == receipt
+    assert store.status(task_id)['state'] == 'CANCELLED'
+
+
+def test_cancel_leased_prestart_recharge_fences_the_old_owner():
+    store = NativeTaskStore(sqlite3.connect(':memory:'))
+    task_id = 'qqma-recharge-order-1'
+    store.enqueue(NativeTaskSpec(task_id=task_id, task_type='qqma_recharge_dispatch',
+        business_id='order-1', dispatch_id='dispatch-1', payload={'test': 1}))
+    claim = store.claim_task(task_id, 'old-owner')
+    bridge = NativeBridge(store)
+    receipt = bridge.cancel_queued_recharge(task_id, 'order-1', 'master')
+    assert receipt['terminal_state'] == 'CANCELLED' and receipt['claim_epoch'] == claim['claim_epoch']
+    assert bridge.cancel_queued_recharge(task_id, 'order-1', 'master') == receipt
+    with pytest.raises(NativeTaskConflict):
+        store.start(task_id, 'old-owner', claim['claim_epoch'])
+
+
 @pytest.mark.parametrize('task_type', ['arsenal_catalog_update_dispatch', 'qqma_recharge_dispatch'])
 @pytest.mark.parametrize('pending_action', [False, True])
 def test_expired_quarantine_release_preserves_evidence_and_fences_old_owner(task_type, pending_action):

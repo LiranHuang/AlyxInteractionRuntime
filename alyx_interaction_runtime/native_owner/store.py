@@ -393,12 +393,14 @@ class NativeTaskStore:
         expected_payload_sha256: str,
         result: Mapping[str, Any],
         evidence: Mapping[str, Any],
+        expected_claim_owner: str = '',
+        expected_claim_epoch: int = 0,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
-        """Cancel one exact task before claim without inventing execution.
+        """Cancel one exact task before execution without inventing execution.
 
-        This is intentionally narrower than ``terminal``: only a pristine
-        QUEUED row at claim epoch zero, with no invocation history, is eligible.
+        Only a pristine QUEUED row or an exact LEASED prestart claim with no
+        invocation history is eligible.
         The complete persisted identity is required so a stale DSH receipt
         cannot cancel a different queued task.
         """
@@ -421,7 +423,7 @@ class NativeTaskStore:
                 raise NativeTaskConflict('queued_cancel_identity_conflict')
             receipt = NativeTerminalReceipt(
                 task_id=row['task_id'], task_type=row['task_type'], business_id=row['business_id'],
-                dispatch_id=row['dispatch_id'], claim_epoch=0, payload_sha256=row['payload_sha256'],
+                dispatch_id=row['dispatch_id'], claim_epoch=int(expected_claim_epoch), payload_sha256=row['payload_sha256'],
                 terminal_state='CANCELLED', result=result, evidence=evidence,
             ).as_dict()
             receipt_json = canonical_json(receipt)
@@ -431,12 +433,13 @@ class NativeTaskStore:
                     raise NativeTaskConflict('terminal_receipt_conflict')
                 self.db.commit()
                 return json.loads(existing)
-            if (
-                row['state'] != 'QUEUED'
-                or row['claim_owner'] != ''
-                or int(row['claim_epoch']) != 0
-                or row['lease_expires_at_ms'] is not None
-            ):
+            queued = (row['state'] == 'QUEUED' and row['claim_owner'] == ''
+                      and int(row['claim_epoch']) == 0 and row['lease_expires_at_ms'] is None
+                      and not expected_claim_owner and expected_claim_epoch == 0)
+            leased = (row['state'] == 'LEASED' and bool(expected_claim_owner)
+                      and row['claim_owner'] == expected_claim_owner
+                      and int(row['claim_epoch']) == expected_claim_epoch and expected_claim_epoch > 0)
+            if not (queued or leased):
                 raise NativeTaskConflict('queued_cancel_not_pristine')
             invocation = self.db.execute(
                 'SELECT 1 FROM native_tool_invocations WHERE task_id=? LIMIT 1', (requested,),

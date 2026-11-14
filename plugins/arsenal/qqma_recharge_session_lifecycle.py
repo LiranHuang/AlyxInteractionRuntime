@@ -1064,7 +1064,9 @@ def sweep_once() -> dict[str, Any]:
                             and receipt.get('request_recorded_at') == request.get('recorded_at')
                             and isinstance(receipt.get('claim_epoch'), int)
                             and not isinstance(receipt.get('claim_epoch'), bool)
-                            and receipt['claim_epoch'] > 0 and receipt.get('released') is True):
+                            and (receipt['claim_epoch'] > 0 or
+                                 (receipt['claim_epoch'] == 0 and receipt.get('preclaim') is True))
+                            and receipt.get('released') is True):
                         record.update(state='COMPLETE', last_error='', cleanup={
                             'confirmed_by': 'interrupted_model_native_release',
                             'claim_epoch': receipt['claim_epoch'], 'at': _now(),

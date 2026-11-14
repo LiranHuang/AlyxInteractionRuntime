@@ -535,6 +535,20 @@ class NativeBridge:
             task['operator_released'] = self.store.get_operator_release(str(task_id), epoch) is not None
         return task
 
+    def cancel_queued_recharge(self, task_id: str, order_id: str, operator: str) -> dict[str, Any]:
+        task = self.store.status(str(task_id))
+        if (not task or task_id != f'qqma-recharge-{order_id}' or not operator
+                or task.get('task_type') != 'qqma_recharge_dispatch' or task.get('business_id') != order_id):
+            raise NativeTaskConflict('queued_recharge_identity_mismatch')
+        return self.store.cancel_queued(
+            task_id, expected_task_type=task['task_type'], expected_business_id=order_id,
+            expected_dispatch_id=task['dispatch_id'], expected_payload_sha256=task['payload_sha256'],
+            expected_claim_owner=str(task.get('claim_owner') or '') if task.get('state') == 'LEASED' else '',
+            expected_claim_epoch=int(task.get('claim_epoch') or 0),
+            result={'action': 'operator_complete_before_native_claim', 'terminal': True},
+            evidence={'operator': operator, 'source': 'completed_order_interrupted_before_native_claim'},
+        )
+
 
 def _read_json(raw: str, name: str) -> dict[str, Any]:
     try:
@@ -612,6 +626,10 @@ def main(argv: list[str] | None = None) -> int:
     status_group = status.add_mutually_exclusive_group(required=True)
     status_group.add_argument("--token")
     status_group.add_argument("--task-id")
+    cancel_queued = commands.add_parser('cancel-queued-recharge')
+    cancel_queued.add_argument('--task-id', required=True)
+    cancel_queued.add_argument('--order-id', required=True)
+    cancel_queued.add_argument('--operator', required=True)
     args = parser.parse_args(argv)
 
     store = NativeTaskStore.open(args.db)
@@ -673,6 +691,8 @@ def main(argv: list[str] | None = None) -> int:
                 reason=args.reason,
                 quiescence_evidence=args.quiescence_evidence,
             )
+        elif args.command == 'cancel-queued-recharge':
+            output = bridge.cancel_queued_recharge(args.task_id, args.order_id, args.operator)
         elif args.command == "operator-release":
             output = bridge.operator_release(
                 args.task_id,

@@ -342,6 +342,30 @@ def test_interrupted_completion_accepts_only_bound_native_release(monkeypatch):
     assert lifecycle.lane_available()
 
 
+def test_interrupted_preclaim_completion_accepts_zero_epoch_only_with_preclaim_evidence(monkeypatch):
+    from alyx_interaction_runtime.app import air_mcp_client
+    dispatch = _dispatch('qqma-recharge-order-1', 'order-1')
+    _bind(dispatch)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda *_: {'status': 'completed'})
+    monkeypatch.setattr(air_mcp_client, 'call_tool', lambda name, args: (
+        {'account_id': 'test'} if name == 'air.runtime_status' else
+        {'task': {'task_id': args['task_id'], 'state': 'failed', 'failure_reason': 'dsh_turn_aborted'}}
+    ))
+    lifecycle.record_operator_logout_evidence('order-1', 'master')
+    record = lifecycle.state()
+    receipt = {'task_id': record['task_id'], 'order_id': record['order_id'],
+               'submission_run_id': record['submission_run_id'],
+               'request_recorded_at': record['operator_completion_request']['recorded_at'],
+               'claim_epoch': 0, 'released': True}
+    lifecycle.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    path = lifecycle.RUNS_DIR / f"{record['task_id']}.operator-release.json"
+    path.write_text(json.dumps(receipt), encoding='utf-8')
+    assert lifecycle.sweep_once()['state'] == 'HOLD_TERMINAL_EVIDENCE'
+    receipt['preclaim'] = True
+    path.write_text(json.dumps(receipt), encoding='utf-8')
+    assert lifecycle.sweep_once()['state'] == 'COMPLETE'
+
+
 def test_completed_order_cannot_be_reopened_by_stale_login_worker(tmp_path, monkeypatch):
     from plugins.arsenal import qqma_recharge_login_worker as worker
     monkeypatch.setattr(arsenal_orders, 'ORDERS_PATH', tmp_path / 'orders.json')
@@ -350,7 +374,8 @@ def test_completed_order_cannot_be_reopened_by_stale_login_worker(tmp_path, monk
     order = {'order_id': 'order-1', 'status': 'processing', 'user_id': 'user-1', 'wotb_account': {}}
     arsenal_orders.update_order(order, 'test_created')
     stale = dict(order, status='collecting_login_account')
-    arsenal_orders.update_order(dict(order, status='completed'), 'test_completed')
+    arsenal_orders.update_order(dict(order, status='completed', credentials_cleared_at='already-cleared'), 'test_completed')
+    assert arsenal_orders.complete_order('order-1', 'master')['status'] == 'completed'
     with pytest.raises(arsenal_orders.ArsenalOrderError, match='cannot be reopened'):
         arsenal_orders.update_order(stale, 'stale_worker')
     monkeypatch.setattr(worker, '_notify_order_user', lambda *_args, **_kwargs: pytest.fail('must not notify'))

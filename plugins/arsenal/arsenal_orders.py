@@ -1144,6 +1144,9 @@ def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
+    if str(order.get('status') or '') == 'completed':
+        return (order if order.get('order_type') == 'merit_recharge' or order.get('credentials_cleared_at')
+                else clear_credentials(order_id, operator_user_id))
     if str(order.get('status') or '') not in {'paid_declared', 'paid_confirmed', 'processing', 'credentials_submitted'}:
         raise ArsenalOrderError(f'order status cannot complete: {order.get("status")}')
     if str(order.get('order_type') or '') == 'merit_recharge':
