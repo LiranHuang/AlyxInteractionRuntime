@@ -22,8 +22,11 @@ from plugins.arsenal.qqma_recharge_main_control_rules import (
     qqma_main_control_shop_category_rulebook_lines,
 )
 from plugins.arsenal.qqma_recharge_login_worker import (
+    _capture_main_control_first_post_login_frame,
     _observe_current_page,
     _load_store_page_runner,
+    _post_login_observation_capture,
+    _run_windows_login,
     _run_windows_store_page_action,
     _visual_grid_for_screenshot,
 )
