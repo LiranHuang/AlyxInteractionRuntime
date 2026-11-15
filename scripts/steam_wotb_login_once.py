@@ -223,7 +223,7 @@ class LoginTiming:
         server_match: dict[str, object] | None = None,
     ) -> dict[str, object]:
         return {
-            "ok": True,
+            "ok": not (submitted and login_form_exited is False),
             "submitted": submitted,
             "login_form_exited": login_form_exited,
             "already_authenticated": already_authenticated,
@@ -1243,8 +1243,8 @@ def detect_login_button(image) -> Rect | None:
 
 
 def input_boxes_from_login_button(button: Rect, image_height: int) -> list[Rect]:
-    field_height = max(55, min(70, button.height))
-    gap = max(18, min(26, field_height // 3))
+    field_height = max(55, button.height)
+    gap = max(18, field_height // 3)
     password_bottom = max(0, button.top - gap - 1)
     password_top = max(0, password_bottom - field_height + 1)
     email_bottom = max(0, password_top - gap - 1)
@@ -2157,6 +2157,9 @@ def main() -> int:
             server_match=server_match,
         ),
     )
+    if login_form_exited is False:
+        print("login form remained visible after submission")
+        return 1
     print("login submitted via detected controls")
     return 0
 

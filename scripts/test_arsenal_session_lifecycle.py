@@ -3075,6 +3075,45 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
     store.db.close()
 
 
+def test_native_operator_reconciliation_accepts_bound_incomplete_abort(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
+
+    state = tmp_path / 'lifecycle'
+    for name, path in {'LIFECYCLE_ROOT': state, 'LEASE_PATH': state / 'lease.json',
+                       'LOCK_PATH': state / 'lock', 'ACTIVE_RUN_PATH': tmp_path / 'active.json'}.items():
+        monkeypatch.setattr(lifecycle, name, path)
+    db = tmp_path / 'native.sqlite3'
+    monkeypatch.setenv('ALYX_NATIVE_OWNER_DB', str(db))
+    store = NativeTaskStore.open(str(db))
+    store.enqueue(NativeTaskSpec(task_id='run-1', task_type='arsenal_catalog_update_dispatch',
+                                 business_id='run-1', dispatch_id='run-1', payload={'run_id': 'run-1'}))
+    claim = store.claim_task('run-1', 'owner', lease_ms=100_000)
+    epoch = claim['claim_epoch']
+    store.start('run-1', 'owner', epoch, lease_ms=100_000)
+    store.begin_tool_invocation('run-1', 'owner', epoch, 'call-1', 'arsenal_catalog_action',
+                                {'action': 'coordinate_click'}, invocation_id='inv-1')
+    store.terminal('run-1', 'owner', epoch, 'HELD_AMBIGUOUS',
+                   {'action': 'abort_scan', 'status': 'model_turn_ended_without_terminal',
+                    'ok': False, 'terminal': True},
+                   {'bridge_session_id': 'session-1', 'unresolved_tool_invocations': ['inv-1']})
+    lifecycle.acquire_run('run-1', artifact_root=tmp_path / 'artifacts', operator_user_id='operator')
+    lifecycle.mark_native_owner_started('run-1', 'run-1')
+    kwargs = dict(operator_user_id='operator', expected_lifecycle_epoch=1,
+                  expected_claim_epoch=epoch, reason='reviewed')
+    with pytest.raises(lifecycle.LifecycleInvariantError, match='receipt_mismatch'):
+        lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    store.operator_release('run-1', epoch, operator='operator', reason='reviewed',
+                           quiescence_evidence='session and game stopped')
+    with pytest.raises((lifecycle.LifecycleInvariantError, lifecycle.LifecycleConflict)):
+        lifecycle.reconcile_native_operator_release('run-1', **(kwargs | {'expected_claim_epoch': epoch + 1}))
+    result = lifecycle.reconcile_native_operator_release('run-1', **kwargs)
+    assert result['state'] == 'BUSINESS_FAILED'
+    assert result['lease']['released_at']
+    assert store.unresolved_tool_invocations('run-1', epoch)[0]['invocation_id'] == 'inv-1'
+    store.db.close()
+
+
 def test_native_operator_reconciliation_rejects_generic_held_task(tmp_path, monkeypatch) -> None:
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore
     from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec

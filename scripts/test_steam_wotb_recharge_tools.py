@@ -811,6 +811,21 @@ def test_login_once_derives_fields_from_button_when_password_overlaps_login_butt
     assert controls.password.center == [1279, 791]
 
 
+def test_login_once_button_geometry_scales_for_large_login_window() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    fields = login.input_boxes_from_login_button(login.Rect(673, 930, 1400, 1025), 1607)
+    assert 674 <= fields[0].center[1] <= 769
+    assert 802 <= fields[1].center[1] <= 897
+
+
+def test_login_once_failed_form_exit_is_not_reported_as_ok() -> None:
+    login = load_script("steam_wotb_login_once.py")
+    report = login.LoginTiming.start().as_report(
+        controls=None, input_mode="wm_char", submitted=True, login_form_exited=False,
+    )
+    assert report["ok"] is False
+
+
 def test_login_once_builds_agent_confirmed_controls_from_points() -> None:
     login = load_script("steam_wotb_login_once.py")
     args = SimpleNamespace(
