@@ -339,24 +339,6 @@ def _base64_local_media_for_outbound(candidate: Path, *, source: str = '') -> tu
 
 def _snowluma_local_media_for_outbound(candidate: Path, *, source: str = '') -> tuple[str, int]:
     """Return image bytes independent of the AIR and Snowluma mount namespaces."""
-    if source in {'ironblood_arsenal_launch_notice_preview', 'ironblood_arsenal_launch_notice_preview_resend', 'ironblood_arsenal_launch_notice'}:
-        # A launch notice carries many screenshots. Sending all original PNGs
-        # as base64 can exceed Snowluma's HTTP body limit and lose the receipt.
-        from PIL import Image, ImageOps
-
-        with Image.open(candidate) as image:
-            image = ImageOps.exif_transpose(image).convert('RGB')
-            image.thumbnail((1400, 1400))
-            while True:
-                for quality in (80, 65, 50, 35):
-                    buffer = io.BytesIO()
-                    image.save(buffer, format='JPEG', quality=quality, optimize=True)
-                    raw = buffer.getvalue()
-                    if len(raw) <= 40 * 1024:
-                        return f"base64://{base64.b64encode(raw).decode('ascii')}", len(raw)
-                if min(image.size) <= 320:
-                    raise ValueError('launch_notice_preview_image_too_large')
-                image.thumbnail((int(image.width * 0.8), int(image.height * 0.8)))
     raw = candidate.read_bytes()
     raw, compressed = _compress_image_for_qq(raw, candidate.name)
     audit('outbound_local_media_base64_encoded', source=str(source or ''),

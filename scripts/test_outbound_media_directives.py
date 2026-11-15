@@ -15,20 +15,18 @@ def _decode_base64_media(file_value: str) -> bytes:
     return base64.b64decode(file_value.removeprefix('base64://').encode('ascii'))
 
 
-def test_launch_notice_preview_images_fit_bounded_payload(tmp_path):
+def test_launch_notice_images_use_same_encoding_as_other_images(tmp_path):
     source = tmp_path / 'screenshot.png'
     Image.frombytes('RGB', (1800, 1400), os.urandom(1800 * 1400 * 3)).save(source)
+    original, original_size = outbound._snowluma_local_media_for_outbound(source, source='other')
     for notice_source in ('ironblood_arsenal_launch_notice_preview', 'ironblood_arsenal_launch_notice_preview_resend', 'ironblood_arsenal_launch_notice'):
         value, size = outbound._snowluma_local_media_for_outbound(source, source=notice_source)
         raw = _decode_base64_media(value)
-        assert size == len(raw) <= 40 * 1024
+        assert value == original
+        assert size == original_size == len(raw)
         with Image.open(io.BytesIO(raw)) as image:
-            assert image.format == 'JPEG'
-            assert max(image.size) <= 1400
-    original, _ = outbound._snowluma_local_media_for_outbound(source, source='other')
-    with Image.open(io.BytesIO(_decode_base64_media(original))) as image:
-        assert image.format == 'PNG'
-        assert max(image.size) <= 1024
+            assert image.format == 'PNG'
+            assert max(image.size) <= 1024
 
 
 def test_image_compression_preserves_semantics_on_actual_private_send(tmp_path, monkeypatch):
