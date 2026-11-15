@@ -3048,7 +3048,6 @@ def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
         'record': recording.record_product,
         'bind': recording.bind_catalog_run,
         'run': runner.run_catalog_action,
-        'start': runner.start_catalog_update_from_forced_request,
         'resume': runner.resume_catalog_session,
     }
     try:
@@ -3068,10 +3067,6 @@ def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
         assert service.run_catalog_action({'action': 'coordinate_click'}) == {
             'ok': True, 'action': 'coordinate_click', 'body': {'action': 'coordinate_click'},
         }
-        runner.start_catalog_update_from_forced_request = lambda **kwargs: {'started': True, **kwargs}
-        assert service.start_catalog_update({'nonce': 'n', 'run_id': 'r', 'wait_launch_seconds': 7}) == {
-            'started': True, 'nonce': 'n', 'run_id': 'r', 'wait_launch_seconds': 7,
-        }
         runner.resume_catalog_session = lambda run_id, timeout_seconds: {'submitted': True, 'run_id': run_id, 'timeout_seconds': timeout_seconds}
         assert service.resume_catalog_session({'run_id': 'r', 'timeout_seconds': 9}) == {
             'submitted': True, 'run_id': 'r', 'timeout_seconds': 9,
@@ -3083,7 +3078,6 @@ def test_arsenal_catalog_service_preserves_runner_result_contracts() -> None:
         recording.record_product = originals['record']
         recording.bind_catalog_run = originals['bind']
         runner.run_catalog_action = originals['run']
-        runner.start_catalog_update_from_forced_request = originals['start']
         runner.resume_catalog_session = originals['resume']
 
 

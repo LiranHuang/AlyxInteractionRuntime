@@ -202,45 +202,6 @@ def test_native_initialize_flag_reaches_air_task_payload() -> None:
     assert seen[0]['native_initialize'] is True and not seen[0].get('source_facts')
 
 
-def test_catalog_helper_subprocess_submits_through_air_mcp() -> None:
-    submitted: list[dict] = []
-    lifecycle: list[tuple] = []
-
-    def submit(payload: dict, **kwargs) -> dict:
-        submitted.append({'payload': dict(payload), **kwargs})
-        return {'task_id': 'air-task-catalog-1', 'status': {'state': 'pending'}}
-
-    def bind(run_id: str, identity: dict) -> dict:
-        lifecycle.append(('bind', run_id, identity))
-        return {
-            'session_key': arsenal_catalog_update_runner.arsenal_session_lifecycle.session_key_for_run(run_id),
-        }
-
-    with patch.object(arsenal_catalog_update_runner, 'dispatch_message', lambda *_: ('scan catalog', [{'path': str(_OPENCLAW)}])), \
-         patch.object(arsenal_catalog_update_runner, '_terminal_result_from_history', lambda *_: {}), \
-         patch.object(arsenal_catalog_update_runner, 'active_snowluma_account_id', lambda **_kwargs: ''), \
-         patch.object(arsenal_catalog_update_runner, 'submit_air_model_task_via_mcp', submit), \
-         patch.object(arsenal_catalog_update_runner.arsenal_session_lifecycle, 'bind_session_identity', bind), \
-         patch.object(arsenal_catalog_update_runner.arsenal_session_lifecycle, 'mark_turn_submitted', lambda *args: lifecycle.append(('turn', *args))):
-        result = arsenal_catalog_update_runner.submit_catalog_session(
-            {'run_id': 'catalog-run-1', 'operator_user_id': '20002'}, {},
-        )
-
-    assert result['submitted'] is True
-    assert result['run_id'] == 'air-task-catalog-1'
-    assert lifecycle == [
-        ('bind', 'catalog-run-1', {'backend': 'air_mcp'}),
-        ('turn', 'catalog-run-1', 'air-task-catalog-1'),
-    ]
-    request = submitted[0]
-    expected_session_key = arsenal_catalog_update_runner.arsenal_session_lifecycle.session_key_for_run('catalog-run-1')
-    assert result['session_key'] == expected_session_key
-    assert request['account_id'] == ''
-    assert request['session_id'] == expected_session_key
-    assert request['message_id'] == 'arsenal-catalog:catalog-run-1'
-    assert request['payload']['task_type'] == 'arsenal_catalog_update_dispatch'
-    assert 'persistent_session_key' not in request['payload']
-    assert 'model' not in request['payload']
 
 
 def test_mcp_client_resolves_active_account_when_host_state_is_absent() -> None:

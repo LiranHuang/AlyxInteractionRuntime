@@ -29,23 +29,6 @@ def build_dispatch(
     )
 
 
-def start_catalog_update(
-    *,
-    run_id: str | None = None,
-    operator_user_id: str = DEFAULT_OPERATOR_USER_ID,
-    server: str = DEFAULT_SERVER,
-    email: str | None = None,
-    password: str | None = None,
-    wait_launch_seconds: int = 90,
-) -> dict[str, Any]:
-    return arsenal_catalog_update_runner.start_catalog_update(
-        run_id=run_id,
-        operator_user_id=operator_user_id,
-        server=server,
-        email=email,
-        password=password,
-        wait_launch_seconds=wait_launch_seconds,
-    )
 
 
 def active_catalog_run_id() -> str:
