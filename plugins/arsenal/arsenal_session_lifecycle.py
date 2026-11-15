@@ -2000,28 +2000,6 @@ def reconcile_native_operator_release(
                     prior_terminal = parsed_terminal
         terminal_result = prior_terminal.get('result') if isinstance(prior_terminal, dict) else None
         terminal_evidence = prior_terminal.get('evidence') if isinstance(prior_terminal, dict) else None
-        operator_hold = (
-            isinstance(terminal_result, dict) and terminal_result.get('action') == 'lifecycle_hold'
-            and terminal_result.get('reason') == explanation
-            and isinstance(terminal_evidence, dict) and terminal_evidence.get('source') == 'native_operator_hold'
-            and terminal_evidence.get('operator') == operator and terminal_evidence.get('reason') == explanation
-            and bool(str(terminal_evidence.get('quiescence_evidence') or '').strip())
-            and bool(str(terminal_evidence.get('expected_claim_owner') or '').strip())
-        )
-        incomplete_abort = (
-            isinstance(terminal_result, dict) and terminal_result.get('action') == 'abort_scan'
-            and terminal_result.get('status') == 'model_turn_ended_without_terminal'
-            and terminal_result.get('ok') is False
-            and isinstance(terminal_evidence, dict)
-            and bool(str(terminal_evidence.get('bridge_session_id') or '').strip())
-            and isinstance(terminal_evidence.get('unresolved_tool_invocations'), list)
-            and isinstance(receipt, dict) and bool(str(receipt.get('quiescence_evidence') or '').strip())
-            and isinstance(receipt.get('prior_invocations'), list)
-            and set(terminal_evidence['unresolved_tool_invocations']) == {
-                item.get('invocation_id') for item in receipt['prior_invocations']
-                if isinstance(item, dict) and item.get('state') in {'STARTED', 'UNKNOWN'}
-            }
-        )
         if (not isinstance(prior, dict) or receipt.get('task_id') != task_id
                 or receipt.get('claim_epoch') != expected_claim_epoch
                 or receipt.get('operator') != operator or receipt.get('reason') != explanation
@@ -2037,8 +2015,15 @@ def reconcile_native_operator_release(
                 or prior_terminal.get('claim_epoch') != expected_claim_epoch
                 or prior_terminal.get('terminal_state') != 'HELD_AMBIGUOUS'
                 or not isinstance(terminal_result, dict)
+                or terminal_result.get('action') != 'lifecycle_hold'
                 or terminal_result.get('terminal') is not True
-                or not (operator_hold or incomplete_abort)
+                or terminal_result.get('reason') != explanation
+                or not isinstance(terminal_evidence, dict)
+                or terminal_evidence.get('source') != 'native_operator_hold'
+                or terminal_evidence.get('operator') != operator
+                or terminal_evidence.get('reason') != explanation
+                or not str(terminal_evidence.get('quiescence_evidence') or '').strip()
+                or not str(terminal_evidence.get('expected_claim_owner') or '').strip()
                 or not isinstance(receipt.get('released_at_ms'), int)
                 or not isinstance(receipt.get('prior_invocations'), list)):
             raise LifecycleInvariantError('native_operator_reconciliation_receipt_mismatch')

@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import argparse
 import fcntl
 import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,9 +19,12 @@ from zoneinfo import ZoneInfo
 
 from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_recording, arsenal_orders, arsenal_session_lifecycle
 from plugins.arsenal.launch_notice_gate import prepare_preview
+from alyx_interaction_runtime.app.air_mcp_client import submit_model_task as submit_air_model_task_via_mcp
 from alyx_interaction_runtime.app.audit_logger import audit
 from alyx_interaction_runtime.app.config_service import get_artifact_root, get_state_root
+from alyx_interaction_runtime.app.snowluma_account_runtime import active_snowluma_account_id
 from alyx_interaction_runtime.app.openclaw_tool_bridge_paths import openclaw_readable_path, windows_native_path
+from plugins.arsenal.qqma_recharge_dispatcher import MAIN_CONTROL_PROMPT_MODE
 from plugins.arsenal.qqma_recharge_main_control_rules import (
     qqma_main_control_pre_shop_rulebook_lines,
     qqma_main_control_shop_category_rulebook_lines,
@@ -30,7 +38,7 @@ from plugins.arsenal.qqma_recharge_login_worker import (
     _run_windows_store_page_action,
     _visual_grid_for_screenshot,
 )
-from plugins.arsenal.qqma_recharge_runner import safe_task_id, write_runner_status as _write_runner_status
+from plugins.arsenal.qqma_recharge_runner import ALYX_ROOT, safe_task_id, write_runner_status as _write_runner_status
 from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge, desktop_page_for_model
 from alyx_interaction_runtime.app.qqma_desktop_action_contract import PUBLIC_ACTION_FIELDS, validate_public_action
 from alyx_interaction_runtime.app.qqma_desktop_action_runtime import (
@@ -46,8 +54,11 @@ TASK_TYPE = 'arsenal_catalog_update_dispatch'
 SCHEMA_VERSION = 'arsenal_catalog_update_task_v2'
 RUN_ARTIFACT_ROOT = get_artifact_root() / 'arsenal_catalog_update_runs'
 ACTIVE_RUN_PATH = arsenal_session_lifecycle.ACTIVE_RUN_PATH
+START_CLAIM_LOCK_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'start_claim.lock'
 CATALOG_CREDENTIAL_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'credentials.json'
 RUNTIME_CREDENTIAL_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'runtime_credentials'
+FORCED_START_REQUEST_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'forced_start_requests'
+FORCED_START_CONSUMED_ROOT = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'forced_start_consumed'
 MAINTENANCE_PAUSE_PATH = get_state_root() / 'merit' / 'arsenal_catalog_update' / 'maintenance_pause.json'
 TARGET_CATEGORIES = arsenal_catalog_update_recording.TARGET_SOURCE_CATEGORIES
 TARGET_CATEGORY_LABELS = tuple(arsenal_catalog.category_label(key) for key in TARGET_CATEGORIES)
@@ -158,6 +169,11 @@ def build_dispatch(
     }
 
 
+def _reset_paths(paths: dict[str, Path]) -> None:
+    root = paths['task_root']
+    if root.exists():
+        shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True, exist_ok=True)
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -229,6 +245,12 @@ def _credentials_for_run(run_id: str, *, server: str = DEFAULT_SERVER) -> tuple[
     return stored_email, stored_password, server_value
 
 
+def _start_claim_lock():
+    """Serialize catalog-run creation across scheduler and manual entrypoints."""
+    START_CLAIM_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    handle = START_CLAIM_LOCK_PATH.open("a+", encoding="utf-8")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
 
 
 def catalog_update_maintenance_pause() -> dict[str, Any]:
@@ -297,8 +319,65 @@ def resolve_catalog_update_credentials(
     return load_catalog_update_credentials()
 
 
+def issue_forced_start_request(run_id: str, *, ttl_seconds: int = 120) -> dict[str, Any]:
+    requested_run_id = str(run_id or '').strip()
+    if not requested_run_id:
+        raise ValueError('missing_run_id')
+    nonce = uuid.uuid4().hex
+    now = time.time()
+    request_path = FORCED_START_REQUEST_ROOT / f'{nonce}.json'
+    _write_json(request_path, {
+        'schema_version': 1,
+        'action': 'start_arsenal_catalog_update',
+        'nonce': nonce,
+        'run_id': requested_run_id,
+        'requested_at': datetime.now(timezone.utc).isoformat(),
+        'expires_at_epoch': now + max(30, min(600, int(ttl_seconds))),
+    })
+    return {'nonce': nonce, 'run_id': requested_run_id, 'request_path': str(request_path)}
 
 
+def start_catalog_update_from_forced_request(
+    *,
+    nonce: str,
+    run_id: str,
+    wait_launch_seconds: int = 90,
+) -> dict[str, Any]:
+    request_nonce = str(nonce or '').strip().lower()
+    requested_run_id = str(run_id or '').strip()
+    if not re.fullmatch(r'[0-9a-f]{32}', request_nonce):
+        raise ValueError('invalid_forced_start_nonce')
+    request_path = FORCED_START_REQUEST_ROOT / f'{request_nonce}.json'
+    try:
+        request = json.loads(request_path.read_text(encoding='utf-8'))
+    except FileNotFoundError as exc:
+        raise ValueError('forced_start_request_not_found') from exc
+    except Exception as exc:
+        raise ValueError('invalid_forced_start_request') from exc
+    if not isinstance(request, dict):
+        raise ValueError('invalid_forced_start_request')
+    if (
+        int(request.get('schema_version') or 0) != 1
+        or str(request.get('action') or '') != 'start_arsenal_catalog_update'
+        or str(request.get('nonce') or '').strip().lower() != request_nonce
+        or str(request.get('run_id') or '').strip() != requested_run_id
+    ):
+        raise ValueError('forced_start_request_mismatch')
+    if float(request.get('expires_at_epoch') or 0) < time.time():
+        raise ValueError('forced_start_request_expired')
+    result = start_catalog_update(
+        run_id=requested_run_id,
+        wait_launch_seconds=max(1, min(300, int(wait_launch_seconds))),
+    )
+    if not bool(result.get('started')):
+        return {**result, 'forced_start_nonce': request_nonce, 'forced_start_request_consumed': False}
+    FORCED_START_CONSUMED_ROOT.mkdir(parents=True, exist_ok=True)
+    consumed_path = FORCED_START_CONSUMED_ROOT / request_path.name
+    try:
+        request_path.replace(consumed_path)
+    except FileNotFoundError:
+        return {**result, 'forced_start_nonce': request_nonce, 'forced_start_request_consumed': False}
+    return {**result, 'forced_start_nonce': request_nonce, 'forced_start_request_consumed': True}
 
 
 def _active_run_payload(run_id: str, paths: dict[str, Path]) -> dict[str, Any]:
@@ -337,6 +416,16 @@ def clear_active_run(run_id: str) -> None:
         pass
 
 
+def _finish_pre_submit_lifecycle(run_id: str, *, reason: str) -> bool:
+    """Release a run only when no model submission can have started."""
+    record = arsenal_session_lifecycle.load_record(run_id)
+    if not record:
+        return True
+    if record.get('openclaw_run_id') or record.get('expected_session_id'):
+        arsenal_session_lifecycle.hold_run(run_id, reason=reason)
+        return False
+    arsenal_session_lifecycle.release_unsubmitted(run_id, reason=reason)
+    return True
 
 
 def active_run_id() -> str:
@@ -608,6 +697,56 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     return '\n'.join(lines) + '\n', _current_frame_image_facts(facts)
 
 
+def submit_catalog_session(dispatch: dict[str, Any], capture: dict[str, Any], *, timeout_seconds: int = 12) -> dict[str, Any]:
+    run_id = str(dispatch.get('run_id') or '').strip()
+    content, facts = dispatch_message(dispatch, capture)
+    paths = artifact_paths(run_id)
+    def require_unterminated_run() -> None:
+        if _terminal_result_from_history(paths):
+            raise RuntimeError('catalog_session_bootstrap_cancelled')
+
+    require_unterminated_run()
+    session_key = arsenal_session_lifecycle.session_key_for_run(run_id)
+    arsenal_session_lifecycle.bind_session_identity(run_id, {'backend': 'air_mcp'})
+    require_unterminated_run()
+    idempotency_key = f'arsenal-catalog:{run_id}'
+    operator_user_id = str(dispatch.get('operator_user_id') or DEFAULT_OPERATOR_USER_ID)
+    payload = {
+        **dispatch,
+        'task_type': TASK_TYPE,
+        'run_id': run_id,
+        'operator_user_id': operator_user_id,
+        'idempotency_key': idempotency_key,
+        'recharge_prompt_mode': MAIN_CONTROL_PROMPT_MODE,
+        'content': content,
+        'raw_content': content,
+        'current_user_message': content,
+        'source_facts': facts,
+        'first_capture': capture,
+        'user': {'user_id': operator_user_id},
+        'current_speaker': {'user_id': operator_user_id},
+    }
+    result = submit_air_model_task_via_mcp(
+        payload,
+        account_id=active_snowluma_account_id(require_ready=False),
+        session_id=session_key,
+        scene='private',
+        user_id=operator_user_id,
+        message_id=idempotency_key,
+        timeout_seconds=timeout_seconds,
+    )
+    run_id_for_turn = str(result.get('task_id') or '')
+    submitted = bool(run_id_for_turn)
+    if submitted:
+        arsenal_session_lifecycle.mark_turn_submitted(run_id, run_id_for_turn)
+    return {
+        'submitted': submitted,
+        'submission_state': 'confirmed' if submitted else 'unconfirmed',
+        'candidate_run_id': run_id_for_turn,
+        'session_key': session_key,
+        'run_id': run_id_for_turn,
+        'reason': 'submitted_to_air_mcp' if submitted else 'air_task_submission_unconfirmed',
+    }
 
 
 def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[str, Any]:
@@ -627,11 +766,227 @@ def resume_catalog_session(run_id: str, *, timeout_seconds: int = 12) -> dict[st
     }
 
 
+def _bootstrap_failure(paths: dict[str, Path], run_id: str, *, stage: str, exc: Exception, login_succeeded: bool) -> dict[str, Any]:
+    """Persist bootstrap failures and release only this run's active lock."""
+    terminal = _terminal_result_from_history(paths)
+    if terminal:
+        write_runner_status(paths['status'], terminal)
+        return terminal
+    logout: dict[str, Any] = {'attempted': False, 'verified': False}
+    if login_succeeded:
+        try:
+            current = _observe_current_page(paths)
+            _save_catalog_capture(paths, current)
+            page_type = str(current.get('page_type') or '').strip()
+            logout['precondition_page_type'] = page_type or 'unknown'
+            if page_type not in {'garage_page', 'lobby_page'}:
+                logout['skipped_reason'] = 'logout_requires_verified_stable_home_page'
+            else:
+                logout['attempted'] = True
+                command = _command_for_action('logout_account', {'reason': 'bootstrap_failure_cleanup'})
+                _write_json(paths['command'], command)
+                proc = _run_windows_store_page_action(paths, paths['command'])
+                capture = _capture_after_runner_action(paths, action='logout_account')
+                _save_catalog_capture(paths, capture)
+                logout.update(returncode=int(proc.returncode), verified=bool(proc.returncode == 0 and _logout_capture_verified(capture)))
+        except Exception as logout_exc:
+            logout['error'] = f'{logout_exc.__class__.__name__}: {str(logout_exc)[:240]}'
+    status = {
+        'run_id': run_id, 'task_type': TASK_TYPE, 'started': False, 'submitted': False,
+        'terminal': True, 'reason': 'catalog_runner_bootstrap_failed', 'stage': stage,
+        'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240],
+        'verified_logout': logout, 'updated_at': datetime.now(timezone.utc).isoformat(),
+    }
+    write_runner_status(paths['status'], status)
+    if _finish_pre_submit_lifecycle(run_id, reason=f'{stage}:{exc.__class__.__name__}'):
+        clear_active_run(run_id)
+    audit('arsenal_catalog_update_runner_bootstrap_failed', run_id=run_id, stage=stage,
+          error_type=exc.__class__.__name__, verified_logout=bool(logout.get('verified')))
+    return {'started': False, 'run_id': run_id, 'task_id': run_id, 'submitted': False,
+            'reason': status['reason'], 'stage': stage}
 
 
+def run_login_and_submit(dispatch: dict[str, Any], *, wait_launch_seconds: int = 90) -> dict[str, Any]:
+    """Bind the fresh DSH turn; Windows login starts on its first scoped action."""
+    run_id = str(dispatch.get('run_id') or '').strip()
+    paths = artifact_paths(run_id)
+    paths['task_root'].mkdir(parents=True, exist_ok=True)
+    try:
+        lifecycle_record = arsenal_session_lifecycle.acquire_run(
+            run_id,
+            artifact_root=paths['task_root'],
+            operator_user_id=str(dispatch.get('operator_user_id') or dispatch.get('user_id') or DEFAULT_OPERATOR_USER_ID),
+        )
+        _write_json(paths['dispatch'], dispatch)
+        set_active_run(run_id, paths)
+        if (
+            lifecycle_record.get('state') == 'LEASED'
+            and not lifecycle_record.get('expected_session_id')
+            and not lifecycle_record.get('openclaw_run_id')
+            and not lifecycle_record.get('bootstrap_process')
+        ):
+            arsenal_session_lifecycle.register_bootstrap_process(run_id, pid=os.getpid())
+        submit = submit_catalog_session(dispatch, {})
+        terminal = _terminal_result_from_history(paths)
+        if terminal:
+            write_runner_status(paths['status'], terminal)
+            return terminal
+        status = {
+            'run_id': run_id, 'task_type': TASK_TYPE, 'desktop_bootstrap_owner': 'windows_native_owner',
+            'first_capture_ready': False, 'session': submit, 'submitted': bool(submit.get('submitted')),
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
+        write_runner_status(paths['status'], status)
+        audit('arsenal_catalog_update_runner_submitted', run_id=run_id, submitted=status['submitted'], reason=str(submit.get('reason') or ''))
+        if not status['submitted']:
+            candidate_run_id = str(submit.get('candidate_run_id') or '').strip()
+            if candidate_run_id:
+                arsenal_session_lifecycle.mark_turn_submitted(run_id, candidate_run_id, submission_confirmed=False)
+            else:
+                arsenal_session_lifecycle.hold_run(
+                    run_id, reason=f'submission_unconfirmed:{str(submit.get("reason") or "unknown")}',
+                )
+        return {'started': True, 'run_id': run_id, 'task_id': run_id,
+                'submitted': status['submitted'], 'session': submit,
+                'desktop_bootstrap_owner': 'windows_native_owner'}
+    except Exception as exc:
+        return _bootstrap_failure(paths, run_id, stage='session_bootstrap', exc=exc, login_succeeded=False)
+
+def _start_catalog_update_unclaimed(
+    *,
+    run_id: str | None = None,
+    operator_user_id: str = DEFAULT_OPERATOR_USER_ID,
+    server: str = DEFAULT_SERVER,
+    email: str | None = None,
+    password: str | None = None,
+    wait_launch_seconds: int = 90,
+) -> dict[str, Any]:
+    pause = catalog_update_maintenance_pause()
+    if pause.get('paused'):
+        return {'started': False, 'reason': 'catalog_update_maintenance_paused', 'pause': pause}
+    email_value, password_value = resolve_catalog_update_credentials(email=email, password=password)
+    if not email_value or not password_value:
+        return {'started': False, 'reason': 'missing_arsenal_catalog_update_credentials'}
+    current_run_id = active_run_id()
+    if current_run_id:
+        return {'started': False, 'reason': 'active_catalog_update_exists', 'active_run_id': current_run_id}
+    update_run_id = run_id or utc_run_id()
+    dispatch = build_dispatch(
+        run_id=update_run_id,
+        email=email_value,
+        password=password_value,
+        operator_user_id=operator_user_id,
+        server=server,
+    )
+    paths = artifact_paths(update_run_id)
+    _reset_paths(paths)
+    _write_json(paths['dispatch'], dispatch)
+    try:
+        arsenal_session_lifecycle.acquire_run(
+            update_run_id,
+            artifact_root=paths['task_root'],
+            operator_user_id=operator_user_id,
+        )
+    except arsenal_session_lifecycle.LifecycleConflict as exc:
+        return {
+            'started': False,
+            'reason': 'arsenal_session_lifecycle_lease_held',
+            'run_id': update_run_id,
+            'error': str(exc),
+        }
+    try:
+        _write_runtime_credentials(update_run_id, email=email_value, password=password_value, server=server)
+    except Exception as exc:
+        arsenal_session_lifecycle.release_unsubmitted(update_run_id, reason='runtime_credentials_write_failed')
+        return {
+            'started': False,
+            'reason': 'runtime_credentials_write_failed',
+            'run_id': update_run_id,
+            'error_type': exc.__class__.__name__,
+        }
+
+    safe = safe_task_id(update_run_id)
+    stdout_path = paths['task_root'] / f'{safe}_runner_stdout.log'
+    stderr_path = paths['task_root'] / f'{safe}_runner_stderr.log'
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(ALYX_ROOT)
+    cmd = [
+        sys.executable,
+        '-m',
+        'plugins.arsenal.arsenal_catalog_update_runner',
+        '--dispatch',
+        str(paths['dispatch']),
+        '--wait-launch-seconds',
+        str(int(wait_launch_seconds)),
+    ]
+    # Claim ownership before spawning. The child may fail and clear this exact
+    # marker before Popen returns; never recreate it after the child can run.
+    set_active_run(update_run_id, paths)
+    try:
+        with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(ALYX_ROOT),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                start_new_session=True,
+            )
+    except Exception as exc:
+        clear_active_run(update_run_id)
+        arsenal_session_lifecycle.release_unsubmitted(update_run_id, reason='catalog_runner_spawn_failed')
+        _runtime_credential_path(update_run_id).unlink(missing_ok=True)
+        status = {
+            'run_id': update_run_id, 'task_type': TASK_TYPE, 'started': False,
+            'submitted': False, 'terminal': True, 'reason': 'catalog_runner_spawn_failed',
+            'error_type': exc.__class__.__name__, 'error_message': str(exc)[:240],
+            'updated_at': datetime.now(timezone.utc).isoformat(),
+        }
+        write_runner_status(paths['status'], status)
+        audit('arsenal_catalog_update_runner_spawn_failed', run_id=update_run_id, error_type=exc.__class__.__name__)
+        return {'started': False, 'run_id': update_run_id, 'task_id': update_run_id,
+                'submitted': False, 'reason': 'catalog_runner_spawn_failed'}
+    audit('arsenal_catalog_update_runner_started', run_id=update_run_id, pid=proc.pid)
+    try:
+        arsenal_session_lifecycle.register_bootstrap_process(update_run_id, pid=proc.pid)
+    except Exception as exc:
+        audit(
+            'arsenal_catalog_update_runner_identity_registration_deferred',
+            run_id=update_run_id,
+            pid=proc.pid,
+            error_type=exc.__class__.__name__,
+        )
+    return {
+        'started': True,
+        'run_id': update_run_id,
+        'task_id': update_run_id,
+        'pid': proc.pid,
+        'mode': 'arsenal_catalog_update_runner',
+        'dispatch_path': str(paths['dispatch']),
+        'stdout_path': str(stdout_path),
+        'stderr_path': str(stderr_path),
+    }
 
 
-
+def start_catalog_update(
+    *,
+    run_id: str | None = None,
+    operator_user_id: str = DEFAULT_OPERATOR_USER_ID,
+    server: str = DEFAULT_SERVER,
+    email: str | None = None,
+    password: str | None = None,
+    wait_launch_seconds: int = 90,
+) -> dict[str, Any]:
+    with _start_claim_lock():
+        return _start_catalog_update_unclaimed(
+            run_id=run_id,
+            operator_user_id=operator_user_id,
+            server=server,
+            email=email,
+            password=password,
+            wait_launch_seconds=wait_launch_seconds,
+        )
 
 
 def _category_key(value: str) -> str:
@@ -3523,3 +3878,20 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         )
         arsenal_session_lifecycle.notify_coordinator()
     return result
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--dispatch', required=True)
+    parser.add_argument('--wait-launch-seconds', type=int, default=90)
+    args = parser.parse_args()
+    dispatch = json.loads(Path(args.dispatch).read_text(encoding='utf-8'))
+    if not isinstance(dispatch, dict):
+        raise SystemExit('dispatch must be a JSON object')
+    result = run_login_and_submit(dispatch, wait_launch_seconds=args.wait_launch_seconds)
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    return 0 if bool(result.get('started')) and int(result.get('login_returncode') or 0) == 0 else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(_main())

@@ -3880,8 +3880,76 @@ def test_catalog_update_logout_publishes_standard_launch_notice_once() -> None:
             assert len(sent) == 1
 
 
+def test_catalog_update_runner_submits_before_any_windows_desktop_effect() -> None:
+    calls: list[str] = []
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_run_windows_login', side_effect=AssertionError('AIR must not login')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', side_effect=AssertionError('AIR must not capture')),
+            patch.object(runner, 'submit_catalog_session', lambda _dispatch, capture: calls.append('submit_catalog_session') or {'submitted': True, 'reason': 'submitted_to_air_mcp'} if capture == {} else (_ for _ in ()).throw(AssertionError('first capture must be empty'))),
+        ):
+            dispatch = runner.build_dispatch(
+                run_id='run-1', email='test@example.com', password='dummy-password',
+            )
+            paths = runner.artifact_paths('run-1')
+            paths['task_root'].mkdir(parents=True, exist_ok=True)
+            result = runner.run_login_and_submit(dispatch, wait_launch_seconds=1)
+            status = json.loads(paths['status'].read_text(encoding='utf-8'))
+
+    assert result['submitted'] is True
+    assert result['desktop_bootstrap_owner'] == 'windows_native_owner'
+    assert status['first_capture_ready'] is False
+    assert calls == ['submit_catalog_session']
 
 
+def test_catalog_submit_timeout_preserves_binding_for_late_gateway_acceptance() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, '_credentials_for_run', lambda _run_id, server='asia': ('test@example.com', 'dummy-password', server)),
+            patch.object(runner, '_run_windows_login', lambda **kwargs: SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', lambda *_args: {'first_capture': {'screenshot_path': '/tmp/late.png'}}),
+            patch.object(runner, '_save_catalog_capture'),
+            patch.object(runner, 'submit_catalog_session', return_value={
+                'submitted': False,
+                'submission_state': 'unconfirmed',
+                'reason': 'persistent_unavailable',
+                'candidate_run_id': 'turn-late-submit',
+            }),
+        ):
+            paths = runner.artifact_paths('late-submit')
+            paths['task_root'].mkdir(parents=True, exist_ok=True)
+            runner.arsenal_session_lifecycle.acquire_run(
+                'late-submit', artifact_root=paths['task_root'])
+            runner.arsenal_session_lifecycle.bind_session_identity('late-submit', {
+                'exists': True,
+                'key': runner.CATALOG_SESSION_KEY_PREFIX,
+                'agentId': 'qqmanageragent',
+                'sessionId': 'session-late',
+                'lifecycleRevision': 'revision-late',
+            })
+            result = runner.run_login_and_submit(runner.build_dispatch(run_id='late-submit', email='a', password='b'))
+            assert result['submitted'] is False
+            assert result['session']['submission_state'] == 'unconfirmed'
+            assert runner.active_run_id() == 'late-submit'
+            lifecycle_record = runner.arsenal_session_lifecycle.load_record('late-submit')
+            assert lifecycle_record['state'] == 'TURN_RUNNING'
+            assert lifecycle_record['openclaw_run_id'] == 'turn-late-submit'
+            assert lifecycle_record['turn']['submission_state'] == 'unconfirmed'
+            assert 'failure_reason' not in lifecycle_record
+            status = json.loads(runner.artifact_paths('late-submit')['status'].read_text())
+            assert not status.get('terminal')
+            # A terminal action, not the missing acknowledgement, releases it.
+            runner.clear_active_run('another-run')
+            assert runner.active_run_id() == 'late-submit'
+            runner.clear_active_run('late-submit')
+            assert runner.active_run_id() == ''
 
 
 
@@ -4189,6 +4257,35 @@ def test_catalog_grid_generation_keeps_native_windows_capture_path() -> None:
     assert visual_grid['grid_json'] == r'D:\OpenClawWorkspaces\AlyxInteractionRuntime\artifacts\run\current_qqma_grid.json'
 
 
+def test_catalog_submit_uses_air_mcp_and_retains_backend_session() -> None:
+    bound: list[dict[str, str]] = []
+    submitted: list[dict] = []
+
+    def submit(payload: dict, **route) -> dict:
+        submitted.append({'payload': dict(payload), **route})
+        return {'task_id': 'air-task-catalog-1', 'status': {'state': 'pending'}}
+
+    with (
+        patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity', side_effect=lambda run_id, identity: (bound.append(identity) or {'session_key': runner.arsenal_session_lifecycle.session_key_for_run(run_id)})),
+        patch.object(runner.arsenal_session_lifecycle, 'mark_turn_submitted'),
+        patch.object(runner, 'dispatch_message', return_value=('scan catalog', [])),
+        patch.object(runner, '_terminal_result_from_history', return_value={}),
+        patch.object(runner, 'active_snowluma_account_id', return_value='10001') as active_account,
+        patch.object(runner, 'submit_air_model_task_via_mcp', side_effect=submit),
+    ):
+        result = runner.submit_catalog_session(
+            runner.build_dispatch(run_id='run-1', email='test@example.com', password='dummy-password'),
+            {'screenshot_path': ''},
+        )
+    assert bound == [{'backend': 'air_mcp'}]
+    active_account.assert_called_once_with(require_ready=False)
+    assert result['submitted'] is True
+    assert result['run_id'] == 'air-task-catalog-1'
+    assert submitted[0]['session_id'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:run-1'
+    assert result['session_key'] == f'{runner.CATALOG_SESSION_KEY_PREFIX}:run-1'
+    assert submitted[0]['message_id'] == 'arsenal-catalog:run-1'
+    assert 'persistent_session_key' not in submitted[0]['payload']
+    assert 'model' not in submitted[0]['payload']
 
 
 def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
@@ -4202,10 +4299,53 @@ def test_gateway_reset_waits_for_one_authoritative_ack() -> None:
     assert rpc.call_args.kwargs['timeout'] == 330
 
 
+def test_catalog_abort_before_air_mcp_submit_prevents_late_model_submission() -> None:
+    terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
+    with patch.object(runner, '_terminal_result_from_history', side_effect=[None, terminal]), \
+            patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity') as bind, \
+            patch.object(runner, 'submit_air_model_task_via_mcp') as submit:
+        try:
+            runner.submit_catalog_session(runner.build_dispatch(run_id='cancelled-run', email='a', password='b'), {'screenshot_path': ''})
+        except RuntimeError as exc:
+            assert str(exc) == 'catalog_session_bootstrap_cancelled'
+        else:
+            raise AssertionError('aborted bootstrap must not submit a new model turn')
+    bind.assert_called_once_with('cancelled-run', {'backend': 'air_mcp'})
+    submit.assert_not_called()
 
 
+def test_catalog_bootstrap_exception_preserves_existing_abort_without_logout() -> None:
+    terminal = {'ok': True, 'status': 'aborted_by_qqma', 'terminal': True}
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch.object(runner, '_terminal_result_from_history', return_value=terminal), \
+            patch.object(runner, '_run_windows_store_page_action') as execute:
+        paths = {'status': Path(tmp) / 'status.json'}
+        result = runner._bootstrap_failure(paths, 'cancelled-run', stage='session_bootstrap',
+                                           exc=RuntimeError('catalog_session_bootstrap_cancelled'), login_succeeded=True)
+        assert result == terminal
+        assert json.loads(paths['status'].read_text()) == terminal
+        execute.assert_not_called()
 
 
+def test_bootstrap_failure_never_clicks_logout_from_loading_or_unknown_page() -> None:
+    for page_type in ('loading_page', 'unknown'):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(runner, '_terminal_result_from_history', return_value={}), \
+                patch.object(runner, '_observe_current_page', return_value={'page_type': page_type}), \
+                patch.object(runner, '_save_catalog_capture'), \
+                patch.object(runner, '_run_windows_store_page_action') as execute, \
+                patch.object(runner, '_finish_pre_submit_lifecycle', return_value=True), \
+                patch.object(runner, 'clear_active_run'), \
+                patch.object(runner, 'write_runner_status', side_effect=lambda _path, value: dict(value)) as write_status:
+            root = Path(tmp)
+            paths = {'status': root / 'runner_status.json', 'command': root / 'command.json'}
+            runner._bootstrap_failure(paths, 'run-unsafe-page', stage='session_bootstrap',
+                                      exc=RuntimeError('failed'), login_succeeded=True)
+            status = write_status.call_args.args[1]
+        execute.assert_not_called()
+        assert status['verified_logout']['attempted'] is False
+        assert status['verified_logout']['precondition_page_type'] == page_type
+        assert status['verified_logout']['skipped_reason'] == 'logout_requires_verified_stable_home_page'
 
 
 def test_gateway_reset_lost_ack_is_ambiguous_and_never_retried() -> None:
@@ -4238,12 +4378,90 @@ def test_gateway_reset_rejects_wrong_returned_key() -> None:
             raise AssertionError('wrong reset key must fail closed')
 
 
+def test_catalog_update_submit_fails_closed_on_air_mcp_failure() -> None:
+    with patch.object(runner, '_terminal_result_from_history', return_value={}), \
+            patch.object(runner.arsenal_session_lifecycle, 'bind_session_identity'), \
+            patch.object(runner, 'active_snowluma_account_id', return_value='10001'), \
+            patch.object(runner, 'submit_air_model_task_via_mcp', side_effect=RuntimeError('mcp failed')):
+        try:
+            runner.submit_catalog_session(runner.build_dispatch(run_id='run-mcp', email='a', password='b'), {'screenshot_path': ''})
+        except RuntimeError as exc:
+            assert str(exc) == 'mcp failed'
+        else:
+            raise AssertionError('AIR MCP failure must block catalog continuation')
 
 
+def test_catalog_update_flow_delegates_to_independent_runner() -> None:
+    with patch.object(runner, 'start_catalog_update', lambda **kwargs: {'started': True, 'owner': 'independent_runner', 'kwargs': kwargs}):
+        result = arsenal_catalog_update_flow.start_catalog_update(run_id='arsenal-catalog-update-test', email='a@example.com', password='dummy')
+
+    assert result['owner'] == 'independent_runner'
+    source = Path(arsenal_catalog_update_flow.__file__).read_text(encoding='utf-8')
+    assert 'start_autonomous_login_runner' not in source
+    assert '_submit_to_recharge_session' not in source
 
 
+def test_catalog_update_maintenance_pause_blocks_runner_start() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pause_path = root / 'maintenance_pause.json'
+        pause_path.write_text(json.dumps({'reason': 'maintenance_fix'}, ensure_ascii=False), encoding='utf-8')
+        with (
+            patch.object(runner, 'MAINTENANCE_PAUSE_PATH', pause_path),
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'START_CLAIM_LOCK_PATH', root / 'start_claim.lock'),
+            patch.object(runner.subprocess, 'Popen') as popen,
+        ):
+            result = runner.start_catalog_update(run_id='run-paused', email='a@example.com', password='dummy')
+
+    assert result['started'] is False
+    assert result['reason'] == 'catalog_update_maintenance_paused'
+    assert result['pause']['reason'] == 'maintenance_fix'
+    popen.assert_not_called()
 
 
+def test_catalog_update_start_claim_prevents_parallel_runners() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        popen_entered = threading.Event()
+        release_popen = threading.Event()
+        popen_calls: list[list[str]] = []
+        results: list[dict] = []
+
+        def fake_popen(command, **kwargs):
+            popen_calls.append(list(command))
+            popen_entered.set()
+            assert release_popen.wait(timeout=5)
+            return SimpleNamespace(pid=12345)
+
+        def start() -> None:
+            results.append(runner.start_catalog_update(run_id='run-1', email='a@example.com', password='dummy'))
+
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'START_CLAIM_LOCK_PATH', root / 'start_claim.lock'),
+            patch.object(runner, 'RUNTIME_CREDENTIAL_ROOT', root / 'runtime_credentials'),
+            patch.object(runner, 'MAINTENANCE_PAUSE_PATH', root / 'missing_maintenance_pause.json'),
+            patch.object(runner.subprocess, 'Popen', fake_popen),
+        ):
+            first = threading.Thread(target=start)
+            second = threading.Thread(target=start)
+            first.start()
+            assert popen_entered.wait(timeout=5)
+            second.start()
+            release_popen.set()
+            first.join(timeout=5)
+            second.join(timeout=5)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert len(popen_calls) == 1
+    assert sum(bool(item.get('started')) for item in results) == 1
+    blocked = next(item for item in results if not item.get('started'))
+    assert blocked['reason'] == 'active_catalog_update_exists'
+    assert blocked['active_run_id'] == 'run-1'
 
 
 def test_catalog_update_active_marker_persists_epoch_and_runner_identity() -> None:
@@ -4304,8 +4522,72 @@ def test_catalog_update_credentials_use_one_canonical_source() -> None:
     assert 'QQMA_VALIDATION_PASSWORD' not in source
 
 
+def test_catalog_runner_ignores_and_redacts_legacy_dispatch_credentials() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        legacy_dispatch = runner.build_dispatch(
+            run_id='legacy-dispatch-run',
+            email='',
+            password='',
+        )
+        legacy_dispatch['wotb_account'].update({
+            'login_account': 'legacy@example.com',
+            'account_passwords': {
+                'login_account': 'legacy@example.com',
+                'password_ciphertext': 'legacy-password-ciphertext',
+            },
+        })
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'RUNTIME_CREDENTIAL_ROOT', root / 'runtime_credentials'),
+            patch.object(runner, 'load_catalog_update_credentials', lambda: ('stored@example.com', 'stored-password')),
+            patch.object(runner.arsenal_orders, 'decrypt_secret', side_effect=AssertionError('legacy dispatch credential read')),
+            patch.object(runner, '_run_windows_login', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as login,
+            patch.object(runner, '_capture_main_control_first_post_login_frame', lambda _dispatch, _paths: {'first_capture': {}}),
+            patch.object(runner, '_observe_current_page', lambda _paths, _unused=False: {}),
+        ):
+            result = runner.run_login_and_submit(legacy_dispatch, wait_launch_seconds=1)
+            persisted = runner.artifact_paths('legacy-dispatch-run')['dispatch'].read_text(encoding='utf-8')
+
+    assert result['started'] is True
+    assert login.call_args.kwargs['username'] == 'stored@example.com'
+    assert login.call_args.kwargs['password'] == 'stored-password'
+    assert 'legacy@example.com' not in persisted
+    assert 'legacy-password-ciphertext' not in persisted
+    assert 'password_ciphertext' not in persisted
+    assert persisted.count('login_account_sha256_16') == 1
 
 
+def test_catalog_forced_start_request_is_single_use() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        request_root = root / 'requests'
+        consumed_root = root / 'consumed'
+        with (
+            patch.object(runner, 'FORCED_START_REQUEST_ROOT', request_root),
+            patch.object(runner, 'FORCED_START_CONSUMED_ROOT', consumed_root),
+            patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active_run.json'),
+            patch.object(runner, 'start_catalog_update', lambda **kwargs: {'started': True, 'run_id': kwargs['run_id']}),
+        ):
+            issued = runner.issue_forced_start_request('arsenal-catalog-update-forced-test')
+            result = runner.start_catalog_update_from_forced_request(
+                nonce=issued['nonce'],
+                run_id='arsenal-catalog-update-forced-test',
+            )
+            assert result['started'] is True
+            assert result['forced_start_request_consumed'] is True
+            assert not Path(issued['request_path']).exists()
+            assert (consumed_root / f"{issued['nonce']}.json").exists()
+            try:
+                runner.start_catalog_update_from_forced_request(
+                    nonce=issued['nonce'],
+                    run_id='arsenal-catalog-update-forced-test',
+                )
+            except ValueError as exc:
+                assert str(exc) == 'forced_start_request_not_found'
+            else:
+                raise AssertionError('forced start request must be single-use')
 
 
 def test_catalog_resume_is_rejected_without_creating_a_second_turn() -> None:
@@ -4810,6 +5092,32 @@ def test_hot_required_names_only_bypass_skip_after_visible_usd_open_selection() 
             )[0].casefold()
 
 
+def test_bootstrap_failure_and_spawn_failure_write_terminal_status_and_clear_only_own_claim() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'), patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active.json'),
+            patch.object(runner, '_credentials_for_run', return_value=('a', 'b', 'asia')),
+            patch.object(runner, '_run_windows_login', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_main_control_first_post_login_frame', side_effect=RuntimeError('capture failed')),
+            patch.object(runner, '_observe_current_page', return_value={'page_type': 'garage_page'}),
+            patch.object(runner, '_save_catalog_capture'),
+            patch.object(runner, '_run_windows_store_page_action', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')),
+            patch.object(runner, '_capture_after_runner_action', return_value={'page_type': 'login_page'}),
+        ):
+            failed = runner.run_login_and_submit(runner.build_dispatch(run_id='bootstrap', email='a', password='b'))
+            status = json.loads(runner.artifact_paths('bootstrap')['status'].read_text())
+        assert failed['stage'] == 'session_bootstrap' and status['terminal'] is True and status['verified_logout']['verified'] is True
+        assert not (root / 'active.json').exists()
+        with (
+            patch.object(runner, 'RUN_ARTIFACT_ROOT', root / 'artifacts'), patch.object(runner, 'ACTIVE_RUN_PATH', root / 'active.json'),
+            patch.object(runner, 'START_CLAIM_LOCK_PATH', root / 'claim.lock'), patch.object(runner, 'RUNTIME_CREDENTIAL_ROOT', root / 'credentials'),
+            patch.object(runner, 'MAINTENANCE_PAUSE_PATH', root / 'no-pause.json'), patch.object(runner.subprocess, 'Popen', side_effect=OSError('spawn failed')),
+        ):
+            spawned = runner.start_catalog_update(run_id='spawn', email='a', password='b')
+            spawn_status = json.loads(runner.artifact_paths('spawn')['status'].read_text())
+        assert spawned['reason'] == 'catalog_runner_spawn_failed' and spawn_status['terminal'] is True
+        assert not (root / 'active.json').exists()
 
 
 
