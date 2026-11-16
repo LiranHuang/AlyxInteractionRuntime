@@ -15,7 +15,6 @@ from alyx_interaction_runtime.app.snowluma_account_runtime import STATE_PATH
 
 
 DEFAULT_POLL_SECONDS = 30.0
-TRANSIENT_PROBE_GRACE_SECONDS = 60.0
 
 
 def _now() -> str:
@@ -108,6 +107,7 @@ def reconcile_once() -> dict[str, Any]:
     ready = bool(status_data.get("online")) and bool(status_data.get("good", True))
     updates: dict[str, Any] = {
         "active_self_id": account_id,
+        "configured_account_id": configured,
         "observed_self_id": account_id,
         "nickname": nickname,
         "generation": generation,
@@ -134,25 +134,20 @@ def reconcile_once() -> dict[str, Any]:
 
 
 def record_error(exc: BaseException) -> dict[str, Any]:
-    previous = read_state()
-    verified_age = time.time() - float(previous.get("last_verified_epoch") or 0)
-    # A short transport failure is not evidence of logout or account rotation.
-    # Explicit offline/mismatched probes still revoke readiness immediately.
-    retain_ready = (
-        isinstance(exc, httpx.TransportError)
-        and bool(previous.get("api_ready"))
-        and bool(previous.get("active_self_id"))
-        and 0 <= verified_age <= TRANSIENT_PROBE_GRACE_SECONDS
-    )
+    # Keep the last identity, but pause processing until a successful probe.
+    # The authenticated webhook durably buffers expected-account messages.
     return write_state(
-        api_ready=retain_ready,
-        reconcile_status="probe_degraded" if retain_ready else "reconcile_error",
+        api_ready=False,
+        reconcile_status="probe_degraded" if isinstance(exc, httpx.TransportError) else "reconcile_error",
         error=f"{exc.__class__.__name__}: {exc}",
     )
 
 
 async def run_account_lifecycle(stop: asyncio.Event) -> None:
     interval = max(1.0, float(os.environ.get("ALYX_SNOWLUMA_ACCOUNT_POLL_SECONDS", DEFAULT_POLL_SECONDS)))
+    cfg = snowluma_connection()
+    await asyncio.to_thread(write_state, api_ready=False, reconcile_status='initializing',
+                            configured_account_id=cfg['configured_account_id'])
     last_summary = ""
     while not stop.is_set():
         try:

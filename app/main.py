@@ -42,7 +42,8 @@ from alyx_interaction_runtime.app.config_service import get_service_log_root, gr
 from alyx_interaction_runtime.app.mention_rendering import render_text_preserving_context_mentions, trigger_message_segments, trigger_text_sample  # type: ignore
 from alyx_interaction_runtime.app.reply_normalizer import extract_clean_reply, normalize_outbound_reply  # type: ignore
 from alyx_interaction_runtime.app.acl import is_system_master
-from alyx_interaction_runtime.app.inbound_dedupe_service import release_unprocessed_inbound, should_suppress_duplicate_inbound
+from alyx_interaction_runtime.app.inbound_dedupe_service import complete_inbound_reservation, release_unprocessed_inbound, should_suppress_duplicate_inbound
+from alyx_interaction_runtime.app.inbound_recovery import pending_inbound_store
 from alyx_interaction_runtime.app.conversation_archive import archive_admitted_message
 from alyx_interaction_runtime.app.audit_logger import AUDIT_PATH, audit as unified_audit, read_tail_lines as read_log_tail_lines  # type: ignore
 from alyx_interaction_runtime.app.outbound_service import perform_adapter_action_once, send_group_text, send_private_text, send_group_reply, send_private_reply  # type: ignore
@@ -712,7 +713,7 @@ async def _adapter_webhook(request: Request):
     return await asyncio.to_thread(_adapter_webhook_sync, request, body, ingress_started_at)
 
 
-def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: float):
+def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: float, *, pending_id: str = ''):
     header_token = request.headers.get(QQ_ADAPTER_RUNTIME.auth.header_name, '')
     query_token = request.query_params.get('token', '')
     if not QQ_ADAPTER_RUNTIME.inbound_request_authorized(header_token, query_token):
@@ -728,6 +729,21 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
             'message_id': str(body.get('message_id') or ''),
         })
         raise HTTPException(status_code=400, detail='invalid_transport')
+    recoverable_message = (
+        admission.transport in {'snowluma', 'snowluma_history'}
+        and body.get('post_type') == 'message' and body.get('message_type') in {'group', 'private'}
+    )
+    if not pending_id and recoverable_message and (
+        admission.outcome == 'deferred'
+        or (admission.outcome == 'accepted' and pending_inbound_store().has_pending(str(body.get('self_id') or '')))
+    ):
+        saved = pending_inbound_store().enqueue(body, int(admission.account_generation or 0), ingress_started_at)
+        audit('inbound_account_buffered', message_id=str(body.get('message_id') or ''),
+              group_id=str(body.get('group_id') or ''), event_key=saved['event_key'], state=saved['state'])
+        return JSONResponse({'accepted': True, 'queued': saved['state'] == 'pending', 'buffered': True,
+                             'reason': admission.reason or 'inbound_backlog', **saved})
+    if admission.outcome == 'deferred':
+        return JSONResponse({'accepted': True, 'buffered': True, 'reason': admission.reason})
     if admission.outcome == 'ignored' and admission.reason != 'snowluma_stale_replay':
         audit('inbound_snowluma_account_ignored', {
             'transport': admission.transport,
@@ -821,7 +837,7 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
     if route.is_message:
         scene_for_dedupe = 'group' if str(body.get('message_type') or '') == 'group' else 'private'
         dedupe_content = str(body.get('raw_message') or QQ_ADAPTER_RUNTIME.message_to_text(body.get('message')) or '')
-        inbound_reservation_id = uuid.uuid4().hex
+        inbound_reservation_id = f'pending-{pending_id}' if pending_id else uuid.uuid4().hex
         if should_suppress_duplicate_inbound(
             scene=scene_for_dedupe,
             user_id=str(body.get('user_id') or ''),
@@ -829,6 +845,7 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
             message_id=str(body.get('message_id') or ''),
             content=dedupe_content,
             reservation_id=inbound_reservation_id,
+            **({'recover_reservation': True} if pending_id else {}),
         ):
             audit('inbound_message_duplicate_ignored', {
                 'transport': ingress_transport,
@@ -1106,6 +1123,8 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
                     })
                 except Exception as exc:
                     audit('group_message_observation_failed', {'group_id': str(group_id or ''), 'user_id': str(user_id or ''), 'message_id': str(envelope.get('message_id', '') or ''), 'source': 'group_observed_chat', 'error': str(exc)[:300]})
+                    if pending_id:
+                        raise
             try:
                 ingress_decision = plugin_runtime().resolve_configured_admitted_message_ingress_router(tm_ctx)
                 if isinstance(ingress_decision, dict):
@@ -1180,8 +1199,11 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
     # Docker-side OneBot HTTP clients expect a fast webhook ACK.  Keep local
     # test/debug calls synchronous, but decouple real adapter ingress from the
     # slower route/model/outbound chain.
-    if local_request and ingress_transport != 'snowluma_history':
-        _run_adapter_turn_guarded(turn_request)
+    if local_request and (ingress_transport != 'snowluma_history' or pending_id):
+        if pending_id:
+            AirTurnRuntime(_air_turn_dependencies()).execute(turn_request)
+        else:
+            _run_adapter_turn_guarded(turn_request)
         return JSONResponse({'accepted': True, 'processed': True, 'message_id': str(envelope.get('message_id', '') or '')})
     submit_error = ''
     try:
@@ -1216,6 +1238,28 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
         'message_id': str(envelope.get('message_id', '') or ''),
     })
     return JSONResponse({'accepted': True, 'queued': True, 'message_id': str(envelope.get('message_id', '') or '')})
+
+
+def replay_pending_inbound(entry: dict[str, Any]) -> bool:
+    body = entry['body']
+    request = _internal_json_request(body, path='/api/v1/webhooks/snowluma', headers={
+        QQ_ADAPTER_RUNTIME.auth.header_name: QQ_ADAPTER_RUNTIME.auth.token,
+        'x-alyx-transport': 'snowluma_history',
+    })
+    response = _adapter_webhook_sync(request, body, entry['received_at'], pending_id=entry['event_key'])
+    result = json.loads(response.body)
+    if result.get('buffered') or result.get('reason') in {
+        'snowluma_account_not_ready', 'snowluma_account_generation_mismatch', 'snowluma_self_id_missing',
+    }:
+        return False
+    if response.status_code >= 400 or result.get('accepted') is not True:
+        raise RuntimeError('pending_inbound_route_failed')
+    complete_inbound_reservation(
+        scene='group' if body.get('message_type') == 'group' else 'private',
+        user_id=str(body.get('user_id') or ''), group_id=str(body.get('group_id') or ''),
+        message_id=str(body.get('message_id') or ''), reservation_id=f"pending-{entry['event_key']}",
+    )
+    return True
 
 
 @app.post('/api/v1/webhooks/snowluma')

@@ -11,10 +11,11 @@ from typing import Any
 import uvicorn
 from starlette.applications import Starlette
 
-from app.main import app as ingress_app, deliver_completed_air_task
+from app.main import app as ingress_app, deliver_completed_air_task, replay_pending_inbound
 from alyx_interaction_runtime.app.air_mcp import build_mcp_app, mcp
 from alyx_interaction_runtime.app.air_outbound_runtime import run_air_outbound_delivery
 from alyx_interaction_runtime.app.snowluma_account_lifecycle import run_account_lifecycle
+from alyx_interaction_runtime.app.inbound_recovery import run_pending_inbound
 
 
 ASGIApp = Callable[[dict[str, Any], Callable[[], Awaitable[dict[str, Any]]], Callable[[dict[str, Any]], Awaitable[None]]], Awaitable[None]]
@@ -41,10 +42,12 @@ async def _runtime_lifespan(_: Starlette):
     account_task: asyncio.Task[None] | None = None
     outbound_task: asyncio.Task[None] | None = None
     media_task: asyncio.Task[None] | None = None
+    pending_task: asyncio.Task[None] | None = None
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(ingress_app.router.lifespan_context(ingress_app))
         await stack.enter_async_context(mcp.session_manager.run())
         account_task = asyncio.create_task(run_account_lifecycle(stop), name="snowluma-account-lifecycle")
+        pending_task = asyncio.create_task(run_pending_inbound(stop, replay_pending_inbound), name='air-inbound-recovery')
         outbound_task = asyncio.create_task(
             run_air_outbound_delivery(stop, deliver_completed_air_task, lane='regular'),
             name="air-outbound-delivery",
@@ -57,6 +60,11 @@ async def _runtime_lifespan(_: Starlette):
             yield
         finally:
             stop.set()
+            if pending_task is not None:
+                try:
+                    await asyncio.wait_for(pending_task, timeout=60)
+                except TimeoutError:
+                    print('inbound recovery shutdown timed out; durable pending entries retained', flush=True)
             if account_task is not None:
                 account_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

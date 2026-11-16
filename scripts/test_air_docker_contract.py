@@ -216,7 +216,7 @@ def test_snowluma_lifecycle_rejects_cross_account(monkeypatch, tmp_path) -> None
     assert mismatch["reconcile_status"] == "snowluma_configured_account_mismatch"
 
 
-def test_transient_probe_failure_preserves_recent_verified_account_only() -> None:
+def test_probe_failure_pauses_processing_without_erasing_account_identity() -> None:
     import tempfile
     import httpx
     from unittest.mock import patch
@@ -225,8 +225,10 @@ def test_transient_probe_failure_preserves_recent_verified_account_only() -> Non
 
     with tempfile.TemporaryDirectory() as td, patch.object(lifecycle, 'STATE_PATH', Path(td) / 'account.json'), patch.object(account, 'STATE_PATH', Path(td) / 'account.json'), patch.object(lifecycle.time, 'time', return_value=1000):
         lifecycle.write_state(active_self_id='10001', api_ready=True, last_verified_epoch=990)
-        assert lifecycle.record_error(httpx.ReadTimeout('probe'))['api_ready'] is True
-        assert account.validate_snowluma_inbound_account('10001')[0] is True
+        failed = lifecycle.record_error(httpx.ReadTimeout('probe'))
+        assert failed['api_ready'] is False and failed['reconcile_status'] == 'probe_degraded'
+        assert failed['active_self_id'] == '10001'
+        assert account.validate_snowluma_inbound_account('10001')[1] == 'snowluma_account_not_ready'
         assert account.validate_snowluma_inbound_account('10002')[0] is False
         lifecycle.write_state(last_verified_epoch=939)
         assert lifecycle.record_error(httpx.ReadTimeout('probe'))['api_ready'] is False

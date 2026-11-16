@@ -44,7 +44,7 @@ def _key(*, scene: str, user_id: str, group_id: str, message_id: str, content: s
     return f'{sc}:{target}:{mid}'
 
 
-def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, content: str, ttl_seconds: int = DEFAULT_TTL_SECONDS, reservation_id: str = '') -> bool:
+def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, content: str, ttl_seconds: int = DEFAULT_TTL_SECONDS, reservation_id: str = '', recover_reservation: bool = False) -> bool:
     mid = str(message_id or '').strip()
     if not mid:
         return False
@@ -54,6 +54,8 @@ def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str
         data = _load()
         changed = False
         for key in list(data.keys()):
+            if isinstance(data[key], dict) and data[key].get('status') == 'processing':
+                continue
             try:
                 ts = float((data.get(key) or {}).get('ts', 0) if isinstance(data.get(key), dict) else data.get(key, 0))
             except Exception:
@@ -64,6 +66,8 @@ def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str
         key = _key(scene=scene, user_id=user_id, group_id=group_id, message_id=mid, content=content)
         existing = data.get(key) if isinstance(data.get(key), dict) else None
         if existing:
+            if recover_reservation and existing.get('status') == 'processing' and existing.get('reservation_id') == reservation_id:
+                return False
             audit(
                 'inbound_duplicate_suppressed',
                 scene=str(scene or ''),
@@ -86,11 +90,26 @@ def should_suppress_duplicate_inbound(*, scene: str, user_id: str, group_id: str
         }
         if reservation_id:
             data[key]['reservation_id'] = str(reservation_id)
+        if recover_reservation:
+            data[key]['status'] = 'processing'
         if len(data) > MAX_ENTRIES:
-            rows = sorted(data.items(), key=lambda kv: float((kv[1] or {}).get('ts', 0) if isinstance(kv[1], dict) else 0))[-MAX_ENTRIES:]
-            data = dict(rows)
+            processing = {k: v for k, v in data.items() if isinstance(v, dict) and v.get('status') == 'processing'}
+            completed = [(k, v) for k, v in data.items() if k not in processing]
+            completed.sort(key=lambda kv: float(kv[1].get('ts', 0) if isinstance(kv[1], dict) else kv[1]))
+            keep = max(0, MAX_ENTRIES - len(processing))
+            data = {**dict(completed[-keep:] if keep else []), **processing}
         _save(data)
         return False
+
+
+def complete_inbound_reservation(*, scene: str, user_id: str, group_id: str, message_id: str, reservation_id: str) -> None:
+    key = _key(scene=scene, user_id=user_id, group_id=group_id, message_id=message_id, content='')
+    with _LOCK:
+        data = _load()
+        entry = data.get(key)
+        if isinstance(entry, dict) and entry.get('reservation_id') == reservation_id:
+            entry.update(status='completed', ts=time.time())
+            _save(data)
 
 
 def release_unprocessed_inbound(*, scene: str, user_id: str, group_id: str, message_id: str, reservation_id: str) -> bool:

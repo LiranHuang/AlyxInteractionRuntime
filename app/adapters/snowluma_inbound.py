@@ -54,7 +54,7 @@ def resolve_private_sender_nickname(user_id: str, transport: str) -> str:
 class InboundAdmission:
     """Provider admission receipt consumed by the transport-neutral webhook."""
 
-    outcome: Literal['accepted', 'ignored', 'rejected']
+    outcome: Literal['accepted', 'deferred', 'ignored', 'rejected']
     transport: str
     effective_runtime: str
     event: Mapping[str, Any] | None
@@ -384,8 +384,19 @@ def admit_snowluma_inbound(
             'observed_self_id': str(event.get('self_id') or ''),
         }
         if not account_ok:
+            # Authenticated, expected-account events wait for probe recovery.
+            # Explicit offline/mismatch states remain blocked. Check age now,
+            # not after a legitimate message has spent time in the inbox.
+            expected = str(account_state.get('configured_account_id') or account_state.get('active_self_id') or '')
+            deferred = (
+                event.get('post_type') == 'message' and event.get('message_type') in {'group', 'private'}
+                and account_error == 'snowluma_account_not_ready'
+                and expected == str(event.get('self_id') or '') and bool(expected)
+                and account_state.get('reconcile_status') in {'initializing', 'probe_degraded', 'reconcile_error'}
+                and (transport == 'snowluma_history' or not is_stale_replay_message(event, max_age_seconds=SNOWLUMA_STALE_REPLAY_MAX_AGE_SECONDS))
+            )
             return InboundAdmission(
-                outcome='ignored', transport=transport, effective_runtime=runtime, event=event,
+                outcome='deferred' if deferred else 'ignored', transport=transport, effective_runtime=runtime, event=event,
                 reason=str(account_error), account_generation=account_generation,
                 diagnostics=MappingProxyType(diagnostics),
             )

@@ -50,10 +50,13 @@ def validate_snowluma_inbound_account(self_id: Any) -> tuple[bool, str, dict[str
     state = read_snowluma_account_state()
     observed = str(self_id or '').strip()
     active = str(state.get('active_self_id') or '').strip()
-    if not bool(state.get('api_ready')) or not active:
-        return False, 'snowluma_account_not_ready', state
     if not observed:
         return False, 'snowluma_self_id_missing', state
+    expected = str(state.get('configured_account_id') or active).strip()
+    if expected and observed != expected:
+        return False, 'snowluma_account_generation_mismatch', state
+    if not bool(state.get('api_ready')) or not active:
+        return False, 'snowluma_account_not_ready', state
     if observed != active:
         return False, 'snowluma_account_generation_mismatch', state
     return True, '', state
