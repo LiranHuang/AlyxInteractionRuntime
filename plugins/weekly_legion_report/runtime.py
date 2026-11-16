@@ -275,6 +275,7 @@ def _log(event_type: str, payload: dict) -> None:
 def _auto_finalize_loop() -> None:
     while not _AUTO_FINALIZE_STOP.is_set():
         try:
+            run_weekly_upload_reminder()
             if _weekly_auto_finalize_enabled() and _deadline_reached():
                 now_ts = time.time()
                 deadline_ts = _current_week_deadline().timestamp()
@@ -304,6 +305,57 @@ def _auto_finalize_loop() -> None:
         except Exception as exc:
             _log('weekly_auto_finalize_error', {'error_type': exc.__class__.__name__, 'error': str(exc)[:200]})
         _AUTO_FINALIZE_STOP.wait(60)
+
+
+def run_weekly_upload_reminder(now: datetime | None = None) -> dict[str, Any]:
+    cfg = _load_alyx_cfg().get('weekly_report') or {}
+    group_id = str(cfg.get('upload_reminder_group_id') or '').strip()
+    if not group_id or not is_feature_enabled(group_id, 'weekly_report'):
+        return {'status': 'disabled'}
+    current = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo('Asia/Shanghai'))
+    scheduled = (current - timedelta(days=current.weekday())).replace(hour=14, minute=0, second=0, microsecond=0)
+    if current < scheduled:
+        return {'status': 'not_due', 'scheduled_at': scheduled.isoformat()}
+    if not active_snowluma_account_id():
+        return {'status': 'waiting_account'}
+    week_id = current_week_id(current)
+    path = STATE_BASE / group_id / 'upload_reminder.json'
+    with _lock_for(JOB_LOCKS, f'upload-reminder:{group_id}'):
+        previous = _load_json(path, None) if path.exists() else {}
+        if not isinstance(previous, dict):
+            raise RuntimeError('weekly_upload_reminder_state_invalid')
+        same_week = previous.get('week_id') == week_id
+        if same_week and previous.get('status') in {'sent', 'sending', 'unknown'}:
+            return previous
+        attempts = int(previous.get('attempts') or 0) if same_week else 0
+        if attempts >= 3:
+            return {**previous, 'status': 'attempts_exhausted'}
+        state = {
+            'week_id': week_id, 'group_id': group_id, 'scheduled_at': scheduled.isoformat(),
+            'status': 'sending', 'attempts': attempts + 1,
+        }
+        # Reserve before sending. A crash or uncertain receipt must not repeat @all.
+        _save_json(path, state)
+        try:
+            result = send_group_segments(group_id, [
+                {'type': 'at', 'data': {'qq': 'all'}},
+                {'type': 'text', 'data': {'text': (
+                    ' 【每周任务上传提醒】各位团长/副团好，'
+                    '请各非休闲分团（A团、总部、R团、K团、L团、B团、M团、V团）'
+                    '在本周内将每周任务完成情况截图发送至干部群，以便生成本周军团周报。'
+                    '请各位团长督促本团成员及时上传。谢谢配合！'
+                )}},
+            ], source='weekly_upload_reminder')
+            state.update({
+                'status': 'unknown' if result.get('delivery_status_unknown') else 'sent' if result.get('success') else 'failed',
+                'message_id': str(result.get('message_id') or ''),
+                'retcode': result.get('retcode'),
+            })
+        except Exception as exc:
+            state.update({'status': 'unknown', 'error_type': type(exc).__name__})
+        _save_json(path, state)
+        _log('weekly_upload_reminder_result', state)
+        return state
 
 
 def start_background_workflows() -> dict[str, Any]:

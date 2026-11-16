@@ -466,6 +466,7 @@ join_card_rename:
   default_card_format: '{division} {nickname}'
   pending_ttl_hours: 24
 weekly_report:
+  upload_reminder_group_id: '469117293'
   main_group_id: '111840729'
   main_group_weekly_album_id: V62z1uPL1X5mkq4fT2YO03qMyz17K0bl
   main_group_weekly_album_name: 周报
