@@ -202,12 +202,32 @@ def test_auth_and_durable_write_failure_cannot_acknowledge_unstored_messages():
         assert not f.store.has_pending('10001')
 
 
+def test_online_unhealthy_probe_buffers_but_explicit_offline_does_not():
+    with Fixture() as f:
+        health = {'online': True, 'good': False}
+        def action(name, _payload):
+            return {'status': 'ok', 'data': {'user_id': '10001'}} if name == 'get_login_info' else {'status': 'ok', 'data': dict(health)}
+        with patch.object(lifecycle, '_action', action):
+            state = lifecycle.reconcile_once()
+            assert not state['api_ready'] and state['reconcile_status'] == 'probe_degraded'
+            assert f.post(event('50'))['buffered']
+            health['online'] = False
+            state = lifecycle.reconcile_once()
+            assert not state['api_ready'] and state['reconcile_status'] == 'snowluma_login_account_unresolved'
+            assert f.post(event('51'))['ignored']
+            health.update(online=True, good=True)
+            lifecycle.reconcile_once()
+        asyncio.run(f.drain(1))
+        assert f.observed == ['50']
+
+
 if __name__ == '__main__':
     test_outage_buffers_then_replays_four_unread_messages_once_in_order()
     test_restart_and_old_but_durably_received_event_recover_without_stale_drop()
     test_foreign_offline_and_stale_events_are_not_admitted_or_misrouted()
     test_replay_failure_retains_original_event_and_exact_reservation_for_retry()
     test_auth_and_durable_write_failure_cannot_acknowledge_unstored_messages()
+    test_online_unhealthy_probe_buffers_but_explicit_offline_does_not()
     lifecycle_checks = runpy.run_path(str(Path(__file__).with_name('test_air_docker_contract.py')))
     lifecycle_checks['test_probe_failure_pauses_processing_without_erasing_account_identity']()
     dedupe_checks = runpy.run_path(str(Path(__file__).with_name('test_air_turn_runtime.py')))

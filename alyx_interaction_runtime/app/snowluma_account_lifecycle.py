@@ -86,7 +86,7 @@ def reconcile_once() -> dict[str, Any]:
     nickname = str(login_data.get("nickname") or login_data.get("nick") or "").strip()
     status = _action("get_status", {})
     status_data = status.get("data") if isinstance(status.get("data"), dict) else {}
-    online = bool(status_data.get("online")) or str(status.get("status") or "").lower() == "ok"
+    online = bool(status_data.get("online"))
     configured = cfg["configured_account_id"]
     if not account_id.isdigit() or not online or (configured and account_id != configured):
         return write_state(
@@ -116,7 +116,7 @@ def reconcile_once() -> dict[str, Any]:
         "webui_credential": "",
         "webui_credential_expires_at": 0,
         "webhook_expected": ready,
-        "reconcile_status": "ready" if ready else "snowluma_probe_failed",
+        "reconcile_status": "ready" if ready else "probe_degraded",
         "runtime": "snowluma",
         "error": "",
     }
