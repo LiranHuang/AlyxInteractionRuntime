@@ -216,6 +216,26 @@ def test_snowluma_lifecycle_rejects_cross_account(monkeypatch, tmp_path) -> None
     assert mismatch["reconcile_status"] == "snowluma_configured_account_mismatch"
 
 
+def test_transient_probe_failure_preserves_recent_verified_account_only() -> None:
+    import tempfile
+    import httpx
+    from unittest.mock import patch
+    from alyx_interaction_runtime.app import snowluma_account_lifecycle as lifecycle
+    from alyx_interaction_runtime.app import snowluma_account_runtime as account
+
+    with tempfile.TemporaryDirectory() as td, patch.object(lifecycle, 'STATE_PATH', Path(td) / 'account.json'), patch.object(account, 'STATE_PATH', Path(td) / 'account.json'), patch.object(lifecycle.time, 'time', return_value=1000):
+        lifecycle.write_state(active_self_id='10001', api_ready=True, last_verified_epoch=990)
+        assert lifecycle.record_error(httpx.ReadTimeout('probe'))['api_ready'] is True
+        assert account.validate_snowluma_inbound_account('10001')[0] is True
+        assert account.validate_snowluma_inbound_account('10002')[0] is False
+        lifecycle.write_state(last_verified_epoch=939)
+        assert lifecycle.record_error(httpx.ReadTimeout('probe'))['api_ready'] is False
+        lifecycle.write_state(api_ready=False, last_verified_epoch=999)
+        assert lifecycle.record_error(httpx.ReadTimeout('probe'))['api_ready'] is False
+        lifecycle.write_state(api_ready=True)
+        assert lifecycle.record_error(ValueError('invalid probe'))['api_ready'] is False
+
+
 def main() -> None:
     test_one_air_service_exposes_exactly_two_listeners()
     test_container_has_one_runtime_owner()

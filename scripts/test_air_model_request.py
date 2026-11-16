@@ -726,8 +726,9 @@ def test_prompt_contract_uses_tools_while_preserving_internal_schema() -> None:
 
     assert prompt.startswith("【AIR 模型回复契约】")
     assert "AIR_message_send" in prompt and "AIR_moderation_action" in prompt
-    assert "直接输出的文本不会发给用户" in prompt
-    assert "不用输出 JSON" in prompt
+    assert "普通最终回复会交回 AIR" in prompt
+    assert "最终回复必须仅为 NO_REPLY" in prompt
+    assert "业务任务要求 JSON" in prompt
     assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
     assert 'moderation_actions' not in prompt
 

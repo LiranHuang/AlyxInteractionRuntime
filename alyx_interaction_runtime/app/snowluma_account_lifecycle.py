@@ -15,6 +15,7 @@ from alyx_interaction_runtime.app.snowluma_account_runtime import STATE_PATH
 
 
 DEFAULT_POLL_SECONDS = 30.0
+TRANSIENT_PROBE_GRACE_SECONDS = 60.0
 
 
 def _now() -> str:
@@ -127,13 +128,25 @@ def reconcile_once() -> dict[str, Any]:
         for key in ("ready_since_at", "ready_since_epoch"):
             if key in previous:
                 updates[key] = previous[key]
+    if ready:
+        updates["last_verified_epoch"] = time.time()
     return write_state(**updates)
 
 
 def record_error(exc: BaseException) -> dict[str, Any]:
+    previous = read_state()
+    verified_age = time.time() - float(previous.get("last_verified_epoch") or 0)
+    # A short transport failure is not evidence of logout or account rotation.
+    # Explicit offline/mismatched probes still revoke readiness immediately.
+    retain_ready = (
+        isinstance(exc, httpx.TransportError)
+        and bool(previous.get("api_ready"))
+        and bool(previous.get("active_self_id"))
+        and 0 <= verified_age <= TRANSIENT_PROBE_GRACE_SECONDS
+    )
     return write_state(
-        api_ready=False,
-        reconcile_status="reconcile_error",
+        api_ready=retain_ready,
+        reconcile_status="probe_degraded" if retain_ready else "reconcile_error",
         error=f"{exc.__class__.__name__}: {exc}",
     )
 
