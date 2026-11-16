@@ -287,6 +287,32 @@ def test_model_request_inlines_images_inside_the_same_turn_contract(tmp_path: Pa
     assert base64.b64decode(attachment["data"]) == raw
 
 
+def test_model_image_type_follows_bytes_with_wrong_filename(tmp_path: Path) -> None:
+    import io
+    from PIL import Image
+
+    for image_format, suffix, declared, expected in (
+        ('PNG', '.jpg', 'image/jpeg', 'image/png'),
+        ('JPEG', '.png', 'image/png', 'image/jpeg'),
+        ('WEBP', '.jpg', 'image/jpeg', 'image/webp'),
+        ('GIF', '.jpg', 'image/jpeg', 'image/gif'),
+    ):
+        buffer = io.BytesIO()
+        Image.new('RGB', (4, 4), 'green').save(buffer, format=image_format)
+        raw = buffer.getvalue()
+        image = tmp_path / f'{image_format}{suffix}'
+        image.write_bytes(raw)
+        request = build_model_request({
+            'task_type': 'weekly_report_image_parse',
+            'current_user_message': '解析周报进度',
+            'source_facts': [{'type': 'qq_chat_image_path', 'path': str(image), 'mimeType': declared}],
+            '_air_execution_profile': {},
+        })
+        attachment = request['content'][1]
+        assert attachment['mediaType'] == expected
+        assert base64.b64decode(attachment['data']) == raw
+
+
 def test_unread_images_reach_the_model_for_mentions_replies_and_ticks(tmp_path: Path) -> None:
     images = []
     for name in ('current', 'quoted', 'unread'):

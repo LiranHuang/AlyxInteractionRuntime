@@ -17,6 +17,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from alyx_plugin_sdk.multimodal import IMAGE_TOOL_SOURCE_LIMIT
+from alyx_interaction_runtime.app.air_media import _sniff_image_type
 from alyx_interaction_runtime.app.runtime_paths import artifact_root
 
 
@@ -444,6 +445,9 @@ def _model_attachment_path(value: Any) -> Path:
 
 def _model_direct_image_bytes(path: Path, mime_type: str) -> tuple[bytes, str, str]:
     raw = path.read_bytes()
+    # QQ downloads may keep a .jpg name for PNG bytes. DSH validates the
+    # declared type against the bytes, so the filename is only a fallback.
+    mime_type = _sniff_image_type(raw) or mime_type
     if len(raw) <= DIRECT_IMAGE_INLINE_MAX_BYTES:
         return raw, mime_type, path.name
     try:
