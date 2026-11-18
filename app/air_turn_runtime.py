@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable
 
 from app.qqma_delivery_projection import adapter_action_requests, post_primary_delivery_receipts, qqma_output_delivery_effects, reply_target_request
+from alyx_interaction_runtime.app.reply_normalizer import SILENCE_TOKENS
 
 
 OUTBOUND_DEDUPE_TTL_SECONDS = 180
@@ -302,7 +303,10 @@ class AirTurnRuntime:
                 'receipt': dict(result) if isinstance(result, dict) else {},
             }
 
-        normalized_reply = {'reply': reply, 'no_reply': False} if literal_tool_message else deps.normalize_reply(reply)
+        if str(reply or '').strip() in SILENCE_TOKENS:
+            normalized_reply = {'reply': '', 'no_reply': True}
+        else:
+            normalized_reply = {'reply': reply, 'no_reply': False} if literal_tool_message else deps.normalize_reply(reply)
         if bool(normalized_reply.get('no_reply', False)):
             release(False)
             deps.audit('no_reply_suppressed', {'scene': request.scene, 'user_id': request.user_id, 'group_id': request.group_id, 'message_id': inbound_message_id, 'reason': 'normalized_no_reply'})

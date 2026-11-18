@@ -903,10 +903,33 @@ def test_tool_message_keeps_punctuation_and_applies_explicit_group_target() -> N
 def test_tool_message_private_explicit_reply_does_not_default_to_inbound() -> None:
     for message_id in ('', '789'):
         runtime, calls = _runtime(suppress_quote=False)
-        runtime.deliver(_request(scene='private'), 'NO_REPLY', [], literal_tool_message=True,
+        runtime.deliver(_request(scene='private'), 'ordinary tool reply', [], literal_tool_message=True,
                         literal_tool_message_id=message_id)
-        assert calls['private_sends'][0][0][1] == 'NO_REPLY'
+        assert calls['private_sends'][0][0][1] == 'ordinary tool reply'
         assert calls['private_sends'][0][1]['context'].get('quote_message_id', '') == message_id
+
+
+def test_silence_tokens_suppress_tool_and_ordinary_messages() -> None:
+    for scene in ('group', 'private'):
+        for literal in (False, True):
+            for text in ('NO_REPLY', '__NO_REPLY__', ' \tNO_REPLY\r\n', '\n__NO_REPLY__ '):
+                runtime, calls = _runtime(suppress_quote=False)
+                result = runtime.deliver(_request(scene=scene), text, [],
+                                         literal_tool_message=literal,
+                                         literal_tool_message_id='789')
+                assert result == {'terminal': True, 'delivered': False, 'reason': 'no_reply', 'receipt': {}}
+                assert calls['group_sends'] == calls['private_sends'] == []
+                assert calls['events'] == []
+                assert any(event == 'no_reply_suppressed' for event, _ in calls['audits'])
+
+
+def test_other_tool_body_stays_literal_even_when_it_mentions_silence() -> None:
+    for scene in ('group', 'private'):
+        for text in (' \t{"reply":"NO_REPLY"}\r\n', ' NO_REPLY is a marker. \n', 'first\nNO_REPLY\nlast'):
+            runtime, calls = _runtime(suppress_quote=False)
+            assert runtime.deliver(_request(scene=scene), text, [], literal_tool_message=True)['delivered']
+            sends = calls['group_sends'] if scene == 'group' else calls['private_sends']
+            assert len(sends) == 1 and sends[0][0][1] == text
 
 
 def test_literal_tool_text_reaches_snowluma_with_explicit_targets(monkeypatch) -> None:
