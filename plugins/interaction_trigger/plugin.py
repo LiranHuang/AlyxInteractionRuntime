@@ -87,10 +87,14 @@ def classify_conversation_trigger(payload: dict[str, Any]) -> dict[str, Any]:
             clean = raw_clean
             text_origin = 'raw_text'
     reply_hit = scene == 'group' and payload.get('reply_to_bot') is True
+    poke_hit = bool(self_id and any(
+        isinstance(seg, dict) and seg.get('type') == 'poke' and isinstance(seg.get('data'), dict)
+        and str(seg['data'].get('qq') or '').strip() == self_id for seg in segments
+    ))
     auto_reply_text = re.sub(r'\s+', '', raw_text or text)
     suppress_auto_reply = scene == 'private' and auto_reply_text.startswith(('[自动回复]', '【自动回复】'))
-    triggered = bool(at_hit or textual_hit or reply_hit)
-    source = 'qq_at_segment' if at_hit else (textual_source if textual_hit else ('reply_to_bot' if reply_hit else 'none'))
+    triggered = bool(at_hit or textual_hit or reply_hit or poke_hit)
+    source = 'poke_self' if poke_hit else ('qq_at_segment' if at_hit else (textual_source if textual_hit else ('reply_to_bot' if reply_hit else 'none')))
     return {
         'triggered': triggered, 'at_segment': bool(at_hit), 'textual': bool(textual_hit),
         'source': source, 'matched_prefix': prefix, 'text_origin': text_origin,

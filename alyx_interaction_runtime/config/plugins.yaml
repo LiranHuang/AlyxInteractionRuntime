@@ -890,12 +890,6 @@ plugins:
       gate: moderation-recall
       operation: moderation.group_recall_policy.v1
       unavailable: pass
-    onebot_inbound_hooks:
-      notice.poke_self:
-        operation: moderation.user_poke_reply.v1
-        unavailable_response:
-          status: 503
-          body: {accepted: true, handled: false, reason: moderation_plugin_unavailable}
     scope:
       default: enabled
       enabled_groups: []

@@ -14,7 +14,7 @@ def public_asset_base_url() -> str:
     """Origin used only with a manifest-authorized local public asset."""
     return str(os.environ.get('ALYX_PUBLIC_ASSET_BASE_URL') or 'http://host.docker.internal:18910').strip().rstrip('/')
 
-SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'}
+SUPPORTED_SEGMENT_TYPES = {'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face', 'poke'}
 
 
 def build_snowluma_action_dispatcher(client: Any, *, container_name: str = '', file_mount: Mapping[str, Any] | None = None) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:

@@ -593,29 +593,32 @@ async def static_plugin_asset(asset_root: str, file_path: str):
     return FileResponse(candidate)
 
 
-def _handle_adapter_poke_to_self(
+def _project_adapter_poke_message(
     body: dict[str, Any],
-    transport: str,
     *,
     effective_self_id: str,
     actor_user_id: str,
-) -> JSONResponse:
-    """Apply framework ACL and hook dispatch to an adapter-projected self poke."""
-
-    group_id = str(body.get('group_id') or '').strip()
-    user_id = str(actor_user_id or '').strip()
-    if group_id:
-        allowed, deny_reason = group_message_access_decision(group_id)
-        if not allowed:
-            audit('inbound_transport_poke_ignored', {'reason': deny_reason, 'group_id': group_id, 'user_id': user_id})
-            return JSONResponse({'accepted': True, 'ignored': True, 'reason': deny_reason})
-    return _onebot_inbound_hook_response(
-        'notice.poke_self',
-        body,
-        transport,
-        dry_run=staging_outbound_dry_run(),
-        effective_self_id=effective_self_id,
-    )
+) -> dict[str, Any]:
+    """Project a validated self poke into the existing active-message lane."""
+    sender = body.get('sender') if isinstance(body.get('sender'), dict) else {}
+    # A notice may identify the bot as sender; never attribute that profile to
+    # the user who actually poked it.
+    if str(sender.get('user_id') or '') != actor_user_id:
+        sender = {}
+    text = '[戳一戳] 戳了戳你。'
+    return {
+        **body,
+        'post_type': 'message',
+        'message_type': 'group' if body.get('group_id') else 'private',
+        'self_id': effective_self_id,
+        'user_id': actor_user_id,
+        'sender': sender,
+        'raw_message': text,
+        'message': [
+            {'type': 'poke', 'data': {'qq': effective_self_id}},
+            {'type': 'text', 'data': {'text': text}},
+        ],
+    }
 
 
 def _message_user_reception_gate(user_id: str | int | None) -> tuple[bool, str]:
@@ -718,6 +721,15 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
     query_token = request.query_params.get('token', '')
     if not QQ_ADAPTER_RUNTIME.inbound_request_authorized(header_token, query_token):
         raise HTTPException(status_code=401, detail='bad_adapter_token')
+    route = QQ_ADAPTER_RUNTIME.classify_inbound_event(
+        body,
+        fallback_self_id=str((BRIDGE_CFG.get('trigger') or {}).get('self_id') or ''),
+    )
+    if route.kind == 'poke_self':
+        body = _project_adapter_poke_message(
+            body, effective_self_id=route.effective_self_id, actor_user_id=route.actor_user_id,
+        )
+        route = QQ_ADAPTER_RUNTIME.classify_inbound_event(body)
     admission = QQ_ADAPTER_RUNTIME.admit_inbound(
         body,
         requested_transport=request.headers.get('x-alyx-transport'),
@@ -777,19 +789,8 @@ def _adapter_webhook_sync(request: Request, body: dict, ingress_started_at: floa
     body = dict(admission.event or {})
     ingress_transport = admission.transport
     configured_onebot_runtime = admission.effective_runtime
-    route = QQ_ADAPTER_RUNTIME.classify_inbound_event(
-        body,
-        fallback_self_id=str((BRIDGE_CFG.get('trigger') or {}).get('self_id') or ''),
-    )
     if route.kind == 'hook':
         return _onebot_inbound_hook_response(route.hook, body, ingress_transport)
-    if route.kind == 'poke_self':
-        return _handle_adapter_poke_to_self(
-            body,
-            ingress_transport,
-            effective_self_id=route.effective_self_id,
-            actor_user_id=route.actor_user_id,
-        )
     if route.kind == 'ignored':
         audit(route.audit_event, {
             'transport': ingress_transport,

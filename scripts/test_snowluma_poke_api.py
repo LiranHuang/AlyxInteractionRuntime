@@ -14,8 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT / 'alyx_interaction_runtime'))
 
 from fastapi.testclient import TestClient
-from alyx_plugin_runtime import PluginHost, load_plugin_manifests
-from alyx_plugin_sdk import PluginContext, PluginServices
+import pytest
 from alyx_interaction_runtime.app.snowluma_client import SnowlumaClientService
 
 
@@ -32,31 +31,6 @@ def _load_runtime_main():
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def _install_moderation_poke_runtime(main, *, enabled: bool = True):
-    from plugins.moderation.plugin import ModerationPlugin
-
-    manifest = next(manifest for manifest in load_plugin_manifests() if manifest.name == 'moderation')
-    if not enabled:
-        manifest = replace(manifest, enabled=False)
-    host = PluginHost(manifests=[manifest], services=PluginServices())
-    if enabled:
-        plugin = ModerationPlugin()
-        host.plugins = [type('Loaded', (), {
-            'manifest': manifest,
-            'instance': plugin,
-            'name': manifest.name,
-            'priority': manifest.priority,
-        })()]
-
-    class Runtime:
-        def dispatch_configured_onebot_inbound_hook_legacy(self, hook, event, transport, **kwargs):
-            return host.dispatch_configured_onebot_inbound_hook(hook, event, transport, **kwargs).to_legacy()
-
-    original_runtime = main.plugin_runtime
-    main.plugin_runtime = lambda: Runtime()
-    return original_runtime
 
 
 def test_send_poke_uses_snowluma_group_api_when_group_id_present() -> None:
@@ -122,269 +96,205 @@ def test_air_adapter_action_is_persistently_deduplicated(tmp_path, monkeypatch) 
 
 
 
-def test_webhook_replies_to_group_poke_targeting_self() -> None:
+@pytest.fixture
+def poke_webhook(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir()
+    for name, content in {
+        'alyx-runtime.runtime-config.yaml': 'safe_root: .\nacl: {allowed_groups: []}\nagent_runtime: {active_agent_id: qqmanageragent}\n',
+        'alyx-runtime.bridge.yaml': 'trigger: {self_id: "2267236706"}\n',
+        'snowluma.yaml': 'snowluma:\n  auth: {enabled: false, header_name: Authorization, token: ""}\n  mapping: {group_scene_route: qq_group_default, private_scene_route: qq_friend_default}\n',
+        'plugins.yaml': 'plugins: []\n',
+    }.items():
+        (runtime_root / name).write_text(content, encoding='utf-8')
+    (tmp_path / 'openclaw.json').write_text('{}', encoding='utf-8')
+    monkeypatch.setenv('ALYX_RUNTIME_ROOT', str(runtime_root))
+    monkeypatch.setenv('OPENCLAW_CONFIG_PATH', str(tmp_path / 'openclaw.json'))
+    for key in ('ALYX_STATE_ROOT', 'ALYX_HOT_STATE_ROOT', 'ALYX_AUDIT_ROOT', 'ALYX_SERVICE_LOG_ROOT', 'ALYX_ARTIFACT_ROOT'):
+        monkeypatch.setenv(key, str(tmp_path / key.lower()))
+    from alyx_interaction_runtime.app import config_service
+    from alyx_interaction_runtime.app.inbound_recovery import PendingInboundStore
+    from app.adapters import snowluma_inbound
+    from plugins.interaction_trigger.plugin import classify_conversation_trigger
+
     main = _load_runtime_main()
+    queued = []
+    store = PendingInboundStore(tmp_path / 'pending.sqlite3')
+    monkeypatch.setattr(main, 'QQ_ADAPTER_RUNTIME', replace(
+        main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False),
+        validate_inbound_account=lambda _uid: (True, '', {'generation': 1}),
+    ))
+    cfg = {'acl': {'allowed_groups': ['1072756612']}}
+    monkeypatch.setattr(config_service, 'load_runtime_config', lambda: cfg)
+    monkeypatch.setattr(main, 'load_runtime_config', lambda: cfg)
+    monkeypatch.setattr(main, 'pending_inbound_store', lambda: store)
+    monkeypatch.setattr(main, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(main, 'archive_admitted_message', lambda _e: {})
+    monkeypatch.setattr(main, 'should_suppress_duplicate_inbound', lambda **_k: False)
+    monkeypatch.setattr(main, 'handle_qqma_session_control', lambda **_k: None)
+    monkeypatch.setattr(main, 'staging_outbound_dry_run', lambda: False)
+    monkeypatch.setattr(snowluma_inbound, 'resolve_private_sender_nickname', lambda *_a: '测试用户')
+    runtime = SimpleNamespace(
+        dispatch_configured_admitted_message_ingress_gates=lambda _b: None,
+        dispatch_configured_post_normalization_message_gate=lambda *_a: None,
+        resolve_configured_router_capability=lambda name, facts: classify_conversation_trigger(facts),
+    )
+    monkeypatch.setattr(main, 'plugin_runtime', lambda: runtime)
+    monkeypatch.setattr(main, '_ASYNC_TURNS', SimpleNamespace(submit=lambda fn, req: queued.append(req) or True))
+    # Any automatic return poke is a failure, even before model dispatch.
     from plugins.moderation import actions
-    calls: list[dict] = []
+    monkeypatch.setattr(actions, 'get_snowluma_client', lambda: pytest.fail('automatic poke transport invoked'))
+    event = {'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
+             'self_id': '2267236706', 'group_id': '1072756612',
+             'user_id': '534612161', 'target_id': '2267236706'}
+    yield main, TestClient(main.app), event, queued, cfg, store
+    store.close()
 
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': True, 'status_code': 200}
 
-    old_get_client = actions.get_snowluma_client
-    old_runtime = _install_moderation_poke_runtime(main)
-    old_load = main.load_runtime_config
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice',
-            'notice_type': 'notify',
-            'sub_type': 'poke',
-            'self_id': '2267236706',
-            'group_id': '1072756612',
-            'user_id': '534612161',
-            'target_id': '2267236706',
-        })
-    finally:
-        actions.get_snowluma_client = old_get_client
-        main.plugin_runtime = old_runtime
-        main.load_runtime_config = old_load
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
+@pytest.mark.parametrize('private', [False, True])
+def test_poke_enters_active_message_lane(poke_webhook, private):
+    main, client, event, queued, _cfg, _store = poke_webhook
+    if private:
+        event.pop('group_id')
+    response = client.post('/api/v1/webhooks/snowluma', json=event)
     assert response.status_code == 200, response.text
-    assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
-    assert calls == [{'user_id': '534612161', 'group_id': '1072756612'}]
+    assert response.json()['queued'] is True
+    assert len(queued) == 1
+    req = queued[0]
+    assert req.scene == ('private' if private else 'group')
+    assert req.user_id == '534612161'
+    assert req.clean_content == '[戳一戳] 戳了戳你。'
+    assert req.message_segments[0] == {'type': 'poke', 'data': {'qq': '2267236706'}}
+    assert not req.reply_to_bot_mention
 
 
-def test_webhook_uses_bridge_self_id_when_event_omits_it() -> None:
-    main = _load_runtime_main()
-    from plugins.moderation import actions
-    calls: list[dict] = []
+@pytest.mark.parametrize('actor_key', ['operator_id', 'sender_id'])
+def test_poke_preserves_actor_instead_of_bot_sender(poke_webhook, actor_key):
+    _main, client, event, queued, _cfg, _store = poke_webhook
+    event.update({actor_key: '42', 'user_id': '2267236706',
+                  'sender': {'user_id': '2267236706', 'nickname': '机器人'}})
+    assert client.post('/api/v1/webhooks/snowluma', json=event).json()['queued'] is True
+    assert queued[0].user_id == '42'
+    assert queued[0].body['sender'] == {}
 
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': True, 'status_code': 200}
 
-    old_get_client = actions.get_snowluma_client
-    old_runtime = _install_moderation_poke_runtime(main)
-    old_load = main.load_runtime_config
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    bridge_trigger = main.BRIDGE_CFG.setdefault('trigger', {})
-    original_bridge_self_id = bridge_trigger.get('self_id')
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-        bridge_trigger['self_id'] = '2267236706'
+def test_poke_uses_bridge_self_id(poke_webhook, monkeypatch):
+    main, client, event, queued, _cfg, _store = poke_webhook
+    event.pop('self_id')
+    monkeypatch.setitem(main.BRIDGE_CFG, 'trigger', {'self_id': '2267236706'})
+    response = client.post('/api/v1/webhooks/snowluma', headers={'x-alyx-transport': 'qqbot'}, json=event)
+    assert response.json()['queued'] is True, response.text
+    assert queued[0].body['self_id'] == '2267236706'
 
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', headers={'x-alyx-transport': 'qqbot'}, json={
-            'post_type': 'notice',
-            'notice_type': 'notify',
-            'sub_type': 'poke',
-            'group_id': '1072756612',
-            'sender_id': '2267236706',
-            'user_id': '534612161',
-            'target_id': '2267236706',
+
+@pytest.mark.parametrize('change', [
+    {'target_id': '1002'}, {'user_id': '2267236706'}, {'user_id': ''},
+])
+def test_other_or_self_pokes_are_ignored(poke_webhook, change):
+    _main, client, event, queued, _cfg, _store = poke_webhook
+    event.update(change)
+    response = client.post('/api/v1/webhooks/snowluma', json=event)
+    assert response.json()['ignored'] is True
+    assert not queued
+
+
+@pytest.mark.parametrize('blocked', ['group', 'user', 'private'])
+def test_poke_obeys_existing_reception_gates(poke_webhook, blocked):
+    _main, client, event, queued, cfg, _store = poke_webhook
+    if blocked == 'group':
+        cfg['acl']['allowed_groups'] = []
+    elif blocked == 'user':
+        cfg['acl']['blocked_users'] = ['534612161']
+    else:
+        event.pop('group_id')
+        cfg['acl']['private_messages_enabled'] = False
+    response = client.post('/api/v1/webhooks/snowluma', json=event)
+    assert response.json()['ignored'] is True, response.text
+    assert not queued
+
+
+def test_poke_waits_for_account_recovery(poke_webhook, monkeypatch):
+    main, client, event, queued, _cfg, store = poke_webhook
+    ready = False
+    def validate(_uid):
+        return (True, '', {'generation': 1}) if ready else (False, 'snowluma_account_not_ready', {
+            'generation': 1, 'configured_account_id': '2267236706', 'reconcile_status': 'probe_degraded',
         })
-    finally:
-        actions.get_snowluma_client = old_get_client
-        main.plugin_runtime = old_runtime
-        main.load_runtime_config = old_load
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-        if original_bridge_self_id is None:
-            bridge_trigger.pop('self_id', None)
-        else:
-            bridge_trigger['self_id'] = original_bridge_self_id
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
-    assert calls == [{'user_id': '534612161', 'group_id': '1072756612'}]
-
-
-def test_webhook_ignores_poke_not_targeting_self() -> None:
-    main = _load_runtime_main()
-    calls: list[dict] = []
-    old_get_client = main.QQ_ADAPTER_RUNTIME.client
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(type('FakeClient', (), {'send_poke': lambda self, user_id, group_id=None: calls.append({'user_id': user_id, 'group_id': group_id}) or {'ok': True}})()).with_auth_enabled(False)
-
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice',
-            'notice_type': 'notify',
-            'sub_type': 'poke',
-            'self_id': '2267236706',
-            'group_id': '1072756612',
-            'user_id': '534612161',
-            'target_id': '1002',
-        })
-    finally:
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_client(old_get_client).with_auth_enabled(old_auth_enabled)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {'accepted': True, 'ignored': True, 'reason': 'notice:notify:poke'}
-    assert calls == []
+    monkeypatch.setattr(main, 'QQ_ADAPTER_RUNTIME', replace(main.QQ_ADAPTER_RUNTIME, validate_inbound_account=validate))
+    response = client.post('/api/v1/webhooks/snowluma', json=event)
+    assert response.json()['buffered'] is True
+    entry = store.head('2267236706')
+    assert entry['body']['message'][0]['type'] == 'poke'
+    assert not queued
+    ready = True
+    monkeypatch.setattr(main, '_run_adapter_turn_guarded', lambda req: queued.append(req))
+    monkeypatch.setattr(main, 'AirTurnRuntime', lambda _deps: type('Turn', (), {'execute': lambda self, req: queued.append(req)})())
+    monkeypatch.setattr(main, 'complete_inbound_reservation', lambda **_k: None)
+    assert main.replay_pending_inbound(entry) is True
+    assert len(queued) == 1
 
 
-def test_webhook_replies_to_private_poke_targeting_self() -> None:
-    main = _load_runtime_main()
-    from plugins.moderation import actions
-    calls: list[dict] = []
-
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': True, 'status_code': 200}
-
-    old_get_client = actions.get_snowluma_client
-    old_runtime = _install_moderation_poke_runtime(main)
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice',
-            'notice_type': 'notify',
-            'sub_type': 'poke',
-            'self_id': '2267236706',
-            'user_id': '534612161',
-            'target_id': '2267236706',
-        })
-    finally:
-        actions.get_snowluma_client = old_get_client
-        main.plugin_runtime = old_runtime
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True}
-    assert calls == [{'user_id': '534612161', 'group_id': None}]
+def test_poke_trigger_survives_both_adapter_parsers():
+    from app.adapters.snowluma_adapter import parse_snowluma_segments
+    from app.adapters.napcat_adapter import parse_napcat_segments
+    from alyx_interaction_runtime.app.mention_rendering import trigger_message_segments
+    from plugins.interaction_trigger.plugin import classify_conversation_trigger
+    for parse in (parse_snowluma_segments, parse_napcat_segments):
+        segments = trigger_message_segments(parse([{'type': 'poke', 'data': {'qq': '2267236706'}}]))
+        trigger = classify_conversation_trigger({'scene': 'group', 'bot_self_id': '2267236706', 'message_segments': segments})
+        assert trigger['triggered'] is True and trigger['source'] == 'poke_self'
+        assert trigger['at_segment'] is False
+        assert trigger['reply_to_bot'] is False
 
 
-def test_webhook_poke_plugin_unavailable_never_falls_back_to_direct_send() -> None:
-    main = _load_runtime_main()
-    calls: list[dict] = []
-    original_runtime = _install_moderation_poke_runtime(main, enabled=False)
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
-            'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
-        })
-    finally:
-        main.plugin_runtime = original_runtime
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
-    assert response.status_code == 503, response.text
-    assert response.json() == {'accepted': True, 'handled': False, 'reason': 'moderation_plugin_unavailable'}
-    assert calls == []
-
-
-def test_webhook_poke_remote_rejection_is_processed_failure() -> None:
-    main = _load_runtime_main()
-    from plugins.moderation import actions
-    calls: list[dict] = []
-
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': False, 'status_code': 403}
-
-    old_get_client = actions.get_snowluma_client
-    old_runtime = _install_moderation_poke_runtime(main)
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke',
-            'self_id': '2267236706', 'user_id': '534612161', 'target_id': '2267236706',
-        })
-    finally:
-        actions.get_snowluma_client = old_get_client
-        main.plugin_runtime = old_runtime
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False}
-    assert calls == [{'user_id': '534612161', 'group_id': None}]
-
-
-def test_webhook_poke_dry_run_preserves_identity_and_suppresses_send() -> None:
-    main = _load_runtime_main()
-    from plugins.moderation import actions
-    calls: list[dict] = []
-
-    class FakeClient:
-        def send_poke(self, user_id, group_id=None):
-            calls.append({'user_id': user_id, 'group_id': group_id})
-            return {'ok': True}
-
-    old_get_client = actions.get_snowluma_client
-    old_runtime = _install_moderation_poke_runtime(main)
-    old_load = main.load_runtime_config
-    old_dry_run = main.staging_outbound_dry_run
-    old_auth_enabled = main.QQ_ADAPTER_RUNTIME.auth.enabled
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        main.load_runtime_config = lambda: {'acl': {'allowed_groups': ['1072756612']}}
-        main.staging_outbound_dry_run = lambda: True
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(False)
-        response = TestClient(main.app).post('/api/v1/webhooks/snowluma', json={
-            'post_type': 'notice', 'notice_type': 'notify', 'sub_type': 'poke', 'self_id': '2267236706',
-            'group_id': '1072756612', 'user_id': '534612161', 'target_id': '2267236706',
-        })
-    finally:
-        actions.get_snowluma_client = old_get_client
-        main.plugin_runtime = old_runtime
-        main.load_runtime_config = old_load
-        main.staging_outbound_dry_run = old_dry_run
-        main.QQ_ADAPTER_RUNTIME = main.QQ_ADAPTER_RUNTIME.with_auth_enabled(old_auth_enabled)
-
-    assert response.status_code == 200, response.text
-    assert response.json() == {
-        'accepted': True, 'handled': True, 'dry_run': True, 'action': 'reply_poke',
-        'group_id': '1072756612', 'user_id': '534612161',
-    }
-    assert calls == []
-
-
-def test_moderation_poke_audit_preserves_remote_failure_details() -> None:
-    from plugins.moderation import actions
-    from plugins.moderation.plugin import ModerationPlugin, USER_POKE_REPLY_OPERATION
-
-    audits: list[tuple[str, dict]] = []
-
-    class FakeClient:
-        def send_poke(self, _user_id, group_id=None):
-            assert group_id == '1072756612'
-            return {'ok': False, 'status_code': 403, 'error': 'request rejected'}
-
-    old_get_client = actions.get_snowluma_client
-    try:
-        actions.get_snowluma_client = lambda: FakeClient()
-        plugin = ModerationPlugin(services=PluginServices(logger=lambda event, payload: audits.append((event, payload))))
-        result = plugin.on_message(PluginContext(content='', extras={
-            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_alyx_internal_payload': {
-                'event': {'self_id': '2267236706', 'user_id': '534612161', 'group_id': '1072756612'},
-                'hook': 'notice.poke_self', 'transport': 'snowluma',
-            },
-        })).to_legacy()
-    finally:
-        actions.get_snowluma_client = old_get_client
-
-    assert isinstance(result, dict) and result['decision']['body'] == {
-        'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': False,
-    }
-    assert ('inbound_user_poke_reply_failed', {
-        'group_id': '1072756612', 'user_id': '534612161', 'error_type': 'api_failed',
-        'status_code': 403, 'error': 'request rejected',
-    }) in audits
+def test_group_poke_reaches_dsh_request_as_current_message(poke_webhook, tmp_path, monkeypatch):
+    from alyx_interaction_runtime.app import air_task_runtime, router, state
+    from alyx_interaction_runtime.app.air_model_request import model_context_for_payload
+    from plugins.interaction_trigger import runtime as trigger_runtime
+    from plugins.interaction_trigger.plugin import classify_conversation_trigger
+    _main, client, event, queued, _cfg, _store = poke_webhook
+    assert client.post('/api/v1/webhooks/snowluma', json=event).json()['queued'] is True
+    req = queued[0]
+    monkeypatch.setattr(state, 'STATE_PATH', tmp_path / 'state.json')
+    tasks = air_task_runtime.AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+    monkeypatch.setattr(air_task_runtime, 'get_air_task_runtime', lambda: tasks)
+    monkeypatch.setattr(router, 'uses_air_task_runtime', lambda: True)
+    monkeypatch.setattr(router, '_bot_self_id', lambda: '2267236706')
+    monkeypatch.setattr(router, '_resolve_router_capability', lambda _name, facts: classify_conversation_trigger(facts))
+    monkeypatch.setattr(router, 'plugin_runtime', lambda: type('Runtime', (), {'dispatch_configured_admitted_message_observers': lambda *_a, **_k: None})())
+    monkeypatch.setattr(router, 'load_config', lambda: {})
+    monkeypatch.setattr(router, 'is_leader_or_above', lambda *_a: False)
+    for name in ('handle_qqma_session_control', '_dispatch_fail_closed_terminal_commands',
+                 '_dispatch_admitted_message_terminal_handlers', '_resolve_pre_qqma_terminal_command',
+                 '_route_plugins', '_record_user_seen', 'shared_dispatch_configured_admitted_message_action',
+                 '_configured_direct_turn_directive', '_group_session_refusal', 'release'):
+        monkeypatch.setattr(router, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(router, '_append_forward_records_context', lambda content, raw, *_a, **_k: (content, raw, '', []))
+    monkeypatch.setattr(router, '_emit_plugin_event', lambda *_a, **_k: [])
+    monkeypatch.setattr(router, 'should_async', lambda *_a, **_k: (False, 'chat', 'group:g', False))
+    monkeypatch.setattr(router, 'check_rate_limit', lambda *_a, **_k: True)
+    monkeypatch.setattr(router, 'try_acquire', lambda *_a: True)
+    monkeypatch.setattr(router, 'collect_qqma_prompt_context', lambda _p: ({}, {}))
+    monkeypatch.setattr(router, 'collect_qqma_execution_profile', lambda _p: {'message_mode': 'current_user_message'})
+    monkeypatch.setattr(router, 'collect_qqma_identity_augmentation', lambda _p: {})
+    monkeypatch.setattr(router, 'collect_qqma_prompt_contributions', lambda _p: {'fragments': [], 'source_facts': []})
+    monkeypatch.setattr(router, '_prepare_image_source_batch', lambda *_a, **_k: ([], [], [], []))
+    monkeypatch.setattr(router, '_attach_image_tool_sources_to_payload', lambda payload, **_k: payload)
+    monkeypatch.setattr(trigger_runtime, 'recent_unread_context_for_message', lambda **_k: None)
+    captured = []
+    def model_reply(payload, *_a, **_k):
+        captured.append(payload)
+        return {'reply': 'NO_REPLY', 'reply_suppressed': True, 'backend_used': 'test', 'fallback_used': False}
+    monkeypatch.setattr(router, 'generate_model_reply', model_reply)
+    reply, events = router.handle_message(req.scene, req.user_id, req.group_id, req.clean_content,
+                          message_id=req.envelope['message_id'], raw_text=req.raw_text,
+                          message_segments=req.message_segments, ingress_event_id=req.ingress_event_id,
+                          account_id=req.envelope['account_ref']['account_id'])
+    assert len(captured) == 1, (reply, events[-3:])
+    message, sections = model_context_for_payload(captured[0])
+    assert sections == []
+    current = message.split('【主动对话消息】', 1)[1]
+    assert 'uid=534612161' in current and 'gid=1072756612' in current
+    assert '[戳一戳] 戳了戳你。' in current
+    assert captured[0]['reply_delivery']['mention_source'] == 'poke_self'

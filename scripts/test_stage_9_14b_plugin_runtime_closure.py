@@ -1897,57 +1897,12 @@ def test_moderation_group_recall_transport_is_framework_bridge_owned() -> None:
     assert "_framework_bridge().beijing_iso()" in source
 
 
-def test_moderation_user_poke_reply_is_plugin_owned() -> None:
-    from app import main
+def test_user_poke_auto_reply_hook_is_retired() -> None:
+    manifests = __import__('alyx_plugin_runtime', fromlist=['load_plugin_manifests']).load_plugin_manifests(ROOT / 'alyx_interaction_runtime/config/plugins.yaml')
+    moderation = next(manifest for manifest in manifests if manifest.name == 'moderation')
+    assert 'notice.poke_self' not in moderation.config.get('onebot_inbound_hooks', {})
     from plugins.moderation import actions
-    from plugins.moderation.plugin import ModerationPlugin, USER_POKE_REPLY_OPERATION
-
-    calls: list[tuple[str, str | None]] = []
-
-    class Client:
-        def send_poke(self, user_id, group_id=None):
-            calls.append((str(user_id), str(group_id) if group_id else None))
-            return {'ok': True, 'status_code': 200}
-
-    plugin = ModerationPlugin()
-    original_client = actions.get_snowluma_client
-    try:
-        actions.get_snowluma_client = lambda: Client()
-        result = plugin.on_message(PluginContext(content='', extras={
-            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_alyx_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u1', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot'},
-        })).to_legacy()
-        assert isinstance(result, dict) and result['decision'] == {
-            'outcome': 'onebot_inbound_hook_response', 'status': 200,
-            'body': {'accepted': True, 'handled': True, 'action': 'reply_poke', 'success': True},
-        }
-        assert calls == [('u1', 'g1')]
-        dry_run = plugin.on_message(PluginContext(content='', extras={
-            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_alyx_internal_payload': {'event': {'self_id': 'bot', 'operator_id': 'u2', 'group_id': 'g1'}, 'hook': 'notice.poke_self', 'transport': 'qqbot', 'dry_run': True},
-        })).to_legacy()
-        assert isinstance(dry_run, dict) and dry_run['decision']['body'] == {
-            'accepted': True, 'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': 'g1', 'user_id': 'u2',
-        }
-        assert calls == [('u1', 'g1')]
-        bridge_fallback = plugin.on_message(PluginContext(content='', extras={
-            '_alyx_internal_operation': USER_POKE_REPLY_OPERATION,
-            '_alyx_internal_payload': {
-                'event': {'sender_id': 'bot', 'user_id': 'u3', 'group_id': 'g1'},
-                'hook': 'notice.poke_self', 'transport': 'qqbot', 'effective_self_id': 'bot',
-            },
-        })).to_legacy()
-        assert isinstance(bridge_fallback, dict) and bridge_fallback['decision']['body']['success'] is True
-        assert calls == [('u1', 'g1'), ('u3', 'g1')]
-    finally:
-        actions.get_snowluma_client = original_client
-
-    source = (ROOT / 'app/main.py').read_text(encoding='utf-8')
-    handler = source[source.index('def _handle_adapter_poke_to_self'):source.index('\n\ndef _message_user_reception_gate')]
-    assert '.send_poke(' not in handler
-    assert 'inbound_user_poke_reply_' not in handler
-    assert '_moderation_user_poke_reply_decision' not in source
-    assert 'moderation.user_poke_reply.v1' not in source
+    assert not hasattr(actions, 'reply_user_poke')
 
 
 def test_group_memory_capture_is_a_manifest_declared_admitted_action() -> None:

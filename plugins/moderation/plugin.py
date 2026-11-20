@@ -8,7 +8,6 @@ from alyx_plugin_sdk import PluginContext, PluginResult, PluginServices
 QQMA_PROMPT_FRAGMENTS_OPERATION = 'moderation.qqma_prompt_fragments.v1'
 QQMA_OUTPUT_ACTIONS_OPERATION = 'moderation.qqma_output_actions.v1'
 GROUP_RECALL_POLICY_OPERATION = 'moderation.group_recall_policy.v1'
-USER_POKE_REPLY_OPERATION = 'moderation.user_poke_reply.v1'
 GROUP_SESSION_REFUSAL_OPERATION = 'moderation.group_session_refusal.v1'
 GROUP_SESSION_C_REFUSAL_REPLY = '这个不适合在群里由我判断或展开喵。涉及隐私身体、病症、药物剂量、违法危险操作、隐私扒人、未成年人或露骨成人内容，我会拒答；身体不舒服请去正规医院/急救渠道。'
 QQMA_GROUP_MODERATION_CONTEXT_BLOCK = (
@@ -75,48 +74,6 @@ class ModerationPlugin:
             return PluginResult.reply_('', plugin=self.name, payload={
                 'moderation_operation': QQMA_PROMPT_FRAGMENTS_OPERATION,
                 'decision': self.qqma_prompt_fragments(payload),
-            })
-        if operation == USER_POKE_REPLY_OPERATION:
-            payload = context.extras.get('_alyx_internal_payload')
-            payload = payload if isinstance(payload, dict) else {}
-            event = payload.get('event') if isinstance(payload.get('event'), dict) else {}
-            self_id = str(payload.get('effective_self_id') or event.get('self_id') or '').strip()
-            user_id = next((str(event.get(key) or '').strip() for key in ('operator_id', 'sender_id', 'user_id') if str(event.get(key) or '').strip() and str(event.get(key) or '').strip() != self_id), '')
-            group_id = str(event.get('group_id') or '').strip()
-            if not user_id:
-                return PluginResult.pass_(plugin=self.name, reason='user_poke_reply_missing_user_id')
-            self.services.audit(
-                'inbound_user_poke_received',
-                group_id=group_id,
-                user_id=user_id,
-                target_id=str(event.get('target_id') or ''),
-                raw_user_id=str(event.get('user_id') or ''),
-                raw_operator_id=str(event.get('operator_id') or ''),
-                raw_sender_id=str(event.get('sender_id') or ''),
-            )
-            from plugins.moderation.actions import reply_user_poke
-            execution = reply_user_poke(user_id, group_id=group_id, dry_run=payload.get('dry_run') is True)
-            if execution.get('dry_run') is True:
-                self.services.audit('inbound_user_poke_reply_dry_run', group_id=group_id, user_id=user_id)
-                result = {'handled': True, 'action': 'reply_poke', 'dry_run': True, 'group_id': group_id, 'user_id': user_id}
-            elif execution.get('success') is True:
-                self.services.audit(
-                    'inbound_user_poke_reply_sent', group_id=group_id, user_id=user_id,
-                    success=True, status_code=int(execution.get('status_code') or 0), error=str(execution.get('error') or '')[:120],
-                )
-                result = {'handled': True, 'action': 'reply_poke', 'success': True}
-            else:
-                error_type = str(execution.get('error_type') or 'api_failed')
-                self.services.audit(
-                    'inbound_user_poke_reply_failed', group_id=group_id, user_id=user_id,
-                    error_type=error_type, status_code=int(execution.get('status_code') or 0), error=str(execution.get('error') or '')[:120],
-                )
-                result = {'handled': True, 'action': 'reply_poke', 'success': False}
-                if execution.get('error_type'):
-                    result['error'] = error_type
-            return PluginResult.reply_('', plugin=self.name, payload={
-                'moderation_operation': operation,
-                'decision': {'outcome': 'onebot_inbound_hook_response', 'status': 200, 'body': {'accepted': True, **result}},
             })
         return PluginResult.pass_(plugin=self.name, reason='pre_dispatch_and_action_only')
 

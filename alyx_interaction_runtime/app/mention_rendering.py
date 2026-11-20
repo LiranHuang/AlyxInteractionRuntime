@@ -11,10 +11,10 @@ def trigger_message_segments(message_segments: list[dict] | None) -> list[dict[s
         if not isinstance(segment, dict):
             continue
         kind = str(segment.get('type') or '')
-        if kind not in {'at', 'reply'}:
+        if kind not in {'at', 'reply', 'poke'}:
             continue
         data = segment.get('data') if isinstance(segment.get('data'), dict) else {}
-        keys = {'qq'} if kind == 'at' else {'id'}
+        keys = {'id'} if kind == 'reply' else {'qq'}
         result.append({'type': kind, 'data': {key: str(data[key]) for key in keys if key in data and data[key] is not None}})
     return result
 

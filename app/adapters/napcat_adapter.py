@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping
 from alyx_interaction_runtime.app.qq_at_mentions import QQ_AT_RE
 
 
-SUPPORTED_SEGMENT_TYPES = frozenset({'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face'})
+SUPPORTED_SEGMENT_TYPES = frozenset({'text', 'at', 'image', 'record', 'file', 'reply', 'forward', 'face', 'mface', 'marketface', 'market_face', 'poke'})
 
 
 def build_napcat_action_dispatcher(client: Any) -> Callable[[str, Mapping[str, Any]], Mapping[str, Any]]:
