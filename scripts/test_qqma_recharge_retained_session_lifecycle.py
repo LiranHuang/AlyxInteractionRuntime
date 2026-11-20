@@ -15,6 +15,8 @@ def _dispatch(task_id: str = "native-task-1", order_id: str = "order-1") -> dict
 
 @pytest.fixture(autouse=True)
 def isolated_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app import adapter_runtime
+    monkeypatch.setattr(adapter_runtime, 'active_qq_adapter_runtime', lambda: object())
     state = tmp_path / "state"
     monkeypatch.setattr(lifecycle, "STATE_DIR", state)
     monkeypatch.setattr(lifecycle, "STATE_PATH", state / "fixed_lane.json")
@@ -64,6 +66,38 @@ def test_abort_diagnosis_delivered_once_by_air_after_archive(tmp_path, monkeypat
     lifecycle._deliver_terminal_notices()
     assert [uid for uid, _ in sent] == ['100', '200']
     assert all('未找到目标商品' in text and 'processing' in text for _, text in sent)
+
+
+@pytest.mark.parametrize('legacy', [None, 'failed', 'unknown', 'sent'])
+def test_completed_notice_uses_nested_terminal_and_closes_lane_once(tmp_path, monkeypatch, legacy):
+    from alyx_interaction_runtime.app import outbound_service
+    from plugins.arsenal import qqma_recharge_login_worker as worker
+    dispatch = _dispatch()
+    _bind(dispatch)
+    terminal = {'status': 'purchase_completed', 'order_status': 'completed',
+                'notification_owner': 'air_lifecycle'}
+    if legacy:
+        terminal.pop('notification_owner')
+        outcome = {'success': False, 'reason': 'notification_transport_unavailable'} if legacy == 'failed' else {'success': legacy == 'sent', 'delivery_status': legacy}
+        terminal.update(master_notifications=[outcome], user_notification=outcome)
+    result = {'status': 'purchase_completed', 'auto_terminal_result': terminal}
+    report = tmp_path / f"{dispatch['task_id']}.json"
+    report.write_text(json.dumps({'status': 'purchase_completed', 'task_id': dispatch['task_id'],
+        'source_order_id': dispatch['source_order_id'], 'last_command_result': result}), encoding='utf-8')
+    monkeypatch.setattr(lifecycle, '_verified_logout_and_payment', lambda *_: True)
+    monkeypatch.setattr(arsenal_orders, 'get_order', lambda _: {'order_id': 'order-1', 'user_id': '100', 'status': 'completed'})
+    monkeypatch.setattr(worker, '_master_user_ids', lambda: ['200', '100'])
+    sent = []
+    monkeypatch.setattr(outbound_service, 'send_private_reply', lambda uid, text, **kw: sent.append((uid, text)) or {'success': True, 'message_id': uid})
+    assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, result)['ok']
+    assert lifecycle.state()['state'] == 'COMPLETE'
+    assert lifecycle.lane_available()
+    lifecycle._deliver_terminal_notices(recovery_task_id=dispatch['task_id'])
+    lifecycle._deliver_terminal_notices(recovery_task_id=dispatch['task_id'])
+    assert len(sent) == (2 if legacy in {None, 'failed'} else 0)
+    if sent:
+        assert sent[0][0] == '100' and '[[sticker:thanks]]' in sent[0][1]
+        assert sent[1][0] == '200' and 'completed' in sent[1][1]
     assert all(json.loads(p.read_text(encoding='utf-8'))['state'] == 'delivered' for p in (lifecycle.RUNS_DIR / 'terminal_notice_receipts').glob('*.json'))
 
 

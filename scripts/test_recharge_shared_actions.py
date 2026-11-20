@@ -543,7 +543,7 @@ def test_desktop_executor_rejection_survives_backend_and_model_projection(tmp_pa
     assert compact['execution']['executed'] is False
 
 
-def test_purchase_completion_uses_approved_copy_and_random_thanks_family(tmp_path):
+def test_purchase_completion_closes_order_and_hands_notice_to_air(tmp_path):
     dispatch = {
         'source_order_id': 'ARM20261024210537239A',
         'target_product_name': 'Ambassador高级集装箱 x5',
@@ -568,12 +568,7 @@ def test_purchase_completion_uses_approved_copy_and_random_thanks_family(tmp_pat
         result = worker._execute_command(dispatch, {'command': tmp_path / 'command.json'}, command)
 
     assert result['status'] == 'purchase_completed'
-    notify_masters.assert_called_once()
-    notify_user.assert_called_once_with(
-        completed_order,
-        '你的铁血军火库订单已完成：ARM20261024210537239A\n'
-        '已安全登出，邮箱凭据也清除干净啦。\n\n'
-        '感谢车长的光临喵～Alyx 很开心，期待下次继续为你服务！\n'
-        '[[sticker:thanks]]',
-        source='qqma_recharge_user_purchase_completed',
-    )
+    assert result['order_status'] == 'completed'
+    assert result['notification_owner'] == 'air_lifecycle'
+    notify_masters.assert_not_called()
+    notify_user.assert_not_called()

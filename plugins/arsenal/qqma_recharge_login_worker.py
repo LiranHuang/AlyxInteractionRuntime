@@ -2148,22 +2148,8 @@ def _main_control_capture_enrich_with_ocr(
         return True
     if str(action or '').strip() == 'logout_account':
         return True
-    command = command if isinstance(command, dict) else {}
-    payload = payload if isinstance(payload, dict) else {}
-    decision = command.get('agent_decision') if isinstance(command.get('agent_decision'), dict) else {}
-    if (
-        _page_type_value(decision, default='') == 'product_detail_page'
-        and str(decision.get('target_type') or '').strip().lower() == 'buy_button'
-    ):
-        return True
-    page_type = _page_type_value(payload, default=_page_type_value(decision))
-    flow_state = payload.get('flow_state') if isinstance(payload.get('flow_state'), dict) else {}
-    if page_type == 'payment_page':
-        return True
-    if bool(flow_state.get('authorization_button_visible')):
-        return True
-    if str(flow_state.get('authorization_result') or '').strip() in {'skip_click_completed', 'confirm_payment_executed'}:
-        return True
+    # The model owns purchase/authorization decisions from the current frame.
+    # Only logout retains OCR for the existing terminal evidence checks.
     return False
 
 
@@ -2411,24 +2397,11 @@ def _execute_command(
             f"success_evidence={str(evidence.get('summary') or evidence.get('screen_text') or 'purchase_success')[:180]}"
         )
         order = arsenal_orders.complete_order(order_id, str(command.get('operator_user_id') or dispatch.get('operator_user_id') or '534612161'), note)
-        master_text = (
-            f'QQMA 代充购买完成，订单已标记完成：{order_id}\n'
-            f'商品：{dispatch.get("target_product_name")}\n'
-            f'目标 USD：{dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}\n'
-            f'证据：{evidence.get("summary") or evidence.get("screen_text") or "purchase_success"}'
-        )
-        user_text = (
-            f'你的铁血军火库订单已完成：{order_id}\n'
-            '已安全登出，邮箱凭据也清除干净啦。\n\n'
-            '感谢车长的光临喵～Alyx 很开心，期待下次继续为你服务！\n'
-            '[[sticker:thanks]]'
-        )
         return {
             'status': TERMINAL_PURCHASE_COMPLETED_STATUS,
             'action': action,
             'order_status': str(order.get('status') or ''),
-            'master_notifications': _notify_masters(master_text, order_id=order_id, source='qqma_recharge_purchase_completed'),
-            'user_notification': _notify_order_user(order, user_text, source='qqma_recharge_user_purchase_completed'),
+            'notification_owner': 'air_lifecycle',
             'next_queue_dispatch': qqma_recharge_queue.dispatch_next_queued_order(
                 operator_user_id=str(command.get('operator_user_id') or dispatch.get('operator_user_id') or '534612161'),
                 exclude_order_id=order_id,

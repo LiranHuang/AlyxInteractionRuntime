@@ -3805,10 +3805,10 @@ def capture_output_dir_from_metadata(metadata: dict[str, Any]) -> Path:
     return ROOT / "artifacts" / "qqma_recharge_runs" / "store_scans"
 
 
-def capture_current_page_like(metadata: dict[str, Any]) -> dict[str, Any]:
+def capture_current_page_like(metadata: dict[str, Any], *, enrich_with_ocr: bool = True) -> dict[str, Any]:
     wait_pre_capture_stabilize(POST_ACTION_OBSERVE_STABILIZE_SECONDS, sleep_fn=time.sleep)
     captured = capture_current_page(capture_output_dir_from_metadata(metadata))
-    return qqma_owned_page_metadata(enrich_metadata_with_ocr(captured))
+    return qqma_owned_page_metadata(enrich_metadata_with_ocr(captured) if enrich_with_ocr else captured)
 
 
 def _capture_logout_frame(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -3958,7 +3958,7 @@ def perform_post_checkout_reveal(
         if focus_absolute_point:
             click_point_repeated(focus_absolute_point, 1, hwnd=hwnd)
             scroll_window(focus_absolute_point, int(payload[payload_key]["wheel_delta"]), hwnd=hwnd)
-        post_reveal = capture_current_page_like(metadata)
+        post_reveal = capture_current_page_like(metadata, enrich_with_ocr=False)
         payload[payload_key].update(payment_reveal_movement_report(metadata, post_reveal))
         payload[payload_key]["executed"] = True
         payload[payload_key]["page_type"] = _page_type_value(post_reveal)
@@ -4009,7 +4009,7 @@ def perform_same_operation_post_checkout_reveal(
         focus_absolute_point = execution_absolute_point(metadata, focus_relative_point, hwnd=hwnd)
         if focus_absolute_point:
             scroll_window(focus_absolute_point, int(payload[payload_key]["wheel_delta"]), hwnd=hwnd)
-        post_reveal = capture_current_page_like(metadata)
+        post_reveal = capture_current_page_like(metadata, enrich_with_ocr=False)
         payload[payload_key].update(payment_reveal_movement_report(metadata, post_reveal))
         payload[payload_key]["executed"] = True
         payload[payload_key]["page_type"] = _page_type_value(post_reveal)

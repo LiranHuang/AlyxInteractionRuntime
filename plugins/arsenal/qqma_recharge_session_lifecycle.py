@@ -643,6 +643,7 @@ def record_definitive_submission_rejection(
 
 
 def _terminal_evidence(paths: dict[str, Path], result: dict[str, Any]) -> dict[str, Any]:
+    result = result.get('auto_terminal_result') if isinstance(result.get('auto_terminal_result'), dict) else result
     status = str(result.get('status') or '').strip()
     report_path = paths.get('intervention_report')
     if isinstance(report_path, Path) and report_path.exists():
@@ -895,7 +896,7 @@ def _refresh_terminal_from_artifact(record: dict[str, Any]) -> dict[str, Any]:
             'status': status,
             'report_path': str(record.get('terminal_report_path') or ''),
             'recorded_at': _now(),
-            'notification_owner': str((report.get('last_command_result') or {}).get('notification_owner') or ''),
+            'notification_owner': _terminal_evidence(paths, report.get('last_command_result') or {})['notification_owner'],
         })
     return record
 
@@ -1316,10 +1317,17 @@ def coordinator_status() -> dict[str, Any]:
     return {'alive': bool(thread and thread.is_alive()), 'state': state().get('state') or 'IDLE'}
 
 
-def _deliver_terminal_notices() -> None:
-    """Deliver newly archived aborts from AIR, fencing every recipient before sending."""
+def _deliver_terminal_notices(*, recovery_task_id: str = '') -> None:
+    """Deliver archived terminal notices from AIR, fencing each recipient."""
     from plugins.arsenal import arsenal_orders, qqma_recharge_login_worker as worker
     from alyx_interaction_runtime.app.outbound_service import send_private_reply
+    from app.adapter_runtime import active_qq_adapter_runtime
+
+    try:
+        active_qq_adapter_runtime()
+    except RuntimeError:
+        # Native Windows processes must never claim AIR delivery receipts.
+        return
 
     if not RUNS_DIR.exists():
         return
@@ -1329,21 +1337,34 @@ def _deliver_terminal_notices() -> None:
         except (OSError, ValueError):
             continue
         evidence = record.get('terminal_evidence') if isinstance(record, dict) else None
-        if not isinstance(evidence, dict) or evidence.get('notification_owner') != 'air_lifecycle':
+        if not isinstance(evidence, dict):
             continue
         task_id = str(record.get('task_id') or '')
         order_id = str(record.get('order_id') or '')
         report = _terminal_report_from_record(record)
         result = report.get('last_command_result') if isinstance(report.get('last_command_result'), dict) else {}
+        if isinstance(result.get('auto_terminal_result'), dict):
+            result = result['auto_terminal_result']
+        completed = result.get('status') == 'purchase_completed'
+        # Recover only historical success notices proven to have failed before
+        # reaching a transport. Do not replay successful or ambiguous sends.
+        prior_notices = [*(result.get('master_notifications') or []), result.get('user_notification')]
+        legacy_unsent = (completed and task_id == recovery_task_id and bool(prior_notices) and all(
+            isinstance(item, dict) and item.get('success') is False
+            and item.get('reason') == 'notification_transport_unavailable'
+            for item in prior_notices))
         if (not task_id or not order_id or str(report.get('task_id') or '') != task_id
                 or str(report.get('source_order_id') or '') != order_id
-                or result.get('notification_owner') != 'air_lifecycle'
-                or str(result.get('status') or '') not in {'aborted_by_qqma', 'product_out_of_stock'}):
+                or not (legacy_unsent or (evidence.get('notification_owner') == 'air_lifecycle'
+                                         and result.get('notification_owner') == 'air_lifecycle'))
+                or str(result.get('status') or '') not in {'purchase_completed', 'aborted_by_qqma', 'product_out_of_stock'}):
             continue
         order = arsenal_orders.get_order(order_id)
         if not isinstance(order, dict) or arsenal_orders._is_validation_recharge_order(order):
             continue
         status = str(order.get('status') or 'unknown')
+        if completed and (status != 'completed' or record.get('state') not in _REUSABLE_STATES):
+            continue
         diagnostic = result.get('report') if isinstance(result.get('report'), dict) else {}
         details = [str(value).strip() for value in (result.get('reason'), diagnostic.get('observed'), diagnostic.get('summary'), diagnostic.get('reason')) if str(value or '').strip()]
         description = '；'.join(dict.fromkeys(details))[:700] or '任务中止，等待人工核查'
@@ -1351,6 +1372,9 @@ def _deliver_terminal_notices() -> None:
         text = (f'【铁血军火库代充中止】\n订单：{order_id}\n商品：{product}\n'
                 f'诊断：{description}\n订单状态：{status}\n'
                 + ('账号已登出，订单等待人工处理。' if status == arsenal_orders.QQMA_RECHARGE_ACTIVE_STATUS else '账号已登出，请以当前订单状态为准。'))
+        if completed:
+            text = (f'QQMA 代充购买完成，订单已标记完成：{order_id}\n商品：{product}\n'
+                    '订单状态：completed\n已安全登出。')
         recipients = set(worker._master_user_ids())
         if str(order.get('user_id') or '').strip():
             recipients.add(str(order['user_id']).strip())
@@ -1373,7 +1397,13 @@ def _deliver_terminal_notices() -> None:
                 tmp.write_text(json.dumps({'task_id': task_id, 'order_id': order_id, 'state': 'delivery_unknown', 'claimed_at': _now()}), encoding='utf-8')
                 os.replace(tmp, receipt)
             try:
-                sent = send_private_reply(uid, text, source='qqma_recharge_terminal_notice', context={'order_id': order_id})
+                notice = text
+                if completed and uid == str(order.get('user_id') or '').strip():
+                    notice = (f'你的铁血军火库订单已完成：{order_id}\n'
+                              '已安全登出，邮箱凭据也清除干净啦。\n\n'
+                              '感谢车长的光临喵～Alyx 很开心，期待下次继续为你服务！\n'
+                              '[[sticker:thanks]]')
+                sent = send_private_reply(uid, notice, source='qqma_recharge_terminal_notice', context={'order_id': order_id})
                 outcome = dict(sent) if isinstance(sent, dict) else {'success': False, 'delivery_status': 'unknown'}
             except Exception as exc:
                 outcome = {'success': False, 'delivery_status': 'unknown', 'reason': exc.__class__.__name__}

@@ -8475,7 +8475,20 @@ def test_login_worker_main_control_post_login_does_not_auto_dismiss_popup() -> N
     }]
 
 
-def test_login_worker_main_control_capture_ocr_disabled_until_authorization_page() -> None:
+def test_payment_reveal_capture_bypasses_ocr_but_logout_retains_it(monkeypatch, tmp_path):
+    runner = load_script('steam_wotb_store_page_runner.py')
+    captured = {'image_path': str(tmp_path / 'payment.png'), 'ok': True}
+    monkeypatch.setattr(runner, 'wait_pre_capture_stabilize', lambda *_a, **_k: None)
+    monkeypatch.setattr(runner, 'capture_current_page', lambda *_: dict(captured))
+    calls = []
+    monkeypatch.setattr(runner, 'enrich_metadata_with_ocr', lambda value: calls.append(1) or value)
+    runner.capture_current_page_like(captured, enrich_with_ocr=False)
+    assert not calls
+    runner.capture_current_page_like(captured)
+    assert calls == [1]
+
+
+def test_login_worker_main_control_capture_ocr_disabled_during_authorization() -> None:
     worker = load_repo_module("alyx_interaction_runtime/app/qqma_recharge_login_worker.py")
     dispatch = {"recharge_flow_mode": "qqma_intervention_recharge_flow"}
 
@@ -8490,7 +8503,13 @@ def test_login_worker_main_control_capture_ocr_disabled_until_authorization_page
         action="coordinate_click",
         command={"agent_decision": {"page_type": "product_detail_page", "target_type": "buy_button"}},
         payload={"page_type": "payment_page"},
-    ) is True
+    ) is False
+    for action in ('coordinate_click', 'scroll_store'):
+        assert worker._main_control_capture_enrich_with_ocr(
+            dispatch, action=action,
+            command={'agent_decision': {'page_type': 'payment_page'}},
+            payload={'flow_state': {'authorization_result': 'confirm_payment_executed'}},
+        ) is False
     assert worker._main_control_capture_enrich_with_ocr(
         dispatch,
         action="logout_account",
