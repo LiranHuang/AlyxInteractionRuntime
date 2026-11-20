@@ -92,9 +92,9 @@ def test_completed_notice_uses_nested_terminal_and_closes_lane_once(tmp_path, mo
     assert lifecycle.mark_terminal(dispatch, {'intervention_report': report}, result)['ok']
     assert lifecycle.state()['state'] == 'COMPLETE'
     assert lifecycle.lane_available()
-    lifecycle._deliver_terminal_notices(recovery_task_id=dispatch['task_id'])
-    lifecycle._deliver_terminal_notices(recovery_task_id=dispatch['task_id'])
-    assert len(sent) == (2 if legacy in {None, 'failed'} else 0)
+    lifecycle._deliver_terminal_notices()
+    lifecycle._deliver_terminal_notices()
+    assert len(sent) == (2 if legacy is None else 0)
     if sent:
         assert sent[0][0] == '100' and '[[sticker:thanks]]' in sent[0][1]
         assert sent[1][0] == '200' and 'completed' in sent[1][1]

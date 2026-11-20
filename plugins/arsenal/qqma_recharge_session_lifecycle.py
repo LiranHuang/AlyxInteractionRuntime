@@ -1317,7 +1317,7 @@ def coordinator_status() -> dict[str, Any]:
     return {'alive': bool(thread and thread.is_alive()), 'state': state().get('state') or 'IDLE'}
 
 
-def _deliver_terminal_notices(*, recovery_task_id: str = '') -> None:
+def _deliver_terminal_notices() -> None:
     """Deliver archived terminal notices from AIR, fencing each recipient."""
     from plugins.arsenal import arsenal_orders, qqma_recharge_login_worker as worker
     from alyx_interaction_runtime.app.outbound_service import send_private_reply
@@ -1346,17 +1346,10 @@ def _deliver_terminal_notices(*, recovery_task_id: str = '') -> None:
         if isinstance(result.get('auto_terminal_result'), dict):
             result = result['auto_terminal_result']
         completed = result.get('status') == 'purchase_completed'
-        # Recover only historical success notices proven to have failed before
-        # reaching a transport. Do not replay successful or ambiguous sends.
-        prior_notices = [*(result.get('master_notifications') or []), result.get('user_notification')]
-        legacy_unsent = (completed and task_id == recovery_task_id and bool(prior_notices) and all(
-            isinstance(item, dict) and item.get('success') is False
-            and item.get('reason') == 'notification_transport_unavailable'
-            for item in prior_notices))
         if (not task_id or not order_id or str(report.get('task_id') or '') != task_id
                 or str(report.get('source_order_id') or '') != order_id
-                or not (legacy_unsent or (evidence.get('notification_owner') == 'air_lifecycle'
-                                         and result.get('notification_owner') == 'air_lifecycle'))
+                or evidence.get('notification_owner') != 'air_lifecycle'
+                or result.get('notification_owner') != 'air_lifecycle'
                 or str(result.get('status') or '') not in {'purchase_completed', 'aborted_by_qqma', 'product_out_of_stock'}):
             continue
         order = arsenal_orders.get_order(order_id)
