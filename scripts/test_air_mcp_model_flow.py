@@ -103,14 +103,20 @@ def test_tool_moderation_uses_existing_action_pipeline_once(monkeypatch):
             prepared.append(value)
             return value
     monkeypatch.setattr(main, 'get_air_task_runtime', lambda: Store())
-    monkeypatch.setattr(main, 'finalize_model_result', lambda **kwargs: seen.append(kwargs) or ('NO_REPLY', []))
+    action_result = {'action': 'poke', 'ok': True, 'skipped': False, 'target_user_id': '123456'}
+    monkeypatch.setattr(main, 'finalize_model_result', lambda **kwargs: seen.append(kwargs) or ('NO_REPLY', [{
+        'event_type': 'qqma_moderation_actions_processed', 'payload': {'results': [action_result]},
+    }]))
+    monkeypatch.setattr(main, 'audit', lambda *_a, **_k: None)
     task = {
         'task_id': 'action-1', 'account_id': 'alyx', 'delivery_owner': 'worker',
         'payload': {'tool_kind': 'moderation'},
         'reply': {'text': 'NO_REPLY', 'metadata': {'moderation_actions': [{'action': 'poke', 'target_user_id': '123456'}]}},
         'delivery_context': {'request': {'scene': 'group'}, 'router': {'scene': 'group', 'group_id': '99999'}},
     }
-    assert main.deliver_completed_air_task(task)['reason'] == 'moderation_processed'
+    result = main.deliver_completed_air_task(task)
+    assert result['reason'] == 'moderation_applied' and result['delivered'] is True
+    assert result['receipt']['actions'] == [action_result]
     assert prepared[0]['moderation_started'] is True
     assert seen[0]['result']['metadata']['moderation_actions'][0]['action'] == 'poke'
     assert seen[0]['group_id'] == '99999'
@@ -596,5 +602,55 @@ def test_model_result_finalizer_keeps_fallback_for_unhandled_empty_output() -> N
         )
 
     assert reply == '我这边生成回复格式异常喵，请稍后再试。'
+
+
+def test_private_poke_tool_reaches_transport_and_keeps_real_receipt(tmp_path, monkeypatch):
+    from app import main
+    from plugins.moderation.plugin import ModerationPlugin
+    from plugins.moderation import actions
+    from alyx_interaction_runtime.app import snowluma_client
+    plugin = ModerationPlugin()
+    api_calls = []
+    events = []
+    client = snowluma_client.SnowlumaClientService.__new__(snowluma_client.SnowlumaClientService)
+    monkeypatch.setattr(actions, 'get_snowluma_client', lambda: client)
+    monkeypatch.setattr(actions, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(snowluma_client, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(main, 'audit', lambda name, payload: events.append((name, payload)))
+    monkeypatch.setattr(router, '_apply_qqma_turn_entitlement', lambda **kw: (True, '', kw['delivery_state']))
+    monkeypatch.setattr(router, '_emit_plugin_event', lambda *_a, **_k: None)
+    monkeypatch.setattr(router, '_append_conversation_turn', lambda *_a, **_k: None)
+    monkeypatch.setattr(router, 'run_qqma_output_postprocessors', lambda state, context: plugin.qqma_output_actions({'state': state, 'context': context})['state'])
+    monkeypatch.setattr(router, 'resolve_qqma_output_delivery_effects', lambda *_a, **_k: [])
+    for api_ok in (True, False):
+        def call_api(action, payload, timeout):
+            api_calls.append((action, payload, timeout))
+            return {'ok': api_ok, 'status_code': 200 if api_ok else 503, 'body': {'retcode': 0 if api_ok else 1200}}
+        client.call_api = call_api
+        runtime = AirTaskRuntime(tmp_path / ('success.sqlite3' if api_ok else 'failure.sqlite3'), model_output_fields_provider=lambda: [])
+        monkeypatch.setattr(main, 'get_air_task_runtime', lambda: runtime)
+        try:
+            context = {'request': {'scene': 'private'}, 'router': {
+                'scene': 'private', 'group_id': '', 'user_id': '534612161',
+                'delivery_state': {'prompt_context': {}, 'delivery_effect': None},
+            }}
+            runtime.submit('poke-parent', '2267236706', 'private:534612161', {}, activate=True, delivery_context=context)
+            epoch = runtime.claim('2267236706', 'dsh')['claim_epoch']
+            runtime.bind_session('poke-parent', '2267236706', 'dsh', 'private-backend', epoch)
+            runtime.send_claimed_tool('poke-parent', '2267236706', 'dsh', epoch, 'poke-call', 'moderation', {'action': 'poke'})
+            child = runtime.wait_and_claim_delivery('2267236706', 'worker', wait_seconds=0, lane='regular')
+            child['account_id'] = '2267236706'
+            child['delivery_owner'] = 'worker'
+            outcome = main.deliver_completed_air_task(child)
+            assert outcome['delivered'] is api_ok
+            assert outcome['reason'] == ('moderation_applied' if api_ok else 'moderation_not_applied')
+            receipt = outcome['receipt']['actions'][0]
+            assert receipt['target_user_id'] == '534612161' and receipt['group_id'] == ''
+            assert receipt['ok'] is api_ok and receipt['retcode'] == (0 if api_ok else 1200)
+            assert runtime.status('poke-parent', '2267236706')['state'] == 'claimed'
+            assert any(name == 'qqma_moderation_actions_processed' for name, _ in events)
+        finally:
+            runtime.close()
+    assert api_calls == [('send_poke', {'user_id': 534612161}, 5)] * 2
 
 

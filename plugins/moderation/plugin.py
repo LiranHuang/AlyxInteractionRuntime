@@ -127,10 +127,11 @@ class ModerationPlugin:
         results = self.apply_actions(
             actions,
             group_id=group_id,
+            scene=str(context.get('scene') or ('group' if group_id else 'private')),
             source_user_id=user_id,
             source_message_id=message_id,
             dry_run=context.get('dry_run') is True,
-        ) if group_id else []
+        )
         if results:
             self.services.audit(
                 'qqma_moderation_actions_applied', group_id=group_id,
@@ -141,7 +142,8 @@ class ModerationPlugin:
             'payload': {
                 'group_id': group_id, 'user_id': user_id, 'message_id': message_id,
                 'requested': len(actions) if isinstance(actions, list) else 0,
-                'executed': len(results),
+                'executed': sum(item.get('ok') is True and not item.get('skipped') for item in results),
+                'results': results,
             },
         })
         return {'outcome': 'available', 'state': output}

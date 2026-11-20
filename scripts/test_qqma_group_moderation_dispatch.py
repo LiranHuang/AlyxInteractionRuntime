@@ -214,7 +214,7 @@ def test_moderation_declares_and_consumes_its_model_action_field() -> None:
         'action': 'mute', 'target_user_id': '123456',
         'duration_seconds': 600, 'reason': 'test',
     }], {
-        'group_id': '987654', 'source_user_id': '654321',
+        'group_id': '987654', 'scene': 'group', 'source_user_id': '654321',
         'source_message_id': 'message-1', 'dry_run': True,
     })]
     assert decision['state']['audit_events'][-1]['event_type'] == 'qqma_moderation_actions_processed'
@@ -343,6 +343,50 @@ def test_admin_bot_executes_admin_action_but_not_owner_only_action() -> None:
     assert results[0]['ok'] is True and results[0]['bot_group_role'] == 'admin'
     assert results[1]['ok'] is False and results[1]['skipped'] is True
     assert results[1]['reason'] == 'bot_group_owner_required'
+
+
+def test_private_poke_defaults_to_actor_and_uses_private_api(monkeypatch):
+    calls = []
+    class Client:
+        def send_poke(self, user_id, group_id=None):
+            calls.append((user_id, group_id))
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0}}
+    monkeypatch.setattr(actions, 'get_snowluma_client', lambda: Client())
+    monkeypatch.setattr(actions, 'audit', lambda *_a, **_k: None)
+    result = actions.apply_qqma_moderation_actions([{'action': 'poke'}],
+        group_id='', scene='private', source_user_id='534612161')[0]
+    assert calls == [('534612161', None)]
+    assert result['ok'] is True and result['skipped'] is False
+    assert result['target_user_id'] == '534612161'
+
+
+def test_private_actions_keep_group_management_blocked(monkeypatch):
+    monkeypatch.setattr(actions, 'audit', lambda *_a, **_k: None)
+    monkeypatch.setattr(actions, 'get_snowluma_client', lambda: (_ for _ in ()).throw(AssertionError('transport called')))
+    for action in ({'action': 'mute', 'target_user_id': '123456'},
+                   {'action': 'poke', 'group_id': '987654'},
+                   {'action': 'kick', 'target_user_id': '123456', 'group_id': '987654'}):
+        result = actions.apply_qqma_moderation_actions([action],
+            group_id='', scene='private', source_user_id='534612161')[0]
+        assert result['reason'] == 'private_action_not_allowed'
+        assert result['ok'] is False and result['skipped'] is True
+
+
+def test_group_poke_keeps_explicit_target_and_group_api(monkeypatch):
+    calls = []
+    class Client:
+        def send_poke(self, user_id, group_id=None):
+            calls.append((user_id, group_id))
+            return {'ok': True, 'status_code': 200}
+    monkeypatch.setattr(actions, 'get_snowluma_client', lambda: Client())
+    monkeypatch.setattr(actions, 'audit', lambda *_a, **_k: None)
+    result = actions.apply_qqma_moderation_actions([{'action': 'poke', 'target_user_id': '123456'}],
+        group_id='987654', source_user_id='654321')[0]
+    assert result['ok'] is True and calls == [('123456', '987654')]
+    missing = actions.apply_qqma_moderation_actions([{'action': 'poke'}],
+        group_id='987654', source_user_id='654321')[0]
+    assert missing['reason'] == 'missing_target_user_id'
+    assert len(calls) == 1
 
 
 if __name__ == "__main__":

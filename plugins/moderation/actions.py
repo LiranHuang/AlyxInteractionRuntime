@@ -209,6 +209,7 @@ def apply_qqma_moderation_actions(
     actions: Any,
     *,
     group_id: str,
+    scene: str = 'group',
     source_user_id: str = '',
     source_message_id: str = '',
     dry_run: bool = False,
@@ -223,6 +224,8 @@ def apply_qqma_moderation_actions(
         kind = str(action.get('action') or '')
         gid = _digits(action.get('group_id')) or source_group_id
         target_user_id = _digits(action.get('target_user_id'))
+        if scene == 'private' and kind == 'poke' and not target_user_id:
+            target_user_id = _digits(source_user_id)
         evidence_message_id = _message_id(action.get('evidence_message_id') or source_message_id)
         result: dict[str, Any] = {
             'action': kind,
@@ -233,7 +236,11 @@ def apply_qqma_moderation_actions(
             'skipped': False,
             'reason': '',
         }
-        if not gid:
+        if scene == 'private' and (kind != 'poke' or gid):
+            result.update({'skipped': True, 'reason': 'private_action_not_allowed'})
+            results.append(result)
+            continue
+        if not gid and scene != 'private':
             result.update({'skipped': True, 'reason': 'missing_group_id'})
             results.append(result)
             continue
@@ -309,8 +316,8 @@ def apply_qqma_moderation_actions(
             results.append(result)
             continue
         transport_name, transport_client = message_transport(
-            gid,
-            is_group=True,
+            gid or target_user_id,
+            is_group=scene != 'private',
             snowluma_client=get_snowluma_client(),
         )
         action_transport = transport_name
@@ -342,7 +349,7 @@ def apply_qqma_moderation_actions(
         elif kind == 'set_essence':
             api_result = get_snowluma_client().set_essence_msg(evidence_message_id)
         elif kind == 'poke':
-            api_result = get_snowluma_client().send_poke(target_user_id, gid)
+            api_result = get_snowluma_client().send_poke(target_user_id, gid or None)
         else:
             result.update({'skipped': True, 'reason': 'unknown_action'})
             results.append(result)

@@ -487,7 +487,7 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
             return {'terminal': True, 'delivered': False, 'reason': 'moderation_outcome_unknown', 'receipt': {}}
         get_air_task_runtime().prepare_delivery(task_id, account_id, owner,
             {'reply': 'NO_REPLY', 'audit_events': [], 'moderation_started': True})
-        finalize_model_result(
+        _, action_events = finalize_model_result(
             payload=payload, result=result, scene=str(router_data.get('scene') or ''),
             user_id=str(router_data.get('user_id') or ''), group_id=str(router_data.get('group_id') or ''),
             content=str(router_data.get('content') or ''), message_id=str(router_data.get('message_id') or ''),
@@ -495,7 +495,19 @@ def deliver_completed_air_task(task: dict[str, Any]) -> dict[str, Any]:
             delivery_state=dict(router_data.get('delivery_state') or {}), audit_events=[],
             model_final_origin='air_mcp', model_final_correlation=model_correlation,
         )
-        return {'terminal': True, 'delivered': False, 'reason': 'moderation_processed', 'receipt': {}}
+        action_results = []
+        for event in action_events:
+            audit(str(event.get('event_type') or ''), dict(event.get('payload') or {}))
+            if event.get('event_type') == 'qqma_moderation_actions_processed':
+                action_results.extend((event.get('payload') or {}).get('results') or [])
+        applied = bool(action_results) and all(
+            item.get('ok') is True and not item.get('skipped') for item in action_results
+        )
+        return {
+            'terminal': True, 'delivered': applied,
+            'reason': 'moderation_applied' if applied else 'moderation_not_applied',
+            'receipt': {'actions': action_results},
+        }
     if prepared is None:
         if tool_kind == 'message':
             reply = result.get('text', '')
