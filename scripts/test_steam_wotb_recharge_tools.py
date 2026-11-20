@@ -5118,7 +5118,7 @@ def test_store_page_runner_selects_agent_verified_usd_product() -> None:
     assert report.absolute_point == [740, 720]
 
 
-def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -> None:
+def test_store_page_runner_post_checkout_reveal_scrolls_before_raw_recapture() -> None:
     runner = load_script("steam_wotb_store_page_runner.py")
     calls: list[tuple[str, object]] = []
 
@@ -5137,7 +5137,7 @@ def test_store_page_runner_post_checkout_reveal_scrolls_before_ocr_recapture() -
         runner.scroll_window = lambda point, delta, hwnd=None, activate_window=True, reposition_cursor=True: calls.append(
             ("mouse_wheel", tuple(point), delta, activate_window, reposition_cursor)
         )
-        runner.capture_current_page_like = lambda metadata: (
+        runner.capture_current_page_like = lambda metadata, **_kwargs: (
             calls.append(("capture", str(metadata.get("image_path") or ""))),
             {
                 "page_type": "payment_page",
@@ -5321,7 +5321,7 @@ def test_store_page_runner_variant_purchase_reveals_payment_in_same_operation() 
         try:
             runner.focus_window = lambda _title: 123
             runner.click_point_repeated = lambda point, count, hwnd=None: calls.append(("click", point, count))
-            runner.capture_current_page_like = lambda _metadata: {
+            runner.capture_current_page_like = lambda _metadata, **_kwargs: {
                 "page_type": "payment_page",
                 "image_path": str(payment_image),
                 "window_rect": [100, 200, 1200, 900],
