@@ -469,15 +469,9 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
     poke_candidates = _active_user_ids_from_recent_context(recent_ctx)
     latest_poke_user_id = _latest_active_user_id_from_recent_context(recent_ctx)
     preferred_poke_user_id = _preferred_poke_user_id(poke_candidates, latest_poke_user_id)
-    poke_candidate_text = ', '.join(poke_candidates) if poke_candidates else 'none'
     batch_id = str(recent_ctx.get('batch_id') or '').strip()
     tick_created_at_ms = int(_now() * 1000) if not batch_id else 0
     batch_message_ids = [prompt_message_id(value) for value in (recent_ctx.get('batch_message_ids') or []) if prompt_message_id(value)]
-    action_instructions = '\n'.join([
-        '仅凭末尾未读上下文自行选择接续话题、新话题、戳一戳或保持沉默，不要等更多信息；'
-        '发送文字调用 AIR_message_send，戳一戳调用 AIR_moderation_action，沉默时不调用发送工具。',
-        f'戳一戳候选用户={poke_candidate_text}（建议={preferred_poke_user_id or "none"}，仅供参考）。',
-    ])
     message = '\n'.join(_recent_context_prompt_lines(group_id, recent_ctx)).strip()
     source_facts: list[dict[str, Any]] = []
     seen_source_facts: set[tuple[str, str]] = set()
@@ -514,7 +508,6 @@ def _topic_payload(group_id: str, recent_ctx: dict[str, Any]) -> dict[str, Any]:
         'content': message,
         'raw_content': message,
         'current_user_message': message,
-        'air_business_instructions': action_instructions,
         'message_id': f'proactive-topic-{batch_id}' if batch_id else f'proactive-topic-{group_id}-{tick_created_at_ms}',
         'user': {'user_id': '', 'role': 'system'},
         'group': {'group_id': group_id, 'allowed': True},
@@ -999,42 +992,33 @@ def recent_unread_context_for_message(
                 for row in selected
                 if prompt_message_id(row.get('message_id'))
             ]
-            reservations = state['direct_reservations']
-            existing = reservations.get(gid)
             ids = [_row_entry_id(row) for row in rows[:current_index + 1]]
             if not all(ids):
                 raise RuntimeError('invalid unread rows')
-            if existing and (existing['message_id'] != mid or existing['message_ids'] != ids):
-                raise RuntimeError('group direct reservation already active')
-            if not existing:
-                account = str(account_id or '').strip()
-                if not account or len(account) > 256 or any(ord(ch) < 32 for ch in account):
-                    raise RuntimeError('direct admission account missing or invalid')
-                admission_id = 'direct-' + uuid.uuid4().hex
-                handle = _try_file_lock(_admission_lock_path(admission_id))
-                if handle is None:
-                    raise RuntimeError('direct admission lock collision')
-                _ADMISSION_LOCKS[admission_id] = handle
-                reservations[gid] = {
-                    'message_id': mid, 'entry_id': current_entry_id, 'message_ids': ids, 'account_id': account,
-                    'admission_id': admission_id, 'process_id': _PROCESS_ID, 'lock_version': 1,
-                }
-                _ACTIVE_DIRECT_ADMISSIONS.add(admission_id)
-                try:
-                    _write_state(data)
-                    from alyx_interaction_runtime.app.air_task_runtime import get_air_task_runtime
-                    receipt = get_air_task_runtime().open_admission(account, admission_id)
-                    if receipt['state'] != 'open':
-                        raise RuntimeError('direct admission is not open')
-                except BaseException:
-                    _ACTIVE_DIRECT_ADMISSIONS.discard(admission_id)
-                    _unlock_file(_ADMISSION_LOCKS.pop(admission_id))
-                    _WAKE.set()
-                    raise
-            else:
-                admission_id = str(existing.get('admission_id') or '')
-                if not admission_id:
-                    raise RuntimeError('group direct admission identity missing')
+            account = str(account_id or '').strip()
+            if not account or len(account) > 256 or any(ord(ch) < 32 for ch in account):
+                raise RuntimeError('direct admission account missing or invalid')
+            admission_id = 'direct-' + uuid.uuid4().hex
+            handle = _try_file_lock(_admission_lock_path(admission_id))
+            if handle is None:
+                raise RuntimeError('direct admission lock collision')
+            _ADMISSION_LOCKS[admission_id] = handle
+            state['direct_reservations'][gid] = {
+                'message_id': mid, 'entry_id': current_entry_id, 'message_ids': ids, 'account_id': account,
+                'admission_id': admission_id, 'process_id': _PROCESS_ID, 'lock_version': 1,
+            }
+            _ACTIVE_DIRECT_ADMISSIONS.add(admission_id)
+            try:
+                _write_state(data)
+                from alyx_interaction_runtime.app.air_task_runtime import get_air_task_runtime
+                receipt = get_air_task_runtime().open_admission(account, admission_id)
+                if receipt['state'] != 'open':
+                    raise RuntimeError('direct admission is not open')
+            except BaseException:
+                _ACTIVE_DIRECT_ADMISSIONS.discard(admission_id)
+                _unlock_file(_ADMISSION_LOCKS.pop(admission_id))
+                _WAKE.set()
+                raise
             context = _batch_recent_context(projection)
             context['_air_admission_id'] = admission_id
             context['_air_current_entry_id'] = current_entry_id

@@ -643,8 +643,7 @@ def test_tick_prompt_contract_is_plugin_owned_through_actual_topic_payload() -> 
     assert all(label not in task_text for label in ('【目标】', '【决策门】', '【输出字段】', '【POKE 候选】'))
     assert '仅根据末尾未读上下文' not in task_text
     assert 'POKE candidates=' not in task_text
-    assert '均由你根据上下文判断' in payload['air_business_instructions']
-    assert 'POKE candidates=' in payload['air_business_instructions']
+    assert 'air_business_instructions' not in payload
     assert payload['group_proactive_topic']['decision_mode'] == 'model_context_decision'
     assert not ({'topic_reply_roll', 'topic_reply_threshold', 'topic_reply_mode'} & set(payload['group_proactive_topic']))
     assert payload['current_user_message'].rstrip().endswith('- message_id=9002; uid=1002; username=车长乙; role=user; text_json="刚才那个话题还没说完 {sticker}"')
@@ -831,9 +830,7 @@ def test_tick_reply_targets_are_exactly_the_current_sealed_batch_pairs() -> None
         {'user_id': '534612161', 'message_id': '-1641305113'},
         {'user_id': '1736651719', 'message_id': '-2143729816'},
     ]
-    assert 'POKE candidates=' in payload['air_business_instructions']
-    assert 'reply 内不得内嵌字段' in payload['air_business_instructions']
-    assert 'user_id 与 message_id 均留空' not in payload['air_business_instructions']
+    assert 'air_business_instructions' not in payload
 
 
 def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> None:
@@ -863,8 +860,8 @@ def test_trigger_schema_and_prompt_default_to_plain_reply_without_targets() -> N
     )
     from alyx_interaction_runtime.app.air_model_request import build_model_request
     prompt = build_model_request({'task_type': 'chat', 'current_user_message': '你好'})['response_instructions']
-    assert '普通回复不填' in prompt
-    assert '二者互斥' in prompt
+    assert 'NO_REPLY' in prompt
+    assert 'AIR_message_send' in prompt
 
 
 def test_memory_build_evidence_normalizer_preserves_short_numeric_ids() -> None:

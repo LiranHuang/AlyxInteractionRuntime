@@ -674,17 +674,11 @@ def prompt_schema_shape(value: Any) -> str:
 def model_response_system_prompt(response_contract: dict[str, Any] | None = None) -> str:
     return (
         "【AIR 模型回复契约】 air-model-response.v1\n"
-        "普通最终回复会交回 AIR 处理并转发；也可以调用 AIR_message_send 提前发送文字。"
-        "日常聊天每次调用只说一句；想说多句话就分别调用，每次只传其中一句。"
-        "例如依次调用 text=\"刚在想你喵\"、text=\"主人在干嘛呀？\"，不要合并进同一次调用。"
-        "解释复杂问题时可以完整表达，不限制工具的文本长度。标点不会触发分条；无需发言时不调用该工具。\n"
-        "text 为正文；uid 和 message_id 默认都留空。仅点名时填 uid，仅引用消息时填 message_id，"
-        "同时需要 @ 和引用时两者都填，使用输入中明确给出的真实编号。\n"
-        "需要戳一戳或群管理操作时调用 AIR_moderation_action；媒体继续使用 air_send_file。"
-        "使用 AIR_message_send 发送文字的回合，最终回复必须仅为 NO_REPLY，避免重复发送。"
-        "未使用文字发送工具时，普通最终回复正常返回；无需发言时最终回复仅为 NO_REPLY。"
-        "业务任务要求 JSON 等结构化结果时，按该任务格式在最终回复中返回，由 AIR 插件处理，"
-        "不要通过文字发送工具发送业务解析结果，也不要把工具调用要求写成用户可见消息。"
+        "文字用 AIR_message_send 发送，一次调用只放一句；要多说几句就分别调用。"
+        "text 填正文；uid、message_id 默认留空，需要 @ 或引用时填输入里给出的真实编号。"
+        "发过文字的回合，最终回复只写 NO_REPLY；不需要说话时最终回复也只写 NO_REPLY。"
+        "解释复杂问题可以完整表达，不受单句限制。戳一戳和群管理用 AIR_moderation_action，媒体用 air_send_file。"
+        "业务任务要 JSON 等结构化结果时，直接放在最终回复里。"
     )
 
 

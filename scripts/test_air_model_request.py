@@ -29,7 +29,7 @@ def test_news_review_uses_its_json_prompt_without_chat_send_instructions():
     assert request['extra_system_prompt'] == request['response_instructions'] == ''
     assert '输出必须是严格 JSON' in request['content'][0]['text']
     chat = build_model_request({'task_type': 'chat', 'current_user_message': '你好'})
-    assert '调用 AIR_message_send' in chat['extra_system_prompt']
+    assert 'AIR_message_send' in chat['extra_system_prompt']
 
 
 def test_private_instruction_history_reaches_model_without_credentials(tmp_path, monkeypatch):
@@ -207,7 +207,7 @@ def test_active_dialogue_message_is_compiled_once() -> None:
     assert "【当前发言人】" not in visible_text
     assert "is_owner=" not in visible_text
     assert "JSON目标字段" not in visible_text
-    assert "uid 和 message_id 默认都留空" in request["response_instructions"]
+    assert "uid、message_id 默认留空" in request["response_instructions"]
     assert request["context_sections"] == []
 
 
@@ -752,9 +752,10 @@ def test_prompt_contract_uses_tools_while_preserving_internal_schema() -> None:
 
     assert prompt.startswith("【AIR 模型回复契约】")
     assert "AIR_message_send" in prompt and "AIR_moderation_action" in prompt
-    assert "普通最终回复会交回 AIR" in prompt
-    assert "最终回复必须仅为 NO_REPLY" in prompt
-    assert "业务任务要求 JSON" in prompt
+    assert "一次调用只放一句" in prompt
+    assert "最终回复只写 NO_REPLY" in prompt
+    assert "业务任务要 JSON" in prompt
+    assert "无需发言时不调用该工具" not in prompt
     assert prompt.count(MODEL_RESPONSE_CONTRACT) == 1
     assert 'moderation_actions' not in prompt
 
