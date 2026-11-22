@@ -1729,7 +1729,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                     if started else '登录信息已收到，代充任务已拉起，正在等待执行喵。' if submitted
                     else '登录信息已收到，代充任务正在提交，请稍候喵。' if submitting
                     else '登录信息已收到，代充提交状态待核对喵。' if uncertain
-                    else '登录信息已收到，代充暂未启动，正在等待处理喵。'
+                    else _credentials_received_queue_reply(confirmed)
                 ),
                 'action': action_name,
                 'order': confirmed,

@@ -5372,7 +5372,7 @@ def test_arsenal_auto_confirms_payment_and_dispatches_any_time_after_credentials
             assert '等待核验付款' not in notice, notice
 
 
-def test_auto_confirmed_order_reports_busy_lane_as_not_started():
+def test_auto_confirmed_order_reports_busy_lane_as_queued():
     calls: dict = {}
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
@@ -5405,10 +5405,11 @@ def test_auto_confirmed_order_reports_busy_lane_as_not_started():
             assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
 
             result = route('leon@example.com\nsecret-password', dry_run=False)
-            reply = assert_handled(result, '代充暂未启动')
+            reply = assert_handled(result, '当前排队订单：')
 
     assert '正在拉起游戏内购买' not in reply
-    assert '预计用时：约10分钟' not in reply
+    assert '预计用时：' in reply
+    assert '代充暂未启动' not in reply
     assert '尚未拉起' not in reply
     assert 'fixed_recharge_session_lane_busy' not in reply
     assert 'QQMA' not in reply
