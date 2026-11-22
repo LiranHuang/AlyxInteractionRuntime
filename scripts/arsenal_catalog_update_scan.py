@@ -87,8 +87,9 @@ def _discover_dsh_url() -> str:
             "Sort-Object LocalPort -Descending | Select-Object -ExpandProperty LocalPort -Unique}"
         )
         discovered = subprocess.run(
-            ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
+            ['powershell.exe', '-WindowStyle', 'Hidden', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command],
             check=False, capture_output=True, text=True, timeout=30,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         ).stdout.splitlines()
         for candidate in discovered:
             if not re.fullmatch(r'\d{2,5}', candidate.strip()):
@@ -167,7 +168,7 @@ def main() -> int:
     parser.add_argument('--run-id', default='')
     parser.add_argument('--operator-user-id', default=runner.DEFAULT_OPERATOR_USER_ID)
     parser.add_argument('--server', default=runner.DEFAULT_SERVER)
-    parser.add_argument('--dsh-url', default=_discover_dsh_url())
+    parser.add_argument('--dsh-url', default=None)
     parser.add_argument('--token-file', type=Path, default=DEFAULT_TOKEN_FILE)
     parser.add_argument('--timeout-seconds', type=int, default=3600)
     parser.add_argument('--suppress-notifications', action='store_true')
@@ -192,6 +193,8 @@ def main() -> int:
         temporary.replace(receipt_path)
         print(json.dumps(recovery, ensure_ascii=True))
         return 2 if recovery['errors'] else 0
+    if args.dsh_url is None:
+        args.dsh_url = _discover_dsh_url()
     if recovery['errors']:
         raise RuntimeError('native_timeout_recovery_incomplete')
     _LAUNCH_STAGE = 'credentials'
