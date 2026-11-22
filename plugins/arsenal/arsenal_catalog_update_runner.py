@@ -602,6 +602,7 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         'current_category': current_category,
         'completed_categories': completed,
         'next_target_category': next_category,
+        'required_next_category': str(state.get('required_next_category') or ''),
         'required_recovery_action': str(state.get('required_recovery_action') or ''),
         'required_next_action': str(state.get('required_next_action') or ''),
         'last_action': str(last_action or ''),
@@ -618,8 +619,12 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     action = str(scan_progress.get('last_action') or '')
     if scan_progress.get('required_recovery_action') == 'page_exit':
         return '按当前画面关闭详情或弹窗；继续遵守非终态回执。'
+    if scan_progress.get('required_next_category'):
+        category = str(scan_progress['required_next_category'])
+        label = TARGET_CATEGORY_LABEL_BY_KEY.get(category, category)
+        return f'下一栏目 {label}：图标可见则点击；不可见则用 scroll_store.grid_cell 在左侧栏目栏内滚动寻找，再核对中央标题。'
     if action == 'category_complete':
-        return (f'本栏目已完成；使用 coordinate_click 和当前网格定位下一个栏目 {target}。'
+        return (f'本栏目已完成；定位下一栏目 {target}，图标不在画面内时在左侧栏内滚动寻找。'
                 if target else '所有栏目已完成；大厅使用可见返回按钮，车库调用 logout_account；仅 terminal=true 为终态。')
     if action == 'category_unavailable':
         category = current or target
@@ -687,9 +692,9 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     facts, _ = source_facts_for_capture(capture)
     lines = [
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
-        '只使用最新网格图判断页面、栏目、坐标和商品。先处理弹窗；仅当推送画面明确显示商品剩余时间倒计时且价格为美元时，才用 recording_product 的 push_product_page、source_category=push 录入，并在 remaining_delist_time 原样填写该可见倒计时；推送固定24小时后过期，录入后关闭。没有可见倒计时的推送直接关闭，不录入；“即将过期”、特惠标签、权益时长（如高级账号30天）和购买次数均不是倒计时，不能猜测。窗口优先检查 R01C01 是否命中左上角关闭按钮，必要时使用正确子格。',
-        '依次扫描活动优惠、当红爆款、优惠、坦克、集装箱。确认栏目标题和入口；活动优惠图标不存在时按契约提交 category_unavailable。每屏先处理当前栏目的美元商品，再滚动；栏目未完成前禁止点击其他栏目标题下方。',
-        'coordinate_click 只提交坐标及原因，不带商品字段。金币图标、金币数额和免费不是美元价格；跳过非美元商品。工具回执按栏目提供 listed_products 在售摘要及本轮录入摘要；本轮录入是较新的证据。当红爆款的美元商品全部打开详情并录入；其他栏目中标题、价格与当前栏目摘要明确匹配的已上架商品跳过详情，仅对未上架或无法确定匹配的商品打开详情，用当前详情调用 recording_product。',
+        '以最新网格图为准，先处理弹窗。推送仅录入有可见商品倒计时的美元商品，使用 push_product_page、source_category=push 并照录倒计时，随后关闭；无倒计时直接关闭，权益时长不算倒计时。左上关闭按钮先核对 R01C01，必要时用子格。',
+        '按活动优惠、当红爆款、优惠、坦克、集装箱顺序确认中央标题。栏目图标不可见时，用 scroll_store.grid_cell 在左侧栏内滚动寻找，不能猜图标；仅活动优惠可按契约判定不可用。当前栏目美元商品处理完再滚动商品区，未完成前不点击其他栏目标题下方。',
+        '跳过金币和免费商品。listed_products 提供本栏目已上架及本轮录入摘要，本轮证据优先。当红爆款全部美元商品打开详情录入；其他栏目仅打开未上架或无法确认匹配的商品。coordinate_click 不带商品字段，商品信息由详情页 recording_product 录入。',
         '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
         '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。全部完成后登出，登录画面用 logout_account 确认。详细参数和坐标规则见工具契约。',
         f'run_id: {dispatch.get("run_id")}',
@@ -2930,13 +2935,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         # negative model deltas used to produce hundreds of visually unchanged
         # frames while still advancing backend viewport state. Preserve small
         # positive reverse recovery, but normalize every forward request here.
-        if type(delta) is int and delta < 0:
+        if type(delta) is int and delta < 0 and not payload.get('grid_cell'):
             delta = -1800
         payload = {
             'action': action,
             'run_id': payload.get('run_id'),
             'page_type': payload.get('page_type'),
             'wheel_delta': delta,
+            **({'grid_cell': payload['grid_cell']} if payload.get('grid_cell') else {}),
             'reason': reason,
         }
     elif action == 'waiting':
@@ -2954,9 +2960,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     # Carry the latest capture geometry into the shared action context. This
     # prevents absolute-point execution from reaching the Windows runner without
     # its window_rect, while keeping capture freshness owned by the runner.
-    if action == 'coordinate_click':
+    coordinate_movement = action == 'coordinate_click' or (action == 'scroll_store' and bool(payload.get('grid_cell')))
+    rail_scroll = action == 'scroll_store' and _is_shop_category_rail_cell(payload.get('grid_cell'))
+    if coordinate_movement:
         capture = _load_desktop_capture(paths)
-    if action == 'coordinate_click':
+    if coordinate_movement:
         # Derive from the bound screenshot first. Capture-provided grid fields
         # are only metadata mirrors and must not override the same-frame owner.
         latest_path = _latest_capture_grid_path(paths)
@@ -3269,18 +3277,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'run_id': run_id,
             'terminal': False,
             'executed': False,
-            'required_action': 'coordinate_click',
+            'required_actions': ['coordinate_click', 'scroll_store'],
             'required_next_category': required_next_category,
             'rejected_grid_cell': entry_cell,
             'forbidden_base_grid_cells': sorted(failed_cells_for_required),
             'reason': 'this base rail cell and all of its quarter variants already failed to verify the required category',
-            'recovery_hint': (
-                f'Do not click base cell {entry_cell} or any {entry_cell}:1/:2/:3/:4 variant again. '
-                f'Re-read the newest grid and choose a DIFFERENT base RxxCyy cell whose center is inside the visible rail icon for '
-                f'{TARGET_CATEGORY_LABEL_BY_KEY.get(required_next_category, required_next_category)}. '
-                f'Visual identity: {TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(required_next_category, "use the target icon semantics")}. '
-                'The required category is unchanged and the run remains active; backend refusal is not permission to abort.'
-            ),
+            'recovery_hint': '该格及其子格已排除，勿原位重试；目标不在画面内时先滚动左侧栏。',
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 capture_now, state=state,
                 last_action='next_category_same_point_retry_exhausted',
@@ -3298,17 +3300,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'run_id': run_id,
             'terminal': False,
             'executed': False,
-            'required_action': 'coordinate_click',
+            'required_actions': ['coordinate_click', 'scroll_store'],
             'required_next_category': required_next_category,
             'disproved_grid_cells': sorted(failed_cells_for_required),
-            'reason': 'only one rail candidate has been disproved; a distinct visible candidate remains the required recovery strategy',
-            'recovery_hint': (
-                f'Do not abort and do not reuse {", ".join(sorted(failed_cells_for_required))}. '
-                f'Re-read the newest grid and click a DIFFERENT base cell containing the '
-                f'{TARGET_CATEGORY_LABEL_BY_KEY.get(required_next_category, required_next_category)} rail icon. '
-                f'Visual identity: {TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(required_next_category, "use the target icon semantics")}. '
-                'A backend rejection is nonterminal; continue with this alternative strategy.'
-            ),
+            'reason': 'category navigation recovery remains available',
+            'recovery_hint': '先在左侧栏内滚动寻找目标图标，再点击；一次未命中不能结束扫描。',
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 capture_now, state=state,
                 last_action='next_category_alternative_required_before_abort',
@@ -3318,7 +3314,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
         write_runner_status(paths['status'], result)
         return result
-    if required_next_category and not direct_next_category_click and action != 'abort_scan':
+    if required_next_category and not direct_next_category_click and not rail_scroll and action != 'abort_scan':
         capture_now = _load_current_page_fact(paths)
         result = {
             'ok': False,
@@ -3326,14 +3322,10 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
             'run_id': run_id,
             'terminal': False,
             'executed': False,
-            'required_action': 'coordinate_click',
+            'required_actions': ['coordinate_click', 'scroll_store'],
             'required_next_category': required_next_category,
             'reason': 'a completed category must transition directly to the next canonical shop rail',
-            'recovery_hint': (
-                f'Reclassify the newest frame and immediately use coordinate_click on the visible rail icon for '
-                f'{TARGET_CATEGORY_LABEL_BY_KEY.get(required_next_category, required_next_category)}. '
-                'Do not scroll, open a product, wait, or inspect an unrelated section before acquiring that rail.'
-            ),
+            'recovery_hint': '先取得下一栏目；允许在左侧栏内滚动寻找入口，禁止滚动商品区或打开其他商品。',
             '_openclaw_tool_result_bridge': bridge_for_capture(
                 capture_now, state=state,
                 last_action='next_category_acquisition_required',
@@ -3729,7 +3721,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _note_family_navigation_frame(state, capture)
         _save_scan_state(paths, state)
     if proc.returncode == 0 and action == 'scroll_store':
-        _mark_successful_category_scroll(state, source_category, payload['wheel_delta'])
+        if rail_scroll:
+            # Navigation moved, but the product viewport and category owner did not.
+            state.pop('failed_next_category_clicks', None)
+            state.pop('failed_next_category_click', None)
+        else:
+            _mark_successful_category_scroll(state, source_category, payload['wheel_delta'])
         _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         required_category = _category_key(str(state.get('required_next_category') or ''))
@@ -3769,7 +3766,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'run_id': run_id,
                 'terminal': False,
                 'executed': True,
-                'required_action': 'coordinate_click',
+                'required_actions': ['coordinate_click', 'scroll_store'],
                 'required_next_category': expected_category,
                 'disproved_grid_cell': entry_cell,
                 'forbidden_base_grid_cells': sorted({
@@ -3784,13 +3781,9 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 'observed_central_titles': observed_central_titles,
                 'reason': 'the rail click executed but the returned frame does not verify the required central category heading',
                 'recovery_hint': (
-                    f'The required category remains {TARGET_CATEGORY_LABEL_BY_KEY.get(expected_category, expected_category)}. '
-                    f'The clicked base cell {entry_cell} is now disproved and every quarter of that cell is also invalid. '
-                    f'Re-read the returned grid and choose a DIFFERENT base cell. Visual identity: '
-                    f'{TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(expected_category, "use the target icon semantics")}. '
-                    + ('If the dynamic 活动优惠 rail is absent and the image proves another central title, use category_unavailable; never bind that other category to 活动优惠. '
-                       if expected_category == 'activity_offer' else '')
-                    + 'Do not scroll, open products, wait, or treat this nonterminal rejection as permission to abort.'
+                    '中央标题未匹配；该格及子格已排除。'
+                    f'目标图标语义：{TARGET_CATEGORY_RAIL_SEMANTIC_HINT.get(expected_category, "按图标语义辨认")}。'
+                    + ('活动优惠图标确实不存在时提交 category_unavailable。' if expected_category == 'activity_offer' else '')
                 ),
                 '_openclaw_tool_result_bridge': bridge_for_capture(
                     capture, state=state, last_action='next_category_acquisition_unverified',

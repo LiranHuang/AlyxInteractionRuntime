@@ -4656,7 +4656,9 @@ def build_store_page_action(
         decision_screen_matches(decision, metadata, blockers)
         current_page_type = _page_type_value(metadata)
         relative_point = decision_relative_point(decision, metadata) or candidate_relative_point({"relative_center": decision.get("scroll_origin")})
-        if not relative_point:
+        if not relative_point and decision.get('grid_cell'):
+            blockers.append('scroll_store grid_cell is absent from the current grid')
+        elif not relative_point:
             size = image_size(str(metadata.get("image_path") or ""))
             relative_point = [round(size[0] * 0.55), round(size[1] * 0.55)] if size else None
         wheel_delta = normalized_scroll_delta(decision, metadata)

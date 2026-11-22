@@ -81,10 +81,10 @@ def prepare_command(
         payment_scroll=action == "scroll_store" and payload.get("page_type") == "payment_page",
     )
     capture = load_current_capture(paths)
-    if action == "coordinate_click":
+    if action == "coordinate_click" or (action == 'scroll_store' and decision.get('grid_cell')):
         grid_path = current_capture_grid_path(paths, capture)
         if grid_path is None or not grid_path.is_file():
-            raise ValueError("coordinate_click requires the current capture grid")
+            raise ValueError(f"{action} requires the current capture grid")
         capture["grid_json"] = str(grid_path)
     if action in COMMON_ACTIONS:
         normalized = normalize_action(action, decision, capture=capture)

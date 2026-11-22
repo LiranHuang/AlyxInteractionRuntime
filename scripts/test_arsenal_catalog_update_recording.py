@@ -7047,6 +7047,38 @@ def test_category_completion_requires_direct_next_rail_click(tmp_path: Path) -> 
     assert blocked['required_next_category'] == 'tank'
 
 
+def test_pending_category_allows_rail_scroll_without_advancing_product_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    paths = runner.artifact_paths('find-hidden-container')
+    state = _verified_category_state('', completed_categories=['activity_offer', 'hot', 'discount', 'tank'],
+        required_next_category='container', failed_next_category_clicks=[{'source_category': 'container', 'grid_cell': 'R08C02'}])
+    runner._save_scan_state(paths, state)
+    _prime_current_grid(paths)
+    capture = _post_action_capture(paths)
+    commands = []
+    def execute(_paths, command, **kwargs):
+        commands.append(command)
+        return {'process': SimpleNamespace(returncode=0, stdout='', stderr=''),
+                'action_result': {'executed': True}, 'capture': capture,
+                'timings': {'windows_store_action_ms': 1, 'post_action_capture_ms': 1, 'grid_build_ms': 1, 'total_ms': 3}}
+    with (patch.object(runner, '_execute_desktop_step', side_effect=execute),
+          patch.object(runner, '_save_catalog_capture'), patch.object(runner, '_append_command_history'),
+          patch.object(runner, 'write_runner_status')):
+        result = runner.run_catalog_action('scroll_store', {
+            'run_id': 'find-hidden-container', 'page_type': 'shop_page', 'grid_cell': 'R08C02',
+            'wheel_delta': -240, 'reason': '集装箱图标不在画面内，在左侧栏目栏滚动寻找',
+        })
+    assert result['ok'] is True
+    assert commands[0]['agent_decision']['grid_cell'] == 'R08C02'
+    assert commands[0]['agent_decision']['wheel_delta'] == -240
+    saved = runner._load_scan_state(paths)
+    assert saved['required_next_category'] == 'container'
+    assert saved.get('current_category', '') == ''
+    assert saved.get('category_scroll_counts', {}) == state.get('category_scroll_counts', {})
+    assert not saved.get('failed_next_category_clicks')
+    assert 'scroll_store.grid_cell' in runner._bridge_tool_guidance(runner._scan_progress_payload(saved))
+
+
 def test_required_next_rail_is_not_cleared_without_matching_central_heading(tmp_path: Path) -> None:
     paths = runner.artifact_paths('verify-next-rail-heading')
     state = _verified_category_state(
@@ -7100,9 +7132,8 @@ def test_required_next_rail_is_not_cleared_without_matching_central_heading(tmp_
     assert rejected['executed'] is False
     assert rejected['rejected_grid_cell'] == 'R05C02'
     assert rejected['forbidden_base_grid_cells'] == ['R05C02']
-    assert 'DIFFERENT base RxxCyy cell' in rejected['recovery_hint']
-    assert 'R05C02:1/:2/:3/:4' in rejected['recovery_hint']
-    assert 'or quarter' not in rejected['recovery_hint']
+    assert rejected['required_actions'] == ['coordinate_click', 'scroll_store']
+    assert '左侧栏' in rejected['recovery_hint']
 
     with (
         patch.object(runner, '_load_current_page_fact', return_value=capture),

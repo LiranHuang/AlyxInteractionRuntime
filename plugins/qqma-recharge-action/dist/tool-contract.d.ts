@@ -32,6 +32,7 @@ export declare const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS: Type.TObject<{
     action: Type.TLiteral<"scroll_store">;
     page_type: Type.TLiteral<"shop_page">;
     wheel_delta: Type.TUnion<[Type.TInteger, Type.TInteger]>;
+    grid_cell: Type.TOptional<Type.TString>;
     reason: Type.TString;
 }>;
 export declare const ACTION_PARAMETERS: Type.TObject<{

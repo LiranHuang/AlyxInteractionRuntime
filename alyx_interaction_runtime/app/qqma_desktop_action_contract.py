@@ -20,7 +20,7 @@ PUBLIC_PAGE_TYPES = (
 )
 PUBLIC_ACTION_FIELDS = {
     'coordinate_click': frozenset({'page_type', 'grid_cell', 'reason'}),
-    'scroll_store': frozenset({'page_type', 'wheel_delta', 'reason'}),
+    'scroll_store': frozenset({'page_type', 'wheel_delta', 'grid_cell', 'reason'}),
     'waiting': frozenset({'page_type', 'reason'}),
     'logout_account': frozenset({'page_type', 'reason'}),
 }
@@ -48,6 +48,10 @@ def validate_public_action(action: str, payload: Mapping[str, Any], *, payment_s
     if action == 'coordinate_click' and not re.fullmatch(r'R\d{1,2}C\d{1,2}(?::[1-4])?', str(out.get('grid_cell') or ''), re.I):
         raise ValueError('coordinate_click requires same-frame grid_cell RxxCyy with optional quadrant :1..4')
     if action == 'scroll_store':
+        if 'grid_cell' in out and not re.fullmatch(r'R\d{1,2}C\d{1,2}(?::[1-4])?', str(out['grid_cell']), re.I):
+            raise ValueError('scroll_store grid_cell must select a same-frame cell with optional quadrant :1..4')
+        if payment_scroll and out['page_type'] == 'payment_page' and 'grid_cell' in out:
+            raise ValueError('payment scroll uses the canonical authorization-page origin')
         is_payment = payment_scroll and out['page_type'] == 'payment_page'
         limit = 480 if is_payment else 1800
         delta = out.get('wheel_delta')
@@ -117,6 +121,11 @@ def normalize_action(action: str, payload: Mapping[str, Any] | None = None, *, c
         # submit this field; the execution adapter binds geometry when available.
         out["fresh_capture"] = True
     elif name == "scroll_store":
+        if out.get('grid_cell'):
+            bound_grid = _text(context.get('grid_json'))
+            if not bound_grid:
+                raise ValueError('coordinate scroll requires the current capture grid')
+            out['grid_json'] = bound_grid
         try:
             delta = int(out.get("wheel_delta", -1800))
         except (TypeError, ValueError):

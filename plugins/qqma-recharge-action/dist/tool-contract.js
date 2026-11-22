@@ -59,9 +59,13 @@ const ARSENAL_SHOP_SCROLL_DELTA = Type.Union([
     Type.Integer({ minimum: -1800, maximum: -1 }),
     Type.Integer({ minimum: 1, maximum: 1800 }),
 ], {
-    description: "Bounded non-zero shop scroll. Use -1800 for normal forward catalog scanning. Do not use tiny negative forward steps to reveal a clipped price; one full forward step prevents no-progress loops. Use a small positive reverse scroll only to recover the current clipped title/card association; the model owns direction from the newest frame.",
+    description: "Nonzero shop scroll: negative moves down, positive up, bounded to ±1800. Use -1800 for normal product scanning; use smaller steps on the category rail or to recover clipped content.",
 });
-export const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: ARSENAL_SHOP_SCROLL_DELTA, reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
+export const ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS = Type.Object({
+    action: Type.Literal("scroll_store"), page_type: Type.Literal("shop_page"), wheel_delta: ARSENAL_SHOP_SCROLL_DELTA,
+    grid_cell: Type.Optional(Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: "Optional scroll origin on the newest grid; same cell/quarter mapping as coordinate_click. Omit to scroll the product area. If a category icon is off-screen, select a point inside the left category rail and scroll it until the icon is visible; do not guess an icon or scroll the product area to reveal rail entries. Scrolling moves the pointer and wheel only, without a click." })),
+    reason: ARSENAL_ACTION_REASON,
+}, { additionalProperties: false });
 const PAYMENT_SCROLL_DELTA = Type.Union([
     Type.Integer({ minimum: -480, maximum: -1 }),
     Type.Integer({ minimum: 1, maximum: 480 }),
@@ -83,7 +87,7 @@ const PRODUCT_CONTENTS = Type.Optional(Type.Array(Type.String(), {
     description: "Record contents item by item from the current product/member detail: include every readable reward name in its package-content area or explicit written reward list. A readable name without a displayed quantity is still a recordable item: copy the name alone, never invent a count. Keep these named items even when other rewards are unlabeled. Copy each displayed quantity exactly, checking its digits against that same item's text before submitting; do not calculate totals from partial daily rewards, round numbers or borrow quantities from adjacent items. An unlabeled icon and its count do not establish an item name: omit that item, not the whole contents list. Do not infer rewards from appearance, memory, general benefit claims, the product title or another member. A written list explicitly naming this product's rewards and quantities is evidence, not a general benefit claim. You may inspect a visible safe information control for missing labels. Use an empty array only when no reward names are readable; unknown items do not terminate the scan. Do not include discounts, remaining-count labels or delist timers.",
 }));
 const REMAINING_DELIST_TIME = Type.String({
-    description: "Required remaining time until this product/member leaves the shop, read from its current detail screenshot (for example 2天5时 or 5时). Copy the visible days/hours/minutes without rounding to whole days. If no delist countdown is visible, submit the empty string as an unknown placeholder for a later scan; never omit the field or invent a duration. Do not confuse purchase limits, reward quantities, or daily claim intervals with the delist timer. The backend anchors any visible countdown to this observation time; push products still use their fixed five-day lifetime.",
+    description: "Copy the detail's visible delist countdown (e.g. 2天5时), without rounding or inventing time. Purchase limits, reward quantities and benefit duration are not countdowns. Use an empty string when absent for ordinary products; push products require a visible countdown and use the backend's fixed 24-hour lifetime.",
 });
 const FAMILY_MEMBER_PARAMETERS = Type.Object({
     title: Type.String({ description: "Visible member title. For quantity selectors, combine the detail's shared product name with that selector's exact quantity (for example, Brennos集装箱 x3); never reuse the selected x1 title for every member." }),

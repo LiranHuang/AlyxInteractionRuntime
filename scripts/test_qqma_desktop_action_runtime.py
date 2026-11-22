@@ -108,6 +108,39 @@ def test_prepare_command_binds_only_current_grid_and_backend_routing(tmp_path: P
         )
 
 
+def test_coordinate_scroll_uses_current_grid_and_preserves_default_scroll(tmp_path: Path) -> None:
+    from scripts import steam_wotb_store_page_runner as windows
+    paths = _paths(tmp_path)
+    _, grid = _prime_capture(paths)
+    grid.write_text(json.dumps({'cells': [{'id': 'R08C02', 'center': [40, 90]}]}), encoding='utf-8')
+    command = runtime.prepare_command('scroll_store', {
+        'page_type': 'shop_page', 'grid_cell': 'R08C02', 'wheel_delta': -240,
+        'reason': 'reveal the off-screen category in the left rail',
+    }, paths, source='arsenal_catalog_action')
+    decision = command['agent_decision']
+    assert decision['wheel_delta'] == -240
+    assert decision['grid_cell'] == 'R08C02'
+    assert windows.decision_relative_point(decision) == [40, 90]
+    plain = runtime.prepare_command('scroll_store', {
+        'page_type': 'shop_page', 'wheel_delta': -1800, 'reason': 'scan products',
+    }, paths, source='arsenal_catalog_action')
+    assert 'grid_cell' not in plain['agent_decision']
+    assert 'grid_json' not in plain['agent_decision']
+    invalid = windows.build_store_page_action(
+        {'task_type': 'arsenal_catalog_update_dispatch'},
+        {'action': 'scroll_store', 'agent_decision': {**decision, 'grid_cell': 'R99C99'}},
+        {'page_type': 'shop_page', 'image_path': str(paths['task_root'] / 'store_scans/frame.png')},
+        execute=False,
+    )
+    assert 'scroll_store grid_cell is absent from the current grid' in invalid.blockers
+    assert invalid.relative_point is None
+    grid.unlink()
+    with pytest.raises(ValueError, match='current capture grid'):
+        runtime.prepare_command('scroll_store', {
+            'page_type': 'shop_page', 'grid_cell': 'R08C02', 'wheel_delta': -240, 'reason': 'rail',
+        }, paths, source='arsenal_catalog_action')
+
+
 def test_prepare_command_supports_logout_and_precise_payment_scroll(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     _prime_capture(paths)

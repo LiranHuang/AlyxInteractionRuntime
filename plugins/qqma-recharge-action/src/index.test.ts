@@ -148,6 +148,10 @@ describe("qqma recharge plugin metadata", () => {
     for (const wheel_delta of [-1800, -480, 240, 1800]) {
       expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "bounded scan" })).toBe(true);
     }
+    for (const schema of [ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS]) {
+      expect(Check(schema, { action: "scroll_store", page_type: "shop_page", grid_cell: "R08C02:1", wheel_delta: -240, reason: "reveal category rail" })).toBe(true);
+      expect(Check(schema, { action: "scroll_store", page_type: "shop_page", grid_cell: "bad", wheel_delta: -240, reason: "rail" })).toBe(false);
+    }
     for (const wheel_delta of [0, -1801, 1801, 0.5]) {
       expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta, reason: "invalid scroll" })).toBe(false);
     }
@@ -170,7 +174,8 @@ describe("qqma recharge plugin metadata", () => {
     for (const field of ["wheel_delta", "precise_scroll", "report", "terminal_status", "product_title", "family_navigation_direction"]) {
       expect(Check(normalized as never, { ...valid[0], [field]: field === "wheel_delta" ? -1800 : field === "precise_scroll" ? true : field === "report" ? {} : "foreign" })).toBe(false);
     }
-    for (const request of [valid[1], valid[2], valid[4], valid[5]]) {
+    expect(Check(normalized as never, { ...valid[2], grid_cell: 'R08C02' })).toBe(true);
+    for (const request of [valid[1], valid[3], valid[4], valid[5]]) {
       expect(Check(normalized as never, { ...request, grid_cell: "R01C01" })).toBe(false);
     }
     expect(Check(normalized as never, { ...valid[2], wheel_delta: 0 })).toBe(false);
