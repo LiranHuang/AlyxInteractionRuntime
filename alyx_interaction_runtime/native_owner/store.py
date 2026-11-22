@@ -87,6 +87,68 @@ class NativeTaskStore:
         )""")
         self.db.commit()
 
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(native_tool_invocations)')}
+            if 'executor_json' not in columns:
+                self.db.execute("ALTER TABLE native_tool_invocations ADD COLUMN executor_json TEXT NOT NULL DEFAULT '{}'")
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def recovery_candidates(self) -> list[dict[str, Any]]:
+        return [self._row(row) for row in self.db.execute(
+            "SELECT * FROM native_tasks WHERE state IN ('RUNNING','HELD_AMBIGUOUS') ORDER BY created_at_ms"
+        )]
+
+    def quarantine_idle(self, task_id: str, *, claim_epoch: int, cutoff_ms: int) -> dict[str, Any] | None:
+        """Fence the old token atomically before a timeout reaper touches processes."""
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self._get(task_id)
+            activity = self.db.execute(
+                'SELECT MAX(updated_at_ms) FROM native_tool_invocations WHERE task_id=? AND claim_epoch=?',
+                (task_id, claim_epoch),
+            ).fetchone()[0] or 0
+            if (row['claim_epoch'] != claim_epoch or row['state'] not in {'RUNNING', 'HELD_AMBIGUOUS'}
+                    or max(row['updated_at_ms'], activity) > cutoff_ms):
+                self.db.commit()
+                return None
+            if row['state'] == 'RUNNING' or not row['terminal_receipt_json']:
+                receipt = NativeTerminalReceipt(
+                    task_id=task_id, task_type=row['task_type'], business_id=row['business_id'],
+                    dispatch_id=row['dispatch_id'], claim_epoch=claim_epoch,
+                    payload_sha256=row['payload_sha256'], terminal_state='HELD_AMBIGUOUS',
+                    result={'action': 'lifecycle_hold', 'terminal': True, 'ok': False,
+                            'status': 'native_idle_timeout'},
+                    evidence={'source': 'native_idle_timeout', 'cutoff_ms': cutoff_ms},
+                ).as_dict()
+                self.db.execute(
+                    "UPDATE native_tasks SET state='HELD_AMBIGUOUS',claim_owner='',lease_expires_at_ms=NULL,"
+                    'terminal_receipt_json=? WHERE task_id=?', (canonical_json(receipt), task_id),
+                )
+            value = self.status(task_id)
+            self.db.commit()
+            return value
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def record_executor(self, invocation_id: str, identity: Mapping[str, Any]) -> None:
+        # Called before desktop effects, while the same claim is still live.
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT * FROM native_tool_invocations WHERE invocation_id=?', (invocation_id,)).fetchone()
+            task = self._get(row['task_id'])
+            self.assert_live_claim(row['task_id'], task['claim_owner'], row['claim_epoch'])
+            self.db.execute('UPDATE native_tool_invocations SET executor_json=? WHERE invocation_id=?',
+                            (canonical_json(identity), invocation_id))
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
     @staticmethod
     def _now_ms() -> int:
         return int(time.time() * 1000)

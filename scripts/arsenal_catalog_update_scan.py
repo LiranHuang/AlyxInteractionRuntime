@@ -171,7 +171,29 @@ def main() -> int:
     parser.add_argument('--token-file', type=Path, default=DEFAULT_TOKEN_FILE)
     parser.add_argument('--timeout-seconds', type=int, default=3600)
     parser.add_argument('--suppress-notifications', action='store_true')
+    parser.add_argument('--maintenance-only', action='store_true')
     args = parser.parse_args()
+    _LAUNCH_STAGE = 'native_timeout_recovery'
+    from alyx_interaction_runtime.native_owner.bridge import NativeBridge
+    from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    store = NativeTaskStore.open(str(native_owner_db_path()))
+    try:
+        recovery = NativeBridge(store).recover_idle()
+    finally:
+        store.db.close()
+    if args.maintenance_only:
+        from datetime import datetime, timezone
+        receipt = {'checked_at': datetime.now(timezone.utc).isoformat(), **recovery}
+        receipt_path = Path(os.environ['ALYX_ARTIFACT_ROOT']) / 'native_owner_maintenance.json'
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = receipt_path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(receipt, ensure_ascii=True), encoding='utf-8')
+        temporary.replace(receipt_path)
+        print(json.dumps(recovery, ensure_ascii=True))
+        return 2 if recovery['errors'] else 0
+    if recovery['errors']:
+        raise RuntimeError('native_timeout_recovery_incomplete')
     _LAUNCH_STAGE = 'credentials'
     run_id = args.run_id or f'{runner.utc_run_id()}-{uuid.uuid4().hex}'
     session_id = f'arsenal-{uuid.uuid4()}'

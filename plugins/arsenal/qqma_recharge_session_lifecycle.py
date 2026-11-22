@@ -1003,6 +1003,38 @@ def _archive_receipt(result: dict[str, Any], record: dict[str, Any] | None = Non
     return {}
 
 
+def reconcile_native_timeout_release(task_id: str, claim_epoch: int) -> dict[str, Any]:
+    """Free resources after native timeout; never assert purchase or logout success."""
+    from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+    store = NativeTaskStore.open_readonly(str(native_owner_db_path()))
+    try:
+        receipt = store.get_operator_release(task_id, claim_epoch)
+        task = store.status(task_id)
+    finally:
+        store.db.close()
+    if (not receipt or receipt.get('reason') != 'native_idle_timeout' or not task
+            or task['task_type'] != 'qqma_recharge_dispatch' or task['claim_epoch'] != claim_epoch
+            or task['state'] != 'HELD_AMBIGUOUS'):
+        raise RuntimeError('native_timeout_release_receipt_mismatch')
+    evidence = json.loads(receipt['quiescence_evidence'])
+    if evidence.get('source') != 'windows_native_timeout_reaper' or evidence.get('quiescent') is not True:
+        raise RuntimeError('native_timeout_quiescence_missing')
+    with qqma_desktop_lane.locked(), _lock():
+        record = _read()
+        if not record or record.get('task_id') != task_id:
+            return {'matching_lease': False}
+        if task['business_id'] != record.get('order_id'):
+            raise RuntimeError('native_timeout_order_mismatch')
+        if record.get('state') not in _REUSABLE_STATES:
+            record.update(state='ABANDONED', last_error='native_idle_timeout', cleanup={
+                'confirmed_by': 'native_idle_timeout', 'claim_epoch': claim_epoch,
+                'native_release_receipt': receipt, 'at': _now(),
+            })
+            _write(record)
+        return {'matching_lease': True, 'state': record['state']}
+
+
 def sweep_once() -> dict[str, Any]:
     """Reconcile only an already-bound record; never discover legacy sessions."""
     with _execution_lock(blocking=False) as owner:

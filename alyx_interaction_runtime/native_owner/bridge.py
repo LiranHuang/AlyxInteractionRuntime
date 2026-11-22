@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import secrets
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -30,6 +31,7 @@ _HANDLERS = {
     "qqma_recharge_dispatch": run_recharge_native_action,
 }
 DEFAULT_NATIVE_BRIDGE_LEASE_MS = 3_600_000
+NATIVE_IDLE_TIMEOUT_MS = 15 * 60 * 1000
 
 
 def _configure_utf8_stdio() -> None:
@@ -109,7 +111,57 @@ class NativeBridge:
             raise NativeTaskConflict("native_bridge_token_required")
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
+    def recover_idle(self, *, now_ms: int | None = None) -> dict[str, Any]:
+        """One recovery owner for both the Windows timer and task admission."""
+        from .processes import recovery_guard
+        database = str(self.store.db.execute('PRAGMA database_list').fetchone()[2])
+        with recovery_guard(database):
+            return self._recover_idle(now_ms=now_ms)
+
+    def _recover_idle(self, *, now_ms: int | None = None) -> dict[str, Any]:
+        from .processes import quiesce
+        from plugins.arsenal import qqma_recharge_session_lifecycle
+        now = self.store._now_ms() if now_ms is None else int(now_ms)
+        result: dict[str, Any] = {'released': [], 'errors': []}
+        for candidate in self.store.recovery_candidates():
+            task_id, epoch = candidate['task_id'], candidate['claim_epoch']
+            try:
+                release = self.store.get_operator_release(task_id, epoch)
+                if release and release.get('reason') != 'native_idle_timeout':
+                    continue
+                if not release:
+                    task = self.store.quarantine_idle(task_id, claim_epoch=epoch,
+                                                      cutoff_ms=now - NATIVE_IDLE_TIMEOUT_MS)
+                    if task is None:
+                        continue
+                    invocations = self.store.tool_invocations(task_id, epoch)
+                    evidence = quiesce(task, invocations)
+                    payload = task.get('payload') or {}
+                    operator = str(payload.get('operator_user_id') or '534612161')
+                    if task['task_type'] == 'arsenal_catalog_update_dispatch':
+                        record = arsenal_session_lifecycle.load_record(task['business_id'])
+                        operator = str(record.get('operator_user_id') or operator)
+                    self.operator_release(task_id, expected_claim_epoch=epoch, operator=operator,
+                                          reason='native_idle_timeout', quiescence_evidence=canonical_json(evidence))
+                    release = self.store.get_operator_release(task_id, epoch)
+                    result['released'].append(task_id)
+                if candidate['task_type'] == 'arsenal_catalog_update_dispatch':
+                    record = arsenal_session_lifecycle.load_record(candidate['business_id'])
+                    if record and not (record.get('lease') or {}).get('released_at'):
+                        arsenal_session_lifecycle.reconcile_native_operator_release(
+                            candidate['business_id'], operator_user_id=release['operator'],
+                            expected_lifecycle_epoch=int(record['lifecycle_epoch']),
+                            expected_claim_epoch=epoch, reason='native_idle_timeout')
+                else:
+                    qqma_recharge_session_lifecycle.reconcile_native_timeout_release(task_id, epoch)
+            except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                result['errors'].append({'task_id': task_id, 'error': type(exc).__name__ + ':' + str(exc)})
+        return result
+
     def open(self, task_id: str, task: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        import os
+        if os.name == 'nt' and self.recover_idle()['errors']:
+            raise NativeTaskConflict('native_timeout_recovery_incomplete')
         normalized_task_id = str(task_id).strip()
         if task is not None:
             if not isinstance(task, Mapping):

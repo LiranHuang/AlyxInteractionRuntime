@@ -27,6 +27,8 @@ class DurableToolInvoker:
             return dict(record["result"] or {})
         if not record.get("_new"):
             raise RuntimeError("tool_invocation_outcome_unknown")
+        from plugins.arsenal.arsenal_session_lifecycle import bootstrap_process_identity
+        self.store.record_executor(record['invocation_id'], bootstrap_process_identity())
         try:
             result = execute()
         except Exception as exc:

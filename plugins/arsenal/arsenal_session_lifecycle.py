@@ -2022,6 +2022,15 @@ def reconcile_native_operator_release(
                 if isinstance(item, dict) and item.get('state') in {'STARTED', 'UNKNOWN'}
             }
         )
+        try:
+            quiescence = json.loads(receipt.get('quiescence_evidence') or '{}') if isinstance(receipt, dict) else {}
+        except (ValueError, TypeError):
+            quiescence = {}
+        timeout_recovery = (
+            explanation == 'native_idle_timeout' and isinstance(receipt, dict)
+            and isinstance(quiescence, dict) and quiescence.get('source') == 'windows_native_timeout_reaper'
+            and quiescence.get('quiescent') is True
+        )
         if (not isinstance(prior, dict) or receipt.get('task_id') != task_id
                 or receipt.get('claim_epoch') != expected_claim_epoch
                 or receipt.get('operator') != operator or receipt.get('reason') != explanation
@@ -2038,7 +2047,7 @@ def reconcile_native_operator_release(
                 or prior_terminal.get('terminal_state') != 'HELD_AMBIGUOUS'
                 or not isinstance(terminal_result, dict)
                 or terminal_result.get('terminal') is not True
-                or not (operator_hold or incomplete_abort)
+                or not (operator_hold or incomplete_abort or timeout_recovery)
                 or not isinstance(receipt.get('released_at_ms'), int)
                 or not isinstance(receipt.get('prior_invocations'), list)):
             raise LifecycleInvariantError('native_operator_reconciliation_receipt_mismatch')
