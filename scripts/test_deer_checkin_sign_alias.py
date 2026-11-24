@@ -254,6 +254,10 @@ def test_month_full_attendance_does_not_grant_before_month_end(tmp_path):
 
 
 def test_calendar_renders_image(tmp_path):
+    font = deer_checkin._font(24)
+    expected_font = deer_checkin.SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
+    assert Path(font.path).resolve() == expected_font.resolve()
+
     original_image_dir = deer_checkin.IMAGE_DIR
     try:
         deer_checkin.IMAGE_DIR = tmp_path

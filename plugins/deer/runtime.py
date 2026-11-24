@@ -596,8 +596,13 @@ def _system_font_candidates(filename: str) -> list[Path]:
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    bundled_cjk = SERVICE_ROOT / 'assets' / 'farm' / 'fonts' / 'NotoSansCJK-Regular.ttc'
     candidates = [
         ASSET_DIR / ('font-bold.ttf' if bold else 'font.ttf'),
+        # AIR already ships this font for the farm renderer. Reuse the same
+        # tracked asset so Deer rendering does not depend on host/container
+        # system fonts or a deer-specific asset directory being present.
+        bundled_cjk,
         # The renderer runs natively on Windows in production and from WSL in
         # development; both must resolve the same CJK font rather than falling
         # through to DejaVu/tofu glyphs.
