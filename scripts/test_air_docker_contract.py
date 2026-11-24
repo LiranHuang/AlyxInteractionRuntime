@@ -76,6 +76,7 @@ def test_container_persists_instance_state_and_logs() -> None:
     air = compose["services"]["air"]
     mounts = air["volumes"]
     expected = {
+        "${ALYX_WINDOWS_FONT_ROOT_HOST:-C:/Windows/Fonts}:/mnt/c/Windows/Fonts:ro",
         "${ALYX_RUNTIME_ROOT_HOST:?set ALYX_RUNTIME_ROOT_HOST}:/opt/alyx/runtime:ro",
         "${ALYX_OPENCLAW_CONFIG_ROOT_HOST:?set ALYX_OPENCLAW_CONFIG_ROOT_HOST}:/opt/alyx/openclaw:ro",
         "${ALYX_STATE_ROOT_HOST:?set ALYX_STATE_ROOT_HOST}:/var/lib/alyx/state",
