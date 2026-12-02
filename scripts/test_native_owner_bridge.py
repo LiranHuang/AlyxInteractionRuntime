@@ -655,10 +655,21 @@ def test_recharge_initialize_starts_native_runner_once_and_returns_grid(tmp_path
     monkeypatch.setattr(qqma_recharge_runner_launcher, 'start_autonomous_login_runner', lambda *a, **k: calls.append(1) or {'started': True, 'pid': 42})
     monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_screenshot_source_fact', lambda _: {'visual_grid': {'rows': 8, 'cols': 12}})
     monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_source_facts', lambda _: [{'path': str(tmp_path / 'grid.png'), 'mimeType': 'image/png'}])
-    args = {'action': 'initialize', 'reason': 'start', '_native_task_id': task,
-            '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'operator-a'}
-    first = desktop_module.run_recharge_native_action(args)
-    second = desktop_module.run_recharge_native_action(args)
+    store = NativeTaskStore(sqlite3.connect(':memory:'))
+    store.enqueue(NativeTaskSpec(task, 'qqma_recharge_dispatch', 'order-a', 'dispatch-a', {
+        'task_type': 'qqma_recharge_dispatch', 'task_id': task, 'source_order_id': 'order-a',
+        'operator_user_id': 'operator-a', 'native_initialize': True, 'content': 'initialize first',
+    }))
+    bridge = NativeBridge(store)
+    opened = bridge.open(task)
+    early = bridge.action(opened['token'], 'early-wait', {
+        'action': 'waiting', 'page_type': 'loading_page', 'reason': 'no first frame yet',
+    })
+    assert early['required_action'] == 'initialize' and early['executed'] is False
+    assert not store.unresolved_tool_invocations(task, opened['claim_epoch'])
+    args = {'action': 'initialize', 'reason': 'start Windows runner'}
+    first = bridge.action(opened['token'], 'initialize-first', args)
+    second = bridge.action(opened['token'], 'initialize-again', args)
     assert first['status'] == second['status'] == 'initialized'
     assert len(calls) == 1
     assert first['_openclaw_tool_result_bridge']['images'][0]['path'].endswith('grid.png')
@@ -673,10 +684,11 @@ def test_recharge_native_bootstrap_without_facts_requires_initialize(tmp_path, m
     with pytest.raises(ValueError, match='source_facts_required'):
         validate_payload_identity({**payload, 'native_initialize': False}, 'qqma_recharge_dispatch', 'qqma-recharge-order-a', 'order-a')
     monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'event': tmp_path / 'event.json'})
-    with pytest.raises(RuntimeError, match='initialize_required'):
-        desktop_module.run_recharge_native_action({'action': 'waiting', '_native_task_id': 'qqma-recharge-order-a',
-            '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'op',
-            '_native_initialize_required': True})
+    result = desktop_module.run_recharge_native_action({'action': 'waiting', '_native_task_id': 'qqma-recharge-order-a',
+        '_native_business_id': 'order-a', '_native_order_id': 'order-a', '_native_operator_id': 'op',
+        '_native_initialize_required': True})
+    assert result['required_action'] == 'initialize'
+    assert result['executed'] is False and result['terminal'] is False
 
 
 def test_recharge_terminal_exposes_action_identity_for_native_fence(monkeypatch):

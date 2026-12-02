@@ -3312,7 +3312,8 @@ def test_confirm_payment_user_notice_only_reports_processing():
             assert 'fixed_recharge_session_lane_busy' not in notice, notice
 
 
-def test_credentials_queue_reply_counts_orders_ahead_and_wait_time():
+def test_credentials_queue_reply_counts_orders_ahead_and_wait_time(monkeypatch):
+    monkeypatch.setattr(arsenal_orders, 'get_wallet', lambda _uid: {'available': 0})
     with tempfile.TemporaryDirectory() as d:
         reset_paths(Path(d))
         first = arsenal_orders.create_order('first-user', 'FirstUser', 'wotb_gold_8500', 0)
@@ -5422,10 +5423,10 @@ def test_auto_confirmed_order_reports_busy_lane_as_queued():
 
 
 def test_auto_confirmed_native_session_uses_receipt_or_pending_not_false_failure():
-    for session, expected in [
-        ({'submitted': True, 'run_id': 'air-accepted'}, '代充任务已拉起，正在等待执行'),
-        ({'submitted': False, 'pending': True}, '代充任务正在提交'),
-        ({'submitted': False, 'reason': 'submission_outcome_unknown'}, '代充提交状态待核对'),
+    for session in [
+        {'submitted': True, 'run_id': 'air-accepted'},
+        {'submitted': False, 'pending': True},
+        {'submitted': False, 'reason': 'submission_outcome_unknown'},
     ]:
         calls: dict = {}
         with tempfile.TemporaryDirectory() as d:
@@ -5442,11 +5443,13 @@ def test_auto_confirmed_native_session_uses_receipt_or_pending_not_false_failure
                 arsenal_orders.set_session('10001', {'step': 'payment', 'order_id': order['order_id']})
                 assert_handled(route('1', dry_run=False), '请发送登录邮箱和登录密码')
                 result = route('leon@example.com\nsecret-password', dry_run=False)
-                assert_handled(result, expected)
+                assert_handled(result, '当前排队订单：0单')
+                assert '预计用时：约10分钟' in result['reply']
+                assert '已拉起' not in result['reply']
                 assert 'unknown_dispatch_failure' not in calls['private'][0][1]
                 assert '启动失败' not in calls['private'][0][1]
                 if session.get('submitted'):
-                    assert '【铁血军火库订单已拉起】' in calls['private'][0][1]
+                    assert '【铁血军火库订单已拉起】' not in calls['private'][0][1]
                     assert '代充任务已提交，等待 runner 初始化' in calls['private'][0][1]
 
 

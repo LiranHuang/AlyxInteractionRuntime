@@ -130,8 +130,12 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
         marker = qqma_recharge_runner.artifact_paths(task_id)['event'].with_name(f'{task_id}_native_bootstrap.json')
         try:
             state = json.loads(marker.read_text(encoding='utf-8'))
-        except Exception as exc:
-            raise RuntimeError('recharge_native_initialize_required') from exc
+        except FileNotFoundError:
+            return {'ok': False, 'action': action, 'executed': False, 'terminal': False,
+                    'status': 'recharge_native_initialize_required', 'required_action': 'initialize',
+                    'reason': 'Windows runner has not started; call initialize to obtain the first grid.'}
+        except (OSError, ValueError) as exc:
+            raise RuntimeError('recharge_native_bootstrap_state_invalid') from exc
         if state.get('task_id') != task_id or state.get('order_id') != order_id or state.get('state') != 'started':
             raise RuntimeError('recharge_native_initialize_required')
     if action == 'initialize':

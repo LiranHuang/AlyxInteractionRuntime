@@ -1704,8 +1704,8 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 )
                 action_name = 'arsenal_credentials_submitted_auto_confirmed'
             elif submitted:
-                master_notice = _notify_master_launch(
-                    launched, dispatch_text, dry_run=bool(ctx.get('dry_run')),
+                master_notice = _notify_master(
+                    launched, dry_run=bool(ctx.get('dry_run')),
                     status_text='代充任务已提交，等待 runner 初始化。',
                 )
                 action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
@@ -1724,13 +1724,7 @@ def _handle_session(text: str, ctx: dict[str, Any], user_id: str, session: dict[
                 action_name = 'arsenal_credentials_submitted_auto_confirmed_pending_dispatch'
             return {
                 'handled': True,
-                'reply': (
-                    _credentials_received_queue_reply(confirmed)
-                    if started else '登录信息已收到，代充任务已拉起，正在等待执行喵。' if submitted
-                    else '登录信息已收到，代充任务正在提交，请稍候喵。' if submitting
-                    else '登录信息已收到，代充提交状态待核对喵。' if uncertain
-                    else _credentials_received_queue_reply(confirmed)
-                ),
+                'reply': _credentials_received_queue_reply(confirmed),
                 'action': action_name,
                 'order': confirmed,
                 'auto_dispatch': auto,

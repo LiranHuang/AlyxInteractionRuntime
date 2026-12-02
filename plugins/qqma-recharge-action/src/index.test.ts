@@ -133,6 +133,10 @@ describe("qqma recharge plugin metadata", () => {
   });
 
   it("accepts only canonical movement/abort shapes and rejects legacy public fields", () => {
+    for (const schema of [ACTION_PARAMETERS, ARSENAL_CATALOG_ACTION_PARAMETERS]) {
+      expect(Check(schema, { action: 'initialize', reason: 'start native Windows runner' })).toBe(true);
+      expect(Check(schema, { action: 'initialize', page_type: 'loading_page', reason: 'no screenshot exists yet' })).toBe(false);
+    }
     expect(Check(ACTION_PARAMETERS, { action: "waiting", page_type: "shop_page", reason: "observe category" })).toBe(true);
     expect(Check(ACTION_PARAMETERS, { action: "coordinate_click", page_type: "shop_page", grid_cell: "R02C03", reason: "shop category" })).toBe(true);
     expect(Check(ACTION_PARAMETERS, { action: "scroll_store", page_type: "shop_page", wheel_delta: -1800, reason: "scan shop" })).toBe(true);

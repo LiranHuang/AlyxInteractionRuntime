@@ -44,15 +44,15 @@ const ARSENAL_PAGE_TYPE_PARAMETER = Type.Union([
   description: "QQMA actual page class classified from current_grid_source: garage_page/lobby_page/login_page, shop_page, product_detail_page, task_popup/news_popup/product_popup, push_product_page, payment_page, or loading_page. waiting_for_judgment is a backend-only initial placeholder and must not be sent.",
 });
 const ARSENAL_ACTION_REASON = Type.String({ minLength: 1, description: "Concise current-frame evidence for this action." });
-const ARSENAL_CATALOG_INITIALIZE_PARAMETERS = Type.Object({
+const NATIVE_INITIALIZE_PARAMETERS = Type.Object({
   action: Type.Literal("initialize"),
   reason: Type.String({
     minLength: 1,
-    description: "首个且仅首个军火库动作。此时还没有可供判断的游戏截图；调用后由 Windows 登录并返回第一张当前帧。waiting 不能代替 initialize。",
+    description: "原生任务的首个动作：启动 Windows runner 并返回首帧；此时没有截图，waiting 不能代替 initialize。",
   }),
 }, {
   additionalProperties: false,
-  description: "军火库扫描的强制首动作。不得携带 page_type、grid_cell 或任何截图判断字段。",
+  description: "原生初始化仅需 action 和 reason，不携带页面或坐标字段。",
 });
 const ARSENAL_GRID_CELL_DESCRIPTION = "Choose a same-frame grid_cell from the newest grid_cell_selection image. The dark gutters outside the screenshot are coordinate guides, not UI. Row headers R01... run down the side; column headers C01... run across the top. First locate a point INSIDE the visible control, trace its enclosing horizontal and vertical grid boundaries to those headers, then combine the row and column (R03 + C02 => R03C02). Do NOT count the gutters as cells or choose the nearest header. A control just above a horizontal line belongs to the row ABOVE that line. Bare RxxCyy clicks the CENTER OF THE WHOLE CELL, not the control center. Optional :1/:2/:3/:4 clicks the center of its top-left/top-right/bottom-left/bottom-right quarter. Choose the cell or quarter whose actual click point lies inside the control; use a quarter for an edge/corner control when the whole-cell center misses it. The backend maps cells to the original screenshot coordinates; never add gutter offsets or submit image pixel coordinates. These rules apply to all controls and page types. Re-read the current frame; never memorize a close-button cell. An unchanged page after a click means that point failed: refresh does not erase that failed point or reset its retry budget. Re-locate before a corrected retry; do not resubmit the same failed point on unchanged geometry. If the control cannot be located confidently, refresh with waiting or try another visible safe route; do not guess or treat uncertainty or a nonterminal rejection as task termination.";
 const ARSENAL_GRID_CELL = Type.String({ pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$", description: ARSENAL_GRID_CELL_DESCRIPTION });
@@ -76,10 +76,10 @@ const PAYMENT_SCROLL_DELTA = Type.Union([
 ], { description: "Bounded non-zero payment scroll for controlled authorization-page recovery." });
 const PAYMENT_SCROLL = Type.Object({ action: Type.Literal("scroll_store"), page_type: Type.Literal("payment_page"), wheel_delta: PAYMENT_SCROLL_DELTA, precise_scroll: Type.Optional(Type.Boolean()), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 const ABORT = Type.Object({ action: Type.Literal("abort_with_report"), report: Type.Record(Type.String(), Type.Unknown()), terminal_status: Type.String(), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
-const CLOSED_RECHARGE_ACTION_PARAMETERS = Type.Union([ARSENAL_COMMON_WAITING_PARAMETERS, ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS, ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS, PAYMENT_SCROLL, ARSENAL_COMMON_LOGOUT_PARAMETERS, ABORT]);
+const CLOSED_RECHARGE_ACTION_PARAMETERS = Type.Union([NATIVE_INITIALIZE_PARAMETERS, ARSENAL_COMMON_WAITING_PARAMETERS, ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS, ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS, PAYMENT_SCROLL, ARSENAL_COMMON_LOGOUT_PARAMETERS, ABORT]);
 // Keep per-action fields closed through the same provider projection as catalog actions.
 export const ACTION_PARAMETERS = Type.Object({
-  action: Type.String({ enum: ["waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"] }),
+  action: Type.String({ enum: ["initialize", "waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report"] }),
   reason: ARSENAL_ACTION_REASON,
 }, {
   additionalProperties: true,
@@ -233,7 +233,7 @@ const CATALOG_CATEGORY_UNAVAILABLE = Type.Object({
 const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 
 const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
-  ARSENAL_CATALOG_INITIALIZE_PARAMETERS,
+  NATIVE_INITIALIZE_PARAMETERS,
   ARSENAL_COMMON_WAITING_PARAMETERS,
   ARSENAL_COMMON_COORDINATE_CLICK_PARAMETERS,
   ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
