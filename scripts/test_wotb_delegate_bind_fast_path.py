@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'alyx_interaction_runtime'))
 sys.path.insert(0, str(ROOT))
 
+from scripts import help_plugin_test_support as _test_support  # noqa: F401,E402
 from plugins.wotb import runtime as wotb_stats  # noqa: E402
 
 
@@ -109,8 +110,27 @@ def main() -> None:
             'self_id': '2267236706',
             'message_segments': [{'type': 'at', 'data': {'qq': '2598066179', 'name': 'TargetUser', 'display': 'TargetUser'}}],
         }
-        reply = wotb_stats._handle_delegate_bind_command(context, '帮他绑定账号 @TargetUser FastBindUser')  # noqa: SLF001
-        assert reply == '绑定成功：FastBindUser / ASIA'
+        for command in (
+            '帮他绑定账号 @TargetUser FastBindUser',
+            '代绑@TargetUser FastBindUser',
+            '代绑 @2598066179 FastBindUser ASIA',
+            '代绑账号 @TargetUser FastBindUser',
+            '代绑WOTB账号 @TargetUser FastBindUser',
+        ):
+            assert wotb_stats._looks_like_wotb_command(command, context)
+            assert wotb_stats.is_identity_bypass_command_text(command)
+            reply = wotb_stats.try_handle(command, context)
+            assert reply == {'handled': True, 'reply': '绑定成功：FastBindUser / ASIA'}
+        for selection in ('代绑第1个', '代绑 ASIA', '代绑 EU'):
+            assert wotb_stats._parse_delegate_bind_command(context, selection) is None
+            assert wotb_stats._looks_like_wotb_command(selection, context)
+            assert wotb_stats.is_identity_bypass_command_text(selection)
+        assert not wotb_stats._looks_like_wotb_command('代绑指令是啥来着', context)
+        wotb_stats._is_leader_or_above = lambda _uid: False
+        count = len(calls)
+        denied = wotb_stats.try_handle('代绑@TargetUser FastBindUser', context)
+        assert '只有团长及以上' in denied['reply']
+        assert len(calls) == count
         assert calls and calls[0]['context'] == 'proxy_bind_fast'
         assert calls[0]['hydrate'] is False
         assert calls[0]['requester_id'] == '534612161'

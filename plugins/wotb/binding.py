@@ -827,7 +827,8 @@ def maybe_handle_unbind_command(content: str, context: dict[str, Any]) -> dict[s
         return None
     group_id = str(context.get('group_id') or '')
     actor_user_id = str(context.get('user_id') or '')
-    mentions = _extract_nonbot_mentions(context, text)
+    bot_id = str(context.get('self_id') or context.get('bot_self_id') or '2267236706')
+    mentions = [m for m in _extract_nonbot_mentions(context, text) if m['user_id'] != bot_id]
     target_user_id = actor_user_id
     by_role = 'self'
     if mentions:
@@ -893,7 +894,9 @@ def _parse_delegate_bind_command(context: dict[str, Any], text: str) -> dict[str
     _inject()
     raw = str(text or '').strip()
     prefix = next((p for p in DELEGATE_BIND_PREFIXES if raw.startswith(p)), None)
-    if not prefix:
+    if not prefix or _looks_like_bind_selection(raw):
+        return None
+    if prefix == '代绑' and not re.match(r'^代绑(?:\s|@|\[CQ:at,|$)', raw):
         return None
     actor_user_id = str(context.get('user_id') or '')
     bot_id = str(context.get('self_id') or context.get('bot_self_id') or '2267236706')

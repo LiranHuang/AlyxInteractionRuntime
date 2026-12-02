@@ -90,7 +90,7 @@ PLAYER_FORCE_REFRESH_PREFIXES = ('强制刷新战绩', '强刷战绩', '强制�
 PLAYER_REFRESH_PREFIXES = ('刷新战绩', '刷新WOTB')
 DELETE_BIND_PREFIXES = ('删除WOTB绑定', '删除wotb绑定')
 ADMIN_BIND_PREFIXES = ('代绑WOTB账号', '代绑wotb账号', '代绑坦闪账号', '代绑账号', '给绑定WOTB账号', '给绑定坦闪账号', '给绑定账号')
-DELEGATE_BIND_PREFIXES = ('代绑账号', '替他绑定账号', '给他绑定账号', '帮他绑定账号', '替', '代绑WOTB账号', '代绑wotb账号', '代绑坦闪账号')
+DELEGATE_BIND_PREFIXES = ('代绑账号', '替他绑定账号', '给他绑定账号', '帮他绑定账号', '替', '代绑WOTB账号', '代绑wotb账号', '代绑坦闪账号', '代绑')
 ADMIN_REBIND_PREFIXES = ('代换绑WOTB账号', '代换绑wotb账号', '代换绑坦闪账号', '代换绑账号', '给换绑WOTB账号', '给换绑坦闪账号', '给换绑账号', '换绑WOTB账号', '换绑wotb账号', '换绑坦闪账号', '换绑账号')
 ADMIN_UNBIND_PREFIXES = ('解除WOTB绑定', '解除wotb绑定', '解除坦闪绑定', '解除账号绑定', '代解绑WOTB账号', '代解绑坦闪账号', '代解绑账号')
 REFRESH_PREFIXES = ('刷新我的战绩', '刷新我的WOTB', '刷新WOTB', '刷新战绩')
@@ -725,6 +725,8 @@ def is_bind_command_text(text: str) -> bool:
     if any(s.startswith(p) for p in BIND_PREFIXES):
         return True
     if any(s.startswith(p) for p in ADMIN_BIND_PREFIXES + ADMIN_REBIND_PREFIXES + ADMIN_UNBIND_PREFIXES):
+        return True
+    if _parse_delegate_bind_command({}, s) or _looks_like_bind_selection(s):
         return True
     return s in UNBIND_COMMANDS
 
@@ -4103,7 +4105,7 @@ def _looks_like_wotb_command(text: str, context: dict[str, Any]) -> bool:
         return True
     if any(text.startswith(prefix) for prefixes in prefix_groups[1:] for prefix in prefixes):
         return True
-    if any(text.startswith(prefix) for prefix in DELEGATE_BIND_PREFIXES):
+    if _parse_delegate_bind_command(context, text):
         return True
     if text.startswith('代绑第') or text.startswith('绑定第'):
         return True
@@ -4466,7 +4468,8 @@ def try_handle(content: str, context: dict | None = None) -> str | dict | None:
         if text.startswith(prefix):
             try:
                 bind_arg_raw = _normalize_bind_nickname_arg(text[len(prefix):].strip())
-                if _extract_nonbot_mentions(ctx, bind_arg_raw):
+                bot_id = str(ctx.get('self_id') or ctx.get('bot_self_id') or '2267236706')
+                if any(m['user_id'] != bot_id for m in _extract_nonbot_mentions(ctx, bind_arg_raw)):
                     return _admin_bind_other(ctx, bind_arg_raw, allow_replace=False, action_label=prefix)
                 s_bind, n_bind = _parse_server_and_name(bind_arg_raw)
                 division_hint, nickname_clean = _extract_division_hint_and_query(n_bind)

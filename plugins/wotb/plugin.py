@@ -286,7 +286,7 @@ class WotbPlugin:
             # identity gate is a WoTB-command policy, never a prerequisite for
             # ordinary conversation to reach QQMA.
             try:
-                priority = self.service.handle_priority(str(execution_context.get('content') or ''), priority_context)
+                priority = self.service.handle_priority(command_text, priority_context)
             except Exception as exc:
                 self.services.audit('wotb_priority_handler_error', error_type=exc.__class__.__name__, message_id=context.message_id)
                 priority = None
@@ -338,7 +338,7 @@ class WotbPlugin:
                 group_id=context.group_id,
                 user_id=context.user_id,
             )
-            result = wotb_runtime.try_handle(str(execution_context.get('content') or context.content), execution_context)
+            result = wotb_runtime.try_handle(command_text, execution_context)
             if isinstance(result, dict) and result.get('handled') is True and isinstance(result.get('reply'), str):
                 reply = result['reply']
             elif isinstance(result, str) and result.strip():

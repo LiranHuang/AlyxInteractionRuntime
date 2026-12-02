@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -107,7 +108,7 @@ def test_wotb_post_context_terminal_handler_preserves_mention_stripped_classific
 
         wotb_runtime._looks_like_wotb_command = fake_looks_like  # noqa: SLF001
         wotb_runtime.try_handle = fake_try_handle
-        services = PluginServices(logger=lambda event_type, payload: audits.append((event_type, payload)))
+        services = PluginServices(framework=_framework_bridge(), logger=lambda event_type, payload: audits.append((event_type, payload)))
         manifest = PluginManifest(name='wotb', module='plugins.wotb.plugin', config={
             'admitted_message_terminal_handler': {
                 'name': 'wotb-post-context-terminal',
@@ -133,7 +134,7 @@ def test_wotb_post_context_terminal_handler_preserves_mention_stripped_classific
                 {'event_type': 'wotb_hard_route_handled', 'payload': {'handled': True, 'has_reply': False, 'message_id': 'wotb-plugin-test-1'}},
             ],
         }
-        assert calls == [('@Alyx 绑定账号 LeonYellow', {key: value for key, value in payload.items() if key != 'mention_stripped_content'})]
+        assert calls == [('绑定账号 LeonYellow', {key: value for key, value in payload.items() if key != 'mention_stripped_content'})]
         for event_type in ('wotb_hard_route_triggered', 'wotb_hard_route_handled', 'plugin_dispatch_handled'):
             audit_payload = next(payload for observed_type, payload in audits if observed_type == event_type)
             assert (audit_payload['message_id'], audit_payload['group_id'], audit_payload['user_id']) == ('wotb-plugin-test-1', '111840729', '534612161')
@@ -154,7 +155,7 @@ def test_wotb_terminal_prioritizes_unbind_and_binding_confirmation() -> None:
     })
     host = PluginHost([manifest], services=services)
     host.plugins = [LoadedPlugin(manifest, plugin)]
-    payload = {**_ctx(), 'sender_role': 'owner', 'content': '确认绑定', 'mention_stripped_content': '确认绑定', 'recent': [{'role': 'user'}]}
+    payload = {**_ctx(), 'sender_role': 'owner', 'content': '@Alyx 确认绑定', 'mention_stripped_content': '确认绑定', 'recent': [{'role': 'user'}]}
     seen = []
     plugin.service.handle_priority = lambda text, context: (seen.append((text, context)) or {'handled': True, 'reply': ''})
     plugin.service.looks_like_command = lambda *_args: (_ for _ in ()).throw(AssertionError('priority must terminate'))
@@ -196,6 +197,44 @@ def test_wotb_identity_gate_does_not_block_ordinary_qqma_turns() -> None:
     })).to_legacy()['decision'] == {'outcome': 'handled', 'reply': '请先完成绑定喵。'}
 
 
+def test_account_terminal_executes_with_bot_mention_without_targeting_bot() -> None:
+    plugin = WotbPlugin(services=PluginServices(framework=_framework_bridge(chat_gate=True)))
+    payload = {
+        **_ctx(),
+        'message_segments': [{'type': 'at', 'data': {'qq': '2267236706'}}],
+        'content': '@2267236706 绑定WOTB账号 LeonYellow',
+        'mention_stripped_content': '绑定WOTB账号 LeonYellow',
+    }
+    with patch.object(wotb_runtime, '_load_pending_entry', return_value=(None, False)), \
+            patch.object(wotb_runtime, '_load_pending_delegate_bindings', return_value={}), \
+            patch.object(wotb_runtime.wotb_pending, 'purge_expired_detail_queries'), \
+            patch.object(wotb_runtime, 'is_feature_enabled', return_value=True), \
+            patch.object(wotb_runtime, 'has_user_binding', return_value=False), \
+            patch.object(wotb_runtime, '_bind_account', return_value='self bind reached') as bind, \
+            patch.object(wotb_runtime.wotb_binding, '_unbind_target', return_value=(True, True)) as unbind, \
+            patch.object(wotb_runtime, '_is_leader_or_above', return_value=False), \
+            patch.object(wotb_runtime, '_log'):
+        result = plugin.on_message(PluginContext(content='', extras={
+            '_alyx_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+            '_alyx_internal_payload': payload,
+        })).to_legacy()['decision']
+        assert result['outcome'] == 'handled' and result['reply'] == 'self bind reached'
+        assert bind.call_args.args[1] == 'LeonYellow'
+        assert bind.call_args.kwargs == {}
+        for target, expected in ((None, '你的'), ('2598066179', '只有团长及以上')):
+            segments = list(payload['message_segments'])
+            if target:
+                segments.append({'type': 'at', 'data': {'qq': target}})
+            unbind_payload = {**payload, 'content': '@2267236706 解绑WOTB账号',
+                              'mention_stripped_content': '解绑WOTB账号', 'message_segments': segments}
+            result = plugin.on_message(PluginContext(content='', extras={
+                '_alyx_internal_operation': WOTB_ADMITTED_MESSAGE_TERMINAL_OPERATION,
+                '_alyx_internal_payload': unbind_payload,
+            })).to_legacy()['decision']
+            assert result['outcome'] == 'handled' and expected in result['reply']
+        assert unbind.call_count == 1 and unbind.call_args.args[1] == '534612161'
+
+
 def test_non_wotb_ping_plugin_still_routes() -> None:
     result = router._route_plugins('ping', {'scene': 'private'})
     assert result == {'handled': True, 'reply': 'pong', 'plugin': 'ping'}
@@ -217,6 +256,7 @@ if __name__ == '__main__':
     test_wotb_post_context_terminal_handler_preserves_mention_stripped_classification_and_original_execution_context()
     test_wotb_terminal_prioritizes_unbind_and_binding_confirmation()
     test_wotb_identity_gate_does_not_block_ordinary_qqma_turns()
+    test_account_terminal_executes_with_bot_mention_without_targeting_bot()
     test_non_wotb_ping_plugin_still_routes()
     test_wotb_admin_schema()
     print('OK: unified WOTB plugin verified')
