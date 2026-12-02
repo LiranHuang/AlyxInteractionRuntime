@@ -643,6 +643,35 @@ def test_group_and_private_media_use_same_original_segment_path():
         assert _decode_base64_media(str(group_file)) == image.read_bytes()
 
 
+def test_long_report_media_directive_preserves_original_pixels(tmp_path, monkeypatch):
+    class Transport:
+        def __init__(self):
+            self.messages = []
+
+        def perform_action(self, action, **kwargs):
+            self.messages.append((action, kwargs))
+            return {'ok': True, 'status_code': 200, 'body': {'retcode': 0, 'status': 'ok', 'data': {'message_id': 123}}}
+
+    transport = Transport()
+    monkeypatch.setattr(outbound, '_outbound_message_transport', lambda *a, **k: ('snowluma', transport))
+    monkeypatch.setattr(outbound, 'group_message_access_decision', lambda _group: (True, ''))
+    monkeypatch.setattr(outbound, '_emit_group_outbound_delivery', lambda *a, **k: None)
+    # Windows sandbox paths contain braces; presentation cleanup is unrelated to media transport.
+    monkeypatch.setattr(outbound, '_prepare_text', lambda text, _source: text)
+    monkeypatch.setattr(outbound, 'OUTBOUND_DEDUPE_PATH', tmp_path / 'dedupe.json')
+    monkeypatch.setattr(outbound, 'OUTBOUND_DEDUPE_LOCK_PATH', tmp_path / 'dedupe.lock')
+    for size in ((1080, 8274), (8274, 1080)):
+        source = tmp_path / f'final_report_{size[0]}.jpg'
+        Image.new('RGB', size, (240, 245, 235)).save(source, quality=92)
+        result = outbound.send_group_reply('123', f'MEDIA:{source}', source='air_task:weekly_report:segment:3')
+        assert result['success']
+        segments = transport.messages[-1][1]['message']
+        payload = _decode_base64_media(next(seg['data']['file'] for seg in segments if seg['type'] == 'image'))
+        assert payload == source.read_bytes()
+        with Image.open(io.BytesIO(payload)) as image:
+            assert image.size == size
+
+
 def test_large_local_png_is_resized_without_jpeg_conversion():
     with tempfile.TemporaryDirectory() as td:
         old_cache = outbound.OUTBOUND_MEDIA_CACHE_DIR

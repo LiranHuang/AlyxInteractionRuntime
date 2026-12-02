@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import threading
@@ -215,15 +216,16 @@ class SnowlumaClientService:
         if file_value and not file_value.startswith(('http://', 'https://', 'base64://')):
             try:
                 candidate = Path(file_value.replace('file://', '')).resolve() if file_value.startswith('file://') else Path(file_value).resolve()
-                if candidate.exists() and candidate.is_file():
-                    file_value = str(candidate)
-                    audit(
-                        'snowluma_album_upload_local_file_path_prepared',
-                        group_id=safe_group_id(group_id),
-                        file_size=int(candidate.stat().st_size),
-                    )
+                raw = candidate.read_bytes()
+                file_value = f"base64://{base64.b64encode(raw).decode('ascii')}"
+                audit(
+                    'snowluma_album_upload_local_file_encoded',
+                    group_id=safe_group_id(group_id),
+                    file_size=len(raw),
+                )
             except Exception as exc:
                 audit('snowluma_album_upload_local_file_encode_failed', group_id=safe_group_id(group_id), error=preview_text(str(exc), 200))
+                return {'ok': False, 'error': f'album_image_read_failed: {exc.__class__.__name__}'}
         return self.call_api(
             'upload_image_to_qun_album',
             {

@@ -307,6 +307,10 @@ def _compress_image_for_qq(raw: bytes, name: str) -> tuple[bytes, bool]:
             if (image.format != expected_format or getattr(image, 'is_animated', False)
                     or 'A' in image.getbands() or 'transparency' in image.info):
                 return raw, False
+            # Long reports lose their text when fitted into a square thumbnail.
+            # Keep these original bytes, in either orientation.
+            if max(image.size) >= 3 * min(image.size):
+                return raw, False
             if len(raw) <= 1_500_000 and max(image.size) <= 1600:
                 return raw, False
             image.load()

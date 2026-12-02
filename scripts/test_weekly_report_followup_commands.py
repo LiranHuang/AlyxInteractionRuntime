@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 import json
 import tempfile
 import time
@@ -100,7 +101,7 @@ def test_main_group_id_uses_single_weekly_report_config_owner():
         weekly._weekly_allowed_group_ids = old_allowed
 
 
-def test_snowluma_album_upload_uses_shared_local_path():
+def test_snowluma_album_upload_transfers_original_local_bytes():
     with tempfile.TemporaryDirectory() as td:
         image = Path(td) / 'final_report.jpg'
         image.write_bytes(b'fake image bytes')
@@ -117,26 +118,31 @@ def test_snowluma_album_upload_uses_shared_local_path():
         assert captured['payload']['group_id'] == 111840729
         assert captured['payload']['album_id'] == 'album-123'
         assert captured['payload']['album_name'] == '周报'
-        assert captured['payload']['file'] == str(image.resolve())
-        assert not captured['payload']['file'].startswith('base64://')
+        assert captured['payload']['file'].startswith('base64://')
+        assert base64.b64decode(captured['payload']['file'][9:]) == image.read_bytes()
+        result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', f'file://{image}')
+        assert result['ok'] is True
+        assert base64.b64decode(captured['payload']['file'][9:]) == image.read_bytes()
         assert captured['timeout'] == 120
 
 
-def test_snowluma_webui_album_upload_keeps_base64_transport():
+def test_snowluma_album_upload_preserves_remote_sources_and_rejects_missing_local_file():
     with tempfile.TemporaryDirectory() as td:
-        image = Path(td) / 'final_report.jpg'
-        image.write_bytes(b'fake image bytes')
         captured = {}
 
         client = object.__new__(SnowlumaClientService)
         client.runtime = 'snowluma'
         client.call_api = lambda action, payload, timeout=12: captured.update({'action': action, 'payload': payload, 'timeout': timeout}) or {'ok': True}
 
-        result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', str(image))
-
-        assert result['ok'] is True
-        assert captured['payload']['file'].startswith('base64://')
-        assert captured['timeout'] == 120
+        for source in ('https://example.test/report.jpg', 'base64://aW1hZ2U='):
+            result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', source)
+            assert result['ok'] is True
+            assert captured['payload']['file'] == source
+            assert captured['timeout'] == 120
+        captured.clear()
+        result = client.upload_image_to_qun_album('111840729', 'album-123', '周报', str(Path(td) / 'missing.jpg'))
+        assert result == {'ok': False, 'error': 'album_image_read_failed: FileNotFoundError'}
+        assert captured == {}
 
 
 def test_forward_uploads_stored_long_image_to_main_group_album():
@@ -216,7 +222,7 @@ def test_forward_uses_album_upload_without_text_or_image_send_fallbacks():
             class FakeSnowluma:
                 def upload_image_to_qun_album(self, *args, **kwargs):
                     calls['album'] += 1
-                    return {'ok': False, 'error': 'album unavailable'}
+                    return {'ok': False, 'error': 'snowluma_api_failed', 'body': {'wording': 'ENOENT: album image is missing'}}
             weekly.get_snowluma_client = lambda: FakeSnowluma()
             weekly.send_group_mixed_text_image = lambda *args, **kwargs: calls.__setitem__('mixed', calls['mixed'] + 1) or {'success': False, 'error': 'mixed unavailable'}
             weekly.send_group_text = lambda *args, **kwargs: calls.__setitem__('text', calls['text'] + 1) or {'success': True}
@@ -237,6 +243,8 @@ def test_forward_uses_album_upload_without_text_or_image_send_fallbacks():
             })
             result = weekly.try_handle('转发到主群', _mentioned_ctx(gid))
             assert '上传到主群周报相册失败喵' in result
+            assert 'ENOENT: album image is missing' in result
+            assert 'snowluma_api_failed' not in result
             assert calls == {'album': 1, 'mixed': 0, 'text': 0, 'image': 0}
         finally:
             weekly.STATE_BASE = old_state
@@ -1770,8 +1778,8 @@ if __name__ == '__main__':
     test_followup_prompt_appended_once()
     test_qqma_turn_policy_is_owned_by_weekly_plugin()
     test_main_group_id_uses_single_weekly_report_config_owner()
-    test_snowluma_album_upload_uses_shared_local_path()
-    test_snowluma_webui_album_upload_keeps_base64_transport()
+    test_snowluma_album_upload_transfers_original_local_bytes()
+    test_snowluma_album_upload_preserves_remote_sources_and_rejects_missing_local_file()
     test_forward_uploads_stored_long_image_to_main_group_album()
     test_forward_uses_album_upload_without_text_or_image_send_fallbacks()
     test_forward_accepts_materialized_final_report_after_reopen()

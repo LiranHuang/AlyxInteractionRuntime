@@ -4882,6 +4882,11 @@ def mark_weekly_report_output_delivered(event: dict[str, Any]) -> bool:
 
 def _short_error_text(value: Any) -> str:
     if isinstance(value, dict):
+        if value.get('error') == 'snowluma_api_failed':
+            body = value.get('body') if isinstance(value.get('body'), dict) else {}
+            detail = body.get('wording') or body.get('message') or body.get('error')
+            if detail:
+                return str(detail)[:80]
         if str(value.get('raw', '') or value.get('error', '')).strip():
             txt = str(value.get('raw', '') or value.get('error', '')).strip()
             return txt[:80]
