@@ -13,6 +13,11 @@
   - `D:\OpenClawWorkspaces\QQManagerAgent\SOUL.md`
 - JSON or text exports are read-only views; no other writable ledger is permitted.
 
+## Docker image replacement
+
+- For every Docker image replacement or update, record the old and new image IDs. Once the replacement is adopted and the live AIR instance is verified, remove the old image and verify its ID is absent. The replacement is unfinished while that image remains.
+- If another container still references the old image, identify its owner and rebind or retire it before removal. Do not force-remove containers or volumes just to free the image; record the exact blocker and next cleanup action if deletion cannot finish.
+
 ## Development and runtime changes
 
 - `agent-engineering-mindset` owns every Git-backed code, configuration, test, documentation, merge, deployment, restart, or runtime-promotion task; concrete repairs also use `clean-direct-fix`.
