@@ -44,6 +44,7 @@ def shop_frames(paths: dict[str, Path], run_id: str) -> list[Path]:
             break
         declaration = event.get('model_declaration') or {}
         page = declaration.get('page_type') or declaration.get('target_type')
+        discovery_open = declaration.get('action') == 'discover_category' and declaration.get('stage') == 'open'
         images = (result.get('_openclaw_tool_result_bridge') or {}).get('images') or []
         current = None
         if images:
@@ -54,7 +55,7 @@ def shop_frames(paths: dict[str, Path], run_id: str) -> list[Path]:
             if RAW_FRAME.fullmatch(name):
                 current = name
                 referenced.add(name)
-        if page in STORE_PAGES or action in STORE_BOUNDARIES:
+        if page in STORE_PAGES or discovery_open or action in STORE_BOUNDARIES:
             # The declaration describes the frame before the action. Boundary
             # actions reuse that image; a click or scroll may capture a new one.
             boundary = (current or previous) if action in STORE_BOUNDARIES else previous

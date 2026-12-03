@@ -73,8 +73,14 @@ def reply(request, *, sku='gone'):
     }
 
 
-def test_review_uses_all_shop_frames_and_delists_only_approved_sku(completed_scan):
+@pytest.mark.parametrize('discover_first', [False, True])
+def test_review_uses_all_shop_frames_and_delists_only_approved_sku(completed_scan, discover_first):
     paths, _ = completed_scan
+    if discover_first:
+        opening = paths['command_history'] / '2.json'
+        row = review._read_object(opening)
+        row['model_declaration'] = {'action': 'discover_category', 'stage': 'open', 'grid_cell': 'R05C02'}
+        review.runner._write_json(opening, row)
 
     def submit(request):
         assert [frame['name'] for frame in request['frames']] == [
