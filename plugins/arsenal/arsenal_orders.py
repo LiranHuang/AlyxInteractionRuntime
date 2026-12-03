@@ -563,18 +563,35 @@ def recharge_queue_estimate(order: dict[str, Any] | str | None = None) -> dict[s
     }
 
 
-def set_session(user_id: str, session: dict[str, Any] | None) -> None:
+def set_session(
+    user_id: str,
+    session: dict[str, Any] | None,
+    *,
+    first_private_menu_only: bool = False,
+) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
-        return
+        return False
     with ArsenalLock():
         data = _read_json(SESSIONS_PATH, _empty_sessions())
         sessions = data.setdefault('sessions', {})
+        introductions = data.setdefault('private_menu_introductions', {})
+        previous = sessions.get(uid) or {}
+        # Preserve evidence from legacy auto-entered chats before replacement
+        # or deletion. Introductions outlive the transient menu session.
+        if previous.get('step') == 'qqma_chat' and previous.get('auto_entered') is True:
+            introductions.setdefault(uid, previous.get('updated_at') or beijing_iso())
+        if first_private_menu_only and uid in introductions:
+            _write_json(SESSIONS_PATH, data)
+            return False
         if session:
             sessions[uid] = _prepare_session_for_write(session)
+            if session.get('step') == 'qqma_chat' and session.get('auto_entered') is True:
+                introductions.setdefault(uid, sessions[uid]['updated_at'])
         else:
             sessions.pop(uid, None)
         _write_json(SESSIONS_PATH, data)
+        return True
 
 
 def get_session(user_id: str) -> dict[str, Any] | None:

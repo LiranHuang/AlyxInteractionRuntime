@@ -310,9 +310,10 @@ class ArsenalRouteService:
         return bool(ironblood_arsenal.is_passthrough_chat(user_id))
 
     def private_main_menu(self, user_id: str | None, originating_user_text: str = '') -> dict[str, Any]:
+        activated = ironblood_arsenal.activate_private_main_menu_chat(user_id, first_only=True)
         return {
-            'reply': ironblood_arsenal.private_main_menu_reply(),
-            'auto_chat': ironblood_arsenal.activate_private_main_menu_chat(user_id),
+            'reply': ironblood_arsenal.private_main_menu_reply() if activated else '',
+            'auto_chat': activated,
         }
 
     def record_catalog_product(self, body: dict[str, Any]) -> dict[str, Any]:

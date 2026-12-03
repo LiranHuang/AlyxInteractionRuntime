@@ -634,12 +634,14 @@ def is_passthrough_chat(user_id: str | None) -> bool:
     return bool(session and str(session.get('step') or '') == 'qqma_chat')
 
 
-def activate_private_main_menu_chat(user_id: str | None) -> bool:
+def activate_private_main_menu_chat(user_id: str | None, *, first_only: bool = False) -> bool:
     uid = str(user_id or '').strip()
     if not uid:
         return False
-    _set_session(uid, 'qqma_chat', auto_entered=True)
-    return True
+    return arsenal_orders.set_session(
+        uid, {'step': 'qqma_chat', 'auto_entered': True},
+        first_private_menu_only=first_only,
+    )
 
 
 def _close_qqma_chat(user_id: str) -> dict[str, Any]:
