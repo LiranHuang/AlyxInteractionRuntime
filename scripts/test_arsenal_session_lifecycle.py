@@ -3078,6 +3078,7 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
 @pytest.mark.parametrize('terminal_result', [
     {'action': 'abort_scan', 'status': 'model_turn_ended_without_terminal'},
     {'action': 'lifecycle_hold', 'status': 'native_desktop_action_unresolved', 'executed': False},
+    {'action': 'lifecycle_hold', 'status': 'catalog_login_not_verified', 'executed': True, 'run_id': 'run-1'},
 ])
 def test_native_operator_reconciliation_accepts_bound_bridge_hold(tmp_path, monkeypatch, terminal_result) -> None:
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore

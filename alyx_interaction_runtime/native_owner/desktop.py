@@ -76,11 +76,27 @@ def run_catalog_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
             paths['native_bootstrap_state'].write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             login = _run_windows_login(
                 username=username, password=password, target_server=server,
-                timing_path=paths['timing'], wait_launch_seconds=90,
+                timing_path=paths['timing'], wait_launch_seconds=90, wait_login_exit_seconds=180,
                 agent_review_path=paths['login_agent_review'], launch_game=True,
             )
             if login.returncode != 0:
-                raise RuntimeError(f'arsenal_catalog_login_failed:{login.returncode}')
+                try:
+                    timing = json.loads(paths['timing'].read_bytes())
+                except (OSError, ValueError):
+                    timing = {}
+                submitted = timing.get('submitted') if isinstance(timing, dict) else None
+                if submitted is True:
+                    reason = '登录已提交，未在等待期间确认进入游戏。'
+                elif submitted is False:
+                    reason = '初始化在提交登录前结束。'
+                else:
+                    reason = '初始化结束时没有可核对的登录回执。'
+                _clear_runtime_credentials(run_id)
+                return {
+                    'ok': False, 'action': 'lifecycle_hold', 'status': 'catalog_login_not_verified',
+                    'terminal': True, 'executed': True, 'run_id': run_id, 'login_submitted': submitted,
+                    'reason': reason, 'recovery_hint': '结束会话，交由生命周期接口核对当前游戏状态。',
+                }
             state.update(login_succeeded=True, updated_at=datetime.now(timezone.utc).isoformat())
             paths['native_bootstrap_state'].write_text(json.dumps(state, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))

@@ -186,17 +186,19 @@ def test_windows_launcher_releases_only_terminal_turn_without_native_task():
 
     assert launcher._is_terminal_without_native_task({
         'accepted': False, 'terminal': True, 'terminal_state': 'NONE',
-    }) is True
+    }, submission_confirmed=False) is True
     assert launcher._is_terminal_without_native_task({
         'accepted': False, 'terminal': True, 'terminal_state': 'HELD_AMBIGUOUS',
-    }) is False
-    assert launcher._is_terminal_without_native_task({
+    }, submission_confirmed=False) is False
+    held = {
         'accepted': False, 'terminal': True, 'terminal_state': 'HELD_AMBIGUOUS',
         'failure': 'direct_arsenal_non_success_terminal:HELD_AMBIGUOUS',
-    }) is True
+    }
+    assert launcher._is_terminal_without_native_task(held, submission_confirmed=False) is True
+    assert launcher._is_terminal_without_native_task(held, submission_confirmed=True) is False
     assert launcher._is_terminal_without_native_task({
         'accepted': True, 'terminal': True, 'terminal_state': 'SUCCEEDED',
-    }) is False
+    }, submission_confirmed=True) is False
 
 
 def test_native_catalog_schema_accepts_explicit_push_recording_page():
@@ -747,6 +749,40 @@ def test_catalog_initialize_reuses_committed_page_without_login(monkeypatch, tmp
     assert result["status"] == "initialized"
     assert result["_openclaw_tool_result_bridge"]["page_type"] == "shop_page"
     assert touched == []
+
+
+def test_catalog_initialize_returns_terminal_login_diagnostic(monkeypatch, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+
+    paths = {name: tmp_path / (name + '.json') for name in (
+        'page_fact', 'dispatch', 'native_bootstrap_state', 'timing', 'login_agent_review',
+    )}
+    email = 'test@example.invalid'
+    paths['dispatch'].write_text(json.dumps({'credential_resolution': {
+        'login_account_sha256_16': hashlib.sha256(email.encode()).hexdigest()[:16],
+    }}), encoding='utf-8')
+    monkeypatch.setattr(desktop_module, 'active_run_id', lambda: 'task-1')
+    monkeypatch.setattr(desktop_module, 'artifact_paths', lambda _run_id: paths)
+    monkeypatch.setattr(desktop_module, '_credentials_for_run', lambda _run_id: (email, 'dummy', 'eu'))
+    cleared = []
+    monkeypatch.setattr(desktop_module, '_clear_runtime_credentials', cleared.append)
+
+    def finish_login(**kwargs):
+        assert kwargs['wait_login_exit_seconds'] == 180
+        kwargs['timing_path'].write_text('{"submitted":true,"login_form_exited":false}', encoding='utf-8')
+        return SimpleNamespace(returncode=1, stderr='should never be forwarded')
+
+    monkeypatch.setattr(desktop_module, '_run_windows_login', finish_login)
+    result = desktop_module.run_catalog_native_action({
+        'action': 'initialize', '_native_task_id': 'task-1',
+        '_native_business_id': 'task-1', '_native_run_id': 'task-1',
+    })
+    assert result['status'] == 'catalog_login_not_verified' and result['terminal'] is True
+    assert result['login_submitted'] is True
+    assert 'should never be forwarded' not in json.dumps(result)
+    assert not paths['page_fact'].exists()
+    assert cleared == ['task-1']
 
 
 def test_failure_and_cancellation_hold_desktop_even_without_unresolved_action():

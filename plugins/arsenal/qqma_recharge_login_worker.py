@@ -884,6 +884,7 @@ def _run_windows_login(
     target_server: str = '',
     timing_path: Path,
     wait_launch_seconds: int,
+    wait_login_exit_seconds: int = 45,
     agent_review_path: Path | None = None,
     launch_game: bool = True,
 ) -> subprocess.CompletedProcess[str]:
@@ -897,7 +898,8 @@ def _run_windows_login(
     arguments = [
         str(WINDOWS_RUNNER_PYTHON), str(WINDOWS_LOGIN_SCRIPT_PATH),
         '--window-title-keyword', 'Blitz', '--timing-output', str(timing_path),
-        '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))), '--wait-login-exit-timeout', '45',
+        '--wait-login-ready-timeout', str(max(1, int(wait_launch_seconds))),
+        '--wait-login-exit-timeout', str(wait_login_exit_seconds),
     ]
     if str(target_server or '').strip():
         arguments.extend(['--target-server', str(target_server).strip().lower()])
@@ -909,7 +911,7 @@ def _run_windows_login(
         input=f'{username}\n{password}\n',
         text=True,
         capture_output=True,
-        timeout=max(90, int(wait_launch_seconds) + 75),
+        timeout=max(90, int(wait_launch_seconds) + wait_login_exit_seconds + 30),
         check=False,
     )
     setattr(result, 'prelaunch_warnings', prelaunch_warnings)

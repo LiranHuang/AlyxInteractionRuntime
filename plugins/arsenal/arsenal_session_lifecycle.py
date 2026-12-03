@@ -2020,6 +2020,12 @@ def reconcile_native_operator_release(
                     and isinstance(terminal_evidence, dict)
                     and bool(terminal_evidence.get('unresolved_tool_invocations'))
                 )
+                or (
+                    (terminal_result.get('action'), terminal_result.get('status'))
+                    == ('lifecycle_hold', 'catalog_login_not_verified')
+                    and terminal_result.get('executed') is True
+                    and terminal_result.get('run_id') == requested
+                )
             )
             and isinstance(terminal_evidence, dict)
             and bool(str(terminal_evidence.get('bridge_session_id') or '').strip())

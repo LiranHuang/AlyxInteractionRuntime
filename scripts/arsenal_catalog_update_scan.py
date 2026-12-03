@@ -140,10 +140,10 @@ def _post(url: str, token: str, body: dict, timeout: int | None) -> dict:
         raise RuntimeError(f'dsh_direct_launch_http_{exc.code}:{detail}') from exc
 
 
-def _is_terminal_without_native_task(result: dict) -> bool:
+def _is_terminal_without_native_task(result: dict, *, submission_confirmed: bool) -> bool:
     return (
         isinstance(result, dict)
-        and result.get('accepted') is not True
+        and not submission_confirmed and result.get('accepted') is not True
         and result.get('terminal') is True
         and (str(result.get('terminal_state') or '').strip() == 'NONE'
              or (result.get('terminal_state') == 'HELD_AMBIGUOUS'
@@ -269,7 +269,10 @@ def main() -> int:
             'contract': 'arsenal-direct-launch.v1', 'task_id': run_id,
             'session_id': session_id, 'content': content, 'payload': payload,
         }, None)
-        if _is_terminal_without_native_task(result):
+        lifecycle_turn = arsenal_session_lifecycle.load_record(run_id).get('turn') or {}
+        if _is_terminal_without_native_task(
+            result, submission_confirmed=lifecycle_turn.get('submission_state') == 'confirmed',
+        ):
             arsenal_session_lifecycle.release_terminal_native_submission(
                 run_id,
                 operator_user_id=args.operator_user_id,
