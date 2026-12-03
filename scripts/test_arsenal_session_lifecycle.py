@@ -3075,7 +3075,11 @@ def test_native_operator_reconciliation_requires_durable_exact_fences(tmp_path, 
     store.db.close()
 
 
-def test_native_operator_reconciliation_accepts_bound_incomplete_abort(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize('terminal_result', [
+    {'action': 'abort_scan', 'status': 'model_turn_ended_without_terminal'},
+    {'action': 'lifecycle_hold', 'status': 'native_desktop_action_unresolved', 'executed': False},
+])
+def test_native_operator_reconciliation_accepts_bound_bridge_hold(tmp_path, monkeypatch, terminal_result) -> None:
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore
     from alyx_interaction_runtime.native_owner.contracts import NativeTaskSpec
 
@@ -3094,8 +3098,7 @@ def test_native_operator_reconciliation_accepts_bound_incomplete_abort(tmp_path,
     store.begin_tool_invocation('run-1', 'owner', epoch, 'call-1', 'arsenal_catalog_action',
                                 {'action': 'coordinate_click'}, invocation_id='inv-1')
     store.terminal('run-1', 'owner', epoch, 'HELD_AMBIGUOUS',
-                   {'action': 'abort_scan', 'status': 'model_turn_ended_without_terminal',
-                    'ok': False, 'terminal': True},
+                   {**terminal_result, 'ok': False, 'terminal': True},
                    {'bridge_session_id': 'session-1', 'unresolved_tool_invocations': ['inv-1']})
     lifecycle.acquire_run('run-1', artifact_root=tmp_path / 'artifacts', operator_user_id='operator')
     lifecycle.mark_native_owner_started('run-1', 'run-1')

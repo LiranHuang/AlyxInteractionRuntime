@@ -2008,10 +2008,19 @@ def reconcile_native_operator_release(
             and bool(str(terminal_evidence.get('quiescence_evidence') or '').strip())
             and bool(str(terminal_evidence.get('expected_claim_owner') or '').strip())
         )
-        incomplete_abort = (
-            isinstance(terminal_result, dict) and terminal_result.get('action') == 'abort_scan'
-            and terminal_result.get('status') == 'model_turn_ended_without_terminal'
-            and terminal_result.get('ok') is False
+        bridge_hold = (
+            isinstance(terminal_result, dict) and terminal_result.get('ok') is False
+            and (
+                (terminal_result.get('action'), terminal_result.get('status'))
+                == ('abort_scan', 'model_turn_ended_without_terminal')
+                or (
+                    (terminal_result.get('action'), terminal_result.get('status'))
+                    == ('lifecycle_hold', 'native_desktop_action_unresolved')
+                    and terminal_result.get('executed') is False
+                    and isinstance(terminal_evidence, dict)
+                    and bool(terminal_evidence.get('unresolved_tool_invocations'))
+                )
+            )
             and isinstance(terminal_evidence, dict)
             and bool(str(terminal_evidence.get('bridge_session_id') or '').strip())
             and isinstance(terminal_evidence.get('unresolved_tool_invocations'), list)
@@ -2047,7 +2056,7 @@ def reconcile_native_operator_release(
                 or prior_terminal.get('terminal_state') != 'HELD_AMBIGUOUS'
                 or not isinstance(terminal_result, dict)
                 or terminal_result.get('terminal') is not True
-                or not (operator_hold or incomplete_abort or timeout_recovery)
+                or not (operator_hold or bridge_hold or timeout_recovery)
                 or not isinstance(receipt.get('released_at_ms'), int)
                 or not isinstance(receipt.get('prior_invocations'), list)):
             raise LifecycleInvariantError('native_operator_reconciliation_receipt_mismatch')
