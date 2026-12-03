@@ -107,7 +107,7 @@ def _review_candidates(payload: dict, run_id: str, categories: set[str], server:
 
 
 def _certified_decisions(output: str, candidates: list[dict], categories: set[str],
-                         frame_count: int) -> list[dict]:
+                         frame_count: int) -> tuple[list[str], list[dict]]:
     text = output.strip()
     if text.startswith('```'):
         text = re.sub(r'^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$', '', text, flags=re.I)
@@ -133,7 +133,7 @@ def _certified_decisions(output: str, candidates: list[dict], categories: set[st
                 or any(type(index) is not int or not 1 <= index <= frame_count for index in frames)):
             raise ValueError('catalog_review_invalid_decisions')
         seen.add(sku)
-    return removals
+    return sorted(set(covered)), removals
 
 
 def review_completed_run(run_id: str, submit: Callable[[dict], dict]) -> dict[str, Any]:
@@ -171,19 +171,21 @@ def review_completed_run(run_id: str, submit: Callable[[dict], dict]) -> dict[st
                 or response.get('model') != MODEL or response.get('frame_count') != len(frames)
                 or not str(response.get('session_id') or '').startswith('arsenal-review-')):
             raise ValueError('catalog_review_invalid_session_receipt')
-        decisions = _certified_decisions(response['output'], candidates, categories, len(frames))
+        covered, decisions = _certified_decisions(response['output'], candidates, categories, len(frames))
         removed = {row['sku'] for row in decisions}
         archive = paths['task_root'] / 'catalog_review.json'
         receipt = {
             'run_id': run_id, 'session_id': response['session_id'], 'model': MODEL,
-            'frame_count': len(frames), 'removed_skus': sorted(removed),
+            'frame_count': len(frames), 'fully_covered_categories': covered,
+            'removed_skus': sorted(removed),
         }
         # Preserve original product rows and per-SKU evidence before publishing
         # the filtered catalog. The catalog marker is the commit receipt.
         runner._write_json(archive, {
             'run_id': run_id, 'session_id': response['session_id'], 'model': MODEL,
             'frames': request['frames'], 'catalog_sha256': request['catalog_sha256'],
-            'decisions': decisions, 'removed_products': [row for row in payload['products'] if row.get('sku') in removed],
+            'fully_covered_categories': covered, 'decisions': decisions,
+            'removed_products': [row for row in payload['products'] if row.get('sku') in removed],
         })
         payload['products'] = [row for row in payload['products'] if row.get('sku') not in removed]
         payload['entries'] = [row for row in payload.get('entries', []) if row.get('sku') not in removed]
