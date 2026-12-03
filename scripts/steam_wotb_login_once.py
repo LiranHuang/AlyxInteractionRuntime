@@ -32,7 +32,7 @@ DEFAULT_FIELD_SWITCH_SETTLE_SECONDS = 0.75
 DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS = 0.75
 DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS = 5.0
 DEFAULT_BEFORE_LOGIN_SUBMIT_SECONDS = 5.0
-LOGIN_FORM_EXIT_STABLE_MISSES = 3
+LOGIN_AUTHENTICATED_STABLE_FRAMES = 2
 SERVER_SWITCH_SETTLE_SECONDS = 1.0
 SERVER_MENU_CONFIRM_SETTLE_SECONDS = 1.5
 SERVER_REGION_LOADING_WAIT_SECONDS = 15.0
@@ -1498,14 +1498,6 @@ def press_tab() -> None:
     win32api.keybd_event(win32con.VK_TAB, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
-def press_enter() -> None:
-    import win32api
-    import win32con
-
-    win32api.keybd_event(win32con.VK_RETURN, 0, 0, 0)
-    win32api.keybd_event(win32con.VK_RETURN, 0, win32con.KEYEVENTF_KEYUP, 0)
-
-
 def press_backspace(repeat: int = 1, *, delay_seconds: float = DEFAULT_KEY_DELAY_SECONDS) -> None:
     import win32api
     import win32con
@@ -1757,6 +1749,33 @@ def resolve_input_mode(*, clipboard_paste: bool = False, virtual_key_type: bool 
     return "wm_char"
 
 
+def password_clear_point(image, rect: Rect) -> tuple[int, int] | None:
+    """Locate the gray X that this login form displays only for a nonempty field."""
+    x_center = rect.right - round(rect.height * 0.42)
+    y_center = rect.center[1]
+    radius = max(3, round(rect.height * 0.115))
+    tolerance = max(1, round(rect.height * 0.045))
+    pixels = image.convert("RGB").load()
+    for y in range(y_center - tolerance, y_center + tolerance + 1):
+        for x in range(x_center - tolerance, x_center + tolerance + 1):
+            if not (radius <= x < image.width - radius and radius <= y < image.height - radius):
+                continue
+            center = sum(pixels[x, y]) / 3
+            ring = (pixels[x - radius, y], pixels[x + radius, y], pixels[x, y - radius], pixels[x, y + radius])
+            if all(max(color) - min(color) < 35 and sum(color) / 3 > max(95, center + 48) for color in ring):
+                return x, y
+    return None
+
+
+def click_login_control_once(hwnd: int, x: int, y: int) -> None:
+    import win32gui
+
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    if win32gui.WindowFromPoint((left + x, top + y)) != hwnd:
+        raise RuntimeError("login_control_window_obscured")
+    click_single_relative(hwnd, x, y)
+
+
 def fill_field(
     hwnd: int,
     rect: Rect,
@@ -1766,22 +1785,38 @@ def fill_field(
     virtual_key_type: bool = False,
     wm_char_type: bool = False,
     clear_icon: bool = False,
+    verify_password: bool = False,
     wm_char_delay: float = DEFAULT_WM_CHAR_DELAY_SECONDS,
     focus_settle_seconds: float = DEFAULT_FIELD_FOCUS_SETTLE_SECONDS,
 ) -> None:
-    if clear_icon:
-        click_relative(hwnd, rect.right - 35, rect.center[1])
+    if verify_password:
+        import win32gui
+
+        image = capture_window_image(hwnd)
+        rect = detect_login_controls(image).password
+        clear_point = password_clear_point(image, rect)
+        if clear_point is not None:
+            click_login_control_once(hwnd, *clear_point)
+            time.sleep(focus_settle_seconds)
+            if password_clear_point(capture_window_image(hwnd), rect) is not None:
+                raise RuntimeError("login_password_clear_unverified")
+        click_login_control_once(hwnd, *field_text_anchor(rect))
+    else:
+        if clear_icon:
+            click_relative(hwnd, rect.right - 35, rect.center[1])
+            time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
+        click_relative(hwnd, *field_text_anchor(rect))
+        time.sleep(focus_settle_seconds)
+        click_relative(hwnd, *rect.center)
+        time.sleep(focus_settle_seconds)
+        press_ctrl_a()
         time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-    click_relative(hwnd, *field_text_anchor(rect))
+        press_backspace(64)
+        time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
+        click_relative(hwnd, *field_text_anchor(rect))
     time.sleep(focus_settle_seconds)
-    click_relative(hwnd, *rect.center)
-    time.sleep(focus_settle_seconds)
-    press_ctrl_a()
-    time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-    press_backspace(64)
-    time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-    click_relative(hwnd, *field_text_anchor(rect))
-    time.sleep(focus_settle_seconds)
+    if verify_password and win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError("login_password_window_not_focused")
     if direct_type:
         if wm_char_type:
             type_wm_char_text(hwnd, text, delay_seconds=wm_char_delay)
@@ -1791,22 +1826,20 @@ def fill_field(
             type_text(text)
     else:
         paste_text(text)
+    if verify_password:
+        time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
+        if password_clear_point(capture_window_image(hwnd), rect) is None:
+            raise RuntimeError("login_password_input_unverified")
 
 
 def wait_for_login_form_exit(hwnd: int, timeout_seconds: float) -> bool:
     deadline = time.perf_counter() + timeout_seconds
-    consecutive_missing_controls = 0
+    authenticated_frames = 0
     while time.perf_counter() < deadline:
         image = capture_window_image(hwnd)
-        if has_top_right_green_shop_cart(image):
+        authenticated_frames = authenticated_frames + 1 if looks_like_authenticated_game_shell(image) else 0
+        if authenticated_frames >= LOGIN_AUTHENTICATED_STABLE_FRAMES:
             return True
-        try:
-            detect_login_controls(image)
-            consecutive_missing_controls = 0
-        except RuntimeError:
-            consecutive_missing_controls += 1
-            if consecutive_missing_controls >= LOGIN_FORM_EXIT_STABLE_MISSES:
-                return True
         time.sleep(0.5)
     return False
 
@@ -2092,7 +2125,7 @@ def main() -> int:
         direct_type=not use_clipboard,
         virtual_key_type=use_virtual_key,
         wm_char_type=use_wm_char,
-        clear_icon=args.force_clear_fields,
+        verify_password=True,
         wm_char_delay=args.wm_char_delay,
         focus_settle_seconds=DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS,
     )
@@ -2120,22 +2153,17 @@ def main() -> int:
         print("login fields filled via detected controls")
         return 0
     step = time.perf_counter()
-    click_relative(hwnd, *controls.login_button.center)
+    image = capture_window_image(hwnd)
+    verified_controls = detect_login_controls(image)
+    if password_clear_point(image, verified_controls.password) is None:
+        raise RuntimeError("login_password_input_unverified_before_submit")
+    click_login_control_once(hwnd, *verified_controls.login_button.center)
     timing.mark("submit_click", step)
     login_form_exited = None
     if args.wait_login_exit_timeout > 0:
         step = time.perf_counter()
-        initial_wait = min(5.0, args.wait_login_exit_timeout)
-        login_form_exited = wait_for_login_form_exit(hwnd, initial_wait)
-        timing.mark("wait_login_form_exit_initial", step)
-        remaining_wait = max(0.0, args.wait_login_exit_timeout - initial_wait)
-        if login_form_exited is False and remaining_wait > 0:
-            step = time.perf_counter()
-            press_enter()
-            timing.mark("submit_enter_fallback", step)
-            step = time.perf_counter()
-            login_form_exited = wait_for_login_form_exit(hwnd, remaining_wait)
-            timing.mark("wait_login_form_exit_after_enter", step)
+        login_form_exited = wait_for_login_form_exit(hwnd, args.wait_login_exit_timeout)
+        timing.mark("wait_authenticated_game", step)
         if login_form_exited is False:
             write_agent_review_packet(
                 args.agent_review_output,

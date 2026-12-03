@@ -880,6 +880,44 @@ def test_login_once_force_clear_fields_keeps_full_clear_path_for_agent_points() 
     assert ("type", "user@example.invalid") in calls
 
 
+@pytest.mark.parametrize("clear_succeeds", [True, False])
+def test_login_once_verifies_password_clear_before_typing(monkeypatch, clear_succeeds) -> None:
+    import sys
+    from PIL import Image, ImageDraw
+
+    login = load_script("steam_wotb_login_once.py")
+
+    rect = login.Rect(632, 746, 1359, 841)
+    empty = Image.new("RGB", (1600, 1000), (38, 46, 55))
+    filled = empty.copy()
+    draw = ImageDraw.Draw(filled)
+    draw.ellipse((1303, 778, 1335, 810), fill=(151, 155, 160))
+    draw.line((1312, 787, 1326, 801), fill=(42, 53, 63), width=4)
+    draw.line((1312, 801, 1326, 787), fill=(42, 53, 63), width=4)
+    assert login.password_clear_point(empty, rect) is None
+    clear_point = login.password_clear_point(filled, rect)
+    assert clear_point is not None
+    frames = iter((filled, empty if clear_succeeds else filled, filled))
+    clicks = []
+    written = []
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(GetForegroundWindow=lambda: 123))
+    monkeypatch.setattr(login, 'capture_window_image', lambda _hwnd: next(frames))
+    monkeypatch.setattr(login, 'detect_login_controls', lambda _image: SimpleNamespace(password=rect))
+    monkeypatch.setattr(login, 'click_login_control_once', lambda _hwnd, x, y: clicks.append((x, y)))
+    monkeypatch.setattr(login, 'type_text', written.append)
+    monkeypatch.setattr(login.time, 'sleep', lambda _seconds: None)
+
+    if clear_succeeds:
+        login.fill_field(123, rect, 'dummy', direct_type=True, verify_password=True)
+        assert clicks == [clear_point, tuple(login.field_text_anchor(rect))]
+        assert written == ['dummy']
+    else:
+        with pytest.raises(RuntimeError, match='login_password_clear_unverified'):
+            login.fill_field(123, rect, 'dummy', direct_type=True, verify_password=True)
+        assert clicks == [clear_point]
+        assert written == []
+
+
 def test_login_once_treats_post_login_popup_as_already_in_game() -> None:
     login = load_script("steam_wotb_login_once.py")
     try:
@@ -1965,12 +2003,21 @@ def test_login_once_uses_slow_stage_settles_before_submit() -> None:
     assert "settle_before_login_submit" in source
 
 
-def test_login_once_uses_enter_fallback_when_click_submit_does_not_exit_form() -> None:
-    source = (ROOT / "scripts" / "steam_wotb_login_once.py").read_text(encoding="utf-8")
+def test_login_once_requires_stable_authenticated_screen_after_submit(monkeypatch) -> None:
+    login = load_script("steam_wotb_login_once.py")
+    from itertools import count
 
-    assert "def press_enter" in source
-    assert "submit_enter_fallback" in source
-    assert "wait_login_form_exit_after_enter" in source
+    frames = iter(['transition', 'transition', 'transition', 'garage', 'garage'])
+    ticks = count()
+    monkeypatch.setattr(login.time, 'perf_counter', lambda: next(ticks))
+    monkeypatch.setattr(login.time, 'sleep', lambda _seconds: None)
+    monkeypatch.setattr(login, 'capture_window_image', lambda _hwnd: next(frames))
+    monkeypatch.setattr(login, 'looks_like_authenticated_game_shell', lambda image: image == 'garage')
+    assert login.wait_for_login_form_exit(123, 10) is True
+    assert next(frames, None) is None
+
+    monkeypatch.setattr(login, 'capture_window_image', lambda _hwnd: 'transition')
+    assert login.wait_for_login_form_exit(123, 5) is False
 
 
 def test_login_once_timing_report_includes_detected_control_rects() -> None:
