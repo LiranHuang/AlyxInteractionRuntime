@@ -161,6 +161,28 @@ def _is_connection_refused_before_acceptance(exc: BaseException) -> bool:
     )
 
 
+def _review_scan(run_id: str, dsh_url: str, token: str, timeout: int) -> int:
+    global _LAUNCH_STAGE
+    from plugins.arsenal.arsenal_catalog_review import review_completed_run
+
+    _LAUNCH_STAGE = 'catalog_review'
+    try:
+        receipt = review_completed_run(run_id, lambda request: _post(dsh_url, token, request, timeout))
+    except Exception as exc:
+        print(json.dumps({'run_id': run_id, 'catalog_review': 'failed', 'error': type(exc).__name__}))
+        paths = runner.artifact_paths(run_id)
+        detail = str(exc)
+        code = detail if re.fullmatch(r'catalog_review_[a-z_]+', detail) else ''
+        if paths['final_apply'].is_file():
+            runner._write_json(paths['task_root'] / 'catalog_review_error.json', {
+                'run_id': run_id, 'stage': _LAUNCH_STAGE, 'error': type(exc).__name__, 'code': code,
+            })
+        return 3
+    (runner.artifact_paths(run_id)['task_root'] / 'catalog_review_error.json').unlink(missing_ok=True)
+    print(json.dumps({'catalog_review': 'completed', **receipt}, ensure_ascii=True))
+    return 0
+
+
 def main() -> int:
     global _LAUNCH_STAGE
     _LAUNCH_STAGE = 'argument_defaults_and_dsh_discovery'
@@ -173,7 +195,11 @@ def main() -> int:
     parser.add_argument('--timeout-seconds', type=int, default=3600)
     parser.add_argument('--suppress-notifications', action='store_true')
     parser.add_argument('--maintenance-only', action='store_true')
+    parser.add_argument('--review-run-id', default='', help='Retry only the catalog review for a completed scan.')
     args = parser.parse_args()
+    if args.review_run_id:
+        dsh_url = args.dsh_url or _discover_dsh_url()
+        return _review_scan(args.review_run_id, dsh_url, _token(args.token_file), args.timeout_seconds)
     _LAUNCH_STAGE = 'native_timeout_recovery'
     from alyx_interaction_runtime.native_owner.bridge import NativeBridge
     from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
@@ -254,7 +280,6 @@ def main() -> int:
                 'terminal': result.get('terminal') is True,
                 'terminal_state': str(result.get('terminal_state') or '')[:80],
             })
-        return 0 if result.get('accepted') else 1
     except Exception as exc:
         # Only bounded, non-secret fields are persisted. The task scheduler
         # does not retain stderr, and a failed POST is not a terminal receipt.
@@ -287,6 +312,9 @@ def main() -> int:
         except Exception:
             pass
         raise
+    if not result.get('accepted'):
+        return 1
+    return _review_scan(run_id, args.dsh_url, token, args.timeout_seconds)
 
 
 def _entrypoint() -> int:

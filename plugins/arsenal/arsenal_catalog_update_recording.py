@@ -1337,47 +1337,17 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     updated_skus = [sku for sku in updated_skus if sku not in set(deduped_skus)]
     relaunched_skus = [sku for sku in dict.fromkeys(relaunched_skus) if sku not in set(deduped_skus)]
     notification_skus = list(dict.fromkeys([*added_skus, *relaunched_skus]))
-    # A single completed scan is a bounded observation, not proof that every
-    # omitted card was delisted.  Keep the first absence pending review.  If a
-    # different run on a later Beijing date scans the category and the product
-    # is still absent, the repeated absence is explicit delisting evidence.
-    removed_skus: list[str] = []
+    # Omission from the recording ledger only supplies candidates for the
+    # independent visual catalog review after the scan has finished.
     retained_unobserved_skus: list[str] = []
     categories_set = set(categories)
     current_scan_date = _beijing_date_from_iso(now_iso)
-    previous_run = payload.get('last_recording_product_run')
-    previous_run = previous_run if isinstance(previous_run, dict) else {}
-    previous_scan_date = str(previous_run.get('scan_date') or '').strip()
-    if not previous_scan_date:
-        previous_scan_date = _beijing_date_from_iso(previous_run.get('applied_at'))
-    previous_unobserved_skus = {
-        str(item or '').strip()
-        for item in previous_run.get('retained_unobserved_skus', [])
-        if str(item or '').strip()
-    } if isinstance(previous_run.get('retained_unobserved_skus'), list) else set()
-    can_confirm_prior_absence = bool(
-        previous_scan_date
-        and current_scan_date
-        and previous_scan_date < current_scan_date
-        and str(previous_run.get('run_id') or '').strip() != _safe_id(run_id)
-    )
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
         category = str(product.get('category') or '').strip()
         status = str(product.get('status') or 'available')
-        # Non-hot scans intentionally skip listed offers, so absence from the
-        # recording-only ledger is not evidence that those offers disappeared.
         if category in categories_set and status == 'available' and sku and sku not in seen_live_skus:
-            if category == 'hot' and can_confirm_prior_absence and sku in previous_unobserved_skus:
-                removed_skus.append(sku)
-            else:
-                retained_unobserved_skus.append(sku)
-    if removed_skus:
-        removed_set = set(removed_skus)
-        next_products = [
-            product for product in next_products
-            if str(product.get('sku') or '').strip() not in removed_set
-        ]
+            retained_unobserved_skus.append(sku)
     payload['products'] = next_products
     payload['last_recording_product_run'] = {
         'run_id': _safe_id(run_id),
@@ -1385,7 +1355,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'scan_date': current_scan_date,
         'scanned_categories': list(categories),
         'record_count': len(records),
-        'removed_skus': removed_skus,
+        'removed_skus': [],
         'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,
@@ -1405,7 +1375,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
         'ok': True,
         'run_id': _safe_id(run_id),
         'record_count': len(records),
-        'removed_skus': removed_skus,
+        'removed_skus': [],
         'retained_unobserved_skus': retained_unobserved_skus,
         'added_skus': added_skus,
         'updated_skus': updated_skus,

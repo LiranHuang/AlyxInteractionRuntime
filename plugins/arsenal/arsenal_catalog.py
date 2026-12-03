@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -616,18 +617,26 @@ def _shop_front_payload() -> dict[str, Any]:
     return payload
 
 
-def _write_shop_front_payload(payload: dict[str, Any]) -> None:
+def _write_shop_front_payload(payload: dict[str, Any], *, expected_snapshot: bytes | None = None) -> None:
     data = dict(DEFAULT_SHOP_FRONT)
     if isinstance(payload, dict):
         data.update(payload)
     raw_products = data.get('products') if isinstance(data.get('products'), list) else []
     normalized_products = _normalized_live_products(
         [dict(row) for row in raw_products if isinstance(row, dict)],
-        include_unavailable=False,
+        include_unavailable=expected_snapshot is not None,
     )
     data['products'] = normalized_products
     data['updated_at'] = beijing_iso()
-    _write_json(SHOP_FRONT_PATH, data)
+    if expected_snapshot is None:
+        _write_json(SHOP_FRONT_PATH, data)
+        return
+    with tempfile.TemporaryDirectory(prefix='.shop-front-', dir=SHOP_FRONT_PATH.parent) as directory:
+        staged = Path(directory) / SHOP_FRONT_PATH.name
+        _write_json(staged, data)
+        if SHOP_FRONT_PATH.read_bytes() != expected_snapshot:
+            raise ValueError('catalog_review_catalog_changed')
+        staged.replace(SHOP_FRONT_PATH)
 
 
 def product_is_available(product: dict[str, Any], now: datetime | None = None) -> bool:
