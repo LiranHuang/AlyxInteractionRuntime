@@ -205,6 +205,29 @@ class NativeTaskStore:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def action_receipt(self, task_id: str, claim_epoch: int, tool_call_id: str) -> dict[str, Any] | None:
+        """Look up a tool call after its executor has exited."""
+        row = self.db.execute(
+            """SELECT task.state AS task_state, call.state AS call_state, call.result_json,
+                      EXISTS(SELECT 1 FROM native_tool_invocations pending
+                             WHERE pending.task_id = task.task_id
+                               AND pending.state IN ('STARTED', 'UNKNOWN')) AS unresolved
+               FROM native_tasks task
+               LEFT JOIN native_tool_invocations call ON call.task_id = task.task_id
+                   AND call.claim_epoch = task.claim_epoch AND call.tool_call_id = ?
+               WHERE task.task_id = ? AND task.claim_epoch = ?""",
+            (tool_call_id, task_id, claim_epoch),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["call_state"] == "SUCCEEDED":
+            return {"state": "SUCCEEDED", "result": json.loads(row["result_json"])}
+        if row["unresolved"]:
+            return {"state": "UNRESOLVED"}
+        if row["task_state"] == "RUNNING":
+            return {"state": row["call_state"] or "NOT_STARTED"}
+        return None
+
     def operator_release(
         self, task_id: str, expected_claim_epoch: int, *, operator: str, reason: str,
         quiescence_evidence: str = "", now_ms: int | None = None,

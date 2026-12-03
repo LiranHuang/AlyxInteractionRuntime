@@ -678,11 +678,23 @@ def main(argv: list[str] | None = None) -> int:
     status_group = status.add_mutually_exclusive_group(required=True)
     status_group.add_argument("--token")
     status_group.add_argument("--task-id")
+    status.add_argument("--action-id")
+    status.add_argument("--claim-epoch", type=int)
     cancel_queued = commands.add_parser('cancel-queued-recharge')
     cancel_queued.add_argument('--task-id', required=True)
     cancel_queued.add_argument('--order-id', required=True)
     cancel_queued.add_argument('--operator', required=True)
     args = parser.parse_args(argv)
+
+    if args.command == "status" and (args.action_id is not None or args.claim_epoch is not None):
+        if not args.task_id or not args.action_id or not args.claim_epoch or args.claim_epoch < 1:
+            parser.error("an action receipt requires --task-id, --action-id and --claim-epoch")
+        store = NativeTaskStore.open_readonly(args.db)
+        try:
+            print(canonical_json(store.action_receipt(args.task_id, args.claim_epoch, args.action_id) or {}))
+        finally:
+            store.db.close()
+        return 0
 
     store = NativeTaskStore.open(args.db)
     bridge = NativeBridge(store, lease_ms=args.lease_ms)

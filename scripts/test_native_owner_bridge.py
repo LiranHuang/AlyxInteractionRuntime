@@ -522,6 +522,46 @@ def test_bridge_stdin_json_error_reports_structure_without_payload(monkeypatch):
     assert "must-not-leak" not in str(caught.value)
 
 
+def test_bridge_action_receipt_distinguishes_unstarted_committed_and_unresolved(tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / "native.sqlite3")
+    store = NativeTaskStore.open(path)
+    bridge = NativeBridge(store)
+    task_id = "catalog-receipt"
+    opened = bridge.open(task_id, {
+        "task_id": task_id, "task_type": "arsenal_catalog_update_dispatch",
+        "business_id": task_id, "dispatch_id": task_id,
+        "payload": {
+            "task_type": "arsenal_catalog_update_dispatch", "run_id": task_id,
+            "content": "scan", "source_facts": [{"path": __file__}],
+        },
+    })
+
+    def receipt(call_id, epoch=opened["claim_epoch"]):
+        assert bridge_module.main([
+            "--db", path, "status", "--task-id", task_id,
+            "--claim-epoch", str(epoch), "--action-id", call_id,
+        ]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    args = {"action": "waiting", "page_type": "loading_page", "reason": "observe"}
+    handler_result = {"ok": True, "status": "observed"}
+    monkeypatch.setitem(bridge_module._HANDLERS, "arsenal_catalog_update_dispatch", lambda _: handler_result)
+    assert receipt("missing") == {"state": "NOT_STARTED"}
+    assert receipt("missing", opened["claim_epoch"] + 1) == {}
+    bridge.action(opened["token"], "committed", args)
+    assert receipt("committed") == {"state": "SUCCEEDED", "result": handler_result}
+
+    def interrupted(_):
+        raise RuntimeError("uncertain child outcome")
+
+    monkeypatch.setitem(bridge_module._HANDLERS, "arsenal_catalog_update_dispatch", interrupted)
+    with pytest.raises(RuntimeError, match="uncertain child outcome"):
+        bridge.action(opened["token"], "interrupted", args)
+    assert receipt("interrupted") == {"state": "UNRESOLVED"}
+    assert receipt("another") == {"state": "UNRESOLVED"}
+    store.db.close()
+
+
 @pytest.mark.parametrize('command, extra, payload_request', [
     ('action', ['--action-id', 'call-1'], {'token': 'secret-token', 'arguments': {}}),
     ('finish', ['--state', 'FAILED'], {'token': 'secret-token', 'result': {}}),
