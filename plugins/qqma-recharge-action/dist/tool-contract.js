@@ -188,7 +188,10 @@ export const RECORDING_PRODUCT_PARAMETERS = Type.Union([
 ], {
     description: "先根据当前整张详情页确定唯一 recording_structure，再填写该分支。不要单独判断或提交 is_family_product/family_display_mode：后端只从 recording_structure 派生它们。同屏可见多个 USD 价格或 X2/X5/X10 等数量按钮时必须选择 all_visible_family，并把同一共享基础名称下的每个选项恰好提交一次；详情标题只代表当前选中的子商品。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family，逐页记录 USD 成员并跳过金币或免费页。只有一个 USD 商品且没有任何家族控件时才选择 single_product。布局不清楚时刷新后继续核对，不能绕过家族录入。",
 });
-const CATALOG_SOURCE_CATEGORY = Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] });
+const CATALOG_SOURCE_CATEGORY = Type.Union([
+    Type.String({ enum: ["活动优惠", "当红爆款", "优惠", "坦克", "集装箱", "activity_offer", "hot", "discount", "tank", "container"] }),
+    Type.String({ pattern: "^shop:[^\\r\\n]{1,40}$", description: "Copy the exact source_category returned after naming a discovered section." }),
+]);
 const CATALOG_BOUNDARY_GRID_CELL = Type.String({
     pattern: "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
     description: "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell.",
@@ -217,6 +220,23 @@ const CATALOG_CATEGORY_UNAVAILABLE = Type.Object({
     additionalProperties: false,
     description: "Refute the dynamic activity_offer candidate only when the newest shop frame shows no parachute-suspended-box rail icon and a different central title. This settles absence without clicking or reclassifying another category. OCR cannot trigger it.",
 });
+const CATALOG_DISCOVER_CATEGORY = Type.Union([
+    Type.Object({
+        action: Type.Literal("discover_category"), stage: Type.Literal("open"),
+        grid_cell: CATALOG_BOUNDARY_GRID_CELL,
+        reason: Type.String({ minLength: 1, description: "Describe the unfamiliar left-rail icon on the newest shop grid. This clicks the rail cell. Use only before starting a section or after finishing the current section." }),
+    }, { additionalProperties: false }),
+    Type.Object({
+        action: Type.Literal("discover_category"), stage: Type.Literal("name"),
+        title: Type.String({ minLength: 1, maxLength: 40 }),
+        title_grid_cell: CATALOG_BOUNDARY_GRID_CELL,
+        reason: Type.String({ minLength: 1, description: "After the new icon opens, copy the exact central section heading into title and locate it with title_grid_cell. Never use the icon shape, the generic 商店 title, or a product title as the section name." }),
+    }, { additionalProperties: false }),
+    Type.Object({
+        action: Type.Literal("discover_category"), stage: Type.Literal("finish"),
+        reason: Type.String({ minLength: 1, description: "After every named and fixed section is complete, confirm that all observed left-rail icons were checked and no unfamiliar section remains to open." }),
+    }, { additionalProperties: false }),
+]);
 const CATALOG_ABORT = Type.Object({ action: Type.Literal("abort_scan"), reason: ARSENAL_ACTION_REASON }, { additionalProperties: false });
 const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
     NATIVE_INITIALIZE_PARAMETERS,
@@ -225,6 +245,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
     ARSENAL_COMMON_SHOP_SCROLL_PARAMETERS,
     CATALOG_CATEGORY_COMPLETE,
     CATALOG_CATEGORY_UNAVAILABLE,
+    CATALOG_DISCOVER_CATEGORY,
     RECORDING_PRODUCT_PARAMETERS,
     ARSENAL_COMMON_LOGOUT_PARAMETERS,
     CATALOG_ABORT,
@@ -233,7 +254,7 @@ const CLOSED_ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Union([
 // Keep the closed union as the single validator in allOf, while the root object
 // makes the action menu and reason visible to model-facing OpenAI projections.
 export const ARSENAL_CATALOG_ACTION_PARAMETERS = Type.Object({
-    action: Type.String({ enum: ["initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan"] }),
+    action: Type.String({ enum: ["initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "discover_category", "recording_product", "logout_account", "abort_scan"] }),
     reason: ARSENAL_ACTION_REASON,
 }, {
     additionalProperties: true,

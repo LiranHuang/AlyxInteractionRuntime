@@ -11,11 +11,12 @@ from typing import Any, Callable
 from PIL import Image
 
 from plugins.arsenal import arsenal_catalog, arsenal_catalog_update_runner as runner
+from plugins.arsenal import arsenal_catalog_update_recording as recording
 from plugins.arsenal import arsenal_session_lifecycle
 
 RAW_FRAME = re.compile(r'raw_observation_\d{8}T\d{6,12}Z\.png')
 STORE_PAGES = {'shop_page', 'product_detail_page'}
-STORE_BOUNDARIES = {'category_complete', 'category_unavailable', 'catalog_complete'}
+STORE_BOUNDARIES = {'category_complete', 'category_unavailable', 'catalog_complete', 'discover_category'}
 MODEL = {'provider': 'codex', 'model': 'gpt-6.1-terra', 'reasoningEffort': 'medium'}
 
 
@@ -80,16 +81,19 @@ def _completed_scan(paths: dict[str, Path], run_id: str) -> tuple[set[str], str]
     lifecycle = arsenal_session_lifecycle.load_record(run_id)
     final_apply = _read_object(paths['final_apply'])
     state = _read_object(paths['scan_state'])
+    categories = set(runner._scan_categories(state))
     if (lifecycle.get('state') != 'COMPLETE' or not (lifecycle.get('lease') or {}).get('released_at')
             or final_apply.get('ok') is not True or final_apply.get('run_id') != run_id
-            or not set(runner.TARGET_CATEGORIES).issubset(state.get('completed_categories') or [])):
+            or not categories.issubset(state.get('completed_categories') or [])
+            or state.get('pending_discovered_category')
+            or (state.get('rail_discovery_required') and not state.get('rail_discovery_complete'))):
         raise ValueError('catalog_review_scan_not_complete')
     unavailable = {item['source_category'] for item in state.get('unavailable_categories') or []}
     account = _read_object(paths['dispatch']).get('wotb_account') or {}
     server = str(account.get('server') or '').lower().strip()
     if not server:
         raise ValueError('catalog_review_missing_server')
-    return set(runner.TARGET_CATEGORIES) - unavailable, server
+    return categories - unavailable, server
 
 
 def _review_candidates(payload: dict, run_id: str, categories: set[str], server: str) -> list[dict]:
@@ -97,10 +101,10 @@ def _review_candidates(payload: dict, run_id: str, categories: set[str], server:
     if scan.get('run_id') != run_id:
         raise ValueError('catalog_review_scan_superseded')
     unobserved = set(scan.get('retained_unobserved_skus') or [])
-    return [{key: row[key] for key in ('sku', 'name', 'category', 'usd_price', 'family_label')
-             if key in row}
+    return [{**{key: row[key] for key in ('sku', 'name', 'usd_price', 'family_label') if key in row},
+             'category': recording.product_source_category(row)}
             for row in payload['products']
-            if row.get('sku') in unobserved and row.get('category') in categories
+            if row.get('sku') in unobserved and recording.product_source_category(row) in categories
             and row.get('source') == 'qqma_recording_product'
             and server in (row.get('server_scope') or [])
             and arsenal_catalog.product_is_available(row)]
@@ -162,7 +166,7 @@ def review_completed_run(run_id: str, submit: Callable[[dict], dict]) -> dict[st
                 'staging': staging.name,
                 'frames': [{'name': path.with_suffix('.jpg').name, 'sha256': digest}
                            for path, digest in zip(frames, hashes, strict=True)],
-                'categories': {key: arsenal_catalog.category_label(key) for key in sorted(categories)},
+                'categories': {key: recording.source_category_label(key) for key in sorted(categories)},
                 'server': server, 'candidates': candidates,
                 'catalog_sha256': hashlib.sha256(snapshot).hexdigest(),
             }

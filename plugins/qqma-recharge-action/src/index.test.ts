@@ -379,7 +379,7 @@ describe("qqma recharge plugin metadata", () => {
     const transportNormalized = normalizer.normalizeOpenAIStrictToolParameters(normalized, false);
     expect(transportNormalized).toMatchObject({ type: "object", additionalProperties: true });
     expect((transportNormalized.properties as Record<string, { enum?: string[] }>).action.enum).toEqual([
-      "initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "recording_product", "logout_account", "abort_scan",
+      "initialize", "waiting", "coordinate_click", "scroll_store", "category_complete", "category_unavailable", "discover_category", "recording_product", "logout_account", "abort_scan",
     ]);
     expect(transportNormalized.anyOf).toBeUndefined();
     expect(transportNormalized.oneOf).toBeUndefined();

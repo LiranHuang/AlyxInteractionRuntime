@@ -7047,6 +7047,81 @@ def test_category_completion_requires_direct_next_rail_click(tmp_path: Path) -> 
     assert blocked['required_next_category'] == 'tank'
 
 
+def test_discover_two_rail_icons_and_publish_named_sections(tmp_path, monkeypatch) -> None:
+    run_id = 'discover-two-icons'
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
+    monkeypatch.setattr(recording, '_recorded_image_paths', lambda **_: [])
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', tmp_path / 'shop_front.json')
+    monkeypatch.setattr(arsenal_catalog, 'OBSOLETE_CATALOG_PATH', tmp_path / 'obsolete.json')
+    monkeypatch.setattr(arsenal_catalog, 'ensure_defaults', lambda: None)
+    monkeypatch.setattr(runner, '_publish_launch_notice_durably',
+                        lambda *_: {'ok': True, 'sent': False, 'skipped': True})
+    paths = runner.artifact_paths(run_id)
+    runner._write_json(arsenal_catalog.SHOP_FRONT_PATH, {'products': [], 'entries': []})
+    runner._save_scan_state(paths, {'rail_discovery_required': True,
+                                    'completed_categories': list(runner.TARGET_CATEGORIES)})
+    _prime_current_grid(paths)
+    monkeypatch.setattr(runner, '_grid_cell_raw_point', lambda *_: [570, 260])
+    executed = []
+
+    def execute(_paths, command, **kwargs):
+        executed.append(command)
+        _prime_current_grid(paths, stamp=f'20261203T1340{len(executed):02}Z')
+        return {'process': SimpleNamespace(returncode=0, stdout='', stderr=''),
+                'action_result': {'executed': True}, 'capture': _post_action_capture(paths),
+                'timings': {'windows_store_action_ms': 1, 'post_action_capture_ms': 1, 'grid_build_ms': 1, 'total_ms': 3}}
+
+    monkeypatch.setattr(runner, '_execute_desktop_step', execute)
+
+    def discover(stage, **payload):
+        return runner.run_catalog_action('discover_category', {
+            'run_id': run_id, 'stage': stage, 'reason': '依据本轮商店网格证据', **payload,
+        })
+
+    assert runner._completion_blocker(paths, run_id=run_id) == 'rail_discovery_incomplete'
+    offer_data = [('R02C02', '特别特惠', '节庆礼包'), ('R05C02', '冬日庆典', '冬日礼包')]
+    for grid_cell, title, product in offer_data:
+        opened = discover('open', grid_cell=grid_cell)
+        assert opened['ok'], opened.get('reason')
+        assert executed[-1]['action'] == 'coordinate_click'
+        assert executed[-1]['agent_decision']['grid_cell'] == grid_cell
+        assert discover('finish')['status'] == 'rail_discovery_incomplete'
+        assert discover('name', title=title, title_grid_cell='R02C01')['status'] == 'discovered_category_title_unverified'
+        named = discover('name', title=title, title_grid_cell='R02C06')
+        category = named['source_category']
+        assert category == 'shop:' + title
+        assert discover('open', grid_cell='R07C02')['status'] == 'discovery_requires_finished_category'
+        payload = {'run_id': run_id, 'page_type': 'product_detail_page',
+                   'product_title': product, 'price_text': '$4.99', 'contents': [],
+                   'remaining_delist_time': '', 'recording_structure': 'single_product',
+                   'layout_evidence': {'visible_usd_options': [{'title': product, 'price_text': '$4.99'}],
+                                       'visible_family_controls': []}}
+        wrong_category = {**payload, 'source_category': 'discount'}
+        assert runner.validate_recording_product_against_current_detail(run_id, wrong_category)['reason'] == (
+            'recording_category_must_match_current_category'
+        )
+        assert runner.validate_recording_product_against_current_detail(run_id, payload)['ok']
+        assert payload['source_category'] == category
+        assert recording.record_product(payload)['recorded']
+        result = runner.run_catalog_action('category_complete', {
+            'run_id': run_id, 'source_category': category, 'reason': '下方是下一栏目。',
+            'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R10C06',
+        })
+        assert result['status'] == 'category_completed'
+        assert not paths['final_apply'].exists()
+
+    assert discover('open', grid_cell='R05C02')['ok']
+    assert discover('name', title='冬日庆典', title_grid_cell='R02C06')['source_category'] == 'shop:冬日庆典'
+    assert len(runner._load_scan_state(paths)['discovered_categories']) == 2
+    result = discover('finish')
+    assert result['status'] == 'catalog_applied_awaiting_logout'
+    catalog = arsenal_catalog.shop_front_config()
+    assert {(item['category'], item['name']) for item in catalog['products']} == {
+        (title, product) for _, title, product in offer_data
+    }, json.dumps(result['apply_result'], ensure_ascii=False)
+
+
 def test_pending_category_allows_rail_scroll_without_advancing_product_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
     paths = runner.artifact_paths('find-hidden-container')

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -24,6 +25,7 @@ TARGET_SOURCE_CATEGORIES = (ACTIVITY_OFFER_SOURCE_CATEGORY, 'hot', 'discount', '
 PUSH_SOURCE_CATEGORY = 'push'
 PUSH_EXPIRY_HOURS = 24
 RECORDED_SOURCE_CATEGORIES = (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
+DISCOVERED_CATEGORY_PREFIX = 'shop:'
 SOURCE_CATEGORY_ALIASES = {
     '活动优惠': ACTIVITY_OFFER_SOURCE_CATEGORY,
     ACTIVITY_OFFER_SOURCE_CATEGORY: ACTIVITY_OFFER_SOURCE_CATEGORY,
@@ -73,7 +75,26 @@ def _safe_id(value: Any, default: str = 'run') -> str:
 
 
 def _source_category(value: Any) -> str:
-    return SOURCE_CATEGORY_ALIASES.get(str(value or '').strip(), '')
+    text = str(value or '').strip()
+    if text.startswith(DISCOVERED_CATEGORY_PREFIX):
+        title = text[len(DISCOVERED_CATEGORY_PREFIX):]
+        if title == ' '.join(title.split()) and 1 <= len(title) <= 40:
+            return text
+    return SOURCE_CATEGORY_ALIASES.get(text, '')
+
+
+def source_category_label(category: str) -> str:
+    if category.startswith(DISCOVERED_CATEGORY_PREFIX):
+        return category[len(DISCOVERED_CATEGORY_PREFIX):]
+    return arsenal_catalog.category_label(category)
+
+
+def product_source_category(product: dict[str, Any]) -> str:
+    category = str(product.get('category') or '').strip()
+    discovered = _source_category(product.get('scan_source_category'))
+    if discovered.startswith(DISCOVERED_CATEGORY_PREFIX) and source_category_label(discovered) == category:
+        return discovered
+    return _source_category(category)
 
 
 def _push_expires_at(recorded_at: Any) -> str:
@@ -447,6 +468,8 @@ def _category_for_product(source_category: str, title: str, labels: list[str]) -
         return 'push'
     if source_category in TARGET_SOURCE_CATEGORIES:
         return source_category
+    if source_category.startswith(DISCOVERED_CATEGORY_PREFIX):
+        return source_category_label(source_category)
     raise ValueError('invalid_source_category')
 
 
@@ -666,7 +689,7 @@ def recorded_source_categories(run_id: str) -> list[str]:
     categories = {
         _source_category(item.get('source_category'))
         for item in records
-        if isinstance(item, dict) and _source_category(item.get('source_category')) in RECORDED_SOURCE_CATEGORIES
+        if isinstance(item, dict) and _source_category(item.get('source_category'))
     }
     return sorted(categories)
 
@@ -682,7 +705,7 @@ def run_already_recorded_product(run_id: str, *, product_title: Any, price_text:
     title = re.sub(r'\s+', ' ', str(product_title or '').strip()).casefold()
     price = _price_fact(price_text)
     category = _source_category(source_category) if str(source_category or '').strip() else ''
-    if not title or price is None or (category and category not in RECORDED_SOURCE_CATEGORIES):
+    if not title or price is None or (source_category and not category):
         return False
     data = _read_json(_record_path(run_id), {})
     records = data.get('records') if isinstance(data, dict) and isinstance(data.get('records'), list) else []
@@ -721,7 +744,7 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
     title = str(product_title or '').strip()
     price = _price_fact(price_text)
     category = _source_category(source_category)
-    if not title or price is None or category not in RECORDED_SOURCE_CATEGORIES:
+    if not title or price is None or not category:
         return None
     usd = float(price.get('usd_price') or 0)
     eur = price.get('eur_price')
@@ -734,7 +757,7 @@ def find_existing_product(*, product_title: Any, price_text: Any, source_categor
             continue
         if str(item.get('status') or 'available') == 'retired':
             continue
-        if _source_category(item.get('category')) != category:
+        if product_source_category(item) != category:
             continue
         if _normalize_title(item.get('name')) != _normalize_title(title):
             continue
@@ -764,7 +787,7 @@ def known_product_summary(*, categories: tuple[str, ...] = TARGET_SOURCE_CATEGOR
     for item in products:
         if not isinstance(item, dict):
             continue
-        category = str(item.get('category') or '').strip()
+        category = product_source_category(item)
         if category not in scoped or str(item.get('status') or 'available') != 'available':
             continue
         try:
@@ -871,7 +894,10 @@ def _recorded_product_row(
     image_owner_key: str = '',
 ) -> dict[str, Any]:
     category = _category_for_product(source_category, title, labels)
-    sku = f'wotb_auto_{category}_{_slugify(title)}_usd'
+    discovered = source_category.startswith(DISCOVERED_CATEGORY_PREFIX)
+    category_slug = ('shop_' + hashlib.blake2b(category.casefold().encode(), digest_size=8).hexdigest()
+                     if discovered else category)
+    sku = f'wotb_auto_{category_slug}_{_slugify(title)}_usd'
     cny = arsenal_catalog.fixed_recharge_price_cny_from_usd(usd)
     row: dict[str, Any] = {
         'sku': sku,
@@ -891,6 +917,9 @@ def _recorded_product_row(
         'updated_at': beijing_iso(),
         'server_scope': ['asia', 'eu', 'na'],
     }
+    if discovered:
+        row['scan_source_category'] = source_category
+        row['show_in_shop_front'] = True
     if source_category == PUSH_SOURCE_CATEGORY:
         row['ingame_shop_category_hint'] = 'push'
         row['shop_category_candidates'] = ['push']
@@ -1193,9 +1222,9 @@ def _dedupe_target_products_by_global_identity(products: list[dict[str, Any]]) -
     seen: set[tuple[str, str, float]] = set()
     removed_skus: list[str] = []
     for product in products:
-        category = str(product.get('category') or '').strip()
+        category = product_source_category(product)
         status = str(product.get('status') or 'available')
-        if category in TARGET_SOURCE_CATEGORIES and status != 'retired':
+        if category and category != PUSH_SOURCE_CATEGORY and status != 'retired':
             key = _global_identity_key(product)
             if key in seen:
                 sku = str(product.get('sku') or '').strip()
@@ -1214,7 +1243,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     categories = tuple(
         category
         for category in (_source_category(item) for item in (scanned_categories or list(TARGET_SOURCE_CATEGORIES)))
-        if category in TARGET_SOURCE_CATEGORIES
+        if category and category != PUSH_SOURCE_CATEGORY
     )
     if not categories:
         categories = tuple(TARGET_SOURCE_CATEGORIES)
@@ -1252,12 +1281,12 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
             continue
         expanded_record_products.extend(
             product for product in _products_from_record(item)
-            if str(product.get('category') or '').strip() in (*TARGET_SOURCE_CATEGORIES, PUSH_SOURCE_CATEGORY)
+            if product_source_category(product) in {*categories, PUSH_SOURCE_CATEGORY}
         )
     verified_shop_offer_keys = {
         _cross_surface_offer_key(product)
         for product in expanded_record_products
-        if str(product.get('category') or '').strip() in TARGET_SOURCE_CATEGORIES
+        if product_source_category(product) in categories
     }
     # A pre-shop push placement is provisional. When the model later opens
     # and records the exact offer in a verified shop category during the same
@@ -1344,7 +1373,7 @@ def apply_recorded_run(run_id: str, *, scanned_categories: list[str] | None = No
     current_scan_date = _beijing_date_from_iso(now_iso)
     for product in next_products:
         sku = str(product.get('sku') or '').strip()
-        category = str(product.get('category') or '').strip()
+        category = product_source_category(product)
         status = str(product.get('status') or 'available')
         if category in categories_set and status == 'available' and sku and sku not in seen_live_skus:
             retained_unobserved_skus.append(sku)

@@ -25,7 +25,7 @@ from plugins.arsenal.qqma_recharge_tool_runtime import run_recharge_tool_action
 
 CATALOG_ACTIONS = frozenset({
     "initialize", "waiting", "coordinate_click", "scroll_store",
-    "category_complete", "category_unavailable", "recording_product",
+    "category_complete", "category_unavailable", "discover_category", "recording_product",
     "logout_account", "abort_scan",
 })
 RECHARGE_ACTIONS = frozenset({

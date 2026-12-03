@@ -160,6 +160,7 @@ def build_dispatch(
         },
         'catalog_update': {
             'run_id': str(run_id),
+            'discover_rail': True,
             'target_categories': list(TARGET_CATEGORIES),
             'target_category_labels': list(TARGET_CATEGORY_LABELS),
             'action_tool': 'arsenal_catalog_action',
@@ -590,12 +591,13 @@ def _current_frame_image_facts(facts: list[dict[str, Any]]) -> list[dict[str, An
 def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '', source_category: str = '') -> dict[str, Any]:
     if not isinstance(state, dict):
         return {}
+    categories = _scan_categories(state)
     completed = []
     for item in state.get('completed_categories') or []:
         key = _category_key(str(item))
-        if key in TARGET_CATEGORIES and key not in completed:
+        if key in categories and key not in completed:
             completed.append(key)
-    next_category = next((key for key in TARGET_CATEGORIES if key not in set(completed)), '')
+    next_category = next((key for key in categories if key not in set(completed)), '')
     current_category = _category_key(str(state.get('current_category') or ''))
     source_key = _category_key(source_category)
     progress = {
@@ -609,6 +611,14 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         'last_completed_category': source_key if str(last_action or '') == 'category_complete' else '',
         'last_unavailable_category': source_key if str(last_action or '') == 'category_unavailable' else '',
     }
+    if state.get('pending_discovered_category'):
+        progress['required_next_action'] = 'discover_category'
+    if state.get('discovered_categories'):
+        progress['named_rail_categories'] = list(state['discovered_categories'])
+    if state.get('rail_discovery_required'):
+        progress['rail_discovery_enabled'] = True
+    if state.get('rail_discovery_required') and not state.get('rail_discovery_complete') and not next_category:
+        progress['required_next_action'] = 'discover_category_finish'
     return progress
 
 
@@ -619,10 +629,15 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     action = str(scan_progress.get('last_action') or '')
     if scan_progress.get('required_recovery_action') == 'page_exit':
         return '按当前画面关闭详情或弹窗；继续遵守非终态回执。'
+    if scan_progress.get('required_next_action') == 'discover_category':
+        return '确认所点图标已选中，读取中央栏目标题后调用 discover_category.name。加载时 waiting；标题被截断时只滚动商品区找标题。'
+    if scan_progress.get('required_next_action') == 'discover_category_finish':
+        return '核对左栏；发现新图标时继续打开并扫描。全部已见图标核对完且没有漏项时调用 discover_category.finish。'
     if scan_progress.get('required_next_category'):
         category = str(scan_progress['required_next_category'])
         label = TARGET_CATEGORY_LABEL_BY_KEY.get(category, category)
-        return f'下一栏目 {label}：图标可见则点击；不可见则用 scroll_store.grid_cell 在左侧栏目栏内滚动寻找，再核对中央标题。'
+        discovery = '先查左栏陌生图标，有则 discover_category.open；' if scan_progress.get('rail_discovery_enabled') else ''
+        return f'{discovery}下一个栏目 {category}（{label}）：图标可见时用 coordinate_click；不可见时用 scroll_store.grid_cell 滚动左栏。'
     if action == 'category_complete':
         return (f'本栏目已完成；定位下一栏目 {target}，图标不在画面内时在左侧栏内滚动寻找。'
                 if target else '所有栏目已完成；大厅使用可见返回按钮，车库调用 logout_account；仅 terminal=true 为终态。')
@@ -693,10 +708,11 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     lines = [
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
         '以最新网格图为准，先处理弹窗。推送仅录入有可见商品倒计时的美元商品，使用 push_product_page、source_category=push 并照录倒计时，随后关闭；无倒计时直接关闭，权益时长不算倒计时。左上关闭按钮先核对 R01C01，必要时用子格。',
-        '按活动优惠、当红爆款、优惠、坦克、集装箱顺序确认中央标题。栏目图标不可见时，用 scroll_store.grid_cell 在左侧栏内滚动寻找，不能猜图标；仅活动优惠可按契约判定不可用。当前栏目美元商品处理完再滚动商品区，未完成前不点击其他栏目标题下方。',
+        '进入商店先检查整个可见左栏。未描述的新图标必须逐个 discover_category.open 点击，随后 discover_category.name 按中央真实栏目标题命名，并扫描到 category_complete 才能换栏目。每次左栏滚动后重新检查陌生图标。齿圈内单个百分号与重叠百分比价签是两个入口；树形等带主题图标也要检查。已确认的固定图标、明确排除的社区、资源、金币及赛事入口无需发现。',
+        '已知栏目按活动优惠、当红爆款、优惠、坦克、集装箱顺序核对中央标题。看不到对应图标时在左侧栏内滚动，不能猜图标；仅活动优惠可判定不可用。当前栏目处理完再滚动商品区，完成前禁止切换或点击其他栏目标题下方。',
         '跳过金币和免费商品。listed_products 提供本栏目已上架及本轮录入摘要，本轮证据优先。当红爆款全部美元商品打开详情录入；其他栏目仅打开未上架或无法确认匹配的商品。coordinate_click 不带商品字段，商品信息由详情页 recording_product 录入。',
         '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
-        '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。全部完成后登出，登录画面用 logout_account 确认。详细参数和坐标规则见工具契约。',
+        '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。所有栏目完成且左栏无陌生遗漏后调用 discover_category.finish，再登出。登录画面用 logout_account 确认。',
         f'run_id: {dispatch.get("run_id")}',
     ]
     return '\n'.join(lines) + '\n', _current_frame_image_facts(facts)
@@ -999,6 +1015,10 @@ def _category_key(value: str) -> str:
     return arsenal_catalog_update_recording._source_category(text) or text
 
 
+def _scan_categories(state: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*state.get('discovered_categories', {}), *TARGET_CATEGORIES)))
+
+
 
 
 
@@ -1018,7 +1038,12 @@ def _load_scan_state(paths: dict[str, Path]) -> dict[str, Any]:
         data = json.loads(paths['scan_state'].read_text(encoding='utf-8'))
     except Exception:
         data = {}
-    return data if isinstance(data, dict) else {}
+    state = data if isinstance(data, dict) else {}
+    if 'rail_discovery_required' not in state and paths.get('dispatch') and paths['dispatch'].is_file():
+        dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
+        if (dispatch.get('catalog_update') or {}).get('discover_rail') is True:
+            state['rail_discovery_required'] = True
+    return state
 
 
 def _save_scan_state(paths: dict[str, Path], state: dict[str, Any]) -> None:
@@ -1619,7 +1644,7 @@ def _load_current_page_fact(paths: dict[str, Path]) -> dict[str, Any]:
 def _detail_source_category(state: dict[str, Any]) -> str:
     """Pre-shop detail facts belong to push, never to the first scan target."""
     current = _category_key(str(state.get('current_category') or ''))
-    if current in TARGET_CATEGORIES:
+    if current in _scan_categories(state):
         return current
     if not current and not state.get('visited_categories') and not state.get('completed_categories'):
         return arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY
@@ -1805,10 +1830,10 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     state = _load_scan_state(paths)
     detail_source = _detail_source_category(state)
     completed = {_category_key(str(item)) for item in (state.get('completed_categories') or [])}
-    first_unsettled = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+    first_unsettled = next((key for key in _scan_categories(state) if key not in completed), '')
     current_category = _category_key(str(state.get('current_category') or ''))
     if declared_page_type == 'product_detail_page' and (
-        current_category not in TARGET_CATEGORIES or current_category != first_unsettled
+        current_category not in _scan_categories(state) or current_category != first_unsettled
     ):
         return {
             'ok': False, 'reason': 'recording_requires_current_unfinished_category',
@@ -1820,14 +1845,14 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
     screenshot = str(capture.get('screenshot_path') or capture.get('image_path') or '').strip()
     bound_category = (arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY
                       if declared_page_type == 'push_product_page' else
-                      detail_source if detail_source in TARGET_CATEGORIES else '')
+                      detail_source if detail_source in _scan_categories(state) else '')
     source_category = _category_key(str(payload.get('source_category') or ''))
-    if bound_category in arsenal_catalog_update_recording.RECORDED_SOURCE_CATEGORIES:
+    if bound_category:
         if source_category and source_category != bound_category:
             return {'ok': False, 'reason': 'recording_category_must_match_current_category'}
         source_category = bound_category
         payload['source_category'] = source_category
-    if source_category not in arsenal_catalog_update_recording.RECORDED_SOURCE_CATEGORIES:
+    if source_category not in (*_scan_categories(state), arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY):
         return {'ok': False, 'reason': 'invalid_source_category'}
     layout_error = _recording_layout_evidence_error(payload)
     if layout_error:
@@ -2229,9 +2254,9 @@ def _canonical_pending_category(state: dict[str, Any]) -> str:
     """Return the sole category owner for a shop rail click, never caller data."""
     current = _category_key(str(state.get('current_category') or ''))
     completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
-    if current in TARGET_CATEGORIES and current not in completed:
+    if current in _scan_categories(state) and current not in completed:
         return current
-    return next((key for key in TARGET_CATEGORIES if key not in completed), '')
+    return next((key for key in _scan_categories(state) if key not in completed), '')
 
 
 def _model_declared_categories(reason: Any) -> list[str]:
@@ -2505,7 +2530,7 @@ def _resolve_catalog_semantics(
     """
     resolved = dict(payload)
     current_category = _category_key(str(state.get('current_category') or ''))
-    if current_category not in TARGET_CATEGORIES:
+    if current_category not in _scan_categories(state):
         current_category = ''
     # Post-login page semantics have exactly one owner: the model declaration
     # in this action. Capture/OCR metadata is evidence only and must never fill
@@ -2523,15 +2548,15 @@ def _resolve_catalog_semantics(
             resolved.pop('target_type', None)
         else:
             completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
-            next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+            next_category = next((key for key in _scan_categories(state) if key not in completed), '')
             if page_type in {'task_popup', 'news_popup', 'product_popup', 'push_product_page', 'payment_page'}:
                 resolved['target_type'] = 'page_exit'
-            elif page_type == 'lobby_page' and set(TARGET_CATEGORIES).issubset(completed):
+            elif page_type == 'lobby_page' and set(_scan_categories(state)).issubset(completed):
                 resolved['target_type'] = 'page_exit'
             elif page_type in {'garage_page', 'lobby_page', 'login_page'}:
                 resolved['target_type'] = 'shop_entry'
             elif page_type == 'shop_page':
-                if set(TARGET_CATEGORIES).issubset(completed):
+                if set(_scan_categories(state)).issubset(completed):
                     resolved['target_type'], resolved['source_category'] = 'page_exit', ''
                 elif _is_shop_category_rail_cell(payload.get('grid_cell')):
                     declarations = _model_declared_categories(payload.get('reason'))
@@ -2563,7 +2588,7 @@ def _resolve_catalog_semantics(
                 resolved['source_category'] = current_category
     elif action == 'scroll_store':
         completed = {_category_key(str(item)) for item in state.get('completed_categories') or []}
-        next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+        next_category = next((key for key in _scan_categories(state) if key not in completed), '')
         resolved['source_category'] = current_category or next_category
     return resolved
 
@@ -2582,10 +2607,14 @@ def _completion_blocker(paths: dict[str, Path], *, run_id: str | None = None) ->
     state = _load_scan_state(paths)
     if state.get('family_traversal'):
         return 'family_recording_incomplete'
+    if state.get('pending_discovered_category'):
+        return 'discovered_category_name_required'
     completed = _completed_categories(paths)
-    missing_categories = sorted(set(TARGET_CATEGORIES) - completed)
+    missing_categories = sorted(set(_scan_categories(state)) - completed)
     if missing_categories:
         return 'scan_incomplete'
+    if state.get('rail_discovery_required') and not state.get('rail_discovery_complete'):
+        return 'rail_discovery_incomplete'
     recording_run_id = str(run_id or '').strip() or active_run_id()
     recorded = set(arsenal_catalog_update_recording.recorded_source_categories(recording_run_id))
     if not recorded:
@@ -2682,7 +2711,7 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
     # Only records produced by recording_product participate in this run.
     apply_result = arsenal_catalog_update_recording.apply_recorded_run(
         run_id,
-        scanned_categories=list(TARGET_CATEGORIES),
+        scanned_categories=list(_scan_categories(_load_scan_state(paths))),
     )
     _write_json(paths['final_apply'], apply_result)
     launch_notice_result = _publish_launch_notice_durably(paths, run_id, apply_result)
@@ -2692,7 +2721,7 @@ def _finalize_completed_catalog_run(paths: dict[str, Path], run_id: str) -> tupl
 
 
 def _mark_category_visited(state: dict[str, Any], source_category: str) -> None:
-    if source_category not in TARGET_CATEGORIES:
+    if source_category not in _scan_categories(state):
         return
     state['current_category'] = source_category
     visited = set(state.get('visited_categories') or [])
@@ -2737,7 +2766,7 @@ def _bound_grid_matches_screenshot(capture: dict[str, Any], screenshot_path: str
 
 
 def _mark_successful_category_scroll(state: dict[str, Any], source_category: str, wheel_delta: int) -> None:
-    if source_category not in TARGET_CATEGORIES:
+    if source_category not in _scan_categories(state):
         return
     _mark_category_visited(state, source_category)
     counts = state.get('category_scroll_counts') if isinstance(state.get('category_scroll_counts'), dict) else {}
@@ -2752,18 +2781,19 @@ def _mark_successful_category_scroll(state: dict[str, Any], source_category: str
 
 
 def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run_id: str, completed_category: str, boundary_status: str, command: dict[str, Any]) -> dict[str, Any]:
-    _mark_category_visited(state, completed_category)
     completed = set(state.get('completed_categories') or [])
-    completed.add(completed_category)
-    state['completed_categories'] = sorted(completed)
-    # Completion is a state transition, not a page action.  Do not retain a
-    # stale category owner while QQMA verifies the next frame/category rail.
-    state.pop('current_category', None)
-    last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
-    last_actions[completed_category] = 'category_complete'
-    state['category_last_actions'] = last_actions
-    state['last_boundary_status'] = boundary_status
-    remaining = [key for key in TARGET_CATEGORIES if key not in completed]
+    if completed_category:
+        _mark_category_visited(state, completed_category)
+        completed.add(completed_category)
+        state['completed_categories'] = sorted(completed)
+        state.pop('current_category', None)
+        last_actions = state.get('category_last_actions') if isinstance(state.get('category_last_actions'), dict) else {}
+        last_actions[completed_category] = 'category_complete'
+        state['category_last_actions'] = last_actions
+        state['last_boundary_status'] = boundary_status
+    else:
+        state['rail_discovery_complete'] = True
+    remaining = [key for key in _scan_categories(state) if key not in completed]
     if remaining:
         # Completion must hand control directly to acquisition of the next
         # canonical rail. Until that click executes, no scroll/card action is
@@ -2808,6 +2838,63 @@ def _category_boundary_result(paths: dict[str, Path], state: dict[str, Any], run
     return result
 
 
+def _discovery_result(paths: dict[str, Path], state: dict[str, Any], run_id: str,
+                      declaration: dict[str, Any], status: str, guidance: str,
+                      *, source_category: str = '') -> dict[str, Any]:
+    result = {
+        'ok': bool(source_category), 'executed': False, 'terminal': False,
+        'run_id': run_id, 'status': status, 'recovery_hint': guidance,
+        'source_category': source_category,
+        '_openclaw_tool_result_bridge': bridge_for_capture(
+            _load_current_page_fact(paths), state=state, last_action=status,
+            source_category=source_category,
+        ),
+    }
+    _append_command_history(paths, {'action': 'discover_category'}, result, model_declaration=declaration)
+    write_runner_status(paths['status'], result)
+    return result
+
+
+def _name_discovered_category(paths: dict[str, Path], state: dict[str, Any], run_id: str,
+                              declaration: dict[str, Any]) -> dict[str, Any]:
+    pending = state.get('pending_discovered_category') or {}
+    title = ' '.join(str(declaration.get('title') or '').split())
+    cell = declaration.get('title_grid_cell')
+    frame = _current_capture_path(paths)
+    if (not pending or not frame or pending.get('before_frame') == frame
+            or not 1 <= len(title) <= 40 or title in {'商店', 'Shop', 'Store'}
+            or ':' in title or _grid_cell_column(cell) <= max(SHOP_CATEGORY_RAIL_GRID_COLUMNS)
+            or not _grid_cell_raw_point(paths, cell)):
+        return _discovery_result(
+            paths, state, run_id, declaration, 'discovered_category_title_unverified',
+            '必须先打开陌生图标，再按最新画面中央栏目的可见标题命名；不要使用商店总标题、商品名或左栏格。')
+    canonical = arsenal_catalog_update_recording._source_category(title)
+    categories = state.setdefault('discovered_categories', {})
+    discovered = arsenal_catalog_update_recording.DISCOVERED_CATEGORY_PREFIX + title
+    same_title = next((key for key in categories if key.casefold() == discovered.casefold()), '')
+    category = canonical or same_title or discovered
+    if category == arsenal_catalog_update_recording.PUSH_SOURCE_CATEGORY:
+        return _discovery_result(paths, state, run_id, declaration, 'discovered_category_title_unverified',
+                                 '请填写所选左栏入口打开后的真实商店栏目标题。')
+    categories[category] = {'title': title, 'rail_cell': pending['grid_cell'],
+                            'title_grid_cell': str(cell), 'screenshot_path': frame}
+    state.pop('pending_discovered_category', None)
+    completed = category in set(state.get('completed_categories') or [])
+    if not completed:
+        state.pop('required_next_category', None)
+        state.pop('required_next_action', None)
+        state.pop('required_next_action_reason', None)
+        state.pop('failed_next_category_click', None)
+        state.pop('failed_next_category_clicks', None)
+        _mark_category_visited(state, category)
+        state['verified_categories'] = sorted({*state.get('verified_categories', []), category})
+    _save_scan_state(paths, state)
+    guidance = ('该栏目已经完成，继续核对左栏。' if completed else
+                '扫描该栏目，并用回执的 source_category 完成栏目。完成前禁止切换。')
+    return _discovery_result(paths, state, run_id, declaration, 'discovered_category_named', guidance,
+                             source_category=category)
+
+
 def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], run_id: str,
                                  source_category: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Settle one dynamic absent category from explicit model visual evidence."""
@@ -2832,7 +2919,7 @@ def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], 
     state.pop('required_next_action', None)
     state.pop('required_next_action_reason', None)
     visible = _category_key(str(payload.get('visible_central_title') or ''))
-    next_category = next((key for key in TARGET_CATEGORIES if key not in completed), '')
+    next_category = next((key for key in _scan_categories(state) if key not in completed), '')
     if visible == next_category and visible in TARGET_CATEGORIES:
         state['current_category'] = visible
         state['verified_categories'] = sorted({
@@ -2860,12 +2947,21 @@ def _category_unavailable_result(paths: dict[str, Path], state: dict[str, Any], 
 
 def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     action = str(action or '').strip()
-    if action not in {'waiting', 'coordinate_click', 'scroll_store', 'category_complete', 'category_unavailable', 'logout_account', 'abort_scan'}:
+    if action not in {'waiting', 'coordinate_click', 'scroll_store', 'category_complete', 'category_unavailable',
+                      'discover_category', 'logout_account', 'abort_scan'}:
         raise ValueError(f'unsupported arsenal_catalog_action: {action}')
     # Every catalog action must explain the screenshot evidence behind the
     # decision. Validate before any state/capture access so rejected calls do
     # not create misleading command history entries.
     payload = dict(payload or {})
+    discovery_stage = str(payload.get('stage') or '') if action == 'discover_category' else ''
+    discovery_fields = {
+        'open': {'grid_cell'},
+        'name': {'title', 'title_grid_cell'},
+        'finish': set(),
+    }
+    if action == 'discover_category' and discovery_stage not in discovery_fields:
+        raise ValueError('discover_category requires stage=open, name or finish')
     requested_target_type = str(payload.get('target_type') or '').strip()
     reason = str(payload.get('reason') or '').strip()
     if not reason:
@@ -2877,6 +2973,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         'category_complete': {'source_category', 'boundary_status', 'boundary_grid_cell', 'reason'},
         'category_unavailable': {'page_type', 'source_category', 'activity_offer_icon_present',
                                  'observed_rail_icon_semantics', 'visible_central_title', 'reason'},
+        'discover_category': {'stage', 'reason', *discovery_fields.get(discovery_stage, set())},
     }
     # Run/routing identity may be present on internal callers, but must not
     # expand the semantic fields owned by an action. Existing frame/routing
@@ -2910,10 +3007,20 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     model_declaration = {'action': action, **{
         key: payload[key] for key in sorted(owned_fields[action]) if key in payload
     }}
+    discovery_open = discovery_stage == 'open'
+    if discovery_open:
+        # Use the ordinary same-frame desktop click and worker receipt.
+        action = 'coordinate_click'
+        payload['page_type'] = 'shop_page'
+        if not re.fullmatch(r'[Rr](?:0?[2-9]|[1-9]\d)[Cc]\d{1,2}(?::[1-4])?', str(payload.get('grid_cell') or '')):
+            raise ValueError('discover_category.open requires a left-rail icon cell below the header')
+        if not _is_shop_category_rail_cell(payload['grid_cell']):
+            raise ValueError('discover_category.open requires a left-rail icon cell')
     if action in PUBLIC_ACTION_FIELDS:
         validate_public_action(
             action,
-            model_declaration,
+            ({key: payload[key] for key in PUBLIC_ACTION_FIELDS[action] if key in payload}
+             if discovery_open else model_declaration),
         )
     # The public catalog movement contract deliberately contains no routing or
     # frame fields. Bind those fields here, from the active run's latest
@@ -2983,8 +3090,35 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         payload['_bound_grid_json'] = latest_grid
         payload['grid_json'] = latest_grid
     state = _load_scan_state(paths)
+    if discovery_stage:
+        if paths['final_apply'].is_file() or _terminal_result_from_history(paths):
+            return _discovery_result(paths, state, run_id, model_declaration, 'discovery_after_catalog_finish',
+                                     '目录已提交。请按当前画面完成登出。')
+        if discovery_stage == 'name':
+            return _name_discovered_category(paths, state, run_id, model_declaration)
+        if discovery_stage == 'finish':
+            if set(_scan_categories(state)) - set(state.get('completed_categories') or []) or state.get('pending_discovered_category'):
+                return _discovery_result(paths, state, run_id, model_declaration, 'rail_discovery_incomplete',
+                                         '先完成已知栏目和已打开的陌生栏目，再确认左栏检查完毕。')
+            return _category_boundary_result(paths, state, run_id, '', '', {
+                'action': 'discover_category', 'agent_decision': model_declaration,
+            })
+        if (state.get('current_category') or state.get('family_traversal')
+                or state.get('required_recovery_action')):
+            return _discovery_result(paths, state, run_id, model_declaration, 'discovery_requires_finished_category',
+                                     '先完成当前栏目并关闭详情，再点击陌生图标。')
+    discovery_heading_search = bool(state.get('pending_discovered_category') and (
+        action == 'waiting' or (action == 'scroll_store' and not rail_scroll)
+    ))
+    if state.get('pending_discovered_category') and not discovery_heading_search and action != 'abort_scan':
+        return _discovery_result(paths, state, run_id, model_declaration, 'discovered_category_name_required',
+                                 '先用 discover_category.name 确认已打开栏目的中央标题。')
+    if (action == 'logout_account' and state.get('rail_discovery_required') and not state.get('rail_discovery_complete')
+            and set(_scan_categories(state)).issubset(state.get('completed_categories') or [])):
+        return _discovery_result(paths, state, run_id, model_declaration, 'rail_discovery_incomplete',
+                                 '核对左栏无遗漏后调用 discover_category.finish，再登出。')
     required_next_action = str(state.get('required_next_action') or '').strip()
-    if required_next_action and action != required_next_action:
+    if required_next_action and action != required_next_action and not (discovery_open or discovery_heading_search):
         result = {
             'ok': False,
             'status': 'required_next_action_pending',
@@ -3005,7 +3139,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
                 _load_current_page_fact(paths), state=state,
                 last_action='required_next_action_pending',
                 source_category=next(
-                    (category for category in TARGET_CATEGORIES
+                    (category for category in _scan_categories(state)
                      if category not in set(state.get('completed_categories') or [])),
                     '',
                 ),
@@ -3019,6 +3153,10 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return result
     pre_action_capture = capture
     payload = _resolve_catalog_semantics(action, payload, state, capture)
+    if discovery_open:
+        payload['target_type'], payload['source_category'] = 'shop_category', ''
+    elif discovery_heading_search:
+        payload['source_category'] = ''
     if action == 'coordinate_click' and payload.get('target_type'):
         payload['_backend_routing'] = {
             'owner': 'scan_state.current_category',
@@ -3029,14 +3167,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _category_key(str(item)) for item in (state.get('completed_categories') or [])
     }
     first_unsettled_for_routing = next(
-        (category for category in TARGET_CATEGORIES if category not in completed_for_routing), ''
+        (category for category in _scan_categories(state) if category not in completed_for_routing), ''
     )
     if (action == 'coordinate_click' and page_type == 'shop_page'
             and payload.get('target_type') != 'shop_category'
             and first_unsettled_for_routing
             and _category_key(str(state.get('current_category') or '')) != first_unsettled_for_routing):
         return _backend_category_required_result(paths, state, run_id, action, payload)
-    if action == 'coordinate_click' and payload.get('target_type') == 'shop_category':
+    if action == 'coordinate_click' and payload.get('target_type') == 'shop_category' and not discovery_open:
         declaration_blocker = str(payload.get('_shop_category_declaration_blocker') or '').strip()
         declared_category = _category_key(str(payload.get('_declared_shop_category') or ''))
         if declaration_blocker or declared_category != first_unsettled_for_routing:
@@ -3177,7 +3315,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _category_key(str(item)) for item in (state.get('completed_categories') or [])
     }
     unsettled_categories = [
-        category for category in TARGET_CATEGORIES if category not in completed_categories
+        category for category in _scan_categories(state) if category not in completed_categories
     ]
     if action == 'logout_account' and not existing_apply_result and unsettled_categories:
         first_unsettled = unsettled_categories[0]
@@ -3314,7 +3452,8 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _append_command_history(paths, {'action': action, 'agent_decision': payload}, result)
         write_runner_status(paths['status'], result)
         return result
-    if required_next_category and not direct_next_category_click and not rail_scroll and action != 'abort_scan':
+    if (required_next_category and not direct_next_category_click and not rail_scroll
+            and action != 'abort_scan' and not (discovery_open or discovery_heading_search)):
         capture_now = _load_current_page_fact(paths)
         result = {
             'ok': False,
@@ -3422,7 +3561,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return result
     if action == 'category_unavailable':
         source_category = _category_key(str(payload.get('source_category') or ''))
-        expected_category = next((key for key in TARGET_CATEGORIES
+        expected_category = next((key for key in _scan_categories(state)
                                   if key not in set(state.get('completed_categories') or [])), '')
         if source_category != expected_category:
             result = {
@@ -3439,14 +3578,14 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return _category_unavailable_result(paths, state, run_id, source_category, payload)
 
     if action == 'category_complete':
-        if source_category not in TARGET_CATEGORIES:
+        if source_category not in _scan_categories(state):
             raise ValueError('category_complete requires source_category')
         boundary_status = str(payload.get('boundary_status') or '').strip()
         if boundary_status not in {'bottom', 'end_of_results', 'duplicate_page', 'next_category_visible', 'bottom_or_repeated_screen', 'repeated_screen'}:
             raise ValueError('category_complete requires valid boundary_status')
         if not reason:
             raise ValueError('category_complete requires reason')
-        expected_category = next((key for key in TARGET_CATEGORIES if key not in set(state.get('completed_categories') or [])), '')
+        expected_category = next((key for key in _scan_categories(state) if key not in set(state.get('completed_categories') or [])), '')
         if source_category != expected_category:
             result = {'ok': False, 'status': 'category_complete_wrong_order', 'run_id': run_id,
                       'terminal': False, 'executed': False, 'source_category': source_category,
@@ -3543,7 +3682,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         }
         rejected_completion: dict[str, Any] | None = None
         executed_recovery_after_rejection = False
-        if active_category in TARGET_CATEGORIES and active_category not in completed_categories:
+        if active_category in _scan_categories(state) and active_category not in completed_categories:
             history_dir = paths.get('command_history')
             for history_path in sorted(history_dir.glob('*.json')) if history_dir and history_dir.exists() else []:
                 try:
@@ -3728,6 +3867,12 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         else:
             _mark_successful_category_scroll(state, source_category, payload['wheel_delta'])
         _save_scan_state(paths, state)
+    elif proc.returncode == 0 and discovery_open:
+        state['pending_discovered_category'] = {
+            'grid_cell': str(payload['grid_cell']),
+            'before_frame': str(pre_action_capture.get('screenshot_path') or pre_action_capture.get('image_path') or ''),
+        }
+        _save_scan_state(paths, state)
     elif proc.returncode == 0 and action == 'coordinate_click' and target_type == 'shop_category':
         required_category = _category_key(str(state.get('required_next_category') or ''))
         expected_category = required_category or source_category
@@ -3797,7 +3942,7 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         _mark_category_visited(state, source_category)
         verified_categories = {
             _category_key(str(item)) for item in state.get('verified_categories') or []
-            if _category_key(str(item)) in TARGET_CATEGORIES
+            if _category_key(str(item)) in _scan_categories(state)
         }
         verified_categories.add(source_category)
         state['verified_categories'] = sorted(verified_categories)

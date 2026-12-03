@@ -399,6 +399,7 @@
           "scroll_store",
           "category_complete",
           "category_unavailable",
+          "discover_category",
           "recording_product",
           "logout_account",
           "abort_scan"
@@ -640,18 +641,27 @@
                     "const": "category_complete"
                   },
                   "source_category": {
-                    "type": "string",
-                    "enum": [
-                      "活动优惠",
-                      "当红爆款",
-                      "优惠",
-                      "坦克",
-                      "集装箱",
-                      "activity_offer",
-                      "hot",
-                      "discount",
-                      "tank",
-                      "container"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "活动优惠",
+                          "当红爆款",
+                          "优惠",
+                          "坦克",
+                          "集装箱",
+                          "activity_offer",
+                          "hot",
+                          "discount",
+                          "tank",
+                          "container"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^shop:[^\\r\\n]{1,40}$",
+                        "description": "Copy the exact source_category returned after naming a discovered section."
+                      }
                     ]
                   },
                   "boundary_status": {
@@ -686,18 +696,27 @@
                     "const": "category_complete"
                   },
                   "source_category": {
-                    "type": "string",
-                    "enum": [
-                      "活动优惠",
-                      "当红爆款",
-                      "优惠",
-                      "坦克",
-                      "集装箱",
-                      "activity_offer",
-                      "hot",
-                      "discount",
-                      "tank",
-                      "container"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "活动优惠",
+                          "当红爆款",
+                          "优惠",
+                          "坦克",
+                          "集装箱",
+                          "activity_offer",
+                          "hot",
+                          "discount",
+                          "tank",
+                          "container"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^shop:[^\\r\\n]{1,40}$",
+                        "description": "Copy the exact source_category returned after naming a discovered section."
+                      }
                     ]
                   },
                   "boundary_status": {
@@ -770,6 +789,100 @@
             },
             "additionalProperties": false,
             "description": "Refute the dynamic activity_offer candidate only when the newest shop frame shows no parachute-suspended-box rail icon and a different central title. This settles absence without clicking or reclassifying another category. OCR cannot trigger it."
+          },
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "stage",
+                  "grid_cell",
+                  "reason"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "discover_category"
+                  },
+                  "stage": {
+                    "type": "string",
+                    "const": "open"
+                  },
+                  "grid_cell": {
+                    "type": "string",
+                    "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                    "description": "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Describe the unfamiliar left-rail icon on the newest shop grid. This clicks the rail cell. Use only before starting a section or after finishing the current section."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "stage",
+                  "title",
+                  "title_grid_cell",
+                  "reason"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "discover_category"
+                  },
+                  "stage": {
+                    "type": "string",
+                    "const": "name"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "title_grid_cell": {
+                    "type": "string",
+                    "pattern": "^[Rr]\\d{1,2}[Cc]\\d{1,2}(?::[1-4])?$",
+                    "description": "Same-frame grid cell locating the visible DIFFERENT central SECTION heading. It separates finished current-section cards above from next-section cards below; cards below belong to the next section, never use a card or rail cell."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "After the new icon opens, copy the exact central section heading into title and locate it with title_grid_cell. Never use the icon shape, the generic 商店 title, or a product title as the section name."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "action",
+                  "stage",
+                  "reason"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "const": "discover_category"
+                  },
+                  "stage": {
+                    "type": "string",
+                    "const": "finish"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "After every named and fixed section is complete, confirm that all observed left-rail icons were checked and no unfamiliar section remains to open."
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
           },
           {
             "anyOf": [
