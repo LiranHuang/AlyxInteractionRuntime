@@ -101,7 +101,11 @@ def test_windows_launcher_retains_lease_after_ambiguous_post(tmp_path, monkeypat
     monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'mark_native_submission_pending', lambda run, session: pending.append((run, session)))
     monkeypatch.setattr(launcher.arsenal_session_lifecycle, 'release_unsubmitted', lambda *_args, **_kwargs: pytest.fail('ambiguous submission released'))
     monkeypatch.setattr(launcher, '_token', lambda *_args: 'test-token')
-    monkeypatch.setattr(launcher, '_post', lambda *_args: (_ for _ in ()).throw(TimeoutError('lost response')))
+    def post(_url, _token, body, timeout):
+        assert body['contract'] == 'arsenal-direct-launch.v1'
+        assert timeout is None
+        raise TimeoutError('lost response')
+    monkeypatch.setattr(launcher, '_post', post)
     with pytest.raises(TimeoutError, match='lost response'):
         launcher.main()
     assert (root / 'dispatch.json').exists()

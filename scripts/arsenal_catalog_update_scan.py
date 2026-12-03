@@ -118,7 +118,7 @@ def _token(path: Path, key: str = 'ALYX_MCP_TOKEN') -> str:
     return _env_value(path, key)
 
 
-def _post(url: str, token: str, body: dict, timeout: int) -> dict:
+def _post(url: str, token: str, body: dict, timeout: int | None) -> dict:
     request = urllib.request.Request(
         url, data=json.dumps(body, ensure_ascii=False).encode('utf-8'), method='POST',
         headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
@@ -192,14 +192,15 @@ def main() -> int:
     parser.add_argument('--server', default=runner.DEFAULT_SERVER)
     parser.add_argument('--dsh-url', default=None)
     parser.add_argument('--token-file', type=Path, default=DEFAULT_TOKEN_FILE)
-    parser.add_argument('--timeout-seconds', type=int, default=3600)
+    parser.add_argument('--review-timeout-seconds', '--timeout-seconds', type=int, default=3600,
+                        help='Timeout for the independent catalog review.')
     parser.add_argument('--suppress-notifications', action='store_true')
     parser.add_argument('--maintenance-only', action='store_true')
     parser.add_argument('--review-run-id', default='', help='Retry only the catalog review for a completed scan.')
     args = parser.parse_args()
     if args.review_run_id:
         dsh_url = args.dsh_url or _discover_dsh_url()
-        return _review_scan(args.review_run_id, dsh_url, _token(args.token_file), args.timeout_seconds)
+        return _review_scan(args.review_run_id, dsh_url, _token(args.token_file), args.review_timeout_seconds)
     _LAUNCH_STAGE = 'native_timeout_recovery'
     from alyx_interaction_runtime.native_owner.bridge import NativeBridge
     from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
@@ -264,7 +265,10 @@ def main() -> int:
         post_started = True
         stage = 'dsh_submission'
         _LAUNCH_STAGE = stage
-        result = _post(args.dsh_url, token, {'contract': 'arsenal-direct-launch.v1', 'task_id': run_id, 'session_id': session_id, 'content': content, 'payload': payload}, args.timeout_seconds)
+        result = _post(args.dsh_url, token, {
+            'contract': 'arsenal-direct-launch.v1', 'task_id': run_id,
+            'session_id': session_id, 'content': content, 'payload': payload,
+        }, None)
         if _is_terminal_without_native_task(result):
             arsenal_session_lifecycle.release_terminal_native_submission(
                 run_id,
@@ -314,7 +318,7 @@ def main() -> int:
         raise
     if not result.get('accepted'):
         return 1
-    return _review_scan(run_id, args.dsh_url, token, args.timeout_seconds)
+    return _review_scan(run_id, args.dsh_url, token, args.review_timeout_seconds)
 
 
 def _entrypoint() -> int:
