@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -892,12 +893,18 @@ def _recorded_product_row(
     eur_price: float | None = None,
     ebay_listing_price_eur: float | None = None,
     image_owner_key: str = '',
+    distinguish_family_member: bool = False,
 ) -> dict[str, Any]:
     category = _category_for_product(source_category, title, labels)
     discovered = source_category.startswith(DISCOVERED_CATEGORY_PREFIX)
     category_slug = ('shop_' + hashlib.blake2b(category.casefold().encode(), digest_size=8).hexdigest()
                      if discovered else category)
-    sku = f'wotb_auto_{category_slug}_{_slugify(title)}_usd'
+    title_slug = _slugify(title)
+    if distinguish_family_member:
+        identity = f'{_normalize_title(title)}\0{usd:.2f}'
+        variant = hashlib.blake2b(identity.encode('utf-8'), digest_size=8).hexdigest()
+        title_slug = f'{title_slug}_{variant}'
+    sku = f'wotb_auto_{category_slug}_{title_slug}_usd'
     cny = arsenal_catalog.fixed_recharge_price_cny_from_usd(usd)
     row: dict[str, Any] = {
         'sku': sku,
@@ -970,9 +977,13 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
             family_label = re.sub(r'(?:\s*[x×]\s*\d+|\s*系列)\s*$', '', title, flags=re.I).strip() or title
         catalog_family_title = str(record.get('family_title') or '').strip() or f'{family_label}系列'
         series_key = _slugify(family_label)
-        for member in family_members:
+        member_titles = [
+            str(member.get('title') or '').strip() if isinstance(member, dict) else _record_member_title(member)
+            for member in family_members
+        ]
+        title_slug_counts = Counter(_slugify(member_title) for member_title in member_titles)
+        for member, member_title in zip(family_members, member_titles, strict=True):
             if isinstance(member, dict):
-                member_title = str(member.get('title') or '').strip()
                 member_price = _price_fact(member.get('price_text'))
                 member_labels = [
                     str(item or '').strip()
@@ -999,7 +1010,6 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                         member_expires_at = _expires_at_from_delist_text(
                             member_remaining, now=member_recorded_base)
             else:
-                member_title = _record_member_title(member)
                 member_price = _price_fact(member)
                 member_labels = labels
                 member_contents = explicit_contents
@@ -1026,6 +1036,7 @@ def _products_from_record(record: dict[str, Any]) -> list[dict[str, Any]]:
                 eur_price=float(member_eur) if member_eur is not None else None,
                 ebay_listing_price_eur=float(member_ebay_eur) if member_ebay_eur is not None else None,
                 image_owner_key=(f'wotb_auto_family_{series_key}_usd' if not isinstance(member, dict) else ''),
+                distinguish_family_member=title_slug_counts[_slugify(member_title)] > 1,
             ))
         return rows
     usd = float(record.get('usd_price') or 0)

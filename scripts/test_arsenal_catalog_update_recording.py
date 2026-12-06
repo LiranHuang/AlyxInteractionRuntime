@@ -1811,6 +1811,51 @@ def test_apply_recorded_run_expands_family_members_and_preserves_existing_skus()
             assert '旧坦克' in by_name
 
 
+def test_apply_recorded_run_preserves_same_name_paged_family_prices(tmp_path, monkeypatch) -> None:
+    run_id = 'music-box-family'
+    category = 'shop:冬季节日'
+    shop_front = tmp_path / 'shop_front.json'
+    monkeypatch.setattr(arsenal_catalog, 'SHOP_FRONT_PATH', shop_front)
+    monkeypatch.setattr(arsenal_catalog, 'OBSOLETE_CATALOG_PATH', tmp_path / 'obsolete.json')
+    monkeypatch.setattr(arsenal_catalog, 'ensure_defaults', lambda: None)
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'runs')
+    monkeypatch.setattr(recording, 'ARSENAL_PRODUCT_IMAGE_ROOT', tmp_path / 'images')
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    prices = (4.99, 5.99, 13.99, 22.99, 41.99, 79.99)
+    old_sku = 'wotb_auto_shop_44c43865f739b33c_音乐盒_usd'
+    runner._write_json(shop_front, {'products': [{
+        'sku': old_sku, 'name': '音乐盒', 'category': '冬季节日',
+        'scan_source_category': category, 'status': 'available',
+        'usd_price': prices[-1], 'base_price_cny': 460, 'series_key': '音乐盒',
+        'family_label': '音乐盒系列', 'show_in_shop_front': True,
+    }], 'entries': []})
+    members = []
+    for index, price in enumerate(prices):
+        frame = tmp_path / f'music-box-{index}.png'
+        frame.write_bytes(f'frame {index}'.encode())
+        members.append(_family_member('音乐盒', f'${price:.2f}', frame))
+    result = recording.record_product({
+        'run_id': run_id, 'product_title': '音乐盒', 'price_text': '$79.99',
+        'source_category': category, 'is_family_product': True,
+        'family_display_mode': 'paged_next', 'family_members': members,
+        'remaining_delist_time': '',
+    })
+    assert result['recorded']
+    first = recording.apply_recorded_run(run_id, scanned_categories=[category])
+    assert len(first['added_skus']) == 5
+    displayed = arsenal_catalog.shop_front_series_products('音乐盒')
+    by_price = {row['usd_price']: row for row in displayed}
+    assert sorted(by_price) == list(prices)
+    assert len({row['sku'] for row in displayed}) == 6
+    assert by_price[79.99]['sku'] == old_sku
+    assert len({row['image_paths'][0] for row in displayed}) == 6
+    second = recording.apply_recorded_run(run_id, scanned_categories=[category])
+    assert not second['added_skus']
+    assert {row['usd_price']: row['sku'] for row in arsenal_catalog.shop_front_series_products('音乐盒')} == {
+        price: row['sku'] for price, row in by_price.items()
+    }
+
+
 def test_apply_recorded_run_family_members_preserve_individual_image_paths() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
