@@ -949,7 +949,7 @@
                   "recording_structure": {
                     "type": "string",
                     "const": "all_visible_family",
-                    "description": "同屏可见两个及以上 USD 数量/组选项时必须使用。详情标题只代表当前选中的子商品，不能因此降级为普通商品。该字段是唯一的商品结构判决。"
+                    "description": "仅当全部家族规格及各自的实际 USD 价同时可见时使用。只显示当前选中价的规格选择器用 paged_family。"
                   },
                   "layout_evidence": {
                     "type": "object",
@@ -1117,7 +1117,7 @@
                   "recording_structure": {
                     "type": "string",
                     "const": "paged_family",
-                    "description": "出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须使用。逐页记录同一家族成员；该字段是唯一的商品结构判决。"
+                    "description": "家族有翻页控件，或底部有多个可切换规格但只显示当前选中价时使用。进入详情立即录入当前美元价；每次翻页或切换规格后先录当前档，再切下一档。"
                   },
                   "layout_evidence": {
                     "type": "object",
@@ -1180,9 +1180,32 @@
                             }
                           ]
                         },
-                        "minItems": 1,
                         "uniqueItems": true,
-                        "description": "逐项抄录当前详情页可见的家族导航语义。这些控件使 paged_family 成为唯一合法结构。"
+                        "description": "列出当前详情页可见的翻页控件。底部规格选择器用 quantity_selector，翻页控件填空数组。"
+                      },
+                      "quantity_selector": {
+                        "type": "object",
+                        "required": ["options", "selected"],
+                        "properties": {
+                          "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 24,
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "pattern": "^X[1-9][0-9]{0,3}$"
+                            },
+                            "description": "抄录底部所有可见规格，例如 X1、X3、X5、X7、X10。"
+                          },
+                          "selected": {
+                            "type": "string",
+                            "pattern": "^X[1-9][0-9]{0,3}$",
+                            "description": "当前高亮规格。product_title 与唯一 visible_usd_options.title 都用基本商品名加该规格（如 超大集装箱 X3），只抄当前实际美元价。"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "description": "只显示选中价的规格选择器。每档单独 recording_product，按 remaining_family_quantities 点击未录选项。全部提交后立刻点关闭 X。"
                       }
                     },
                     "additionalProperties": false
@@ -1194,7 +1217,7 @@
                   },
                   "family_collection_complete": {
                     "type": "boolean",
-                    "description": "当本次记录或重提的是最后一个可见子商品，且全部家族子商品都已检查时设为 true。页码圆点显示最后一页，或再点“下个”“下一个”会回到已见成员，都表示当前成员就是最后成员。该字段会硬停止遍历；禁止再点“上个”“上一个”“下个”或“下一个”回访已见成员来证明闭环。"
+                    "description": "翻页家族检查完各页后，在最后一个可见子商品上设为 true。若下一页会回到已见成员，直接提交当前页。固定规格全部录齐后自动提交。收到 recorded=true 直接关闭详情。"
                   }
                 },
                 "additionalProperties": false
@@ -1260,7 +1283,7 @@
                   "recording_structure": {
                     "type": "string",
                     "const": "single_product",
-                    "description": "仅当整张详情页恰好只有一个 USD 选项，且没有家族分页控件时使用。该字段是唯一的商品结构判决；不要再提交 is_family_product 或 family_display_mode。"
+                    "description": "整张详情页只有单一 USD 商品，且没有翻页控件或可切换规格时使用。"
                   },
                   "layout_evidence": {
                     "type": "object",
@@ -1314,7 +1337,7 @@
                 "additionalProperties": false
               }
             ],
-            "description": "先根据当前整张详情页确定唯一 recording_structure，再填写该分支。不要单独判断或提交 is_family_product/family_display_mode：后端只从 recording_structure 派生它们。同屏可见多个 USD 价格或 X2/X5/X10 等数量按钮时必须选择 all_visible_family，并把同一共享基础名称下的每个选项恰好提交一次；详情标题只代表当前选中的子商品。出现“上个”“上一个”“下个”“下一个”、同组箭头或页码圆点时必须选择 paged_family，逐页记录 USD 成员并跳过金币或免费页。只有一个 USD 商品且没有任何家族控件时才选择 single_product。布局不清楚时刷新后继续核对，不能绕过家族录入。"
+            "description": "录入最新详情画面。各规格实际 USD 价同时可见才用 all_visible_family。若底部有 X1/X3 等规格且每次只显示选中价，用 paged_family 和 layout_evidence.quantity_selector：立即录当前档，再点击未录规格。上个、下个、箭头或页码圆点也用 paged_family，逐页录入 USD 成员并跳过金币或免费页。无家族控件的单一美元商品用 single_product。"
           },
           {
             "type": "object",

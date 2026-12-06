@@ -619,6 +619,9 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         progress['rail_discovery_enabled'] = True
     if state.get('rail_discovery_required') and not state.get('rail_discovery_complete') and not next_category:
         progress['required_next_action'] = 'discover_category_finish'
+    traversal = state.get('family_traversal')
+    if isinstance(traversal, dict) and traversal.get('quantity_options'):
+        progress['remaining_family_quantities'] = _remaining_family_quantities(traversal)
     return progress
 
 
@@ -627,6 +630,11 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     current = str(scan_progress.get('current_category') or '')
     target = str(scan_progress.get('next_target_category') or '')
     action = str(scan_progress.get('last_action') or '')
+    if 'remaining_family_quantities' in scan_progress:
+        remaining = ', '.join(scan_progress['remaining_family_quantities'])
+        if remaining:
+            return f'未录规格：{remaining}。选中未录规格后立即 recording_product，再选下一档。'
+        return '全部规格已采集。按当前规格重提 recording_product 完成提交。'
     if scan_progress.get('required_recovery_action') == 'page_exit':
         return '按当前画面关闭详情或弹窗；继续遵守非终态回执。'
     if scan_progress.get('required_next_action') == 'discover_category':
@@ -711,7 +719,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
         '进入商店先检查整个可见左栏。未描述的新图标必须逐个 discover_category.open 点击，随后 discover_category.name 按中央真实栏目标题命名，并扫描到 category_complete 才能换栏目。每次左栏滚动后重新检查陌生图标。齿圈内单个百分号与重叠百分比价签是两个入口；树形等带主题图标也要检查。已确认的固定图标、明确排除的社区、资源、金币及赛事入口无需发现。',
         '已知栏目按活动优惠、当红爆款、优惠、坦克、集装箱顺序核对中央标题。看不到对应图标时在左侧栏内滚动，不能猜图标；仅活动优惠可判定不可用。当前栏目处理完再滚动商品区，完成前禁止切换或点击其他栏目标题下方。',
         '跳过金币和免费商品。listed_products 提供本栏目已上架及本轮录入摘要，本轮证据优先。当红爆款全部美元商品打开详情录入；其他栏目仅打开未上架或无法确认匹配的商品。coordinate_click 不带商品字段，商品信息由详情页 recording_product 录入。',
-        '多个同屏美元选项用 all_visible_family，翻页家族用 paged_family 并遍历全部位置（含 1/x 总数），单一商品用 single_product；金币成员只计遍历，不录入。当前栏目无遗漏且边界可见时调用 category_complete。',
+        '各档美元价同时可见才用 all_visible_family。翻页家族和只显示选中价的规格按钮用 paged_family，当前档读价后立即录入，再点下一页或未录规格。翻页遍历所有位置（含 1/x 总数），金币成员只计遍历。无家族控件的单品用 single_product。栏目无遗漏且边界可见时调用 category_complete。',
         '禁止购买付款。加载或要求刷新时使用 waiting；非终态拒绝按回执修正并继续。所有栏目完成且左栏无陌生遗漏后调用 discover_category.finish，再登出。登录画面用 logout_account 确认。',
         f'run_id: {dispatch.get("run_id")}',
     ]
@@ -1714,7 +1722,9 @@ def _all_visible_family_identity_error(payload: dict[str, Any]) -> str:
 def _recording_layout_evidence_error(payload: dict[str, Any]) -> str:
     """Reject a recording whose model-authored layout evidence contradicts its branch."""
     evidence = payload.get('layout_evidence')
-    if not isinstance(evidence, dict) or set(evidence) != {'visible_usd_options', 'visible_family_controls'}:
+    required = {'visible_usd_options', 'visible_family_controls'}
+    if (not isinstance(evidence, dict) or not required <= evidence.keys()
+            or evidence.keys() - required - {'quantity_selector'}):
         return 'recording_layout_evidence_required'
     raw_options = evidence.get('visible_usd_options')
     raw_controls = evidence.get('visible_family_controls')
@@ -1748,6 +1758,23 @@ def _recording_layout_evidence_error(payload: dict[str, Any]) -> str:
         _catalog_title_key(payload.get('product_title')),
         arsenal_catalog_update_recording.usd_price_from_text(payload.get('price_text')),
     )
+    if 'quantity_selector' in evidence:
+        selector = evidence['quantity_selector']
+        if mode != 'paged_next' or not is_family or controls or len(options) != 1:
+            return 'quantity_selector_requires_paged_family_with_one_visible_usd_price'
+        if not isinstance(selector, dict) or set(selector) != {'options', 'selected'}:
+            return 'quantity_selector_requires_options_and_selected'
+        quantities = selector['options']
+        selected = selector['selected']
+        if (not isinstance(quantities, list)
+                or not 2 <= len(quantities) <= arsenal_catalog_update_recording.MAX_FAMILY_NAVIGATION_COUNT
+                or any(not isinstance(option, str) or not re.fullmatch(r'X[1-9][0-9]{0,3}', option) for option in quantities)
+                or len(set(quantities)) != len(quantities) or selected not in quantities):
+            return 'quantity_selector_requires_all_distinct_options_and_visible_selection'
+        suffix = selected.lower()
+        if current not in normalized_options or not current[0].endswith(suffix) or current[0] == suffix:
+            return 'quantity_selector_title_and_price_must_match_selected_option'
+        return ''
     if not is_family:
         if len(options) != 1 or controls:
             return 'ordinary_recording_requires_one_usd_option_and_no_family_controls'
@@ -1863,8 +1890,9 @@ def validate_recording_product_against_current_detail(run_id: str, payload: dict
             'recovery_hint': (
                 'Re-read the whole current detail image and submit layout_evidence. One visible USD option with no '
                 'family controls requires recording_structure=single_product; multiple simultaneously visible USD '
-                'options require recording_structure=all_visible_family; 上个/上一个/下个/下一个, grouped arrows, '
-                'or page dots require recording_structure=paged_family. Do not encode family facts only in reason.'
+                'prices require recording_structure=all_visible_family. Arrows, page dots, or quantity buttons that '
+                'only show the selected price require paged_family. For quantity buttons use layout_evidence.quantity_selector '
+                'and record the selected quantity before clicking another.'
             ),
         }
     paged_next = bool(payload.get('is_family_product')) and payload.get('family_display_mode') == 'paged_next'
@@ -2398,12 +2426,23 @@ def _is_family_navigation_control_click(payload: dict[str, Any]) -> bool:
     return any(label in reason for label in ('上一个', '上个', '下一个', '下个'))
 
 
+def _remaining_family_quantities(traversal: dict[str, Any]) -> list[str]:
+    recorded_titles = {_catalog_title_key(member['title']) for member in traversal['observed_members']}
+    base = traversal['quantity_base_key']
+    return [option for option in traversal['quantity_options'] if base + option.lower() not in recorded_titles]
+
+
 def _complete_paged_family_collection(paths: dict[str, Path], state: dict[str, Any],
                                       traversal: dict[str, Any], payload: dict[str, Any],
                                       observed: list[dict[str, Any]], completion_key: str) -> dict[str, Any]:
     """Persist an explicitly finished collection until atomic recorder commit."""
-    expected_count = _family_expected_member_count(traversal)
-    visited_count = _family_visited_position_count(traversal, observed)
+    quantities = traversal.get('quantity_options')
+    if quantities:
+        expected_count = len(quantities)
+        visited_count = expected_count - len(_remaining_family_quantities(traversal))
+    else:
+        expected_count = _family_expected_member_count(traversal)
+        visited_count = _family_visited_position_count(traversal, observed)
     if visited_count < expected_count:
         return {
             'ok': False,
@@ -2416,8 +2455,10 @@ def _complete_paged_family_collection(paths: dict[str, Path], state: dict[str, A
             'observed_member_count': len(observed),
             'visited_position_count': visited_count,
             'expected_member_count': expected_count,
-            'reason': 'paged family cannot complete before every model-visible member position has been traversed',
+            'reason': 'paged family cannot complete before every model-visible member position has been processed',
             'recovery_hint': (
+                '只点击未录入的规格，选中后立即 recording_product。'
+                if quantities else
                 f'当前只遍历了 {visited_count}/{expected_count} 个不同位置（已记录 {len(observed)} 个 USD 成员）。'
                 '不要提交 family_collection_complete；点击当前详情中可见的“下个”或“下一个”控件。'
                 '金币/免费成员只计入已遍历位置，不得写入商品目录；USD 成员必须逐页 recording_product。'
@@ -2441,6 +2482,13 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     key = arsenal_catalog_update_recording.family_member_key(member)
     traversal = state.get('family_traversal') if isinstance(state.get('family_traversal'), dict) else {}
     observed = traversal.get('observed_members') if isinstance(traversal.get('observed_members'), list) else []
+    selector = (payload.get('layout_evidence') or {}).get('quantity_selector')
+    quantities = selector['options'] if selector else []
+    base = _catalog_title_key(member['title']).removesuffix(selector['selected'].lower()) if selector else ''
+    if traversal and (set(quantities) != set(traversal.get('quantity_options', []))
+                      or base != traversal.get('quantity_base_key', '')):
+        return {'ok': False, 'status': 'family_quantity_layout_changed', 'recording_pending': True,
+                'required_action': 'recording_product', 'reason': '核对当前详情，恢复同一家族及全部可见规格后继续录入。'}
     collection_complete = payload.get('family_collection_complete') is True
     result = {'ok': True, 'run_id': run_id, 'recorded': False, 'recording_pending': True,
               'terminal': False, 'status': 'family_member_observed',
@@ -2466,6 +2514,9 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
                     'required_action': 'recording_product'}
         payload['family_members'] = observed
         return {'ok': True}
+    if quantities and observed and selector['selected'] not in _remaining_family_quantities(traversal):
+        return {**result, 'status': 'family_quantity_already_recorded', 'required_action': 'coordinate_click',
+                'reason': '当前规格已录。按剩余规格清单选择下一档。'}
     if traversal and member['screenshot_path'] == traversal.get('last_recorded_frame'):
         if collection_complete and key == traversal.get('current_member_key'):
             return _complete_paged_family_collection(
@@ -2483,6 +2534,8 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
                      'first_member_frame_digest': str(member.get('_frame_digest') or ''),
                      'navigation_frame_digests': list(state.pop('pre_record_family_frame_digests', [])),
                      'entry_product': entry_product}
+        if quantities:
+            traversal.update(quantity_options=quantities, quantity_base_key=base)
         observed = traversal['observed_members']
     elif key == traversal.get('current_member_key'):
         misses = int(traversal.get('unchanged_count') or 0) + 1
@@ -2510,9 +2563,11 @@ def _collect_paged_family_recording(paths: dict[str, Path], run_id: str,
     traversal['last_recorded_frame'] = member['screenshot_path']
     state['family_traversal'] = traversal
     _save_scan_state(paths, state)
-    if collection_complete:
+    if collection_complete or (quantities and not _remaining_family_quantities(traversal)):
         return _complete_paged_family_collection(
             paths, state, traversal, payload, observed, key)
+    if quantities:
+        result.update(required_action='coordinate_click', reason='当前规格已录。选中一个未录规格后立即录入。')
     return result
 
 

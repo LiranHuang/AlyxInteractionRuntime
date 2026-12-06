@@ -5238,6 +5238,73 @@ def test_paged_recording_gate_commits_declared_last_member_without_first_page_re
                     assert len(saved) == 1 and len(saved[0]['family_members']) == 2
 
 
+def test_native_quantity_family_records_each_selected_price_then_releases_traversal(tmp_path, monkeypatch) -> None:
+    from alyx_interaction_runtime.native_owner import desktop
+    from alyx_interaction_runtime.native_owner.bridge import NativeBridge
+    from alyx_interaction_runtime.native_owner.store import NativeTaskStore
+
+    run_id = 'quantity-family'
+    monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
+    monkeypatch.setattr(runner, 'active_run_id', lambda: run_id)
+    monkeypatch.setattr(desktop, 'active_run_id', lambda: run_id)
+    monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
+    monkeypatch.setattr(recording, 'known_product_summary', lambda **_: [])
+    paths = runner.artifact_paths(run_id)
+    runner._save_scan_state(paths, {'current_category': 'discount', 'completed_categories': ['activity_offer', 'hot']})
+    store = NativeTaskStore.open(str(tmp_path / 'native.sqlite3'))
+    bridge = NativeBridge(store)
+    task_type = 'arsenal_catalog_update_dispatch'
+    opened = bridge.open(run_id, {
+        'task_id': run_id, 'task_type': task_type, 'business_id': run_id, 'dispatch_id': run_id,
+        'payload': {'task_type': task_type, 'run_id': run_id, 'content': 'scan',
+                    'source_facts': [{'path': __file__}]},
+    })
+    options = ['X1', 'X3', 'X5', 'X7', 'X10']
+    prices = {'X1': '$3.99', 'X3': '$10.99', 'X5': '$17.99', 'X7': '$24.99', 'X10': '$34.99'}
+
+    def submit(call, selected, *, complete=False):
+        _prime_current_grid(paths, stamp=f'20261206T0813{call:02d}Z')
+        title = f'超大集装箱 {selected}'
+        return bridge.action(opened['token'], str(call), {
+            'action': 'recording_product', 'page_type': 'product_detail_page',
+            'recording_structure': 'paged_family', 'product_title': title,
+            'price_text': prices[selected], 'remaining_delist_time': '',
+            'reason': 'record highlighted quantity and active purchase price',
+            'family_collection_complete': complete,
+            'layout_evidence': {
+                'visible_usd_options': [{'title': title, 'price_text': prices[selected]}],
+                'visible_family_controls': [],
+                'quantity_selector': {'options': options, 'selected': selected},
+            },
+        })
+
+    def remaining(result):
+        return result['_openclaw_tool_result_bridge']['text_payload']['decision']['scan_progress']['remaining_family_quantities']
+
+    try:
+        early = submit(1, 'X3', complete=True)
+        assert early['status'] == 'family_collection_incomplete'
+        assert remaining(early) == ['X1', 'X5', 'X7', 'X10']
+        repeated = submit(2, 'X3')
+        assert repeated['status'] == 'family_quantity_already_recorded'
+        assert remaining(repeated) == remaining(early)
+        for call, selected in enumerate(('X1', 'X5', 'X7'), start=3):
+            pending = submit(call, selected)
+            assert pending['status'] == 'family_member_observed'
+            assert selected not in remaining(pending)
+            assert not recording._record_path(run_id).exists()
+        stored = submit(6, 'X10')
+        assert stored['recorded'] is True and stored['required_action'] == 'coordinate_click'
+        assert 'Close the detail directly' in stored['reason']
+        assert not runner._load_scan_state(paths).get('family_traversal')
+        records = json.loads(recording._record_path(run_id).read_bytes())['records']
+        assert len(records) == 1
+        assert {member['title'].split()[-1]: member['price_text'] for member in records[0]['family_members']} == prices
+        assert len({member['screenshot_path'] for member in records[0]['family_members']}) == len(options)
+    finally:
+        store.db.close()
+
+
 def test_paged_family_cannot_complete_before_entry_marker_member_count() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
