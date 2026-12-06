@@ -64,6 +64,7 @@ TARGET_CATEGORIES = arsenal_catalog_update_recording.TARGET_SOURCE_CATEGORIES
 TARGET_CATEGORY_LABELS = tuple(arsenal_catalog.category_label(key) for key in TARGET_CATEGORIES)
 TARGET_CATEGORY_LABEL_BY_KEY = dict(zip(TARGET_CATEGORIES, TARGET_CATEGORY_LABELS))
 TARGET_CATEGORY_KEY_BY_LABEL = dict(zip(TARGET_CATEGORY_LABELS, TARGET_CATEGORIES))
+SKIPPED_DISCOVERED_CATEGORIES = {'shop:涂装'}
 TARGET_CATEGORY_RAIL_SEMANTIC_HINT = {
     'activity_offer': '降落伞吊箱；不能用钻石、百分比便签、手套、坦克或立方盒子替代',
     'hot': '闪光切面钻石；不能用降落伞吊箱替代',
@@ -615,6 +616,9 @@ def _scan_progress_payload(state: dict[str, Any] | None, *, last_action: str = '
         progress['required_next_action'] = 'discover_category'
     if state.get('discovered_categories'):
         progress['named_rail_categories'] = list(state['discovered_categories'])
+        skipped = [key for key in state['discovered_categories'] if key in SKIPPED_DISCOVERED_CATEGORIES]
+        if skipped:
+            progress['skipped_rail_categories'] = skipped
     if state.get('rail_discovery_required'):
         progress['rail_discovery_enabled'] = True
     if state.get('rail_discovery_required') and not state.get('rail_discovery_complete') and not next_category:
@@ -640,7 +644,7 @@ def _bridge_tool_guidance(scan_progress: dict[str, Any]) -> str:
     if scan_progress.get('required_next_action') == 'discover_category':
         return '确认所点图标已选中，读取中央栏目标题后调用 discover_category.name。加载时 waiting；标题被截断时只滚动商品区找标题。'
     if scan_progress.get('required_next_action') == 'discover_category_finish':
-        return '核对左栏；发现新图标时继续打开并扫描。全部已见图标核对完且没有漏项时调用 discover_category.finish。'
+        return '核对左栏并跳过涂装（油漆刷/桶）。全部必扫图标核对完后调用 discover_category.finish。'
     if scan_progress.get('required_next_category'):
         category = str(scan_progress['required_next_category'])
         label = TARGET_CATEGORY_LABEL_BY_KEY.get(category, category)
@@ -716,7 +720,7 @@ def dispatch_message(dispatch: dict[str, Any], capture: dict[str, Any]) -> tuple
     lines = [
         '军火库更新：先调用 arsenal_catalog_action.initialize；同一轮持续操作，直到工具返回 terminal=true。',
         '以最新网格图为准，先处理弹窗。推送仅录入有可见商品倒计时的美元商品，使用 push_product_page、source_category=push 并照录倒计时，随后关闭；无倒计时直接关闭，权益时长不算倒计时。左上关闭按钮先核对 R01C01，必要时用子格。',
-        '进入商店先检查整个可见左栏。未描述的新图标必须逐个 discover_category.open 点击，随后 discover_category.name 按中央真实栏目标题命名，并扫描到 category_complete 才能换栏目。每次左栏滚动后重新检查陌生图标。齿圈内单个百分号与重叠百分比价签是两个入口；树形等带主题图标也要检查。已确认的固定图标、明确排除的社区、资源、金币及赛事入口无需发现。',
+        '进入商店先检查整个可见左栏。逐个 discover_category.open 核对陌生图标，再按中央标题 discover_category.name；在扫描范围内的栏目完成后才能换栏目。左栏滚动后重新核对。齿圈单个百分号与重叠百分比价签是两个入口；树形主题图标也要检查。跳过社区、资源、金币、赛事和涂装（油漆刷/桶）；误入涂装则报栏目标题后直接略过。',
         '已知栏目按活动优惠、当红爆款、优惠、坦克、集装箱顺序核对中央标题。看不到对应图标时在左侧栏内滚动，不能猜图标；仅活动优惠可判定不可用。当前栏目处理完再滚动商品区，完成前禁止切换或点击其他栏目标题下方。',
         '跳过金币和免费商品。listed_products 提供本栏目已上架及本轮录入摘要，本轮证据优先。当红爆款全部美元商品打开详情录入；其他栏目仅打开未上架或无法确认匹配的商品。coordinate_click 不带商品字段，商品信息由详情页 recording_product 录入。',
         '各档美元价同时可见才用 all_visible_family。翻页家族和只显示选中价的规格按钮用 paged_family，当前档读价后立即录入，再点下一页或未录规格。翻页遍历所有位置（含 1/x 总数），金币成员只计遍历。无家族控件的单品用 single_product。栏目无遗漏且边界可见时调用 category_complete。',
@@ -1024,7 +1028,8 @@ def _category_key(value: str) -> str:
 
 
 def _scan_categories(state: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys((*state.get('discovered_categories', {}), *TARGET_CATEGORIES)))
+    categories = dict.fromkeys((*state.get('discovered_categories', {}), *TARGET_CATEGORIES))
+    return tuple(category for category in categories if category not in SKIPPED_DISCOVERED_CATEGORIES)
 
 
 
@@ -1051,6 +1056,9 @@ def _load_scan_state(paths: dict[str, Path]) -> dict[str, Any]:
         dispatch = json.loads(paths['dispatch'].read_text(encoding='utf-8'))
         if (dispatch.get('catalog_update') or {}).get('discover_rail') is True:
             state['rail_discovery_required'] = True
+    for field in ('current_category', 'required_next_category'):
+        if str(state.get(field) or '') in SKIPPED_DISCOVERED_CATEGORIES:
+            state.pop(field)
     return state
 
 
@@ -2905,7 +2913,8 @@ def _discovery_result(paths: dict[str, Path], state: dict[str, Any], run_id: str
             source_category=source_category,
         ),
     }
-    _append_command_history(paths, {'action': 'discover_category'}, result, model_declaration=declaration)
+    _append_command_history(paths, {'action': declaration.get('action') or 'discover_category'}, result,
+                            model_declaration=declaration)
     write_runner_status(paths['status'], result)
     return result
 
@@ -2934,6 +2943,11 @@ def _name_discovered_category(paths: dict[str, Path], state: dict[str, Any], run
     categories[category] = {'title': title, 'rail_cell': pending['grid_cell'],
                             'title_grid_cell': str(cell), 'screenshot_path': frame}
     state.pop('pending_discovered_category', None)
+    if category in SKIPPED_DISCOVERED_CATEGORIES:
+        _save_scan_state(paths, state)
+        return _discovery_result(paths, state, run_id, declaration, 'discovered_category_skipped',
+                                 '涂装已跳过。继续检查左栏，或在所有必扫栏目完成后调用 discover_category.finish。',
+                                 source_category=category)
     completed = category in set(state.get('completed_categories') or [])
     if not completed:
         state.pop('required_next_category', None)
@@ -3633,6 +3647,11 @@ def run_catalog_action(action: str, payload: dict[str, Any]) -> dict[str, Any]:
         return _category_unavailable_result(paths, state, run_id, source_category, payload)
 
     if action == 'category_complete':
+        if source_category in SKIPPED_DISCOVERED_CATEGORIES:
+            return _discovery_result(
+                paths, state, run_id, model_declaration, 'discovered_category_skipped',
+                '涂装已跳过，无须完成该栏目。核对左栏后继续扫描或调用 discover_category.finish。',
+                source_category=source_category)
         if source_category not in _scan_categories(state):
             raise ValueError('category_complete requires source_category')
         boundary_status = str(payload.get('boundary_status') or '').strip()

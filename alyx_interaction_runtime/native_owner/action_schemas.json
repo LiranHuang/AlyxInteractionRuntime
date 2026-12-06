@@ -817,7 +817,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Describe the unfamiliar left-rail icon on the newest shop grid. This clicks the rail cell. Use only before starting a section or after finishing the current section."
+                    "description": "点击最新截图中的陌生左栏图标。已知栏目和跳过项无需发现；油漆刷/桶是涂装，直接跳过。当前栏目完成后才能开启新栏目。"
                   }
                 },
                 "additionalProperties": false
@@ -853,7 +853,7 @@
                   "reason": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "After the new icon opens, copy the exact central section heading into title and locate it with title_grid_cell. Never use the icon shape, the generic 商店 title, or a product title as the section name."
+                    "description": "打开后用 title 和 title_grid_cell 报中央实际栏目标题。若标题为涂装，等跳过回执后继续检查其他栏目。"
                   }
                 },
                 "additionalProperties": false

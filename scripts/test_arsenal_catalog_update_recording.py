@@ -7114,7 +7114,7 @@ def test_category_completion_requires_direct_next_rail_click(tmp_path: Path) -> 
     assert blocked['required_next_category'] == 'tank'
 
 
-def test_discover_two_rail_icons_and_publish_named_sections(tmp_path, monkeypatch) -> None:
+def test_discover_two_rail_icons_skip_cosmetics_and_publish_named_sections(tmp_path, monkeypatch) -> None:
     run_id = 'discover-two-icons'
     monkeypatch.setattr(runner, 'RUN_ARTIFACT_ROOT', tmp_path / 'artifacts')
     monkeypatch.setattr(recording, 'RUNS_ROOT', tmp_path / 'records')
@@ -7147,6 +7147,23 @@ def test_discover_two_rail_icons_and_publish_named_sections(tmp_path, monkeypatc
         })
 
     assert runner._completion_blocker(paths, run_id=run_id) == 'rail_discovery_incomplete'
+    assert discover('open', grid_cell='R16C02')['ok']
+    skipped = discover('name', title='涂装', title_grid_cell='R02C06')
+    assert skipped['ok'] and skipped['status'] == 'discovered_category_skipped'
+    state = runner._load_scan_state(paths)
+    assert 'shop:涂装' not in runner._scan_categories(state)
+    assert 'current_category' not in state
+    assert runner._scan_progress_payload(state)['skipped_rail_categories'] == ['shop:涂装']
+    runner._save_scan_state(paths, {**state, 'current_category': 'shop:涂装', 'required_next_category': 'shop:涂装'})
+    assert 'current_category' not in runner._load_scan_state(paths)
+    assert 'required_next_category' not in runner._load_scan_state(paths)
+    completion = runner.run_catalog_action('category_complete', {
+        'run_id': run_id, 'source_category': 'shop:涂装',
+        'boundary_status': 'next_category_visible', 'boundary_grid_cell': 'R10C06',
+        'reason': '旧会话尝试完成已跳过的涂装栏目',
+    })
+    assert completion['status'] == 'discovered_category_skipped'
+    assert not paths['final_apply'].exists()
     offer_data = [('R02C02', '特别特惠', '节庆礼包'), ('R05C02', '冬日庆典', '冬日礼包')]
     for grid_cell, title, product in offer_data:
         opened = discover('open', grid_cell=grid_cell)
@@ -7180,7 +7197,7 @@ def test_discover_two_rail_icons_and_publish_named_sections(tmp_path, monkeypatc
 
     assert discover('open', grid_cell='R05C02')['ok']
     assert discover('name', title='冬日庆典', title_grid_cell='R02C06')['source_category'] == 'shop:冬日庆典'
-    assert len(runner._load_scan_state(paths)['discovered_categories']) == 2
+    assert len(runner._load_scan_state(paths)['discovered_categories']) == 3
     result = discover('finish')
     assert result['status'] == 'catalog_applied_awaiting_logout'
     catalog = arsenal_catalog.shop_front_config()
