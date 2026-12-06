@@ -125,13 +125,20 @@ class NativeBridge:
         result: dict[str, Any] = {'released': [], 'errors': []}
         for candidate in self.store.recovery_candidates():
             task_id, epoch = candidate['task_id'], candidate['claim_epoch']
+            terminal = candidate.get('terminal_receipt') or {}
+            finished_recharge = (
+                candidate['task_type'] == 'qqma_recharge_dispatch'
+                and candidate['state'] == 'HELD_AMBIGUOUS'
+                and bool((terminal.get('evidence') or {}).get('bridge_session_id'))
+            )
             try:
                 release = self.store.get_operator_release(task_id, epoch)
-                if release and release.get('reason') != 'native_idle_timeout':
+                if release and release.get('reason') not in {'native_idle_timeout', 'native_recharge_turn_failed'}:
                     continue
                 if not release:
-                    task = self.store.quarantine_idle(task_id, claim_epoch=epoch,
-                                                      cutoff_ms=now - NATIVE_IDLE_TIMEOUT_MS)
+                    # A finish receipt has already fenced this exact claim.
+                    task = candidate if finished_recharge else self.store.quarantine_idle(
+                        task_id, claim_epoch=epoch, cutoff_ms=now - NATIVE_IDLE_TIMEOUT_MS)
                     if task is None:
                         continue
                     invocations = self.store.tool_invocations(task_id, epoch)
@@ -142,7 +149,8 @@ class NativeBridge:
                         record = arsenal_session_lifecycle.load_record(task['business_id'])
                         operator = str(record.get('operator_user_id') or operator)
                     self.operator_release(task_id, expected_claim_epoch=epoch, operator=operator,
-                                          reason='native_idle_timeout', quiescence_evidence=canonical_json(evidence))
+                                          reason='native_recharge_turn_failed' if finished_recharge else 'native_idle_timeout',
+                                          quiescence_evidence=canonical_json(evidence))
                     release = self.store.get_operator_release(task_id, epoch)
                     result['released'].append(task_id)
                 if candidate['task_type'] == 'arsenal_catalog_update_dispatch':

@@ -699,8 +699,11 @@ def test_recharge_initialize_starts_native_runner_once_and_returns_grid(tmp_path
     monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'event': tmp_path / (task + '_runner_event.json')})
     calls = []
     monkeypatch.setattr(qqma_recharge_runner_launcher, 'start_autonomous_login_runner', lambda *a, **k: calls.append(1) or {'started': True, 'pid': 42})
-    monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_screenshot_source_fact', lambda _: {'visual_grid': {'rows': 8, 'cols': 12}})
-    monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_source_facts', lambda _: [{'path': str(tmp_path / 'grid.png'), 'mimeType': 'image/png'}])
+    captures = iter([({}, ''), ({'visual_grid': {'rows': 8, 'cols': 12}}, '')])
+    monkeypatch.setattr(qqma_recharge_dispatcher, '_wait_for_main_control_initial_capture', lambda *_: next(captures))
+    monkeypatch.setattr(qqma_recharge_dispatcher, '_main_control_initial_source_facts', lambda fact: [
+        {'path': str(tmp_path / 'grid.png'), 'mimeType': 'image/png'},
+    ] if fact else [])
     store = NativeTaskStore(sqlite3.connect(':memory:'))
     store.enqueue(NativeTaskSpec(task, 'qqma_recharge_dispatch', 'order-a', 'dispatch-a', {
         'task_type': 'qqma_recharge_dispatch', 'task_id': task, 'source_order_id': 'order-a',
@@ -715,10 +718,38 @@ def test_recharge_initialize_starts_native_runner_once_and_returns_grid(tmp_path
     assert not store.unresolved_tool_invocations(task, opened['claim_epoch'])
     args = {'action': 'initialize', 'reason': 'start Windows runner'}
     first = bridge.action(opened['token'], 'initialize-first', args)
+    assert first['status'] == 'recharge_initializing' and first['terminal'] is False
+    assert first['required_action'] == 'initialize'
+    early_action = bridge.action(opened['token'], 'still-waiting', {
+        'action': 'waiting', 'page_type': 'loading_page', 'reason': 'runner has started but no image',
+    })
+    assert early_action['required_action'] == 'initialize' and early_action['executed'] is False
     second = bridge.action(opened['token'], 'initialize-again', args)
-    assert first['status'] == second['status'] == 'initialized'
+    assert second['status'] == 'initialized'
     assert len(calls) == 1
-    assert first['_openclaw_tool_result_bridge']['images'][0]['path'].endswith('grid.png')
+    assert second['_openclaw_tool_result_bridge']['images'][0]['path'].endswith('grid.png')
+    assert not store.unresolved_tool_invocations(task, opened['claim_epoch'])
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='native Windows bootstrap')
+@pytest.mark.parametrize('runner_status', ['runner_failed', 'login_failed_credentials_requested'])
+def test_recharge_initialize_reports_recorded_startup_failure(tmp_path, monkeypatch, runner_status):
+    from plugins.arsenal import qqma_recharge_login_worker, qqma_recharge_runner
+
+    task = 'qqma-recharge-order-a'
+    status_path = tmp_path / 'status.json'
+    status_path.write_text(json.dumps({'source_order_id': 'order-a', 'status': runner_status}), encoding='utf-8')
+    (tmp_path / f'{task}_native_bootstrap.json').write_text(json.dumps({
+        'task_id': task, 'order_id': 'order-a', 'state': 'started', 'pid': 42,
+    }), encoding='utf-8')
+    monkeypatch.setattr(qqma_recharge_login_worker, '_artifact_paths', lambda _: {'status': status_path})
+    monkeypatch.setattr(qqma_recharge_runner, 'artifact_paths', lambda _: {'event': tmp_path / 'event.json'})
+    result = desktop_module.run_recharge_native_action({
+        'action': 'initialize', '_native_task_id': task, '_native_business_id': 'order-a',
+        '_native_order_id': 'order-a', '_native_operator_id': 'operator-a',
+    })
+    assert result == {'ok': False, 'action': 'initialize', 'terminal': True,
+                      'status': 'recharge_initialization_failed', 'reason': runner_status}
 
 
 def test_recharge_native_bootstrap_without_facts_requires_initialize(tmp_path, monkeypatch):

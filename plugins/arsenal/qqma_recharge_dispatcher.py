@@ -140,6 +140,12 @@ def _main_control_capture_ready_for_injection(metadata_path: Path | None) -> boo
 
 
 def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> dict[str, Any]:
+    return _wait_for_main_control_initial_capture(dispatch, RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS)[0]
+
+
+def _wait_for_main_control_initial_capture(
+    dispatch: dict[str, Any], timeout_seconds: float,
+) -> tuple[dict[str, Any], str]:
     from plugins.arsenal.qqma_recharge_login_worker import (
         QQMA_WAITING_FOR_JUDGMENT_PAGE_TYPE,
         _artifact_paths,
@@ -151,23 +157,34 @@ def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> di
 
     task_id = str(dispatch.get('task_id') or '').strip()
     if not task_id:
-        return {}
+        return {}, ''
     paths = _artifact_paths(task_id)
     status_path = paths.get('status')
     if not isinstance(status_path, Path):
-        return {}
-    capture: dict[str, Any] = {}
-    deadline = time.monotonic() + RECHARGE_MAIN_CONTROL_FIRST_CAPTURE_TIMEOUT_SECONDS
+        return {}, ''
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         if not status_path.exists():
             time.sleep(1.0)
             continue
         try:
             status_payload = json.loads(status_path.read_text(encoding='utf-8'))
-        except Exception:
-            status_payload = {}
-        post_login = status_payload.get('post_login_observation') if isinstance(status_payload, dict) and isinstance(status_payload.get('post_login_observation'), dict) else {}
+        except (OSError, ValueError):
+            time.sleep(1.0)
+            continue
+        if not isinstance(status_payload, dict) or status_payload.get('source_order_id') != dispatch.get('source_order_id'):
+            time.sleep(1.0)
+            continue
+        runner_status = status_payload.get('status')
+        if runner_status in ('runner_failed', 'login_failed_credentials_requested'):
+            return {}, runner_status
+        if status_payload.get('schema_ok') is False:
+            return {}, 'schema_failed'
+        post_login = status_payload.get('post_login_observation')
+        post_login = post_login if isinstance(post_login, dict) else {}
         if not bool(post_login.get('ready_for_first_qqma_decision')):
+            if runner_status == 'login_runner_ready':
+                return {}, 'first_capture_unavailable'
             time.sleep(1.0)
             continue
         capture = _main_control_capture_for_qqma(_post_login_observation_capture(post_login))
@@ -175,6 +192,8 @@ def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> di
         if isinstance(screenshot_path, Path) and screenshot_path.exists() and screenshot_path.is_file():
             metadata_path = _local_artifact_path(str(capture.get('metadata_path') or ''))
             if not _main_control_capture_ready_for_injection(metadata_path):
+                if runner_status == 'login_runner_ready':
+                    return {}, 'first_capture_unavailable'
                 time.sleep(1.0)
                 continue
             fact = _image_source_for_path(
@@ -194,9 +213,11 @@ def _main_control_initial_screenshot_source_fact(dispatch: dict[str, Any]) -> di
                     for key in ('ok', 'grid_json', 'overlay_image', 'rows', 'cols', 'command_usage', 'blockers')
                     if visual_grid.get(key) not in ('', None, [], {})
                 }
-            return fact
+            return fact, ''
+        if runner_status == 'login_runner_ready':
+            return {}, 'first_capture_unavailable'
         time.sleep(1.0)
-    return {}
+    return {}, ''
 
 
 def _main_control_initial_source_facts(initial_fact: dict[str, Any]) -> list[dict[str, Any]]:
@@ -337,7 +358,7 @@ def submit_recharge_dispatch(
              '最终购买授权未确认；不得点击最终授权按钮，安全登出并转人工处理。')
         )
         message = _lines(
-            ('代充任务：先调用 qqma_recharge_action.initialize 启动 Windows runner 并获取首帧；之后根据最新网格图判页、选点并持续操作至 terminal=true。' if native_initialize else '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。'),
+            ('代充任务：先调用 qqma_recharge_action.initialize。首帧仍在准备时按 required_action 继续，拿到网格后依据最新画面操作至 terminal=true。' if native_initialize else '代充任务：只使用 qqma_recharge_action，根据最新网格图判页、选点并持续操作至 terminal=true。'),
             f'目标：{dispatch.get("target_product_name")}；价格：${dispatch.get("expected_usd_price") or dispatch.get("max_usd_price")}；栏目候选：{dispatch.get("shop_category_candidates")}。',
             entry,
             '仅点击目标美元商品，金币、免费或不同商品均不可替代。普通点击与关闭使用 coordinate_click；优先检查左上 R01C01。参数和网格规则以工具契约为准。',

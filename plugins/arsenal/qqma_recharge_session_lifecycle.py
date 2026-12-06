@@ -799,7 +799,7 @@ def record_operator_logout_evidence(order_id: str, operator_user_id: str, *, con
             return {'ok': True, 'recorded': False, 'reason': 'no_recharge_session_lease'}
         if str(record.get('order_id') or '') != normalized_order_id:
             return {'ok': True, 'recorded': False, 'reason': 'different_recharge_session_order'}
-        if str(record.get('state') or '') == 'CLEANED':
+        if str(record.get('state') or '') in _REUSABLE_STATES:
             return {'ok': True, 'recorded': False, 'reason': 'recharge_session_already_cleaned'}
         if not confirmed_logout and _retained_session_backend(record):
             # The master completed the order; request the exact model turn to
@@ -1004,7 +1004,7 @@ def _archive_receipt(result: dict[str, Any], record: dict[str, Any] | None = Non
 
 
 def reconcile_native_timeout_release(task_id: str, claim_epoch: int) -> dict[str, Any]:
-    """Free resources after native timeout; never assert purchase or logout success."""
+    """Free resources after a failed or expired native turn was proved quiescent."""
     from alyx_interaction_runtime.native_owner.enqueue import native_owner_db_path
     from alyx_interaction_runtime.native_owner.store import NativeTaskStore
     store = NativeTaskStore.open_readonly(str(native_owner_db_path()))
@@ -1013,26 +1013,32 @@ def reconcile_native_timeout_release(task_id: str, claim_epoch: int) -> dict[str
         task = store.status(task_id)
     finally:
         store.db.close()
-    if (not receipt or receipt.get('reason') != 'native_idle_timeout' or not task
+    reason = (receipt or {}).get('reason')
+    if (reason not in {'native_idle_timeout', 'native_recharge_turn_failed'} or not task
             or task['task_type'] != 'qqma_recharge_dispatch' or task['claim_epoch'] != claim_epoch
             or task['state'] != 'HELD_AMBIGUOUS'):
         raise RuntimeError('native_timeout_release_receipt_mismatch')
     evidence = json.loads(receipt['quiescence_evidence'])
     if evidence.get('source') != 'windows_native_timeout_reaper' or evidence.get('quiescent') is not True:
         raise RuntimeError('native_timeout_quiescence_missing')
-    with qqma_desktop_lane.locked(), _lock():
-        record = _read()
-        if not record or record.get('task_id') != task_id:
-            return {'matching_lease': False}
-        if task['business_id'] != record.get('order_id'):
-            raise RuntimeError('native_timeout_order_mismatch')
-        if record.get('state') not in _REUSABLE_STATES:
-            record.update(state='ABANDONED', last_error='native_idle_timeout', cleanup={
-                'confirmed_by': 'native_idle_timeout', 'claim_epoch': claim_epoch,
-                'native_release_receipt': receipt, 'at': _now(),
-            })
-            _write(record)
-        return {'matching_lease': True, 'state': record['state']}
+    with qqma_desktop_lane.locked(), _execution_lock(blocking=False) as owner:
+        if not owner:
+            return {'matching_lease': False, 'reconciliation_pending': True}
+        with _lock():
+            record = _read()
+            if not record or record.get('task_id') != task_id:
+                return {'matching_lease': False}
+            if task['business_id'] != record.get('order_id'):
+                raise RuntimeError('native_timeout_order_mismatch')
+            if record.get('state') not in _REUSABLE_STATES:
+                from plugins.arsenal import arsenal_orders
+                arsenal_orders.mark_recharge_for_manual_review(task['business_id'], reason)
+                record.update(state='ABANDONED', last_error=reason, cleanup={
+                    'confirmed_by': reason, 'claim_epoch': claim_epoch,
+                    'native_release_receipt': receipt, 'at': _now(),
+                })
+                _write(record)
+            return {'matching_lease': True, 'state': record['state']}
 
 
 def sweep_once() -> dict[str, Any]:

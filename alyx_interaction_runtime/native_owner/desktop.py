@@ -31,6 +31,7 @@ CATALOG_ACTIONS = frozenset({
 RECHARGE_ACTIONS = frozenset({
     "initialize", "waiting", "coordinate_click", "scroll_store", "logout_account", "abort_with_report",
 })
+RECHARGE_FIRST_CAPTURE_POLL_SECONDS = 60.0
 
 
 def run_catalog_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -141,44 +142,38 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # rather than allowing the legacy helper to choose an active order globally.
     if task_id != f'qqma-recharge-{order_id}':
         raise RuntimeError('recharge_native_task_identity_mismatch')
-    if initialize_required and action != 'initialize':
+    if initialize_required or action == 'initialize':
         from plugins.arsenal import qqma_recharge_runner
-        marker = qqma_recharge_runner.artifact_paths(task_id)['event'].with_name(f'{task_id}_native_bootstrap.json')
+        bootstrap = qqma_recharge_runner.artifact_paths(task_id)['event'].with_name(f'{task_id}_native_bootstrap.json')
         try:
-            state = json.loads(marker.read_text(encoding='utf-8'))
+            state = json.loads(bootstrap.read_text(encoding='utf-8'))
         except FileNotFoundError:
-            return {'ok': False, 'action': action, 'executed': False, 'terminal': False,
-                    'status': 'recharge_native_initialize_required', 'required_action': 'initialize',
-                    'reason': 'Windows runner has not started; call initialize to obtain the first grid.'}
+            state = None
         except (OSError, ValueError) as exc:
             raise RuntimeError('recharge_native_bootstrap_state_invalid') from exc
-        if state.get('task_id') != task_id or state.get('order_id') != order_id or state.get('state') != 'started':
-            raise RuntimeError('recharge_native_initialize_required')
-    if action == 'initialize':
-        if os.name != 'nt':
-            raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
-        from plugins.arsenal import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner, qqma_recharge_runner_launcher
-        from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge
-        order = arsenal_orders.get_order(order_id) or {}
-        dispatch = arsenal_orders.build_qqma_recharge_dispatch(
-            order, operator_id,
-            skip_final_authorization_click=arsenal_orders._is_validation_recharge_order(order),
-            flow_mode='qqma_intervention_recharge_flow',
-        )
-        if dispatch.get('task_id') != task_id:
-            raise RuntimeError('recharge_native_task_identity_mismatch')
-        paths = qqma_recharge_runner.artifact_paths(task_id)
-        bootstrap = paths['event'].with_name(f'{task_id}_native_bootstrap.json')
-        if bootstrap.exists():
-            try:
-                state = json.loads(bootstrap.read_text(encoding='utf-8'))
-            except Exception as exc:
-                raise RuntimeError('recharge_native_bootstrap_state_invalid') from exc
+        if state is not None:
             if state.get('task_id') != task_id or state.get('order_id') != order_id:
                 raise RuntimeError('recharge_native_bootstrap_identity_mismatch')
             if state.get('state') != 'started':
                 raise RuntimeError('recharge_native_bootstrap_outcome_ambiguous')
-        else:
+        if action != 'initialize' and not (state or {}).get('first_capture_delivered'):
+            return {'ok': False, 'action': action, 'executed': False, 'terminal': False,
+                    'status': 'recharge_native_initialize_required', 'required_action': 'initialize',
+                    'reason': '调用 initialize 获取首帧网格后再操作。'}
+    if action == 'initialize':
+        if os.name != 'nt':
+            raise RuntimeError('qqma_recharge_requires_native_windows_runtime')
+        from plugins.arsenal import arsenal_orders, qqma_recharge_dispatcher, qqma_recharge_runner_launcher
+        from plugins.arsenal.qqma_recharge_tool_runtime import build_tool_result_bridge
+        if state is None:
+            order = arsenal_orders.get_order(order_id) or {}
+            dispatch = arsenal_orders.build_qqma_recharge_dispatch(
+                order, operator_id,
+                skip_final_authorization_click=arsenal_orders._is_validation_recharge_order(order),
+                flow_mode='qqma_intervention_recharge_flow',
+            )
+            if dispatch.get('task_id') != task_id or dispatch.get('source_order_id') != order_id:
+                raise RuntimeError('recharge_native_task_identity_mismatch')
             bootstrap.parent.mkdir(parents=True, exist_ok=True)
             state = {'task_id': task_id, 'order_id': order_id, 'state': 'starting'}
             bootstrap.write_text(json.dumps(state), encoding='utf-8')
@@ -187,10 +182,20 @@ def run_recharge_native_action(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 raise RuntimeError('recharge_native_runner_start_failed')
             state.update(state='started', pid=info.get('pid'))
             bootstrap.write_text(json.dumps(state), encoding='utf-8')
-        fact = qqma_recharge_dispatcher._main_control_initial_screenshot_source_fact(dispatch)
+        fact, failure = qqma_recharge_dispatcher._wait_for_main_control_initial_capture(
+            {'task_id': task_id, 'source_order_id': order_id}, RECHARGE_FIRST_CAPTURE_POLL_SECONDS,
+        )
         images = qqma_recharge_dispatcher._main_control_initial_source_facts(fact)
         if not images:
-            raise RuntimeError('recharge_native_first_capture_not_ready')
+            if failure or fact:
+                return {'ok': False, 'action': action, 'terminal': True,
+                        'status': 'recharge_initialization_failed', 'reason': failure or 'first_grid_unavailable'}
+            return {'ok': True, 'action': action, 'terminal': False,
+                    'status': 'recharge_initializing', 'required_action': 'initialize',
+                    'reason': 'Windows runner 正在准备首帧。继续调用 initialize 查询。'}
+        if not state.get('first_capture_delivered'):
+            state['first_capture_delivered'] = True
+            bootstrap.write_text(json.dumps(state), encoding='utf-8')
         grid = fact.get('visual_grid') if isinstance(fact.get('visual_grid'), dict) else {}
         result = {'ok': True, 'status': 'initialized', 'action': 'initialize', 'terminal': False,
                   'reason': 'Windows runner started; inspect the attached current grid before acting',

@@ -70,6 +70,7 @@ OPEN_STATUSES = {
     'credentials_submitted',
     'paid_confirmed',
     'processing',
+    'recharge_manual_review',
 }
 QQMA_RECHARGE_ACTIVE_STATUS = 'processing'
 QQMA_RECHARGE_QUEUE_STATUS = 'paid_confirmed'
@@ -1157,15 +1158,29 @@ def return_order_to_credential_collection(
     )
 
 
+def mark_recharge_for_manual_review(order_id: str, reason: str) -> None:
+    with ArsenalLock():
+        data = _read_json(ORDERS_PATH, _empty_orders())
+        order = (data.get('orders') or {}).get(order_id)
+        if not isinstance(order, dict) or not _is_recharge_order(order) or order.get('status') != QQMA_RECHARGE_ACTIVE_STATUS:
+            return
+        order.update(status='recharge_manual_review', updated_at=beijing_iso())
+        _write_json(ORDERS_PATH, data)
+    _append_audit('qqma_recharge_manual_review', {'order_id': order_id, 'reason': reason})
+
+
 def complete_order(order_id: str, operator_user_id: str, note: str = '') -> dict[str, Any]:
     order = get_order(order_id)
     if not order:
         raise ArsenalOrderError('order not found')
-    if str(order.get('status') or '') == 'completed':
+    status = str(order.get('status') or '')
+    if status == 'completed':
         return (order if order.get('order_type') == 'merit_recharge' or order.get('credentials_cleared_at')
                 else clear_credentials(order_id, operator_user_id))
-    if str(order.get('status') or '') not in {'paid_declared', 'paid_confirmed', 'processing', 'credentials_submitted'}:
-        raise ArsenalOrderError(f'order status cannot complete: {order.get("status")}')
+    returned_after_payment = (status == 'collecting_login_account' and _is_recharge_order(order)
+                              and order.get('paid_confirmed_at') and order.get('credentials_cleared_at'))
+    if status not in {'paid_declared', 'paid_confirmed', 'processing', 'credentials_submitted', 'recharge_manual_review'} and not returned_after_payment:
+        raise ArsenalOrderError(f'order status cannot complete: {status}')
     if str(order.get('order_type') or '') == 'merit_recharge':
         if str(order.get('status') or '') == 'paid_declared':
             order = confirm_payment(order_id, operator_user_id)
