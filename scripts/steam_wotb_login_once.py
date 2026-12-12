@@ -1655,7 +1655,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--force-clear-fields",
         action="store_true",
-        help="Force the same pre-input clear path even when agent-confirmed points are supplied.",
+        help="Compatibility option; fields are always cleared before input.",
     )
     parser.add_argument("--target-server", choices=["asia", "eu", "na"], help="Switch the visible login-page server before entering credentials.")
     parser.add_argument("--timing-output", help="Write a secret-free JSON timing report to this path.")
@@ -1776,6 +1776,27 @@ def click_login_control_once(hwnd: int, x: int, y: int) -> None:
     click_single_relative(hwnd, x, y)
 
 
+def password_mask_count(image, rect: Rect) -> int:
+    """Count visible mask glyphs, excluding the thin caret and the clear icon."""
+    pixels = image.convert("RGB").load()
+    height = rect.height
+    runs: list[int] = []
+    width = 0
+    for x in range(rect.left + round(height * 0.2), rect.right - height):
+        bright = sum(
+            min(pixels[x, y]) > 180 and max(pixels[x, y]) - min(pixels[x, y]) < 50
+            for y in range(rect.top + round(height * 0.35), rect.top + round(height * 0.65))
+        ) >= 3
+        if bright:
+            width += 1
+        elif width:
+            runs.append(width)
+            width = 0
+    if width:
+        runs.append(width)
+    return sum(width >= max(3, round(height * 0.04)) for width in runs)
+
+
 def fill_field(
     hwnd: int,
     rect: Rect,
@@ -1789,34 +1810,29 @@ def fill_field(
     wm_char_delay: float = DEFAULT_WM_CHAR_DELAY_SECONDS,
     focus_settle_seconds: float = DEFAULT_FIELD_FOCUS_SETTLE_SECONDS,
 ) -> None:
-    if verify_password:
-        import win32gui
+    import win32gui
 
+    if clear_icon or verify_password:
         image = capture_window_image(hwnd)
-        rect = detect_login_controls(image).password
+        if verify_password:
+            rect = detect_login_controls(image).password
         clear_point = password_clear_point(image, rect)
         if clear_point is not None:
             click_login_control_once(hwnd, *clear_point)
             time.sleep(focus_settle_seconds)
             if password_clear_point(capture_window_image(hwnd), rect) is not None:
-                raise RuntimeError("login_password_clear_unverified")
+                raise RuntimeError("login_field_clear_unverified")
         click_login_control_once(hwnd, *field_text_anchor(rect))
     else:
-        if clear_icon:
-            click_relative(hwnd, rect.right - 35, rect.center[1])
-            time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-        click_relative(hwnd, *field_text_anchor(rect))
-        time.sleep(focus_settle_seconds)
-        click_relative(hwnd, *rect.center)
+        click_login_control_once(hwnd, *field_text_anchor(rect))
         time.sleep(focus_settle_seconds)
         press_ctrl_a()
         time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
         press_backspace(64)
         time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-        click_relative(hwnd, *field_text_anchor(rect))
     time.sleep(focus_settle_seconds)
-    if verify_password and win32gui.GetForegroundWindow() != hwnd:
-        raise RuntimeError("login_password_window_not_focused")
+    if win32gui.GetForegroundWindow() != hwnd:
+        raise RuntimeError("login_field_window_not_focused")
     if direct_type:
         if wm_char_type:
             type_wm_char_text(hwnd, text, delay_seconds=wm_char_delay)
@@ -1827,9 +1843,14 @@ def fill_field(
     else:
         paste_text(text)
     if verify_password:
-        time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
-        if password_clear_point(capture_window_image(hwnd), rect) is None:
-            raise RuntimeError("login_password_input_unverified")
+        deadline = time.perf_counter() + 2.0
+        while True:
+            image = capture_window_image(hwnd)
+            if password_clear_point(image, rect) is not None and password_mask_count(image, rect) == len(text):
+                break
+            if time.perf_counter() >= deadline:
+                raise RuntimeError("login_password_input_unverified")
+            time.sleep(DEFAULT_CLICK_SETTLE_SECONDS)
 
 
 def wait_for_login_form_exit(hwnd: int, timeout_seconds: float) -> bool:
@@ -2104,8 +2125,9 @@ def main() -> int:
         direct_type=not use_clipboard,
         virtual_key_type=use_virtual_key,
         wm_char_type=use_wm_char,
-        clear_icon=args.force_clear_fields or controls.method != "agent_confirmed_points",
+        clear_icon=controls.method != "agent_confirmed_points",
         wm_char_delay=args.wm_char_delay,
+        focus_settle_seconds=DEFAULT_PASSWORD_FIELD_FOCUS_SETTLE_SECONDS,
     )
     timing.mark("fill_email", step)
     email = ""
@@ -2113,9 +2135,6 @@ def main() -> int:
     step = time.perf_counter()
     time.sleep(DEFAULT_AFTER_EMAIL_INPUT_SETTLE_SECONDS)
     timing.mark("settle_after_email_input", step)
-
-    press_tab()
-    time.sleep(DEFAULT_FIELD_SWITCH_SETTLE_SECONDS)
 
     step = time.perf_counter()
     fill_field(

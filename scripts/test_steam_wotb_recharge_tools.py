@@ -842,9 +842,15 @@ def test_login_once_builds_agent_confirmed_controls_from_points() -> None:
     assert controls.login_button.center == [1279, 871]
 
 
-def test_login_once_force_clear_fields_keeps_full_clear_path_for_agent_points() -> None:
+def test_login_once_clears_email_with_single_clicks(monkeypatch) -> None:
+    import sys
     login = load_script("steam_wotb_login_once.py")
     calls: list[tuple[str, object]] = []
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(GetForegroundWindow=lambda: 123))
+    monkeypatch.setattr(login, 'capture_window_image', lambda _hwnd: object())
+    points = iter(((465, 230), None))
+    monkeypatch.setattr(login, 'password_clear_point', lambda *_args: next(points))
+    monkeypatch.setattr(login, 'click_login_control_once', lambda _hwnd, x, y: calls.append(('click', [x, y])))
 
     original_click_relative = login.click_relative
     original_press_ctrl_a = login.press_ctrl_a
@@ -875,8 +881,8 @@ def test_login_once_force_clear_fields_keeps_full_clear_path_for_agent_points() 
         login.time.sleep = original_sleep
 
     assert calls[0] == ("click", [465, 230])
-    assert ("ctrl_a", None) in calls
-    assert ("backspace", 64) in calls
+    assert [call for call in calls if call[0] == 'click'] == [('click', [465, 230]), ('click', [360, 230])]
+    assert not any(call[0] in {'ctrl_a', 'backspace'} for call in calls)
     assert ("type", "user@example.invalid") in calls
 
 
@@ -905,6 +911,7 @@ def test_login_once_verifies_password_clear_before_typing(monkeypatch, clear_suc
     monkeypatch.setattr(login, 'detect_login_controls', lambda _image: SimpleNamespace(password=rect))
     monkeypatch.setattr(login, 'click_login_control_once', lambda _hwnd, x, y: clicks.append((x, y)))
     monkeypatch.setattr(login, 'type_text', written.append)
+    monkeypatch.setattr(login, 'password_mask_count', lambda *_args: len('dummy'))
     monkeypatch.setattr(login.time, 'sleep', lambda _seconds: None)
 
     if clear_succeeds:
@@ -912,10 +919,47 @@ def test_login_once_verifies_password_clear_before_typing(monkeypatch, clear_suc
         assert clicks == [clear_point, tuple(login.field_text_anchor(rect))]
         assert written == ['dummy']
     else:
-        with pytest.raises(RuntimeError, match='login_password_clear_unverified'):
+        with pytest.raises(RuntimeError, match='login_field_clear_unverified'):
             login.fill_field(123, rect, 'dummy', direct_type=True, verify_password=True)
         assert clicks == [clear_point]
         assert written == []
+
+
+@pytest.mark.parametrize('mask_count', [0, 2, 4])
+def test_login_once_rejects_partial_password(monkeypatch, mask_count) -> None:
+    import sys
+    login = load_script('steam_wotb_login_once.py')
+    rect = login.Rect(100, 200, 500, 260)
+    monkeypatch.setitem(sys.modules, 'win32gui', SimpleNamespace(GetForegroundWindow=lambda: 123))
+    monkeypatch.setattr(login, 'capture_window_image', lambda _hwnd: object())
+    monkeypatch.setattr(login, 'detect_login_controls', lambda _image: SimpleNamespace(password=rect))
+    clear_points = iter((None, (465, 230)))
+    monkeypatch.setattr(login, 'password_clear_point', lambda *_args: next(clear_points))
+    monkeypatch.setattr(login, 'password_mask_count', lambda *_args: mask_count)
+    monkeypatch.setattr(login, 'click_login_control_once', lambda *_args: None)
+    monkeypatch.setattr(login, 'type_text', lambda _text: None)
+    monkeypatch.setattr(login.time, 'sleep', lambda _seconds: None)
+    ticks = iter((0, 3))
+    monkeypatch.setattr(login.time, 'perf_counter', lambda: next(ticks))
+    with pytest.raises(RuntimeError, match='login_password_input_unverified'):
+        login.fill_field(123, rect, 'dummy', direct_type=True, verify_password=True)
+
+
+@pytest.mark.parametrize('height', [72, 96])
+def test_login_once_counts_masks_without_caret_or_clear_icon(height) -> None:
+    from PIL import Image, ImageDraw
+    login = load_script('steam_wotb_login_once.py')
+    rect = login.Rect(0, 0, height * 6, height)
+    image = Image.new('RGB', (height * 6, height), (30, 35, 40))
+    draw = ImageDraw.Draw(image)
+    for n in range(12):
+        x = round(height * .36 + n * height * .17)
+        y = height // 2
+        draw.line((x - 4, y, x + 4, y), fill='white', width=3)
+        draw.line((x, y - 4, x, y + 4), fill='white', width=3)
+    draw.line((height * 3, height * .3, height * 3, height * .7), fill='white', width=2)
+    draw.ellipse((height * 5.3, height * .35, height * 5.7, height * .65), fill='white')
+    assert login.password_mask_count(image, rect) == 12
 
 
 def test_login_once_treats_post_login_popup_as_already_in_game() -> None:
