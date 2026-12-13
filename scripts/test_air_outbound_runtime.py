@@ -25,6 +25,42 @@ def _completed(
     runtime.complete(task_id, 'alyx', 'dsh', claim['claim_epoch'], 'answer')
 
 
+def test_startup_database_open_does_not_block_event_loop(tmp_path, monkeypatch):
+    import threading
+    from alyx_interaction_runtime.app import air_outbound_runtime
+
+    runtime = AirTaskRuntime(tmp_path / 'tasks.sqlite3', model_output_fields_provider=lambda: [])
+    entered, release = threading.Event(), threading.Event()
+    loop_thread = threading.get_ident()
+
+    def slow_open():
+        entered.set()
+        assert release.wait(2), 'event loop could not release database initialization'
+        assert threading.get_ident() != loop_thread
+        return runtime
+
+    monkeypatch.setattr(air_outbound_runtime, 'get_air_task_runtime', slow_open)
+
+    async def scenario():
+        stop = asyncio.Event()
+        pump = asyncio.create_task(run_air_outbound_delivery(
+            stop, lambda _: {}, account_provider=lambda: '', idle_seconds=.01,
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 1)
+            # This heartbeat must run before database initialization finishes.
+            await asyncio.sleep(.01)
+        finally:
+            stop.set()
+            release.set()
+            await asyncio.wait_for(pump, 3)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        runtime.close()
+
+
 def test_in_turn_media_reaches_delivery_before_parent_completes(tmp_path, monkeypatch):
     async def scenario():
         from alyx_interaction_runtime.app import air_task_runtime

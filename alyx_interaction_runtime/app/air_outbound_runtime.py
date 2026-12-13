@@ -51,7 +51,10 @@ async def run_air_outbound_delivery(
     delivery_owner: str = DELIVERY_OWNER,
 ) -> None:
     """Drain completed results serially; restart recovers the stable claim."""
-    task_runtime = runtime or get_air_task_runtime()
+    # The first open performs SQLite recovery over a persistent bind mount.
+    # Both delivery lanes share the singleton; its existing lock serializes
+    # initialization while the event loop stays available to ingress and MCP.
+    task_runtime = runtime or await asyncio.to_thread(get_air_task_runtime)
     attempt_limit = max(1, int(
         max_attempts
         if max_attempts is not None

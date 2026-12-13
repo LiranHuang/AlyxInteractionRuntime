@@ -133,8 +133,15 @@ class AirTaskStore:
             PRIMARY KEY(account, conversation_id),
             UNIQUE(account, session_id)
         )''')
-        self.db.execute("""UPDATE air_tasks SET delivery_state='pending'
-                           WHERE state='completed' AND delivery_state='waiting_result'""")
+        # Existing delivery indexes lead with account. Without that constraint
+        # SQLite scans the payload-heavy task table on every process restart.
+        # Enumerate the small covering index, then seek each account's recovery
+        # rows; retain the same transition for every account and every task.
+        accounts = self.db.execute('SELECT DISTINCT account FROM air_tasks').fetchall()
+        for (account,) in accounts:
+            self.db.execute("""UPDATE air_tasks SET delivery_state='pending'
+                               WHERE account=? AND state='completed'
+                                 AND delivery_state='waiting_result'""", (account,))
         self.db.commit()
 
     @staticmethod

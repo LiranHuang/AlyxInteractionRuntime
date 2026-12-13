@@ -446,11 +446,47 @@ def test_hot_task_selection_queries_are_index_backed():
                  ORDER BY priority,rowid LIMIT 1""",
             ('alyx',),
         ).fetchall(),
+        'startup_recovery': store.db.execute(
+            """EXPLAIN QUERY PLAN UPDATE air_tasks SET delivery_state='pending'
+                 WHERE account=? AND state='completed'
+                   AND delivery_state='waiting_result'""",
+            ('alyx',),
+        ).fetchall(),
     }
     for name, rows in plans.items():
         detail = ' '.join(str(row[3]) for row in rows).upper()
         assert 'USING INDEX' in detail, (name, rows)
         assert 'SCAN AIR_TASKS' not in detail, (name, rows)
+
+
+def test_startup_recovery_preserves_records_for_every_account():
+    db = sqlite3.connect(':memory:')
+    store = AirTaskStore(db)
+    for account in ('alyx', 'other-account'):
+        for state in ('pending', 'completed'):
+            for delivery_state in ('waiting_result', 'pending', 'delivered'):
+                task_id = f'{account}:{state}:{delivery_state}'
+                store.submit(task_id, account, task_id, {'content': task_id})
+                db.execute(
+                    'UPDATE air_tasks SET state=?,delivery_state=? WHERE task_id=?',
+                    (state, delivery_state, task_id),
+                )
+                db.commit()
+    db.commit()
+    before = {row[0]: row for row in db.execute('SELECT * FROM air_tasks')}
+    columns = [row[1] for row in db.execute('PRAGMA table_info(air_tasks)')]
+    state_index, delivery_index = columns.index('state'), columns.index('delivery_state')
+    AirTaskStore(db)
+    after = {row[0]: row for row in db.execute('SELECT * FROM air_tasks')}
+    assert after.keys() == before.keys()
+    for task_id, row in before.items():
+        expected = list(row)
+        if row[state_index] == 'completed' and row[delivery_index] == 'waiting_result':
+            expected[delivery_index] = 'pending'
+        assert after[task_id] == tuple(expected)
+    plan = db.execute('EXPLAIN QUERY PLAN SELECT DISTINCT account FROM air_tasks').fetchall()
+    assert all('COVERING INDEX' in str(row[3]).upper() for row in plan), plan
+    db.close()
 
 def test_priority_lease_recovery_fencing_and_dead_letter(monkeypatch):
     store = AirTaskStore(sqlite3.connect(':memory:'))
